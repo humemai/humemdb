@@ -1,0 +1,10 @@
+# build and tooling
+/target
+.venv/
+.pytest_cache/
+__pycache__/
+.DS_Store
+*.swp
+.env
+# local agent settings
+.claude/

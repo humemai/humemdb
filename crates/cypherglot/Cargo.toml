@@ -1,0 +1,9 @@
+[package]
+name = "cypherglot"
+version = "0.0.0"
+description = "Cypher to SQL over ordinary tables for SQLite, DuckDB and PostgreSQL (pre-alpha, placeholder)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true

@@ -1,6 +1,6 @@
 # HumemDB
 
-Status: pre-alpha, private, restarted from scratch on 2026-11-15. There is no code yet.
+Status: pre-alpha, restarted from scratch on 2026-11-15. There is no code yet.
 
 The idea to test: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries, tiervec holds the vectors, CypherGlot gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety and routing. SQL and Cypher in, one database file out.
 
@@ -23,6 +23,6 @@ Tracked in the issues and milestones. For the database: whether the derived engi
 
 ## Earlier Python versions
 
-HumemDB's is kept on the `legacy/main` branch of this repository (tag `legacy-final`). CypherGlot's is kept on the `legacy/main` branch (tag `legacy-final`) of the archived `humemai/cypherglot` repository.
+HumemDB's is kept on the `legacy/main` branch of this repository (tag `legacy-final`). CypherGlot's is kept on the `legacy/main` branch (tag `legacy-final`) of the archived `humemai/cypherglot` repository, which is private.
 
 License: Apache-2.0.

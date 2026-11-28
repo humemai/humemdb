@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/humemdb"]
+members = ["crates/cypherglot", "crates/humemdb"]
 resolver = "3"
 
 [workspace.package]

@@ -1,0 +1,815 @@
+{
+ "engine": "duckdb",
+ "version": "2.0.1",
+ "probes": {
+  "rec.basic": {
+   "topic": "recursive CTE",
+   "sql": "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<5) SELECT count(*) FROM t",
+   "rows": [
+    [
+     5
+    ]
+   ]
+  },
+  "rec.cycle_clause": {
+   "topic": "SQL CYCLE clause",
+   "sql": "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT (n % 3)+1 FROM t) CYCLE n SET is_cycle USING seen SELECT count(*) FROM t",
+   "error": "ParserException: Parser Error: syntax error at or near \"CYCLE\"",
+   "failed_at": 0
+  },
+  "rec.path_guard": {
+   "topic": "cycle guard by carried path",
+   "sql": "WITH RECURSIVE t(n,seen) AS (SELECT 1, [1] UNION ALL SELECT (n%3)+1, list_append(seen,(n%3)+1) FROM t WHERE NOT list_contains(seen,(n%3)+1)) SELECT count(*) FROM t",
+   "rows": [
+    [
+     3
+    ]
+   ]
+  },
+  "rec.using_key": {
+   "topic": "WITH RECURSIVE ... USING KEY",
+   "sql": "WITH RECURSIVE t(n,d) USING KEY (n) AS (SELECT 1, 0 UNION SELECT (t.n%3)+1, t.d+1 FROM t WHERE (t.n%3)+1 NOT IN (SELECT n FROM recurring.t)) SELECT count(*) FROM t",
+   "rows": [
+    [
+     3
+    ]
+   ]
+  },
+  "rec.queue_order": {
+   "topic": "ORDER BY in the recursive term (BFS order)",
+   "sql": "WITH RECURSIVE t(n,d) AS (SELECT 1,0 UNION ALL SELECT n+1,d+1 FROM t WHERE d<3 ORDER BY 2) SELECT count(*) FROM t",
+   "error": "ParserException: Parser Error: ORDER BY in a recursive query is not allowed",
+   "failed_at": 0
+  },
+  "rec.union_distinct": {
+   "topic": "UNION (distinct) recursion stops on a cycle",
+   "sql": "WITH RECURSIVE t(n) AS (SELECT 1 UNION SELECT (n%3)+1 FROM t) SELECT count(*) FROM t",
+   "rows": [
+    [
+     3
+    ]
+   ]
+  },
+  "rec.agg_in_step": {
+   "topic": "aggregate in the recursive term",
+   "sql": "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT max(n)+1 FROM t WHERE n<3) SELECT count(*) FROM t",
+   "error": "InterruptException: INTERRUPT Error: Interrupted!",
+   "failed_at": 0,
+   "timeout": "still running after 5 s, interrupted"
+  },
+  "rec.two_refs": {
+   "topic": "recursive table referenced twice in the step",
+   "sql": "WITH RECURSIVE t(n) AS (SELECT 1 UNION SELECT a.n+b.n FROM t a, t b WHERE a.n+b.n<5) SELECT count(*) FROM t",
+   "rows": [
+    [
+     3
+    ]
+   ]
+  },
+  "w.returning_insert": {
+   "topic": "INSERT ... RETURNING",
+   "sql": "INSERT INTO t VALUES (1,'a'),(2,'b') RETURNING id, v",
+   "rows": [
+    [
+     1,
+     "a"
+    ],
+    [
+     2,
+     "b"
+    ]
+   ]
+  },
+  "w.returning_update": {
+   "topic": "UPDATE ... RETURNING",
+   "sql": "UPDATE t SET v='z' WHERE id=1 RETURNING id, v",
+   "rows": [
+    [
+     1,
+     "z"
+    ]
+   ]
+  },
+  "w.returning_delete": {
+   "topic": "DELETE ... RETURNING",
+   "sql": "DELETE FROM t WHERE id=1 RETURNING id",
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "w.writable_cte": {
+   "topic": "INSERT inside a CTE",
+   "sql": "WITH x AS (INSERT INTO t VALUES (7) RETURNING id) INSERT INTO u SELECT id FROM x RETURNING id",
+   "rows": [
+    [
+     7
+    ]
+   ]
+  },
+  "w.auto_id_plain": {
+   "topic": "INTEGER PRIMARY KEY assigns ids by itself",
+   "sql": "INSERT INTO t(v) VALUES ('a') RETURNING id",
+   "error": "ConstraintException: Constraint Error: NOT NULL constraint failed: t.id",
+   "failed_at": 1
+  },
+  "w.auto_id_identity": {
+   "topic": "GENERATED ALWAYS AS IDENTITY",
+   "sql": "INSERT INTO t(v) VALUES ('a') RETURNING id",
+   "error": "ParserException: Parser Error: syntax error at or near \"IDENTITY\"",
+   "failed_at": 0
+  },
+  "w.id_reuse": {
+   "topic": "id of a deleted last row is given out again",
+   "sql": "INSERT INTO t(v) VALUES ('c') RETURNING id",
+   "error": "ConstraintException: Constraint Error: NOT NULL constraint failed: t.id",
+   "failed_at": 1
+  },
+  "w.upsert_nothing": {
+   "topic": "ON CONFLICT DO NOTHING RETURNING on an existing row",
+   "sql": "INSERT INTO t VALUES (1,'b') ON CONFLICT (k) DO NOTHING RETURNING k, v",
+   "rows": []
+  },
+  "w.upsert_update": {
+   "topic": "ON CONFLICT DO UPDATE RETURNING",
+   "sql": "INSERT INTO t VALUES (1,'b') ON CONFLICT (k) DO UPDATE SET v=excluded.v RETURNING k, v",
+   "rows": [
+    [
+     1,
+     "b"
+    ]
+   ]
+  },
+  "w.upsert_no_unique": {
+   "topic": "ON CONFLICT without a unique constraint",
+   "sql": "INSERT INTO t VALUES (1,'b') ON CONFLICT (k) DO NOTHING",
+   "error": "BinderException: Binder Error: The specified columns as conflict target are not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX",
+   "failed_at": 1
+  },
+  "w.upsert_partial_unique": {
+   "topic": "ON CONFLICT on a partial unique index",
+   "sql": "SELECT count(*) FROM t",
+   "error": "NotImplementedException: Not implemented Error: Creating partial indexes is not supported currently",
+   "failed_at": 1
+  },
+  "w.null_in_unique": {
+   "topic": "two NULLs pass a unique constraint",
+   "sql": "SELECT count(*) FROM t",
+   "rows": [
+    [
+     2
+    ]
+   ]
+  },
+  "w.insert_select_upsert": {
+   "topic": "INSERT ... SELECT ... ON CONFLICT without WHERE",
+   "sql": "INSERT INTO t SELECT k FROM s ON CONFLICT (k) DO NOTHING RETURNING k",
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "w.merge_stmt": {
+   "topic": "SQL MERGE INTO",
+   "sql": "SELECT count(*) FROM t",
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "w.savepoint": {
+   "topic": "SAVEPOINT / ROLLBACK TO",
+   "sql": "SELECT count(*) FROM t",
+   "error": "ParserException: Parser Error: syntax error at or near \"SAVEPOINT\"",
+   "failed_at": 3
+  },
+  "w.fk_default_enforced": {
+   "topic": "foreign key enforced with default settings",
+   "sql": "SELECT count(*) FROM knows",
+   "error": "ConstraintException: Constraint Error: Violates foreign key constraint because key \"id: 99\" does not exist in the referenced table",
+   "failed_at": 2
+  },
+  "w.fk_cascade": {
+   "topic": "ON DELETE CASCADE accepted",
+   "sql": "CREATE TABLE knows(a INTEGER REFERENCES person(id) ON DELETE CASCADE)",
+   "error": "ParserException: Parser Error: FOREIGN KEY constraints cannot use CASCADE, SET NULL or SET DEFAULT",
+   "failed_at": 1
+  },
+  "w.fk_delete_same_txn": {
+   "topic": "delete edge rows, then the node, in one transaction (FK on)",
+   "sql": "SELECT count(*) FROM person",
+   "error": "ConstraintException: Constraint Error: Violates foreign key constraint because key \"a: 1\" is still referenced by a foreign key in a different table. If this is an unexpected constraint violation, please refer to our foreign key limitations i",
+   "failed_at": 6
+  },
+  "w.fk_update_referenced": {
+   "topic": "UPDATE a non-key column of a referenced row (FK on)",
+   "sql": "UPDATE person SET name='z' WHERE id=1 RETURNING name",
+   "error": "ConstraintException: Constraint Error: Violates foreign key constraint because key \"a: 1\" is still referenced by a foreign key in a different table. If this is an unexpected constraint violation, please refer to our foreign key limitations i",
+   "failed_at": 4
+  },
+  "v.int_div": {
+   "topic": "7 / 2",
+   "sql": "SELECT 7/2",
+   "rows": [
+    [
+     3.5
+    ]
+   ]
+  },
+  "v.int_div_neg": {
+   "topic": "-7 / 2",
+   "sql": "SELECT -7/2",
+   "rows": [
+    [
+     -3.5
+    ]
+   ]
+  },
+  "v.int_div_duck": {
+   "topic": "-7 // 2",
+   "sql": "SELECT -7 // 2",
+   "rows": [
+    [
+     -3
+    ]
+   ]
+  },
+  "v.div_zero_int": {
+   "topic": "1 / 0",
+   "sql": "SELECT 1/0",
+   "rows": [
+    [
+     "inf"
+    ]
+   ]
+  },
+  "v.div_zero_float": {
+   "topic": "1.0 / 0.0",
+   "sql": "SELECT CAST(1 AS DOUBLE)/CAST(0 AS DOUBLE)",
+   "rows": [
+    [
+     "inf"
+    ]
+   ]
+  },
+  "v.mod_neg": {
+   "topic": "-7 % 3",
+   "sql": "SELECT -7 % 3",
+   "rows": [
+    [
+     -1
+    ]
+   ]
+  },
+  "v.round_neg_half": {
+   "topic": "round(-2.5)",
+   "sql": "SELECT round(CAST(-2.5 AS DOUBLE))",
+   "rows": [
+    [
+     -3.0
+    ]
+   ]
+  },
+  "v.round_pos_half": {
+   "topic": "round(2.5)",
+   "sql": "SELECT round(CAST(2.5 AS DOUBLE))",
+   "rows": [
+    [
+     3.0
+    ]
+   ]
+  },
+  "v.int_overflow_add": {
+   "topic": "int64 overflow on +",
+   "sql": "SELECT 9223372036854775807 + 1",
+   "error": "OutOfRangeException: Out of Range Error: Overflow in addition of INT64 (9223372036854775807 + 1)!",
+   "failed_at": 0
+  },
+  "v.concat_null": {
+   "topic": "'a' || NULL",
+   "sql": "SELECT 'a' || NULL",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  "v.upper_nonascii": {
+   "topic": "upper of a non-ASCII letter",
+   "sql": "SELECT upper('é')",
+   "rows": [
+    [
+     "É"
+    ]
+   ]
+  },
+  "v.length_chars": {
+   "topic": "length of 2 non-ASCII characters",
+   "sql": "SELECT length('é€')",
+   "rows": [
+    [
+     2
+    ]
+   ]
+  },
+  "v.like_case": {
+   "topic": "LIKE ignores case",
+   "sql": "SELECT 'Alice' LIKE 'a%'",
+   "rows": [
+    [
+     false
+    ]
+   ]
+  },
+  "v.substr_zero": {
+   "topic": "substr('abc',0,2)",
+   "sql": "SELECT substr('abc',0,2)",
+   "rows": [
+    [
+     "a"
+    ]
+   ]
+  },
+  "v.cast_bad_int": {
+   "topic": "CAST('abc' AS INTEGER)",
+   "sql": "SELECT CAST('abc' AS INTEGER)",
+   "error": "ConversionException: Conversion Error: Could not convert string 'abc' to INT32",
+   "failed_at": 0
+  },
+  "v.try_cast": {
+   "topic": "TRY_CAST",
+   "sql": "SELECT TRY_CAST('abc' AS INTEGER)",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  "v.eq_int_text": {
+   "topic": "1 = '1'",
+   "sql": "SELECT 1 = '1'",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "v.col_int_vs_text": {
+   "topic": "INTEGER column = 'abc'",
+   "sql": "SELECT count(*) FROM t WHERE a = 'abc'",
+   "error": "ConversionException: Conversion Error: Could not convert string 'abc' to INT32",
+   "failed_at": 2
+  },
+  "v.col_int_vs_numtext": {
+   "topic": "INTEGER column = '1'",
+   "sql": "SELECT count(*) FROM t WHERE a = '1'",
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "v.in_null_hit": {
+   "topic": "1 IN (1, NULL)",
+   "sql": "SELECT 1 IN (1, NULL)",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "v.in_null_miss": {
+   "topic": "2 IN (1, NULL)",
+   "sql": "SELECT 2 IN (1, NULL)",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  "v.true_literal": {
+   "topic": "SELECT TRUE",
+   "sql": "SELECT TRUE",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "v.float_to_text": {
+   "topic": "CAST(1.0 float AS text)",
+   "sql": "SELECT CAST(CAST(1 AS DOUBLE) AS VARCHAR)",
+   "rows": [
+    [
+     "1.0"
+    ]
+   ]
+  },
+  "v.bool_to_text": {
+   "topic": "CAST(TRUE AS text)",
+   "sql": "SELECT CAST(TRUE AS TEXT)",
+   "rows": [
+    [
+     "true"
+    ]
+   ]
+  },
+  "v.nan_eq": {
+   "topic": "NaN = NaN",
+   "sql": "SELECT CAST('nan' AS DOUBLE) = CAST('nan' AS DOUBLE)",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "v.union_mixed_types": {
+   "topic": "UNION ALL of integer and text",
+   "sql": "SELECT 1 AS x UNION ALL SELECT 'a'",
+   "rows": [
+    [
+     "1"
+    ],
+    [
+     "a"
+    ]
+   ]
+  },
+  "v.regex": {
+   "topic": "regular expression match",
+   "sql": "SELECT regexp_full_match('abc','a.c')",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "v.power": {
+   "topic": "power operator ^",
+   "sql": "SELECT 2^3",
+   "rows": [
+    [
+     8.0
+    ]
+   ]
+  },
+  "o.null_order_asc": {
+   "topic": "ORDER BY ascending with a NULL",
+   "sql": "SELECT x FROM (SELECT 1 AS x UNION ALL SELECT NULL UNION ALL SELECT 2) t ORDER BY x",
+   "rows": [
+    [
+     1
+    ],
+    [
+     2
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  "o.null_order_desc": {
+   "topic": "ORDER BY descending with a NULL",
+   "sql": "SELECT x FROM (SELECT 1 AS x UNION ALL SELECT NULL UNION ALL SELECT 2) t ORDER BY x DESC",
+   "rows": [
+    [
+     2
+    ],
+    [
+     1
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  "o.nulls_last": {
+   "topic": "NULLS LAST syntax",
+   "sql": "SELECT x FROM (SELECT 1 AS x UNION ALL SELECT NULL) t ORDER BY x NULLS LAST",
+   "rows": [
+    [
+     1
+    ],
+    [
+     null
+    ]
+   ]
+  },
+  "a.sum_empty": {
+   "topic": "sum over no rows",
+   "sql": "SELECT sum(x) FROM (SELECT 1 AS x) t WHERE x > 5",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  "a.filter": {
+   "topic": "aggregate FILTER (WHERE)",
+   "sql": "SELECT count(*) FILTER (WHERE x > 1) FROM (SELECT 1 AS x UNION ALL SELECT 2) t",
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "a.agg_list_nulls": {
+   "topic": "list aggregate keeps NULLs",
+   "sql": "SELECT list(x) FROM (SELECT 1 AS x UNION ALL SELECT NULL) t",
+   "rows": [
+    [
+     [
+      1,
+      null
+     ]
+    ]
+   ]
+  },
+  "a.agg_list_order": {
+   "topic": "ORDER BY inside a list aggregate",
+   "sql": "SELECT list(x ORDER BY x DESC) FROM (SELECT 1 AS x UNION ALL SELECT 2) t",
+   "rows": [
+    [
+     [
+      2,
+      1
+     ]
+    ]
+   ]
+  },
+  "a.agg_list_empty": {
+   "topic": "list aggregate over no rows",
+   "sql": "SELECT list(x) FROM (SELECT 1 AS x) t WHERE x>5",
+   "rows": [
+    [
+     null
+    ]
+   ]
+  },
+  "a.bare_column": {
+   "topic": "non-grouped column beside an aggregate",
+   "sql": "SELECT x, count(*) FROM (SELECT 1 AS x UNION ALL SELECT 2) t",
+   "error": "BinderException: Binder Error: column \"x\" must appear in the GROUP BY clause or must be part of an aggregate function.",
+   "failed_at": 0
+  },
+  "a.is_distinct": {
+   "topic": "IS NOT DISTINCT FROM",
+   "sql": "SELECT NULL IS NOT DISTINCT FROM NULL",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "j.lateral": {
+   "topic": "LATERAL subquery",
+   "sql": "SELECT * FROM (SELECT 1 AS a) t, LATERAL (SELECT t.a + 1 AS b) u",
+   "rows": [
+    [
+     1,
+     2
+    ]
+   ]
+  },
+  "j.values_alias": {
+   "topic": "VALUES with column aliases",
+   "sql": "SELECT v.b FROM (VALUES (1,2)) AS v(a,b)",
+   "rows": [
+    [
+     2
+    ]
+   ]
+  },
+  "j.right_join": {
+   "topic": "RIGHT JOIN",
+   "sql": "SELECT count(*) FROM (SELECT 1 AS a) t RIGHT JOIN (SELECT 1 AS a) u ON t.a=u.a",
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "j.nested_optional": {
+   "topic": "LEFT JOIN of a parenthesised inner join",
+   "sql": "SELECT p.id, q.id FROM p LEFT JOIN (e JOIN p AS q ON q.id = e.b) ON e.a = p.id ORDER BY p.id",
+   "rows": [
+    [
+     1,
+     2
+    ],
+    [
+     2,
+     null
+    ]
+   ]
+  },
+  "l.unwind": {
+   "topic": "rows from a list value",
+   "sql": "SELECT unnest([1,2,3])",
+   "rows": [
+    [
+     1
+    ],
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ]
+  },
+  "l.unwind_null": {
+   "topic": "rows from a NULL list",
+   "sql": "SELECT count(*) FROM (SELECT unnest(CAST(NULL AS INTEGER[]))) t",
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "l.json_obj_types": {
+   "topic": "JSON object keeps boolean, float and big integer",
+   "sql": "SELECT json_object('b', TRUE, 'f', CAST(1 AS DOUBLE), 'i', 9223372036854775807)",
+   "rows": [
+    [
+     "{\"b\":true,\"f\":1.0,\"i\":9223372036854775807}"
+    ]
+   ]
+  },
+  "l.json_nan": {
+   "topic": "NaN or infinity inside JSON",
+   "sql": "SELECT json_object('f', CAST('inf' AS DOUBLE))",
+   "rows": [
+    [
+     "{\"f\":Infinity}"
+    ]
+   ]
+  },
+  "l.json_blob": {
+   "topic": "BLOB inside JSON",
+   "sql": "SELECT json_object('f', '\\x00\\xFF'::BLOB)",
+   "rows": [
+    [
+     "{\"f\":\"\\\\x00\\\\xFF\"}"
+    ]
+   ]
+  },
+  "l.json_get": {
+   "topic": "->> on a JSON document",
+   "sql": "SELECT '{\"a\":1}'::JSON ->> '$.a'",
+   "rows": [
+    [
+     "1"
+    ]
+   ]
+  },
+  "l.jsonb": {
+   "topic": "binary JSON type or function",
+   "sql": "SELECT typeof('{}'::JSON)",
+   "rows": [
+    [
+     "JSON"
+    ]
+   ]
+  },
+  "l.mixed_list": {
+   "topic": "list with mixed element types",
+   "sql": "SELECT [1,'a',TRUE]",
+   "error": "ConversionException: Conversion Error: Could not convert string 'a' to INT32",
+   "failed_at": 0
+  },
+  "l.struct": {
+   "topic": "typed row value",
+   "sql": "SELECT {'id': 1, 'name': 'a'}",
+   "rows": [
+    [
+     {
+      "id": 1,
+      "name": "a"
+     }
+    ]
+   ]
+  },
+  "l.list_index": {
+   "topic": "first element at index 1",
+   "sql": "SELECT ([10,20])[1]",
+   "rows": [
+    [
+     10
+    ]
+   ]
+  },
+  "p.named_dollar": {
+   "topic": "named parameter $name",
+   "sql": "SELECT $x",
+   "rows": [
+    [
+     5
+    ]
+   ]
+  },
+  "p.numbered": {
+   "topic": "numbered parameter",
+   "sql": "SELECT $1",
+   "rows": [
+    [
+     5
+    ]
+   ]
+  },
+  "p.list_in": {
+   "topic": "one list parameter used for IN",
+   "sql": "SELECT list_contains($x, 2)",
+   "rows": [
+    [
+     true
+    ]
+   ]
+  },
+  "p.reuse_type": {
+   "topic": "same parameter in two type contexts",
+   "sql": "SELECT $x + 1, $x || 'a'",
+   "rows": [
+    [
+     2,
+     "1a"
+    ]
+   ]
+  },
+  "i.quote_escape": {
+   "topic": "doubled quote inside a quoted identifier",
+   "sql": "SELECT count(\"c\"\"d\") FROM \"a\"\"b\"",
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "i.unknown_dq": {
+   "topic": "unknown double-quoted name",
+   "sql": "SELECT \"nosuch\" FROM t",
+   "error": "BinderException: Binder Error: Referenced column \"nosuch\" not found in FROM clause!",
+   "failed_at": 2
+  },
+  "i.unknown_backtick": {
+   "topic": "unknown backtick-quoted name",
+   "sql": "SELECT `nosuch` FROM t",
+   "error": "BinderException: Binder Error: Referenced column \"nosuch\" not found in FROM clause!",
+   "failed_at": 2
+  },
+  "i.case_two_columns": {
+   "topic": "columns \"a\" and \"A\" in one table",
+   "sql": "CREATE TABLE t(\"a\" INTEGER, \"A\" INTEGER)",
+   "error": "CatalogException: Catalog Error: Column with name \"A\" already exists!",
+   "failed_at": 0
+  },
+  "i.case_fold_quoted": {
+   "topic": "\"NAME\" finds the column \"name\"",
+   "sql": "SELECT t.\"NAME\" FROM t",
+   "rows": [
+    [
+     "x"
+    ]
+   ]
+  },
+  "i.long_identifier": {
+   "topic": "two names equal in the first 63 bytes",
+   "sql": "SELECT 'both created'",
+   "rows": [
+    [
+     "both created"
+    ]
+   ]
+  },
+  "i.dot_in_name": {
+   "topic": "dot inside a quoted identifier",
+   "sql": "SELECT count(*) FROM \"a.b\"",
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "r.query_only": {
+   "topic": "write refused after switching to read only",
+   "sql": "INSERT INTO t VALUES (1)",
+   "error": "TransactionException: TransactionContext Error: Cannot write to database \"memory\" - transaction is launched in read-only mode",
+   "failed_at": 2
+  },
+  "g.create_property_graph": {
+   "topic": "SQL/PGQ CREATE PROPERTY GRAPH",
+   "sql": "SELECT 'created'",
+   "error": "ParserException: Parser Error: syntax error at or near \"PROPERTY\"",
+   "failed_at": 2
+  },
+  "g.graph_table": {
+   "topic": "SQL/PGQ GRAPH_TABLE query",
+   "sql": "SELECT * FROM GRAPH_TABLE (g MATCH (x IS person)-[IS knows]->(y IS person) COLUMNS (x.name AS x, y.name AS y))",
+   "error": "ParserException: Parser Error: syntax error at or near \"PROPERTY\"",
+   "failed_at": 4
+  }
+ }
+}

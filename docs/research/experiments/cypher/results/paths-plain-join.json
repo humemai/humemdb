@@ -1,0 +1,104 @@
+[
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 3.145,
+  "max_ms": 4.657,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 2.519,
+  "max_ms": 3.368,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 61.275,
+  "max_ms": 62.019,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 39.321,
+  "max_ms": 42.072,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 600.445,
+  "max_ms": 1431.605,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 387.453,
+  "max_ms": 621.867,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ }
+]

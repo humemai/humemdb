@@ -1,0 +1,17 @@
+{
+ "decypher/paren200": "reject",
+ "open-cypher/paren200": "accept",
+ "uni-cypher/paren200": "accept",
+ "decypher/paren20000": "reject",
+ "open-cypher/paren20000": "accept",
+ "uni-cypher/paren20000": "reject",
+ "decypher/or100": "accept",
+ "open-cypher/or100": "accept",
+ "uni-cypher/or100": "accept",
+ "decypher/or500": "reject",
+ "open-cypher/or500": "accept",
+ "uni-cypher/or500": "accept",
+ "decypher/or5000": "panic",
+ "open-cypher/or5000": "accept",
+ "uni-cypher/or5000": "accept"
+}

@@ -1,0 +1,22 @@
+{
+ "two_hop_chain": {
+  "cypher": "MATCH (a:Person)-[r1:KNOWS]->(b:Person)<-[r2:KNOWS]-(c:Person) RETURN a.name, c.name",
+  "error": "ValueError: Type-aware lowering currently supports only outgoing fixed-length multi-hop MATCH reads."
+ },
+ "bounded_var_length": {
+  "cypher": "MATCH (a:Person)-[:KNOWS*2..2]->(b:Person) RETURN b.name",
+  "sql": "SELECT * FROM (SELECT b.name AS \"b.name\" FROM cg_edge_knows AS __cg_edge_0 JOIN cg_node_person AS a ON a.id = __cg_edge_0.from_id JOIN cg_node_person AS __cg_variable_hop_2_node_1 ON __cg_variable_hop_2_node_1.id = __cg_edge_0.to_id JOIN cg_edge_knows AS __cg_edge_1 ON __cg_variable_hop_2_node_1.id = __cg_edge_1.from_id JOIN cg_node_person AS b ON b.id = __cg_edge_1.to_id) AS variable_length_q"
+ },
+ "undirected": {
+  "cypher": "MATCH (a:Person)-[:KNOWS]-(b:Person) RETURN b.name",
+  "error": "ValueError: HumemCypher v0 only supports a single node pattern or one directed edge."
+ },
+ "starts_with": {
+  "cypher": "MATCH (a:Person) WHERE a.name STARTS WITH 'a' RETURN a.name",
+  "sql": "SELECT a.name AS \"a.name\" FROM cg_node_person AS a WHERE SUBSTRING(a.name, 1, LENGTH('a')) = 'a'"
+ },
+ "order_by": {
+  "cypher": "MATCH (a:Person) RETURN a.name AS name ORDER BY name",
+  "sql": "SELECT a.name AS \"name\" FROM cg_node_person AS a ORDER BY a.name ASC"
+ }
+}

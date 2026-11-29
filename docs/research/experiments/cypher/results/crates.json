@@ -1,0 +1,69 @@
+{
+ "decypher": {
+  "version": "0.4.1",
+  "first": "2026-05-08",
+  "updated": "2026-11-27",
+  "releases": 11,
+  "license": "EUPL-1.2 OR MIT OR Apache-2.0",
+  "msrv": "1.94",
+  "recent_downloads": 5843,
+  "deps": 13
+ },
+ "open-cypher": {
+  "version": "0.5.0",
+  "first": "2022-07-23",
+  "updated": "2026-10-17",
+  "releases": 9,
+  "license": "Apache-2.0",
+  "msrv": "1.88",
+  "recent_downloads": 6106,
+  "deps": 13
+ },
+ "uni-cypher": {
+  "version": "6.0.0",
+  "first": "2026-03-05",
+  "updated": "2026-11-24",
+  "releases": 42,
+  "license": "Apache-2.0",
+  "msrv": null,
+  "recent_downloads": 1533,
+  "deps": 166
+ },
+ "kyu-parser": {
+  "version": "0.4.0",
+  "first": "2026-02-23",
+  "updated": "2026-10-13",
+  "releases": 4,
+  "license": "MIT",
+  "msrv": null,
+  "recent_downloads": 355
+ },
+ "cyrs-syntax": {
+  "version": "0.1.0",
+  "first": "2026-05-11",
+  "updated": "2026-05-11",
+  "releases": 1,
+  "license": "Apache-2.0 OR MIT",
+  "msrv": "1.94",
+  "recent_downloads": 453,
+  "deps": 27
+ },
+ "cypher-parser": {
+  "version": "0.8.1",
+  "first": "2026-06-23",
+  "updated": "2026-07-09",
+  "releases": 10,
+  "license": "MIT",
+  "msrv": "1.89.0",
+  "recent_downloads": 23126
+ },
+ "drasi-query-cypher": {
+  "version": "0.3.7",
+  "first": "2024-12-10",
+  "updated": "2026-11-11",
+  "releases": 15,
+  "license": "Apache-2.0",
+  "msrv": null,
+  "recent_downloads": 10347
+ }
+}

@@ -1,0 +1,1167 @@
+{
+ "reads": [
+  {
+   "id": "uniq.one_pattern",
+   "rule": "a relationship is used once per MATCH pattern",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b:Person)<-[:KNOWS]-(c:Person) RETURN a.id, b.id, c.id",
+   "ref": {
+    "neo4j": "[[1, 2, 1], [1, 2, 1], [3, 3, 2], [2, 1, 3], [4, 1, 3], [2, 3, 3], [2, 1, 4], [3, 1, 4], [4, 1, 2], [3, 1, 2]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1, 2, 1], [1, 2, 1], [1, 2, 1], [1, 2, 1], [2, 3, 2], [2, 3, 3], [3, 1, 2], [3, 1, 3], [3, 1, 4], [3, 3, 2], [3, 3, 3], [4, 1, 2], [4, 1, 3], [4, 1, 4], [2, 1, 2], [2, 1, 3], [2, 1, 4]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[1, 2, 1], [1, 2, 1], [2, 3, 3], [3, 1, 2], [3, 3, 3], [4, 1, 2], [2, 1, 2], [1, 2, 1], [1, 2, 1], [2, 3, 2], [3, 1, 4], [3, 3, 2], [4, 1, 4], [2, 1, 4], [3, 1, 3], [4, 1, 3], [2, 1, 3]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[3, 1, 3], [3, 1, 4], [3, 1, 2], [4, 1, 3], [4, 1, 4], [4, 1, 2], [2, 1, 3], [2, 1, 4], [2, 1, 2], [1, 2, 1], [1, 2, 1], [1, 2, 1], [1, 2, 1], [3, 3, 3], [3, 3, 2], [2, 3, 3], [2, 3, 2]]"
+    }
+   }
+  },
+  {
+   "id": "uniq.comma_patterns",
+   "rule": "uniqueness covers all comma-separated patterns of one MATCH",
+   "cypher": "MATCH (a)-[:KNOWS]->(b), (c)-[:KNOWS]->(d) RETURN count(*)",
+   "ref": {
+    "neo4j": "[[42]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[49]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[49]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[49]]"
+    }
+   }
+  },
+  {
+   "id": "uniq.two_clauses",
+   "rule": "two MATCH clauses may reuse a relationship",
+   "cypher": "MATCH (a)-[:KNOWS]->(b) MATCH (c)-[:KNOWS]->(d) RETURN count(*)",
+   "ref": {
+    "neo4j": "[[49]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[42]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[42]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[42]]"
+    }
+   }
+  },
+  {
+   "id": "uniq.nodes_repeat",
+   "rule": "nodes may repeat inside a pattern",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN a.id, b.id, c.id",
+   "ref": {
+    "neo4j": "[[2, 1, 2], [4, 1, 2], [3, 1, 2], [2, 1, 2], [4, 1, 2], [3, 1, 2], [1, 2, 3], [1, 2, 3], [3, 3, 1], [2, 3, 1], [2, 3, 3], [1, 2, 1], [1, 2, 1]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1, 2, 3], [1, 2, 3], [2, 3, 1], [2, 3, 3], [3, 1, 2], [3, 1, 2], [3, 3, 1], [4, 1, 2], [4, 1, 2]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[2, 3, 3], [3, 1, 2], [4, 1, 2], [1, 2, 3], [1, 2, 3], [2, 3, 1], [3, 1, 2], [3, 3, 1], [4, 1, 2]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[3, 1, 2], [3, 1, 2], [4, 1, 2], [4, 1, 2], [1, 2, 3], [1, 2, 3], [3, 3, 1], [2, 3, 1], [2, 3, 3]]"
+    }
+   }
+  },
+  {
+   "id": "dir.undirected",
+   "rule": "an undirected pattern matches both directions and a self loop once",
+   "cypher": "MATCH (p:Person {id:1})-[r:KNOWS]-(q) RETURN r.id, q.id",
+   "ref": {
+    "neo4j": "[[16, 2], [15, 4], [13, 3], [11, 2], [10, 2]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "match"
+    }
+   }
+  },
+  {
+   "id": "dir.undirected_selfloop",
+   "rule": "self loop in an undirected pattern",
+   "cypher": "MATCH (p:Person {id:3})-[r:KNOWS]-(q) RETURN r.id, q.id",
+   "ref": {
+    "neo4j": "[[14, 3], [13, 1], [12, 2]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[13, 1], [14, 3], [12, 2], [14, 3]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[13, 1], [14, 3], [12, 2], [14, 3]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[13, 1], [14, 3], [12, 2], [14, 3]]"
+    }
+   }
+  },
+  {
+   "id": "multi.parallel",
+   "rule": "parallel relationships give one row each",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.id, b.id",
+   "ref": {
+    "neo4j": "[[1, 2], [1, 2], [2, 3], [3, 1], [3, 3], [4, 1], [2, 1]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1, 2], [2, 3], [3, 1], [3, 3], [4, 1], [2, 1]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[3, 3], [1, 2], [4, 1], [3, 1], [2, 3], [2, 1]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[2, 3], [3, 3], [4, 1], [3, 1], [1, 2], [2, 1]]"
+    }
+   }
+  },
+  {
+   "id": "opt.whole_pattern",
+   "rule": "OPTIONAL MATCH binds the whole pattern or nothing",
+   "cypher": "MATCH (p:Person) OPTIONAL MATCH (p)-[:KNOWS]->(f)-[:LIVES_IN]->(c) RETURN p.id, f.id, c.id",
+   "ref": {
+    "neo4j": "[[1, 2, 2], [1, 2, 2], [2, 1, 1], [3, 1, 1], [4, 1, 1], [5, null, null], [6, null, null]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1, 2, 2], [1, 2, 2], [2, 1, 1], [2, 3, null], [3, 1, 1], [3, 3, null], [4, 1, 1], [5, null, null], [6, null, null]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[1, 2, 2], [1, 2, 2], [2, 3, null], [3, 1, 1], [3, 3, null], [4, 1, 1], [2, 1, 1], [5, null, null], [6, null, null]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[1, 2, 2], [1, 2, 2], [2, 3, null], [3, 1, 1], [3, 3, null], [4, 1, 1], [2, 1, 1], [5, null, null], [6, null, null]]"
+    }
+   }
+  },
+  {
+   "id": "opt.where_inside",
+   "rule": "WHERE of an OPTIONAL MATCH filters the optional part only",
+   "cypher": "MATCH (p:Person) OPTIONAL MATCH (p)-[r:KNOWS]->(f) WHERE r.since > 2020 RETURN p.id, f.id",
+   "ref": {
+    "neo4j": "[[1, 2], [2, 1], [3, 3], [4, null], [5, null], [6, null]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1, 2], [3, 3], [2, 1]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[1, 2], [2, 1], [3, 3]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[1, 2], [3, 3], [2, 1]]"
+    }
+   }
+  },
+  {
+   "id": "opt.count",
+   "rule": "count(x) skips unmatched rows, count(*) does not",
+   "cypher": "MATCH (p:Person) OPTIONAL MATCH (p)-[r:KNOWS]->() RETURN p.id, count(r), count(*)",
+   "ref": {
+    "neo4j": "[[1, 2, 2], [2, 2, 2], [3, 2, 2], [4, 1, 1], [5, 0, 1], [6, 0, 1]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "null.neq",
+   "rule": "<> never matches null",
+   "cypher": "MATCH (p:Person) WHERE p.age <> 30 RETURN p.id",
+   "ref": {
+    "neo4j": "[[3], [5], [6]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "null.in_list",
+   "rule": "IN over a list with null is unknown",
+   "cypher": "MATCH (p:Person) RETURN p.id, p.age IN [30, null]",
+   "ref": {
+    "neo4j": "[[1, true], [2, null], [3, null], [4, true], [5, null], [6, null]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "order.asc",
+   "rule": "ascending order puts null last",
+   "cypher": "MATCH (p:Person) RETURN p.id ORDER BY p.age ASC, p.id",
+   "ref": {
+    "neo4j": "[[3], [1], [4], [5], [6], [2]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[2], [3], [1], [4], [5], [6]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "match"
+    }
+   }
+  },
+  {
+   "id": "order.desc",
+   "rule": "descending order puts null first",
+   "cypher": "MATCH (p:Person) RETURN p.id ORDER BY p.age DESC, p.id",
+   "ref": {
+    "neo4j": "[[2], [6], [5], [1], [4], [3]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[6], [5], [1], [4], [3], [2]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[6], [5], [1], [4], [3], [2]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "match"
+    }
+   }
+  },
+  {
+   "id": "agg.collect_nulls",
+   "rule": "collect() drops nulls",
+   "cypher": "MATCH (p:Person) WITH p ORDER BY p.id RETURN collect(p.age)",
+   "ref": {
+    "neo4j": "[[[30, 25, 30, 41, 50]]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[\"[30,null,25,30,41,50]\"]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[[30, null, 25, 30, 41, 50]]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[[30, null, 25, 30, 41, 50]]]"
+    }
+   }
+  },
+  {
+   "id": "agg.collect_empty",
+   "rule": "collect() over no rows is an empty list",
+   "cypher": "MATCH (p:Person) WHERE p.id > 99 RETURN collect(p.age)",
+   "ref": {
+    "neo4j": "[[[]]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[null]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[null]]"
+    }
+   }
+  },
+  {
+   "id": "agg.sum_empty",
+   "rule": "sum() over no rows is 0, avg() is null",
+   "cypher": "MATCH (p:Person) WHERE p.id > 99 RETURN sum(p.age), avg(p.age), count(p)",
+   "ref": {
+    "neo4j": "[[0, null, 0]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[null, null, 0]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[null, null, 0]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[null, null, 0]]"
+    }
+   }
+  },
+  {
+   "id": "agg.group_by_node",
+   "rule": "the grouping key is the node, not its printed properties",
+   "cypher": "MATCH (p:Person)-[:LIVES_IN]->(c:City) RETURN c.name, count(p)",
+   "ref": {
+    "neo4j": "[[\"Amsterdam\", 2], [\"Utrecht\", 1], [\"Delft\", 1]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "agg.distinct",
+   "rule": "count(DISTINCT node)",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b) RETURN count(DISTINCT b)",
+   "ref": {
+    "neo4j": "[[3]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "num.int_div",
+   "rule": "integer divided by integer is an integer",
+   "cypher": "MATCH (p:Person) WHERE p.age IS NOT NULL RETURN p.id, p.age / 4, -7 / 2",
+   "ref": {
+    "neo4j": "[[1, 7, -3], [3, 6, -3], [4, 7, -3], [5, 10, -3], [6, 12, -3]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[1, 7.5, -3.5], [3, 6.25, -3.5], [4, 7.5, -3.5], [5, 10.25, -3.5], [6, 12.5, -3.5]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "match"
+    }
+   }
+  },
+  {
+   "id": "num.div_zero",
+   "rule": "integer division by zero is an error",
+   "cypher": "MATCH (p:Person {id:1}) RETURN p.age / 0",
+   "ref": {
+    "neo4j": "ClientError: {neo4j_code: Neo.ClientError.Statement.ArithmeticError} {message: / by zero} {gql_status: 22012} {gql_status_description: error: data exception - division by ze",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "reference errors, SQL returns [[null]]"
+    },
+    "duckdb": {
+     "sql": "both error"
+    },
+    "postgres": {
+     "sql": "both error"
+    }
+   }
+  },
+  {
+   "id": "num.mod_power",
+   "rule": "% keeps the sign of the dividend, ^ gives a float",
+   "cypher": "RETURN -7 % 3, 2 ^ 3, 7.0 / 2",
+   "ref": {
+    "neo4j": "[[-1, 8.0, 3.5]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "num.round",
+   "rule": "round() on a negative half",
+   "cypher": "RETURN round(-2.5), round(2.5), round(-1.5)",
+   "ref": {
+    "neo4j": "[[-2.0, 3.0, -1.0]]",
+    "memgraph_agrees": false,
+    "memgraph": "ClientError: {neo4j_code: Memgraph.ClientError.MemgraphError.MemgraphError} {message: Multiple results with the same name 'round(-0.0)' are not allowed.} {gql_status: 50N42}"
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[-3.0, 3.0, -2.0]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[\"-3\", \"3\", \"-2\"]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[-2.0, 2.0, -2.0]]"
+    }
+   }
+  },
+  {
+   "id": "type.int_vs_string",
+   "rule": "a number never equals a string",
+   "cypher": "MATCH (p:Person) WHERE p.age = '30' RETURN p.id",
+   "ref": {
+    "neo4j": "[]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1], [4]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[1], [4]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[1], [4]]"
+    }
+   }
+  },
+  {
+   "id": "type.to_integer",
+   "rule": "toInteger() of text that is not a number is null",
+   "cypher": "RETURN toInteger('abc'), toInteger('42')",
+   "ref": {
+    "neo4j": "[[null, 42]]",
+    "memgraph_agrees": false,
+    "memgraph": "ClientError: {neo4j_code: Memgraph.ClientError.MemgraphError.MemgraphError} {message: Multiple results with the same name 'toInteger(\"a\")' are not allowed.} {gql_status: 50N"
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[0, 42]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "ConversionException: Conversion Error: Could not convert string 'abc' to INT32"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "InvalidTextRepresentation: invalid input syntax for type integer: \"abc\""
+    }
+   }
+  },
+  {
+   "id": "str.starts_with",
+   "rule": "STARTS WITH is case sensitive",
+   "cypher": "MATCH (p:Person) WHERE p.name STARTS WITH 'a' RETURN p.id",
+   "ref": {
+    "neo4j": "[]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "match"
+    }
+   }
+  },
+  {
+   "id": "str.contains_wildcard",
+   "rule": "CONTAINS takes % and _ literally",
+   "cypher": "MATCH (p:Person) WHERE p.name CONTAINS '_100%' RETURN p.id",
+   "ref": {
+    "neo4j": "[[4]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1], [4], [6]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[4], [6]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[4], [6]]"
+    }
+   }
+  },
+  {
+   "id": "str.upper",
+   "rule": "toUpper() is Unicode",
+   "cypher": "MATCH (p:Person {id:3}) RETURN toUpper(p.name)",
+   "ref": {
+    "neo4j": "[[\"ÉMILE\"]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "str.substring",
+   "rule": "substring() counts from 0",
+   "cypher": "MATCH (p:Person {id:1}) RETURN substring(p.name, 0, 2), substring(p.name, 2), size(p.name)",
+   "ref": {
+    "neo4j": "[[\"Al\", \"ice\", 5]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[\"A\", \"lice\", 5]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[\"A\", \"lice\", 5]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[\"A\", \"lice\", 5]]"
+    }
+   }
+  },
+  {
+   "id": "str.concat_number",
+   "rule": "+ joins a string and a number",
+   "cypher": "MATCH (p:Person {id:1}) RETURN p.name + p.age",
+   "ref": {
+    "neo4j": "[[\"Alice30\"]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "list.unwind",
+   "rule": "UNWIND keeps null elements",
+   "cypher": "UNWIND [3, null, 1] AS x RETURN x",
+   "ref": {
+    "neo4j": "[[3], [null], [1]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "list.unwind_null",
+   "rule": "UNWIND null gives no row",
+   "cypher": "UNWIND null AS x RETURN x",
+   "ref": {
+    "neo4j": "[]",
+    "memgraph_agrees": false,
+    "memgraph": "ClientError: {neo4j_code: Memgraph.ClientError.MemgraphError.MemgraphError} {message: Argument of UNWIND must be a list, but 'null' was provided.} {gql_status: 50N42} {gql_s"
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "list.in_param",
+   "rule": "IN with one list parameter",
+   "cypher": "MATCH (p:Person) WHERE p.id IN $ids RETURN p.id",
+   "ref": {
+    "neo4j": "[[1], [3]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "list.index",
+   "rule": "list indexing starts at 0 and accepts -1",
+   "cypher": "RETURN [10, 20, 30][0], [10, 20, 30][-1]",
+   "ref": {
+    "neo4j": "[[10, 30]]",
+    "memgraph_agrees": false,
+    "memgraph": "ClientError: {neo4j_code: Memgraph.ClientError.MemgraphError.MemgraphError} {message: Multiple results with the same name '[0,0,0][0]' are not allowed.} {gql_status: 50N42} "
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "var.trail",
+   "rule": "*1..3 returns one row per path without a repeated relationship",
+   "cypher": "MATCH (p:Person {id:3})-[:KNOWS*1..3]->(q) RETURN q.id",
+   "ref": {
+    "neo4j": "[[1], [2], [3], [1], [2], [3], [1], [3], [1], [2], [2]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "differs: [[1], [3], [2], [2], [1], [3], [1], [3], [1], [3], [2], [2], [1], [3]]"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: [[3], [1], [3], [2], [1], [2], [3], [1], [2], [1], [1], [3], [2], [3]]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: [[1], [3], [2], [2], [1], [3], [2], [2], [3], [3], [1], [3], [1], [1]]"
+    }
+   }
+  },
+  {
+   "id": "var.zero_length",
+   "rule": "*0..1 includes the start node",
+   "cypher": "MATCH (p:Person {id:5})-[:KNOWS*0..1]->(q) RETURN q.id",
+   "ref": {
+    "neo4j": "[[5]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "path.exists",
+   "rule": "a pattern predicate is a semi join",
+   "cypher": "MATCH (p:Person) WHERE NOT (p)-[:KNOWS]->() RETURN p.id",
+   "ref": {
+    "neo4j": "[[5], [6]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  },
+  {
+   "id": "with.limit",
+   "rule": "ORDER BY and LIMIT in WITH apply before the next MATCH",
+   "cypher": "MATCH (p:Person) WITH p ORDER BY p.id LIMIT 2 MATCH (p)-[:KNOWS]->(q) RETURN p.id, q.id",
+   "ref": {
+    "neo4j": "[[1, 2], [1, 2], [2, 1], [2, 3]]",
+    "memgraph_agrees": true
+   },
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   }
+  }
+ ],
+ "writes": [
+  {
+   "id": "w.create_node",
+   "rule": "CREATE of a node is one INSERT",
+   "cypher": "CREATE (:Person {id: 7, name: 'Gus'})",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.create_edge_table",
+   "rule": "CREATE of a relationship backed by an edge table is one INSERT per matched pair",
+   "cypher": "MATCH (a:Person {id: 5}), (b:Person) WHERE b.id < 3 CREATE (a)-[:KNOWS {id: 100 + b.id, since: 2026}]->(b)",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.create_fk_edge",
+   "rule": "CREATE of a foreign-key relationship is an UPDATE of an empty column",
+   "cypher": "MATCH (p:Person {id: 3}), (c:City {id: 3}) CREATE (p)-[:LIVES_IN]->(c)",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.delete_edge",
+   "rule": "DELETE of an edge-table relationship deletes its row",
+   "cypher": "MATCH (:Person {id: 1})-[r:KNOWS]->(:Person {id: 2}) DELETE r",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.delete_fk_edge",
+   "rule": "DELETE of a foreign-key relationship sets the column to null",
+   "cypher": "MATCH (:Person {id: 1})-[r:LIVES_IN]->(:City) DELETE r",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.set_property",
+   "rule": "SET of a property is an UPDATE",
+   "cypher": "MATCH (p:Person) WHERE p.age > 28 SET p.age = p.age + 1",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.set_null",
+   "rule": "SET to null and REMOVE clear the column",
+   "cypher": "MATCH (p:Person {id: 1}) SET p.age = null",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.set_item_order",
+   "rule": "SET items apply from left to right, a later item sees an earlier one",
+   "cypher": "MATCH (a:Person {id:1}), (b:Person {id:3}) SET a.age = b.age, b.age = a.age",
+   "engine": {
+    "sqlite": {
+     "sql": "match",
+     "naive": "match"
+    },
+    "duckdb": {
+     "sql": "match",
+     "naive": "differs: missing [('Person', 3, 'Émile', 25)] extra [('Person', 3, 'Émile', 30)]"
+    },
+    "postgres": {
+     "sql": "match",
+     "naive": "differs: missing [('Person', 3, 'Émile', 25)] extra [('Person', 3, 'Émile', 30)]"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.detach_delete",
+   "rule": "DETACH DELETE removes incident rows first, then the node",
+   "cypher": "MATCH (p:Person {id: 1}) DETACH DELETE p",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.delete_connected",
+   "rule": "DELETE of a node that has relationships is an error",
+   "cypher": "MATCH (p:Person {id: 1}) DELETE p",
+   "engine": {
+    "sqlite": {
+     "sql": "both error, graph unchanged",
+     "naive": "both error, graph unchanged"
+    },
+    "duckdb": {
+     "sql": "both error, graph unchanged",
+     "naive": "reference errors; SQL error=None same_graph=False"
+    },
+    "postgres": {
+     "sql": "both error, graph unchanged",
+     "naive": "both error, graph unchanged"
+    }
+   },
+   "ref": {
+    "neo4j": "ConstraintError: {neo4j_code: Neo.ClientError.Schema.ConstraintValidationFailed} {message: Cannot delete node<4>, because it still has relationships. To delete this node, you mu",
+    "memgraph_agrees": true,
+    "memgraph": "ClientError: {neo4j_code: Memgraph.ClientError.MemgraphError.MemgraphError} {message: Failed to remove node because of its existing connections. Consider using DETACH DELETE"
+   }
+  },
+  {
+   "id": "w.delete_fk_only",
+   "rule": "a node whose only relationship is its own foreign key is still connected",
+   "cypher": "MATCH (p:Person {id: 6}) DELETE p",
+   "engine": {
+    "sqlite": {
+     "sql": "both error, graph unchanged",
+     "naive": "reference errors; SQL error=None same_graph=False"
+    },
+    "duckdb": {
+     "sql": "both error, graph unchanged",
+     "naive": "reference errors; SQL error=None same_graph=False"
+    },
+    "postgres": {
+     "sql": "both error, graph unchanged",
+     "naive": "reference errors; SQL error=None same_graph=False"
+    }
+   },
+   "ref": {
+    "neo4j": "ConstraintError: {neo4j_code: Neo.ClientError.Schema.ConstraintValidationFailed} {message: Cannot delete node<31>, because it still has relationships. To delete this node, you m",
+    "memgraph_agrees": true,
+    "memgraph": "ClientError: {neo4j_code: Memgraph.ClientError.MemgraphError.MemgraphError} {message: Failed to remove node because of its existing connections. Consider using DETACH DELETE"
+   }
+  },
+  {
+   "id": "w.delete_target_fk",
+   "rule": "DETACH DELETE of a foreign-key target nulls the referencing column",
+   "cypher": "MATCH (c:City {id: 1}) DETACH DELETE c",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.merge_node_create",
+   "rule": "MERGE on a unique key creates when absent",
+   "cypher": "MERGE (c:City {name: 'Leiden'}) ON CREATE SET c.id = 4 ON MATCH SET c.name = 'x'",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.merge_node_match",
+   "rule": "MERGE on a unique key matches when present",
+   "cypher": "MERGE (c:City {name: 'Delft'}) ON CREATE SET c.id = 4 ON MATCH SET c.name = 'Delft!'",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.merge_rows",
+   "rule": "MERGE for several input rows creates once",
+   "cypher": "UNWIND ['Leiden', 'Leiden', 'Delft'] AS n MERGE (c:City {name: n}) ON CREATE SET c.id = 4",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  },
+  {
+   "id": "w.merge_edge",
+   "rule": "MERGE of a relationship between bound nodes inserts when no match exists",
+   "cypher": "MATCH (a:Person {id: 4}), (b:Person {id: 5}) MERGE (a)-[r:KNOWS {since: 2026}]->(b) ON CREATE SET r.id = 200",
+   "engine": {
+    "sqlite": {
+     "sql": "match"
+    },
+    "duckdb": {
+     "sql": "match"
+    },
+    "postgres": {
+     "sql": "match"
+    }
+   },
+   "ref": {
+    "neo4j": "ok",
+    "memgraph_agrees": true
+   }
+  }
+ ]
+}

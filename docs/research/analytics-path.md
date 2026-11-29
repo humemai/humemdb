@@ -90,7 +90,7 @@ Attaching is faster than SQLite on the large aggregates (1.3 to 4.4 times) and 1
 | session extension | NORMAL | 500 | 1.03x |
 | session extension | FULL | 2 | 1.84x |
 
-The trigger log here stores only the operation and the row id. Applying it means reading the changed rows and, in one DuckDB transaction, deleting and inserting them into a 200,000-row copy:
+The trigger log here stores only the operation and the row id. The log in the [state note](state-and-consistency.md) also carries a random token per transaction, whose cost is not measured. Applying it means reading the changed rows and, in one DuckDB transaction, deleting and inserting them into a 200,000-row copy:
 
 | changed rows | apply, no index | apply, unique index on id |
 |---|---|---|

@@ -5,10 +5,10 @@ Research note, 2026-11-30, for [#16](https://github.com/humemai/humemdb/issues/1
 ## Recommendation
 
 1. **SQLite: `rusqlite` with `bundled`.** The same SQLite on every platform, a version above the [WAL-reset floor](concurrency-and-durability.md#version-floor), and compile options under the project's control. A system build can be offered to distributors, with a version check at open.
-2. **DuckDB: an optional cargo feature, off by default.** The core library is small and builds fast; analytics costs an order of magnitude more of both. Release binaries compile it in (`duckdb/bundled`); development builds use the pinned prebuilt library.
+2. **DuckDB: an optional cargo feature, off by default.** The core library is small and builds fast; analytics costs an order of magnitude more of both. Release binaries that offer analytics compile it in (`duckdb/bundled`); development builds use the pinned prebuilt library. The [product note](product-note.md) recommends leaving analytics out of the first release.
 3. **No runtime extension downloads.** The recommended analytics design ([copy fed by a change log](analytics-path.md)) does not need DuckDB's `sqlite` extension, so the library never has to fetch one.
 4. **One SQLite per process on one file**, as a documented rule ([measured](analytics-path.md#1-two-copies-of-sqlite-in-one-process-lose-commits)).
-5. **Raise `rust-version`.** The workspace says 1.85; `rusqlite` 0.43.0 declares 1.89 and `duckdb` 1.20001.0 declares 1.88.
+5. **Raise `rust-version` when these crates are added.** The workspace says 1.85 and has no dependencies yet. `rusqlite` 0.43.0 declares 1.89 and `duckdb` 1.20001.0 declares 1.88. The parser proposed for CypherGlot, `decypher` 0.4.1, declares 1.94 ([architecture note](cypher-architecture.md)), so adding it raises the workspace to 1.94.
 
 ## Measured size and build time
 

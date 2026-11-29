@@ -16,7 +16,7 @@ Research note for [#20](https://github.com/humemai/humemdb/issues/20), 2026-11-3
 |---|---|---|---|---|
 | `lifecycle`, `restart` | M1 | SQLite, DuckDB, other embedded arms | What do open, close, and reopen cost? Close must follow what was written, not what is stored (rule F13). | first |
 | `l1tpc` documents, OLTP | M1 | SQLite, DuckDB, ArcadeDB embedded | What does the glue add to a point read and a small write over SQLite alone? | first |
-| `l1tpc` documents, OLAP | M2 | DuckDB, SQLite | What does DuckDB attached to the SQLite file cost against DuckDB on its own storage ([#10](https://github.com/humemai/humemdb/issues/10))? | second |
+| `l1tpc` documents, OLAP | M2 | DuckDB, SQLite | What does the maintained DuckDB copy cost in slower writes and catch-up time, and how fast are its queries against SQLite and plain DuckDB ([#10](https://github.com/humemai/humemdb/issues/10))? | second |
 | `l2` graph | M3 | LadybugDB, DuckPGQ, ArcadeDB, Neo4j | Cypher over tables against native graph engines ([#45](https://github.com/humemai/humemdb/issues/45)) | third |
 | `l3d` dense vectors | M4 | `sqlite_vec_dense`, LanceDB, DuckDB VSS | Recall, latency at matched recall, insert and delete cost, build time | fourth |
 | `e2` cross-model | M4 (SQL joins are enough, Cypher can follow) | the composed embedded stack, DuckDB, LadybugDB, ArcadeDB embedded | Does one file with one transaction beat three stores with glue, and is it atomic? | headline, runs with `l3d` |
@@ -26,19 +26,21 @@ Research note for [#20](https://github.com/humemai/humemdb/issues/20), 2026-11-3
 
 An absent lane is stated on the page as "not offered", never left blank.
 
+The OLAP lane measures a maintained copy, not DuckDB attached to the SQLite file. The [analytics note](analytics-path.md) found that attaching in the same process loses acknowledged commits, and recommends a DuckDB copy fed from a trigger-filled change log, read through HumemDB's own SQLite connection and caught up before each analytical query. The triggers add to every write (1.04 to 1.50 times in that note's Python test of triggers into a log table), so an OLTP row also says whether they were installed, and an OLAP row records the catch-up time apart from the query time. The analytics note and the [product note](product-note.md) both recommend leaving analytics out of the first release. If that holds, this lane waits.
+
 ## What the arm declares
 
 These are rules the harness already enforces on every arm; the right column is what HumemDB has to provide for them.
 
 | Harness rule | What HumemDB must expose |
 |---|---|
-| Exact versions on every row | the HumemDB commit, and the SQLite, DuckDB, and vector index versions read back from the engines (`info()` in [#19](https://github.com/humemai/humemdb/issues/19)) |
+| Exact versions on every row | the HumemDB commit, and the SQLite, DuckDB, and vector index versions read back from the engines (`info()` in [#19](https://github.com/humemai/humemdb/issues/19)). `vec1` reports 0.8 for both the 3.54.1 release and a newer trunk ([vector note](vector-path.md)), so the row records its source too |
 | Durability class read back, not assumed | the `synchronous` value in force on the write connection, and what each derived store syncs ([#17](https://github.com/humemai/humemdb/issues/17)) |
 | Transaction scope (`TXN_SCOPE`) | `whole` only if the vector search, the hop, and the update run in one transaction. With a derived vector index outside the SQLite transaction it is less, and the row says so |
 | Index decisions declared and measured (F14) | an index build that can be timed apart from ingest, and the list of indexes that exist after the load |
 | Overridden defaults printed under the table (F15) | none planned |
 | Recall beside every vector latency (F7) | a search-time breadth setting (for vec1: `nprobe` and the rerank size), calibrated to the lane's recall target of 0.95 |
-| Answers checked by digest | ordinary rows in a defined order; the same SQL as the SQLite arm where the lane uses SQL |
+| Answers checked by digest | ordinary rows in a defined order; the same SQL as the SQLite arm where the lane uses SQL. An analytical query is requested per call and written for DuckDB ([routing note](routing-and-dialect.md)), so it uses the SQL of the DuckDB arm |
 | Bulk load | transactions of the lane's batch size (5,000 rows in `e2`) through the public API |
 
 The vector choice of [#14](https://github.com/humemai/humemdb/issues/14) changes two things. If HumemDB uses `vec1`, add a `vec1` arm without HumemDB to `l3d` first: it is the baseline for the glue, and it is useful to the benchmark even if HumemDB never ships. If it uses a derived index, the `e2` atomicity workload is the test of whether that index can disagree with the rows.
@@ -69,7 +71,7 @@ I maintain both the benchmark and this database, so the published page should sa
 
 ## Open decisions
 
-1. Which result would stop the project? The harness can show the cost of the glue, but not how much is acceptable. My suggestion is to write one line before the first run, for example: on `e2`, HumemDB must be atomic and must not be slower than the composed stack at the same recall. A numeric limit for the overhead over plain SQLite is a product choice for [#8](https://github.com/humemai/humemdb/issues/8).
+1. Which result would stop the project? The harness can show the cost of the glue, but not how much is acceptable. My suggestion is to write one line before the first run, for example: on `e2`, HumemDB must be atomic and must not be slower than the composed stack at the same recall. A numeric limit for the overhead over plain SQLite is a product choice for [#8](https://github.com/humemai/humemdb/issues/8). The [product note](product-note.md#when-the-project-should-stop) proposes a different test (stop if none of three criteria holds after the first usable slice), and the two are not yet one rule.
 2. Whether HumemDB rows go on the public page from the first measured release, or only from the first release that others can install.
 
 ## Sources

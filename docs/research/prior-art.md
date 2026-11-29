@@ -4,6 +4,8 @@ Research note, 2026-11-15. The goal is to learn from what exists so that we can 
 
 Confidence: (primary) means we read the project's own documentation. (blog) means a third-party post that needs confirming. (self-report) means a claim by the project about itself. (forum) means a post by a user or maintainer in a project forum.
 
+Update, 2026-11-30: two points below were followed up. The position in section 1, DuckDB attached to the SQLite file, does not hold for an embedded library ([analytics note](analytics-path.md)). The `vec1` documentation that section 2 could not read is covered by the [vector note](vector-path.md).
+
 ## 1. Combining SQLite and DuckDB
 
 - **DuckDB's `sqlite` extension** (primary). `ATTACH 'file.db' (TYPE sqlite)` lets DuckDB read **and write** a SQLite file with ordinary SQL. Locking stays SQLite's: many readers, one writer, handled by the SQLite library. The extension is listed as a DuckDB-team extension in the secondary support tier (best effort), and it can read databases written by Turso. The older `sqlite_scan` and `sqlite_attach` functions are deprecated.

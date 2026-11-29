@@ -1,0 +1,44 @@
+# tiervec harness output, commit 0448f6634d55effda693e3e1cc3c312a56fb1e91 (compiled from a git archive, so COMMIT reads unknown)
+BENCH-RESULT format=1 harness=ai.humem.tiervec.Bench
+RUN started=2026-11-29T22:57:29.937137104Z host=laptop-shared
+COMMIT sha=unknown modifiedFiles=unknown
+SEED seed=42 data=file filter=hash-uniform queryIdBase=1125899906842624
+CPU model="Intel(R) Core(TM) Ultra X9 388H" logicalCpus=16 cpusAllowedList=0-15 availableProcessors=4 flagsOfCpu=0
+CPUFLAGS fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc art arch_perfmon bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf tsc_known_freq pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb ssbd ibrs ibpb stibp ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid rdt_a rdseed adx smap clflushopt clwb intel_pt sha_ni xsaveopt xsavec xgetbv1 xsaves split_lock_detect user_shstk avx_vnni lam wbnoinvd dtherm ida arat pln pts hwp hwp_notify hwp_act_window hwp_epp hwp_pkg_req hfi vnmi umip pku ospke waitpkg gfni vaes vpclmulqdq rdpid bus_lock_detect movdiri movdir64b fsrm md_clear serialize arch_lbr ibt flush_l1d arch_capabilities
+CPUFREQ governor=powersave noTurbo=0 cpuMaxKHz=5100000
+RAM totalKiB=31825356 availableKiB=19541740
+OS name=Linux version=7.0.0-44-generic arch=amd64
+JDK version=25.0.5 vendor=Eclipse Adoptium runtime=25.0.5+8-LTS vm="OpenJDK 64-Bit Server VM" vmVersion=25.0.5+8-LTS
+JVM maxHeapMiB=3072 collectors=G1 Young Generation,G1 Concurrent GC,G1 Old Generation args=[-Xmx3g, -XX:ActiveProcessorCount=4, --add-modules=jdk.incubator.vector]
+VECTORAPI module=true kernels=vector lanes=8 scalarProperty=null
+PARAMS build-threads=4 build-timeout-s=14400 clusters=100 conc-seconds=0 conc-window-s=30 data=<work>/e1/data delete-rate=100 dim=768 disk=<work>/tv/disk ef=100 ef-grid=10,12,14,16,18,20,23,26,30,35,40,46,53,60,70,80,92,106,122,140,160,185,212,245,280,320,370,425,490,560,640,800,1000 ef-sweep=20,50,200 efc=200 engine=tiervec final-queries=100 host-label=laptop-shared jvector-alpha=1.2 jvector-overflow=1.2 k=10 load=add m=16 max-segments=8 merge-fan=4 min-recall=0 min-scan-recall=0 n=99000 out=<work>/tv/result.txt props=0 quant=none queries=200 repo=. reps=1 scan-below=0,1 searchers=2 seed=42 settle=none shares=0.5,0.1,0.01,0.001 sigma=0.4 small-limit=1000 tail-limit=2000 targets= threads=0 write-rate=500 writers=2
+DATASET path=<work>/e1/data count=99000 dim=768 format=1 normalized=true queries=1000 source=Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M first 100000 rows cut to 768 truth-k=10
+PHASE data at=2026-11-29T22:57:30.011271950Z
+TRUTH-CHECK fileVsExactScanOverlap=1.0000 queries=200
+DATA source=file n=99000 dim=768 queries=200 checksumFirst1000AndQuery0=7a8ea12e loadSeconds=0.2 exactScanSeconds=1.4 exactScanThreads=4 gcCount=2 gcMillis=44
+TRUTH unfiltered:minTruthSize=10 share0.5:minTruthSize=10 share0.1:minTruthSize=10 share0.01:minTruthSize=10 share0.001:minTruthSize=10
+MEMORY beforeBuild heapUsedMB=310 heapCommittedMB=524 rssMB=504 rssPeakMB=507
+PHASE build at=2026-11-29T22:57:31.620985126Z
+CONFIG Config[tailLimit=2000, tailAgeMs=60000, smallLimit=1000, maxSegments=8, mergeFan=4, deadFraction=0.3, mergeRatePerSec=50000, hardTailFactor=4, tailQuant=NONE, graph=Params[M=16, efConstruction=200, efSearch=100, alpha=1.0, sq8=false, seed=42], buildThreads=4, splitBeam=false, mergeTriggerRatio=0.0, mergeMode=REBUILD, vectorStorage=HEAP]
+BUILD load=add addSeconds=12.8 settledSeconds=24.6 insertsPerSecondSettled=4016 size=99000 gcCount=28 gcMillis=59
+BUILD-STATS seals=13 merges=1 tail=976 segments=8 segmentSizes=[8000, 8000, 8000, 8000, 8000, 8000, 8000, 42024] bytesHeldMB=325.3 sealMs=13857 mergeMs=10704 maxSealMs=1289 maxMergeMs=10704 backpressureWaits=49144 failures=0 live=99000 floorEntries=0 totalWriteAmp=1.41
+MEMORY afterBuild heapUsedMB=645 heapCommittedMB=1411 rssMB=1453 rssPeakMB=1453
+MEMORY-INDEX searchBytes=325296248
+PHASE search at=2026-11-29T22:57:56.318249025Z
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=100 recall=0.9945 recallMin=0.80 p50us=3572 p99us=4252 p999us=4307 meanUs=3581 maxUs=4307 opsPerSecond=279.3 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=20 recall=0.9460 recallMin=0.40 p50us=1156 p99us=1469 p999us=2393 meanUs=1169 maxUs=2393 opsPerSecond=855.6 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=50 recall=0.9885 recallMin=0.80 p50us=2157 p99us=2614 p999us=2646 meanUs=2158 maxUs=2646 opsPerSecond=463.4 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=unfiltered share=none scanBelow=0.0 scanFirst=false k=10 ef=200 recall=0.9990 recallMin=0.90 p50us=5810 p99us=7305 p999us=7313 meanUs=5870 maxUs=7313 opsPerSecond=170.4 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.5 scanBelow=0.0 scanFirst=false k=10 ef=100 recall=0.9990 recallMin=0.90 p50us=5787 p99us=7026 p999us=7122 meanUs=5796 maxUs=7122 opsPerSecond=172.5 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.5 scanBelow=1.0 scanFirst=true k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=10499 p99us=10968 p999us=11029 meanUs=10526 maxUs=11029 opsPerSecond=95.0 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.1 scanBelow=0.0 scanFirst=false k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=13781 p99us=14672 p999us=14743 meanUs=13782 maxUs=14743 opsPerSecond=72.6 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.1 scanBelow=1.0 scanFirst=true k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=2800 p99us=2935 p999us=2957 meanUs=2807 maxUs=2957 opsPerSecond=356.3 samples=200 badAnswers=0 maxScoreError=2.38e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.01 scanBelow=0.0 scanFirst=false k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=12747 p99us=13585 p999us=13792 meanUs=12750 maxUs=13792 opsPerSecond=78.4 samples=200 badAnswers=0 maxScoreError=1.79e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.01 scanBelow=1.0 scanFirst=true k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=556 p99us=608 p999us=610 meanUs=557 maxUs=610 opsPerSecond=1794.8 samples=200 badAnswers=0 maxScoreError=1.79e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.001 scanBelow=0.0 scanFirst=false k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=12292 p99us=12997 p999us=13182 meanUs=12328 maxUs=13182 opsPerSecond=81.1 samples=200 badAnswers=0 maxScoreError=1.49e-07 gcCount=0 gcMillis=0
+SEARCH kind=filtered share=0.001 scanBelow=1.0 scanFirst=true k=10 ef=100 recall=1.0000 recallMin=1.00 p50us=353 p99us=422 p999us=431 meanUs=360 maxUs=431 opsPerSecond=2778.2 samples=200 badAnswers=0 maxScoreError=1.49e-07 gcCount=0 gcMillis=0
+PHASE disk at=2026-11-29T22:58:25.266675973Z
+DISK seconds=5.5 files=8 bytes=317738692 detail=manifest-00000000000000000001.tvm:416,seg-000001.tvs:25682480,seg-000002.tvs:25682444,seg-000003.tvs:25682328,seg-000004.tvs:25682380,seg-000005.tvs:134847012,seg-000006.tvs:80149124,tomb-00000000000000000001.tvd:12508
+MEMORY end rssPeakMB=1470
+BENCH-SUMMARY status=OK failures=0 wallSeconds=61 ended=2026-11-29T22:58:30.807553805Z
+BENCH-END

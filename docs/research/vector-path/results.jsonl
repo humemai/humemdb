@@ -1,0 +1,86 @@
+{"step": "truth", "allowed": {"allowed_1.0": 99000, "allowed_0.5": 49500, "allowed_0.1": 9900, "allowed_0.01": 990, "allowed_0.001": 99}}
+{"step": "build", "arm": "plain", "n": 99000, "load_s": 0.7, "db_bytes": 406511616, "raw_bytes": 304128000}
+{"step": "build", "arm": "sqlitevec", "n": 99000, "load_s": 4.0, "db_bytes": 308629504, "raw_bytes": 304128000}
+{"step": "build", "arm": "vec1flat", "n": 99000, "load_s": 0.7, "rebuild_s": 0.9, "db_bytes": 406532096, "raw_bytes": 304128000}
+{"step": "build", "arm": "vec1ivf", "n": 99000, "load_s": 0.7, "train_s": 21.1, "model_bytes": 4113432, "rebuild_s": 0.9, "db_bytes": 418279424, "raw_bytes": 304128000}
+{"step": "query", "arm": "plain", "share": 1.0, "plan": "SQL filter then exact scan", "recall": 1.0, "returned": 10.0, "p50_ms": 62.11, "queries": 50}
+{"step": "query", "arm": "plain", "share": 0.5, "plan": "SQL filter then exact scan", "recall": 1.0, "returned": 10.0, "p50_ms": 54.97, "queries": 50}
+{"step": "query", "arm": "plain", "share": 0.1, "plan": "SQL filter then exact scan", "recall": 1.0, "returned": 10.0, "p50_ms": 48.42, "queries": 50}
+{"step": "query", "arm": "plain", "share": 0.01, "plan": "SQL filter then exact scan", "recall": 1.0, "returned": 10.0, "p50_ms": 46.86, "queries": 50}
+{"step": "query", "arm": "plain", "share": 0.001, "plan": "SQL filter then exact scan", "recall": 1.0, "returned": 10.0, "p50_ms": 46.95, "queries": 50}
+{"step": "memory", "arm": "plain", "vmhwm_kb_before": 37616, "vmhwm_kb_after": 51704}
+{"step": "query", "arm": "sqlitevec", "share": 1.0, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 80.87, "queries": 200}
+{"step": "query", "arm": "sqlitevec", "share": 0.5, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 59.28, "queries": 200}
+{"step": "query", "arm": "sqlitevec", "share": 0.1, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 41.02, "queries": 200}
+{"step": "query", "arm": "sqlitevec", "share": 0.01, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 36.53, "queries": 200}
+{"step": "query", "arm": "sqlitevec", "share": 0.001, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 34.56, "queries": 200}
+{"step": "memory", "arm": "sqlitevec", "vmhwm_kb_before": 37620, "vmhwm_kb_after": 42844}
+{"step": "query", "arm": "vec1flat", "share": 1.0, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 35.89, "queries": 200}
+{"step": "query", "arm": "vec1flat", "share": 0.5, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 32.37, "queries": 200}
+{"step": "query", "arm": "vec1flat", "share": 0.1, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 29.53, "queries": 200}
+{"step": "query", "arm": "vec1flat", "share": 0.01, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 29.47, "queries": 200}
+{"step": "query", "arm": "vec1flat", "share": 0.001, "plan": "metadata filter", "recall": 1.0, "returned": 10.0, "p50_ms": 30.13, "queries": 200}
+{"step": "memory", "arm": "vec1flat", "vmhwm_kb_before": 37600, "vmhwm_kb_after": 42544}
+{"step": "query", "arm": "vec1ivf", "share": 1.0, "plan": "metadata filter, nprobe 4, rerank 100", "recall": 0.772, "returned": 10.0, "p50_ms": 0.34, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 1.0, "plan": "metadata filter, nprobe 8, rerank 100", "recall": 0.8425, "returned": 10.0, "p50_ms": 0.41, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 1.0, "plan": "metadata filter, nprobe 16, rerank 100", "recall": 0.897, "returned": 10.0, "p50_ms": 0.56, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 1.0, "plan": "metadata filter, nprobe 32, rerank 100", "recall": 0.946, "returned": 10.0, "p50_ms": 0.87, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 1.0, "plan": "metadata filter, nprobe 64, rerank 100", "recall": 0.9765, "returned": 10.0, "p50_ms": 1.42, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "metadata filter, nprobe 4, rerank 100", "recall": 0.749, "returned": 10.0, "p50_ms": 0.33, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "metadata filter, nprobe 8, rerank 100", "recall": 0.8245, "returned": 10.0, "p50_ms": 0.4, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "metadata filter, nprobe 16, rerank 100", "recall": 0.8935, "returned": 10.0, "p50_ms": 0.56, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "metadata filter, nprobe 32, rerank 100", "recall": 0.938, "returned": 10.0, "p50_ms": 0.87, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "metadata filter, nprobe 64, rerank 100", "recall": 0.9735, "returned": 10.0, "p50_ms": 1.48, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "post-filter by join, nprobe 16, K 100", "recall": 0.881, "returned": 10.0, "p50_ms": 0.62, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.5, "plan": "streaming join, nprobe 16, rerank 100", "recall": 0.8935, "returned": 10.0, "p50_ms": 0.87, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "metadata filter, nprobe 4, rerank 100", "recall": 0.664, "returned": 10.0, "p50_ms": 0.31, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "metadata filter, nprobe 8, rerank 100", "recall": 0.754, "returned": 10.0, "p50_ms": 0.4, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "metadata filter, nprobe 16, rerank 100", "recall": 0.8535, "returned": 10.0, "p50_ms": 0.57, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "metadata filter, nprobe 32, rerank 100", "recall": 0.9225, "returned": 10.0, "p50_ms": 0.89, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "metadata filter, nprobe 64, rerank 100", "recall": 0.9645, "returned": 10.0, "p50_ms": 1.48, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "post-filter by join, nprobe 16, K 100", "recall": 0.638, "returned": 8.95, "p50_ms": 0.53, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.1, "plan": "streaming join, nprobe 16, rerank 100", "recall": 0.8535, "returned": 10.0, "p50_ms": 1.95, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "metadata filter, nprobe 4, rerank 100", "recall": 0.3995, "returned": 9.69, "p50_ms": 0.17, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "metadata filter, nprobe 8, rerank 100", "recall": 0.5285, "returned": 10.0, "p50_ms": 0.27, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "metadata filter, nprobe 16, rerank 100", "recall": 0.6755, "returned": 10.0, "p50_ms": 0.48, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "metadata filter, nprobe 32, rerank 100", "recall": 0.8125, "returned": 10.0, "p50_ms": 0.85, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "metadata filter, nprobe 64, rerank 100", "recall": 0.91, "returned": 10.0, "p50_ms": 1.52, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "post-filter by join, nprobe 16, K 100", "recall": 0.103, "returned": 1.04, "p50_ms": 0.5, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.01, "plan": "streaming join, nprobe 16, rerank 100", "recall": 0.996, "returned": 10.0, "p50_ms": 35.21, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "metadata filter, nprobe 4, rerank 100", "recall": 0.116, "returned": 1.62, "p50_ms": 0.15, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "metadata filter, nprobe 8, rerank 100", "recall": 0.2015, "returned": 3.12, "p50_ms": 0.23, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "metadata filter, nprobe 16, rerank 100", "recall": 0.3415, "returned": 6.08, "p50_ms": 0.38, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "metadata filter, nprobe 32, rerank 100", "recall": 0.5245, "returned": 9.68, "p50_ms": 0.69, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "metadata filter, nprobe 64, rerank 100", "recall": 0.719, "returned": 10.0, "p50_ms": 1.29, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "post-filter by join, nprobe 16, K 100", "recall": 0.009, "returned": 0.09, "p50_ms": 0.52, "queries": 200}
+{"step": "query", "arm": "vec1ivf", "share": 0.001, "plan": "streaming join, nprobe 16, rerank 100", "recall": 1.0, "returned": 10.0, "p50_ms": 456.03, "queries": 200}
+{"step": "memory", "arm": "vec1ivf", "vmhwm_kb_before": 37616, "vmhwm_kb_after": 50100}
+{"step": "writes", "arm": "plain", "op": "insert", "commits": 500, "wal_kib_per_commit": 12.3, "p50_ms": 0.009, "p99_ms": 0.025}
+{"step": "writes", "arm": "plain", "op": "delete", "commits": 500, "wal_kib_per_commit": 20.1, "p50_ms": 0.014, "p99_ms": 0.028}
+{"step": "writes", "arm": "plain", "op": "update", "commits": 500, "wal_kib_per_commit": 4.0, "p50_ms": 0.006, "p99_ms": 0.011}
+{"step": "writes-integrity", "arm": "plain", "result": "ok"}
+{"step": "writes", "arm": "sqlitevec", "op": "insert", "commits": 500, "wal_kib_per_commit": 33.1, "p50_ms": 0.226, "p99_ms": 0.347}
+{"step": "writes", "arm": "sqlitevec", "op": "delete", "commits": 500, "wal_kib_per_commit": 23.0, "p50_ms": 0.215, "p99_ms": 0.817}
+{"step": "writes", "arm": "sqlitevec", "op": "update", "commits": 500, "wal_kib_per_commit": 7.0, "p50_ms": 0.213, "p99_ms": 0.823}
+{"step": "writes-integrity", "arm": "sqlitevec", "result": "ok"}
+{"step": "writes", "arm": "vec1flat", "op": "insert", "commits": 500, "wal_kib_per_commit": 36.2, "p50_ms": 0.114, "p99_ms": 0.367}
+{"step": "writes", "arm": "vec1flat", "op": "delete", "commits": 500, "wal_kib_per_commit": 8.0, "p50_ms": 0.016, "p99_ms": 0.031}
+{"step": "writes", "arm": "vec1flat", "op": "update", "commits": 500, "wal_kib_per_commit": 40.5, "p50_ms": 0.171, "p99_ms": 0.501}
+{"step": "writes-integrity", "arm": "vec1flat", "result": "ok"}
+{"step": "writes", "arm": "vec1ivf", "op": "insert", "commits": 500, "wal_kib_per_commit": 29.1, "p50_ms": 0.17, "p99_ms": 0.669}
+{"step": "writes", "arm": "vec1ivf", "op": "delete", "commits": 500, "wal_kib_per_commit": 24.6, "p50_ms": 0.083, "p99_ms": 0.099}
+{"step": "writes", "arm": "vec1ivf", "op": "update", "commits": 500, "wal_kib_per_commit": 49.0, "p50_ms": 0.273, "p99_ms": 0.314}
+{"step": "writes-integrity", "arm": "vec1ivf", "result": "ok"}
+{"step": "small", "arm": "plain", "n": 1000, "recall": 1.0, "returned": 10.0, "p50_ms": 0.52, "queries": 200}
+{"step": "small", "arm": "sqlitevec", "n": 1000, "recall": 1.0, "returned": 10.0, "p50_ms": 0.8, "queries": 200}
+{"step": "small", "arm": "vec1flat", "n": 1000, "recall": 1.0, "returned": 10.0, "p50_ms": 0.38, "queries": 200}
+{"step": "small", "arm": "plain", "n": 10000, "recall": 1.0, "returned": 10.0, "p50_ms": 6.28, "queries": 200}
+{"step": "small", "arm": "sqlitevec", "n": 10000, "recall": 1.0, "returned": 10.0, "p50_ms": 8.34, "queries": 200}
+{"step": "small", "arm": "vec1flat", "n": 10000, "recall": 1.0, "returned": 10.0, "p50_ms": 4.73, "queries": 200}
+{"step": "semantics", "arm": "sqlitevec", "own_txn_sees_insert": true, "other_conn_before_commit": false, "after_rollback_visible": false, "after_rollback_to_savepoint_visible": false, "other_conn_after_commit": true, "integrity": "ok"}
+{"step": "semantics", "arm": "vec1", "own_txn_sees_insert": false, "other_conn_before_commit": false, "after_rollback_visible": false, "after_rollback_to_savepoint_visible": false, "other_conn_after_commit": true, "integrity": "ok"}
+{"step": "crash", "arm": "vec1ivf", "trials": 20, "rows_committed": 17078, "inconsistent": 0, "acknowledged_lost": 0, "note": "process kill only, synchronous=NORMAL, not a power cut"}
+{"step": "query", "arm": "plain+index", "share": 0.5, "recall": 1.0, "p50_ms": 54.12, "queries": 50, "index_build_s": 0.09}
+{"step": "query", "arm": "plain+index", "share": 0.1, "recall": 1.0, "p50_ms": 10.35, "queries": 50, "index_build_s": 0.09}
+{"step": "query", "arm": "plain+index", "share": 0.01, "recall": 1.0, "p50_ms": 0.8, "queries": 50, "index_build_s": 0.09}
+{"step": "query", "arm": "plain+index", "share": 0.001, "recall": 1.0, "p50_ms": 0.04, "queries": 50, "index_build_s": 0.09}

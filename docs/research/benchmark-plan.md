@@ -1,0 +1,77 @@
+# Benchmark plan: HumemDB as an arm in MMDBBench
+
+Research note for [#20](https://github.com/humemai/humemdb/issues/20), 2026-11-30. It describes the harness at [`humemai/mmdbbench`](https://github.com/humemai/mmdbbench) commit `7821379`. Nothing here is measured on HumemDB, which has no code yet.
+
+## Recommendation
+
+1. HumemDB is one more arm in the existing harness, under the same rules as every other engine. No separate script, no separate machine, no separate scale of success.
+2. Embedded only. Both durability classes (relaxed and strict). HumemDB runs its defaults, with no setting that only the benchmark uses.
+3. The lead lane is the cross-model lane (`e2`): one transaction that does a vector search, a one-hop graph expansion, and a record update. It already has the stack that HumemDB wants to replace, `composed_embedded_sqlite_lance_ladybug` (SQLite, LanceDB, and LadybugDB with glue code and no shared transaction).
+4. A lane starts when its feature works, not before. The adapter is merged before the first number is read, so the rules cannot be fitted to a result.
+5. Every table that shows HumemDB also shows the plain engine under it (SQLite, DuckDB, or the vector extension alone), so the cost of the glue is visible in the same table.
+
+## Lanes
+
+| Lane | Needs milestone | Compared with | Question it answers | Plan |
+|---|---|---|---|---|
+| `lifecycle`, `restart` | M1 | SQLite, DuckDB, other embedded arms | What do open, close, and reopen cost? Close must follow what was written, not what is stored (rule F13). | first |
+| `l1tpc` documents, OLTP | M1 | SQLite, DuckDB, ArcadeDB embedded | What does the glue add to a point read and a small write over SQLite alone? | first |
+| `l1tpc` documents, OLAP | M2 | DuckDB, SQLite | What does DuckDB attached to the SQLite file cost against DuckDB on its own storage ([#10](https://github.com/humemai/humemdb/issues/10))? | second |
+| `l2` graph | M3 | LadybugDB, DuckPGQ, ArcadeDB, Neo4j | Cypher over tables against native graph engines ([#45](https://github.com/humemai/humemdb/issues/45)) | third |
+| `l3d` dense vectors | M4 | `sqlite_vec_dense`, LanceDB, DuckDB VSS | Recall, latency at matched recall, insert and delete cost, build time | fourth |
+| `e2` cross-model | M4 (SQL joins are enough, Cypher can follow) | the composed embedded stack, DuckDB, LadybugDB, ArcadeDB embedded | Does one file with one transaction beat three stores with glue, and is it atomic? | headline, runs with `l3d` |
+| `e3` crash recovery | M5 | today ArcadeDB only | Do acknowledged writes survive a kill, and what does recovery take ([#18](https://github.com/humemai/humemdb/issues/18))? | needs the lane to take more engines |
+| `l3s` sparse vectors | none planned | | HumemDB plans no sparse index | out |
+| `l4` time series | none planned | | HumemDB plans no time-series feature | out |
+
+An absent lane is stated on the page as "not offered", never left blank.
+
+## What the arm declares
+
+These are rules the harness already enforces on every arm; the right column is what HumemDB has to provide for them.
+
+| Harness rule | What HumemDB must expose |
+|---|---|
+| Exact versions on every row | the HumemDB commit, and the SQLite, DuckDB, and vector index versions read back from the engines (`info()` in [#19](https://github.com/humemai/humemdb/issues/19)) |
+| Durability class read back, not assumed | the `synchronous` value in force on the write connection, and what each derived store syncs ([#17](https://github.com/humemai/humemdb/issues/17)) |
+| Transaction scope (`TXN_SCOPE`) | `whole` only if the vector search, the hop, and the update run in one transaction. With a derived vector index outside the SQLite transaction it is less, and the row says so |
+| Index decisions declared and measured (F14) | an index build that can be timed apart from ingest, and the list of indexes that exist after the load |
+| Overridden defaults printed under the table (F15) | none planned |
+| Recall beside every vector latency (F7) | a search-time breadth setting (for vec1: `nprobe` and the rerank size), calibrated to the lane's recall target of 0.95 |
+| Answers checked by digest | ordinary rows in a defined order; the same SQL as the SQLite arm where the lane uses SQL |
+| Bulk load | transactions of the lane's batch size (5,000 rows in `e2`) through the public API |
+
+The vector choice of [#14](https://github.com/humemai/humemdb/issues/14) changes two things. If HumemDB uses `vec1`, add a `vec1` arm without HumemDB to `l3d` first: it is the baseline for the glue, and it is useful to the benchmark even if HumemDB never ships. If it uses a derived index, the `e2` atomicity workload is the test of whether that index can disagree with the rows.
+
+## Pins
+
+- HumemDB is built from one commit, as a Python wheel, and the commit is stamped on the row, the same way the ArcadeDB arms pin an upstream commit. No row mixes commits.
+- The SQLite, DuckDB, and vector index versions inside HumemDB are not chosen by the harness. They are what that commit bundles ([#16](https://github.com/humemai/humemdb/issues/16)). The plain arms in the same table should run the same SQLite and DuckDB versions where their pins allow it, and the table says when they differ.
+- Comparator pins stay the harness's.
+
+## How to add an arm
+
+The composed embedded stack is the closest existing arm. It touches these files in `experiments/`: `e2_hybrid.py` (adapter, 305 lines), `runner.py`, `fairness_check.py`, `export_web.py`, `page_check.py`, `roster_2611.json`, `build_images.sh`, `COMPARATORS.md`, `CAMPAIGN.md`, `RENAME-MAP.md`, and tests (`test_cross_model_step_and_tags.py`, `test_e2_recall_point.py`, `test_stage_generator_2611.py`). For scale, the SQLite document adapter is 94 lines, the sqlite-vec dense adapter 53, and the LadybugDB graph adapter 314.
+
+Steps, in order, for each lane:
+
+1. Write the adapter class (`humemdb_e2`, `humemdb_tpc`, and so on) with the methods of the nearest arm. For `e2`: `build`, `hybrid_op`, `total_views`, `close`, and the readbacks.
+2. Declare the index decision and the transaction scope, and add the arm to the roster and the pins.
+3. Smoke it at the smallest size on a laptop or in CI, and check the answer digests against the SQLite arm.
+4. Merge the adapter. Only then queue the measured cells on the benchmark host.
+5. Publish what comes out, including the cells HumemDB loses.
+
+Sizes and repetitions follow the harness: small sizes first, three repetitions per cell, on the one benchmark host.
+
+## Reading the results
+
+I maintain both the benchmark and this database, so the published page should say so next to HumemDB's rows. Two further protections cost little: the plain-engine arm beside every HumemDB arm, and no HumemDB default changed for a benchmark without a HumemDB release that ships the change to every user.
+
+## Open decisions
+
+1. Which result would stop the project? The harness can show the cost of the glue, but not how much is acceptable. My suggestion is to write one line before the first run, for example: on `e2`, HumemDB must be atomic and must not be slower than the composed stack at the same recall. A numeric limit for the overhead over plain SQLite is a product choice for [#8](https://github.com/humemai/humemdb/issues/8).
+2. Whether HumemDB rows go on the public page from the first measured release, or only from the first release that others can install.
+
+## Sources
+
+`experiments/e2_hybrid.py` (the `ComposedEmbeddedE2` and `DuckE2` arms), `experiments/cap_rule.py` (lane ids), `experiments/make_2611_stages.py` (lane aliases and profiles), `experiments/bench_common.py` (durability classes), `experiments/FAIRNESS.md` (rules F7, F13, F14, F15), and [`docs/methodology.md`](https://github.com/humemai/mmdbbench/blob/main/docs/methodology.md).

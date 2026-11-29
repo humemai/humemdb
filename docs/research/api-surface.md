@@ -1,0 +1,183 @@
+# API surface: Rust, C interface, Python, and a command line
+
+Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-11-30. A draft to argue with, not a decision. It depends on [#8](https://github.com/humemai/humemdb/issues/8), [#11](https://github.com/humemai/humemdb/issues/11), and [#15](https://github.com/humemai/humemdb/issues/15), which are open; the section "What other issues can still change" lists the exposed points.
+
+## Recommendation
+
+1. One `Database` handle per file and process. It is thread-safe, cheap to clone, and owns the single writer, the readers, and the engines. Callers never get a raw SQLite or DuckDB connection.
+2. Reads are plain calls or a `read` block that sees one snapshot. Writes happen inside a `write` block that commits on success and rolls back on error.
+3. The caller names the language: `query` and `execute` take SQL, `cypher` takes Cypher. Nothing guesses.
+4. Every result says which engine ran it, and `info()` returns the engine versions and the settings read back from the engines.
+5. Order of delivery: Rust first, then Python on PyO3, then the command line, then the C interface when a host needs it.
+
+## Connection model
+
+| Model | Seen in | For | Against |
+|---|---|---|---|
+| A. One shared handle with `read` and `write` blocks | embedded key-value stores such as redb (`begin_read`, `begin_write`) | the glue sees every write, so it can keep derived state right; the user cannot hold two writers; one rule for threads | a long `write` block holds the writer |
+| B. `Database` plus user-made `Connection` objects | DuckDB (`try_clone`) | familiar from DuckDB; each thread owns its connection | the user manages a pool that the glue manages anyway; more objects in four languages |
+| C. One connection, one thread at a time | SQLite bindings (`rusqlite`) | the least code | concurrency becomes every user's problem; [#13](https://github.com/humemai/humemdb/issues/13) asks for the opposite |
+
+A is the recommendation. `rusqlite` 0.43.0 and `duckdb` 1.20001.0 both declare `Connection` as `Send` and neither declares it `Sync`, so a shared handle has to be built by the glue in any of the three models.
+
+No raw connection is exposed because a write that goes around the glue can leave a derived engine behind. A different process that writes the file with plain SQLite is a separate case, for [#9](https://github.com/humemai/humemdb/issues/9) and [#13](https://github.com/humemai/humemdb/issues/13).
+
+## Rust
+
+```rust
+impl Database {
+    pub fn open(path: impl AsRef<Path>, options: Options) -> Result<Self>;
+    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows>;
+    pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows>;
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<u64>;
+    pub fn read<T>(&self, f: impl FnOnce(&Snapshot<'_>) -> Result<T>) -> Result<T>;
+    pub fn write<T>(&self, f: impl FnOnce(&mut Transaction<'_>) -> Result<T>) -> Result<T>;
+    pub fn info(&self) -> Result<Info>;
+}
+```
+
+`Options` holds the durability class (relaxed or strict, [#17](https://github.com/humemai/humemdb/issues/17)) and a read-only flag. `Value` has the five SQLite types; Cypher adds nodes, relationships, paths, lists, and maps ([#42](https://github.com/humemai/humemdb/issues/42)), so the enum should be marked non-exhaustive from the first release. `Error` carries a small `ErrorKind` (busy, constraint, syntax, unsupported, read only, corrupt, I/O, misuse) that the C and Python layers reuse.
+
+Example 1, write a memory with its vector in one transaction and search with a filter. The vector table assumes the `vec1` choice of [#14](https://github.com/humemai/humemdb/issues/14).
+
+```rust
+use humemdb::{Database, Durability, Options, Value};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Database::open("memory.db", Options { durability: Durability::Strict, ..Options::default() })?;
+    db.write(|tx| {
+        tx.execute("CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, user TEXT, body TEXT)", &[])?;
+        tx.execute("CREATE VIRTUAL TABLE IF NOT EXISTS memory_vec USING vec1(embedding, user)", &[])?;
+        Ok(())
+    })?;
+
+    let embedding = [0.1_f32; 4];
+    db.write(|tx| {
+        tx.execute("INSERT INTO memory(id, user, body) VALUES(?1, ?2, ?3)", &[1.into(), "ada".into(), "likes tea".into()])?;
+        tx.execute(
+            "INSERT INTO memory_vec(rowid, embedding, user) VALUES(?1, ?2, ?3)",
+            &[1.into(), Value::from(&embedding[..]), "ada".into()],
+        )
+    })?;
+
+    let hits = db.query(
+        "SELECT m.body FROM memory_vec(?1, '{K: 5}') v JOIN memory m ON m.id = v.rowid WHERE v.user = ?2",
+        &[Value::from(&embedding[..]), "ada".into()],
+    )?;
+    for row in hits.iter() {
+        println!("{:?} (ran on {})", row.get(0), hits.engine());
+    }
+
+    // The handle is shared between threads; reads run beside the single writer.
+    std::thread::scope(|s| {
+        s.spawn(|| db.query("SELECT count(*) FROM memory", &[]));
+        s.spawn(|| db.read(|snap| snap.cypher("MATCH (m:Memory) RETURN count(m)", &[])));
+    });
+    Ok(())
+}
+```
+
+## Python
+
+`uv add humemdb`, built with PyO3 and maturin as `abi3` wheels (one wheel per platform for all supported Python versions). The binding releases the interpreter lock around every engine call. It uses familiar names (`execute`, `fetchall`) but does not claim the Python database API 2.0, whose implicit transactions conflict with explicit `write` blocks.
+
+Example 2, the same file read as a graph.
+
+```python
+import humemdb
+
+with humemdb.open("memory.db", durability="strict") as db:
+    with db.write() as tx:
+        tx.execute("INSERT INTO memory(id, user, body) VALUES(?, ?, ?)", (2, "ada", "dislikes coffee"))
+
+    with db.read() as snap:
+        for (body,) in snap.cypher("MATCH (m:Memory {user: $user}) RETURN m.body", {"user": "ada"}).fetchall():
+            print(body)
+
+    result = db.query("SELECT user, count(*) FROM memory GROUP BY user")
+    print(result.engine, result.fetchall())
+```
+
+## C interface
+
+| Option | For | Against |
+|---|---|---|
+| Prepare, bind, step, and column calls, as in SQLite | known to every C and foreign-function user; no extra dependency | many small functions; one call per value |
+| Arrow C data interface for results | one stable structure, no copy into Python or analytical tools | a C caller needs an Arrow library to read a single row |
+| JSON text for results | very small interface | loses the difference between integers and reals, and blobs need encoding |
+
+Recommendation: prepare, bind, and step first (the draft header has 18 functions), with an Arrow result added later if the analytical path needs it. Handles are opaque, every call returns a status, error text comes back through an out parameter (not a shared per-handle slot, because the handle is shared between threads), and every exported function catches Rust panics. [#51](https://github.com/humemai/humemdb/issues/51) asks the same questions for CypherGlot and should follow the same shape.
+
+```c
+humemdb_status humemdb_open(const char *path, const char *options_json, humemdb **out, char **errmsg);
+humemdb_status humemdb_prepare(humemdb *db, humemdb_language lang, const char *text, size_t len,
+                               humemdb_stmt **out, char **errmsg);
+humemdb_status humemdb_bind_text(humemdb_stmt *s, int index, const char *v, size_t len);
+humemdb_status humemdb_step(humemdb_stmt *s, char **errmsg);   /* HUMEMDB_ROW or HUMEMDB_DONE */
+int64_t humemdb_column_int64(const humemdb_stmt *s, int column);
+humemdb_status humemdb_begin(humemdb *db, humemdb **tx, char **errmsg);
+humemdb_status humemdb_commit(humemdb *tx, char **errmsg);
+```
+
+Example 3, count memories from C.
+
+```c
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+#include "humemdb.h"
+
+int main(void) {
+    humemdb *db = NULL;
+    humemdb_stmt *s = NULL;
+    char *err = NULL;
+    const char *sql = "SELECT count(*) FROM memory WHERE user = ?1";
+    if (humemdb_open("memory.db", NULL, &db, &err) != HUMEMDB_OK) goto fail;
+    if (humemdb_prepare(db, HUMEMDB_SQL, sql, strlen(sql), &s, &err) != HUMEMDB_OK) goto fail;
+    if (humemdb_bind_text(s, 1, "ada", 3) != HUMEMDB_OK) goto fail;
+    if (humemdb_step(s, &err) != HUMEMDB_ROW) goto fail;
+    printf("%" PRId64 "\n", humemdb_column_int64(s, 0));
+    humemdb_finalize(s);
+    humemdb_close(db);
+    return 0;
+fail:
+    fprintf(stderr, "%s\n", err ? err : "error");
+    humemdb_free(err);
+    humemdb_finalize(s);
+    humemdb_close(db);
+    return 1;
+}
+```
+
+## Command line
+
+A thin program over the Rust library, with explicit subcommands so a script never depends on guessing.
+
+```text
+humemdb sql    memory.db "SELECT body FROM memory WHERE user = 'ada'"
+humemdb cypher memory.db "MATCH (m:Memory) RETURN m.body" --json
+humemdb exec   memory.db < schema.sql
+humemdb info   memory.db
+```
+
+Results print as a table on a terminal and as JSON lines with `--json`. An interactive shell can wait.
+
+## What was checked
+
+The signatures are stubs, so nothing runs end to end. The Rust example type-checks against the stub with warnings as errors (`cargo check`), the Python example passes `mypy --strict` against a stub file, and the C example and header pass `gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only`. The two `vec1` statements and the search of example 1 were also run against `vec1` 0.8 on SQLite 3.54.1. Neither `cypher` call was run.
+
+## What other issues can still change
+
+| Issue | Exposed point |
+|---|---|
+| [#11](https://github.com/humemai/humemdb/issues/11) routing | a per-query engine hint, and which SQL dialect `query` accepts |
+| [#13](https://github.com/humemai/humemdb/issues/13) concurrency | the `write` closure above runs on the calling thread. A dedicated writer thread that batches commits would need `Send + 'static` closures, which is a visible change |
+| [#14](https://github.com/humemai/humemdb/issues/14) vectors | with `vec1`, vectors are plain SQL and no vector call is needed. A second backend would need its own table type behind the same SQL |
+| [#15](https://github.com/humemai/humemdb/issues/15), [#42](https://github.com/humemai/humemdb/issues/42) graph | parameters and the value type of `cypher` |
+| [#16](https://github.com/humemai/humemdb/issues/16) embedding the engines | the minimum Rust version. The workspace says 1.85; `duckdb` 1.20001.0 declares 1.88 |
+
+## Open decisions
+
+1. Connection model A (recommended), B, or C.
+2. Whether the C interface ships in the first release or waits for a host that asks (recommended: wait).
+3. Whether HumemDB accepts writes from a plain SQLite connection as supported behaviour. It decides how much derived state is allowed.

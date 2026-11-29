@@ -35,6 +35,8 @@ The same SQL text over the same SQLite file, run by SQLite 3.54.1 and by DuckDB 
 
 15 of 17 answers differ.
 
+These runs attached the file, which the [analytics note](analytics-path.md) rejects in favour of a maintained copy. The probes were not repeated on a copy. Differences in how DuckDB evaluates SQL, such as integer division, can be expected there too, and a value of the wrong type becomes a problem for whatever loads the copy.
+
 Several of these are silent: integer division, division by zero, decimal arithmetic, `LIKE`, declared collations, `NULL` ordering, and `max` with two arguments all return an answer, and a different one. Type affinity is a second problem: SQLite accepts text in an `INTEGER` column, and one such value makes DuckDB refuse to scan the column.
 
 An automatic router is therefore only safe for a query that has been shown to mean the same in both engines. That needs a verified subset and a translator, which is a project of its own. The CypherGlot renderers ([#41](https://github.com/humemai/humemdb/issues/41), [#49](https://github.com/humemai/humemdb/issues/49)) produce SQL per dialect from a plan, so **Cypher** reads are a better first candidate for routing than hand-written SQL.

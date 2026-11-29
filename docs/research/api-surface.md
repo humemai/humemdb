@@ -36,7 +36,7 @@ impl Database {
 }
 ```
 
-`Options` holds the durability class (relaxed or strict, [#17](https://github.com/humemai/humemdb/issues/17)) and a read-only flag. `Value` has the five SQLite types; Cypher adds nodes, relationships, paths, lists, and maps ([#42](https://github.com/humemai/humemdb/issues/42)), so the enum should be marked non-exhaustive from the first release. `Error` carries a small `ErrorKind` (busy, constraint, syntax, unsupported, read only, corrupt, I/O, misuse) that the C and Python layers reuse.
+`Options` holds the durability class (relaxed or strict, [#17](https://github.com/humemai/humemdb/issues/17)) and a read-only flag. `Value` has the five SQLite types; Cypher adds booleans, nodes, relationships, paths, lists, and maps ([values note](cypher-values-and-safety.md), [#42](https://github.com/humemai/humemdb/issues/42)), so the enum should be marked non-exhaustive from the first release. `Error` carries a small `ErrorKind` (busy, constraint, syntax, unsupported, read only, corrupt, I/O, misuse) that the C and Python layers reuse.
 
 Example 1, write a memory with its vector in one transaction and search with a filter. The vector table assumes the `vec1` choice of [#14](https://github.com/humemai/humemdb/issues/14).
 
@@ -170,11 +170,11 @@ The signatures are stubs, so nothing runs end to end. The Rust example type-chec
 
 | Issue | Exposed point |
 |---|---|
-| [#11](https://github.com/humemai/humemdb/issues/11) routing | a per-query engine hint, and which SQL dialect `query` accepts |
-| [#13](https://github.com/humemai/humemdb/issues/13) concurrency | the `write` closure above runs on the calling thread. A dedicated writer thread that batches commits would need `Send + 'static` closures, which is a visible change |
-| [#14](https://github.com/humemai/humemdb/issues/14) vectors | with `vec1`, vectors are plain SQL and no vector call is needed. A second backend would need its own table type behind the same SQL |
+| [#11](https://github.com/humemai/humemdb/issues/11) routing | the [routing note](routing-and-dialect.md) recommends SQLite's SQL by default, an engine argument per call, and an `explain` call that gives the reason. The signatures above have neither yet |
+| [#13](https://github.com/humemai/humemdb/issues/13) concurrency | the `write` closure above runs on the calling thread. A dedicated writer thread that batches commits would need `Send + 'static` closures, which is a visible change. The [concurrency note](concurrency-and-durability.md) recommends one writer thread that owns the only read-write connection and batches queued requests, with an explicit transaction taking the writer alone. This draft is not yet reconciled with that |
+| [#14](https://github.com/humemai/humemdb/issues/14) vectors | with `vec1`, vectors are plain SQL and no vector call is needed. A second backend would need its own table type behind the same SQL. The [vector note](vector-path.md) also has HumemDB choose the plan for a filtered search, which this draft gives no way to do |
 | [#15](https://github.com/humemai/humemdb/issues/15), [#42](https://github.com/humemai/humemdb/issues/42) graph | parameters and the value type of `cypher` |
-| [#16](https://github.com/humemai/humemdb/issues/16) embedding the engines | the minimum Rust version. The workspace says 1.85; `duckdb` 1.20001.0 declares 1.88 |
+| [#16](https://github.com/humemai/humemdb/issues/16) embedding the engines | the minimum Rust version. The workspace says 1.85 and has no dependencies yet. `rusqlite` 0.43.0 declares 1.89 and `duckdb` 1.20001.0 declares 1.88 ([embedding note](embedding-engines.md)), and the proposed Cypher parser, `decypher` 0.4.1, declares 1.94 ([architecture note](cypher-architecture.md)) |
 
 ## Open decisions
 

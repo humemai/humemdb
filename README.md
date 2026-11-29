@@ -2,24 +2,56 @@
 
 Status: pre-alpha, restarted from scratch on 2026-11-15. There is no code yet.
 
-The idea to test: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries, tiervec holds the vectors, CypherGlot gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety and routing. SQL and Cypher in, one database file out.
+The idea to test: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries, a vector index (SQLite's `vec1` or tiervec) serves vector search, CypherGlot gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety and routing. SQL and Cypher in, one database file out. The research notes below test this idea. Among other things they recommend `vec1` before tiervec, and no DuckDB in the first release.
 
 ## One repository, two crates
 
 | Path | What it is |
 |---|---|
 | `crates/cypherglot` | CypherGlot: Cypher to SQL over ordinary tables. It does not depend on `humemdb`, so it can be published on its own. |
-| `crates/humemdb` | HumemDB: SQLite, DuckDB, tiervec and query routing, with Cypher through CypherGlot. |
-| `docs/research/prior-art.md` | Prior art for HumemDB. |
-| `docs/research/cypherglot-prior-art.md` | Prior art for CypherGlot. |
+| `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through CypherGlot. |
+| `docs/research` | Research notes for both crates, listed below. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. It is the Cypher path of HumemDB, both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.
 
 The dependency goes one way only: `humemdb` may use `cypherglot`, never the reverse. Both crates are `publish = false` for now, and CI checks that `cypherglot` still packages on its own.
 
+## Research notes
+
+Each note gives a recommendation and the evidence for it. A recommendation is not a decision: the linked issue says where it stands.
+
+HumemDB:
+
+| Note | Issues | What it covers |
+|---|---|---|
+| [Prior art](docs/research/prior-art.md) |  | What exists, and the first hypotheses (2026-11-15) |
+| [Product note](docs/research/product-note.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Promise, users, non-goals, and when to stop |
+| [State and consistency](docs/research/state-and-consistency.md) | [#9](https://github.com/humemai/humemdb/issues/9), [#12](https://github.com/humemai/humemdb/issues/12) | Source of truth, failure model, and the consistency contract |
+| [Analytics path](docs/research/analytics-path.md) | [#10](https://github.com/humemai/humemdb/issues/10) | DuckDB attached to the SQLite file, or a maintained copy |
+| [Routing and dialect](docs/research/routing-and-dialect.md) | [#11](https://github.com/humemai/humemdb/issues/11) | Which engine runs a query, and which SQL users write |
+| [Concurrency and durability](docs/research/concurrency-and-durability.md) | [#13](https://github.com/humemai/humemdb/issues/13), [#17](https://github.com/humemai/humemdb/issues/17) | Writer, readers, checkpoints, and durability classes |
+| [Vector path](docs/research/vector-path.md) | [#14](https://github.com/humemai/humemdb/issues/14) | `vec1`, tiervec, or both |
+| [Embedding the engines](docs/research/embedding-engines.md) | [#16](https://github.com/humemai/humemdb/issues/16) | Builds, linking, size, minimum Rust version, and licences |
+| [Crash testing](docs/research/crash-testing.md) | [#18](https://github.com/humemai/humemdb/issues/18) | Invariants, fault layers, and fault points |
+| [API surface](docs/research/api-surface.md) | [#19](https://github.com/humemai/humemdb/issues/19) | Draft for Rust, Python, C, and a command line |
+| [Benchmark plan](docs/research/benchmark-plan.md) | [#20](https://github.com/humemai/humemdb/issues/20) | HumemDB as an arm in MMDBBench |
+
+CypherGlot:
+
+| Note | Issues | What it covers |
+|---|---|---|
+| [Prior art](docs/research/cypherglot-prior-art.md) |  | What exists for Cypher over tables (2026-11-15) |
+| [Mapping](docs/research/cypher-mapping.md) | [#32](https://github.com/humemai/humemdb/issues/32), [#33](https://github.com/humemai/humemdb/issues/33), [#34](https://github.com/humemai/humemdb/issues/34), [#15](https://github.com/humemai/humemdb/issues/15) | How tables become a graph, and where the mapping lives |
+| [First subset](docs/research/cypher-subset.md) | [#39](https://github.com/humemai/humemdb/issues/39) | The first Cypher subset, with the [support matrix](docs/research/cypher-support-matrix.csv) |
+| [Semantics and writes](docs/research/cypher-semantics-and-writes.md) | [#36](https://github.com/humemai/humemdb/issues/36), [#35](https://github.com/humemai/humemdb/issues/35) | Cypher meaning in SQL, and how writes translate |
+| [Dialects and paths](docs/research/cypher-dialects-and-paths.md) | [#41](https://github.com/humemai/humemdb/issues/41), [#37](https://github.com/humemai/humemdb/issues/37) | SQLite, DuckDB, and PostgreSQL, and the cost of paths |
+| [Values and safety](docs/research/cypher-values-and-safety.md) | [#42](https://github.com/humemai/humemdb/issues/42), [#44](https://github.com/humemai/humemdb/issues/44) | Result values, explain, and safety rules |
+| [Architecture](docs/research/cypher-architecture.md) | [#40](https://github.com/humemai/humemdb/issues/40) | Parser, plan, renderers, and public API |
+| [Conformance and testing](docs/research/cypher-conformance-and-testing.md) | [#38](https://github.com/humemai/humemdb/issues/38), [#43](https://github.com/humemai/humemdb/issues/43) | The openCypher TCK and translation tests |
+
 ## Open questions
 
-Tracked in the issues and milestones. For the database: whether the derived engines read the SQLite file directly or keep a maintained copy, how queries are routed, how the vector index recovers after a crash, and what the first usable slice is. For CypherGlot (label `crate:cypherglot`): how tables map to a graph, how writes are translated, which part of Cypher comes first, and how results are typed.
+Tracked in the issues and milestones. For the database: how queries are routed, which vector index to use, how derived state recovers after a crash, and what the first usable slice is. Attaching the SQLite file in DuckDB inside the same process is ruled out by the [analytics note](docs/research/analytics-path.md). For CypherGlot (label `crate:cypherglot`): how tables map to a graph, how writes are translated, which part of Cypher comes first, and how results are typed.
 
 ## Earlier Python versions
 

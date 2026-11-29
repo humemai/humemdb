@@ -16,6 +16,8 @@ Checked after every fault, on reopening.
 | I6 | a derived store whose watermark is not found in the log is rebuilt, never used |
 | I7 | no query returns before-delete data after a delete was acknowledged |
 
+I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` fault points below are about a derived store that is updated outside the user's transaction: a DuckDB copy or an outside vector backend. `vec1`, which the [vector note](vector-path.md) recommends first, lives inside the SQLite file and has no consumer. For it, the check after each fault is that the vector table agrees with a ledger written in the same transaction, as in that note's kill test, and that a search finds the committed rows.
+
 ## Three layers of faults
 
 | layer | how | what it can show | what it cannot show |

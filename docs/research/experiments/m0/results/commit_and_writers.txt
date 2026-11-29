@@ -1,0 +1,35 @@
+# GitHub Actions run 46319683582, job python, ubuntu-latest, 2026-11-29 UTC
+sqlite 3.54.1 duckdb 2.0.1
+OFF    : syncs at 200 commits=4, at 1200=4, per extra commit=0.000 | latency over 3 runs (untraced): ['p50_ms=0.011 p99_ms=0.024', 'p50_ms=0.011 p99_ms=0.024', 'p50_ms=0.011 p99_ms=0.025']
+NORMAL : syncs at 200 commits=8, at 1200=11, per extra commit=0.003 | latency over 3 runs (untraced): ['p50_ms=0.011 p99_ms=0.024', 'p50_ms=0.011 p99_ms=0.025', 'p50_ms=0.011 p99_ms=0.028']
+FULL   : syncs at 200 commits=209, at 1200=1212, per extra commit=1.003 | latency over 3 runs (untraced): ['p50_ms=0.261 p99_ms=1.121', 'p50_ms=0.234 p99_ms=2.292', 'p50_ms=0.213 p99_ms=0.874']
+duckdb : syncs at 200 commits=205, at 1200=1205, per extra commit=1.000 | latency over 3 runs (untraced): ['p50_ms=0.650 p99_ms=4.289', 'p50_ms=0.649 p99_ms=4.382', 'p50_ms=0.644 p99_ms=5.185']
+  duckdb setting: async_threads = 16 | The number of total async threads used by the system for tasks like I/O.
+  duckdb setting: auto_checkpoint_skip_wal_threshold = 100000 | The estimated WAL write size at which point we will skip writing to the WAL and only checkpoint. Skipping writing to the WAL means concurren
+  duckdb setting: checkpoint_on_detach = DEFAULT | Override checkpoint behavior when detaching a database. ENABLED requests a checkpoint, but the checkpoint does not occur if another connecti
+  duckdb setting: checkpoint_threshold = 16.0 MiB | The WAL size threshold at which to automatically trigger a checkpoint, e.g. 1GB.
+  duckdb setting: debug_checkpoint_scan_sleep_ms = 0 | DEBUG SETTING: time to sleep after a checkpoint has written a table's row groups, before it installs them
+  duckdb setting: enable_optimistic_write = true | Whether or not to optimistically write large appends to disk before committing. Disable this to keep bulk appends in memory, e.g. for in-mem
+  duckdb setting: fsync_mode = STANDARD | How to synchronize database file changes to stable storage (STANDARD, NONE or FULL). NONE may cause database corruption after an operating s
+  duckdb setting: http_client_pool_capacity = 16 | HTTP client pool capacity derived from CPU and async thread counts unless explicitly set
+  duckdb setting: max_vacuum_tasks = 100 | The maximum number of vacuum tasks to schedule during a checkpoint.
+  duckdb setting: storage_compatibility_version = latest | Sets the DuckDB version for which data is serialized to the DuckDB file during checkpointing. Can differ from the version of the DuckDB inst
+  duckdb setting: wal_autocheckpoint = 16.0 MiB | The WAL size threshold at which to automatically trigger a checkpoint, e.g. 1GB.
+  duckdb setting: wal_autocheckpoint_entries = 0 | Trigger automatic checkpoint when WAL entry count reaches or exceeds N (0 = disabled).
+kill -9, synchronous=NORMAL: 100 kills, 74229 commits, broken invariant=0, acknowledged commit lost=0, committed but not yet acknowledged=51
+kill -9, synchronous=FULL: 100 kills, 7531 commits, broken invariant=0, acknowledged commit lost=0, committed but not yet acknowledged=97
+NORMAL  1 writer processes:   39,708 commits/s  p50 0.011 ms  p99 0.02 ms  max 108 ms  busy errors 0  commits per process min 198539 max 198539
+NORMAL  4 writer processes:   71,087 commits/s  p50 0.013 ms  p99 0.03 ms  max 2272 ms  busy errors 0  commits per process min 69860 max 117613
+NORMAL  8 writer processes:   68,819 commits/s  p50 0.013 ms  p99 0.03 ms  max 1762 ms  busy errors 0  commits per process min 21817 max 54612
+NORMAL one writer,   1 requests per commit (savepoint each):   42,233 requests/s  commit p50 0.012 ms  p99 0.02 ms
+NORMAL one writer,   8 requests per commit (savepoint each):  143,126 requests/s  commit p50 0.026 ms  p99 0.05 ms
+NORMAL one writer,  64 requests per commit (savepoint each):  180,864 requests/s  commit p50 0.150 ms  p99 0.30 ms
+FULL    1 writer processes:    8,189 commits/s  p50 0.079 ms  p99 0.26 ms  max 108 ms  busy errors 0  commits per process min 40945 max 40945
+FULL    4 writer processes:    8,476 commits/s  p50 0.080 ms  p99 0.25 ms  max 3971 ms  busy errors 0  commits per process min 5806 max 16524
+FULL    8 writer processes:    9,088 commits/s  p50 0.079 ms  p99 0.26 ms  max 3849 ms  busy errors 0  commits per process min 1169 max 17569
+FULL   one writer,   1 requests per commit (savepoint each):    9,291 requests/s  commit p50 0.085 ms  p99 0.28 ms
+FULL   one writer,   8 requests per commit (savepoint each):   53,462 requests/s  commit p50 0.109 ms  p99 0.68 ms
+FULL   one writer,  64 requests per commit (savepoint each):  124,032 requests/s  commit p50 0.253 ms  p99 4.58 ms
+deferred transaction reads, another commits, then it writes (busy_timeout 5 s): BusyError extended=517 (SQLITE_BUSY_SNAPSHOT=517) after 0.0 ms
+20,000 commits, long reader=no : WAL 4 MiB before, wal_checkpoint(TRUNCATE) -> (busy, log, checkpointed)=(0, 0, 0), WAL after 0 MiB
+20,000 commits, long reader=yes: WAL 87 MiB before, wal_checkpoint(TRUNCATE) -> (busy, log, checkpointed)=(1, 22159, 0), WAL after 87 MiB

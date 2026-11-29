@@ -1,0 +1,15 @@
+# GitHub Actions run 46319683582, job python, ubuntu-latest, 2026-11-29 UTC
+duckdb 2.0.1 sqlite 3.54.1 sf=1.0 threads=4 lineitem=6001215
+file sizes MiB: sqlite=1258 duckdb=377  (SQLite load took 34s)
+query                               native ms  attached ms  sqlite ms  attached/native
+tpch q1                                 31.37       747.62    3304.68            23.8x
+tpch q6                                  9.88       307.49     560.73            31.1x
+tpch q5                                 24.62       613.47     782.81            24.9x
+memory: per agent and kind               6.17        91.94     404.95            14.9x
+memory: one session, 20 newest           1.99         1.44       0.01             0.7x
+memory: point read by id                 0.48         0.86       0.00             1.8x
+full copy of lineitem from the attached file: 4943 ms
+full copy of memories from the attached file: 471 ms
+200 point reads, native duckdb : median 0.629 ms
+200 point reads, attached      : median 0.843 ms
+200 point reads, sqlite        : median 0.007 ms

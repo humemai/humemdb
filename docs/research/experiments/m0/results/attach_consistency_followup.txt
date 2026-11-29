@@ -1,0 +1,5 @@
+# GitHub Actions run 46320399840, job python (follow-up), ubuntu-latest, 2026-11-29 UTC
+apsw SQLite 3.54.1 | duckdb 2.0.1 | rows per table 1000000
+journal=wal threads=1 explicit_transaction=True: duckdb queries=85 wrong_total=0 errors=0 first_error='' drift_min_max=None | writer commits=178004 busy=0 worst_ms=350 max_wal_mib=2051
+journal=wal threads=8 explicit_transaction=True: duckdb queries=38 wrong_total=0 errors=0 first_error='' drift_min_max=None | writer commits=190653 busy=0 worst_ms=490 max_wal_mib=2212
+journal=wal threads=8 explicit_transaction=False: duckdb queries=172 wrong_total=82 errors=0 first_error='' drift_min_max=(-1180, 1004) | writer commits=135372 busy=0 worst_ms=272 max_wal_mib=1594

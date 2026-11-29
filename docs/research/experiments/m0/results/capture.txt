@@ -1,0 +1,22 @@
+# GitHub Actions run 46319683582, job python, ubuntu-latest, 2026-11-29 UTC
+sqlite 3.54.1 duckdb 2.0.1 base rows 200000
+pyarrow 26.0.1
+session extension available: True
+sync=NORMAL 4000x2 rows/txn none    : median 0.252s (31,751 rows/s, 1.00x of none; runs 0.244-0.317)
+sync=NORMAL 4000x2 rows/txn triggers: median 0.377s (21,195 rows/s, 1.50x of none; runs 0.338-0.680)
+sync=NORMAL 4000x2 rows/txn session : median 0.287s (27,890 rows/s, 1.14x of none; runs 0.286-0.296) changeset 137 B/row
+sync=NORMAL 200x500 rows/txn none    : median 3.078s (32,492 rows/s, 1.00x of none; runs 2.696-3.241)
+sync=NORMAL 200x500 rows/txn triggers: median 3.201s (31,239 rows/s, 1.04x of none; runs 3.030-3.360)
+sync=NORMAL 200x500 rows/txn session : median 3.184s (31,404 rows/s, 1.03x of none; runs 3.173-4.113) changeset 133 B/row
+sync=FULL   500x2 rows/txn none    : median 0.064s (15,571 rows/s, 1.00x of none; runs 0.062-0.066)
+sync=FULL   500x2 rows/txn triggers: median 0.095s (10,489 rows/s, 1.48x of none; runs 0.074-0.227)
+sync=FULL   500x2 rows/txn session : median 0.118s (8,443 rows/s, 1.84x of none; runs 0.105-0.147) changeset 137 B/row
+initial copy of 200000 rows (own SQLite read, Arrow, DuckDB): 259 ms
+apply      1 changes (delete + insert, no index): median 2.7 ms
+apply    100 changes (delete + insert, no index): median 4.2 ms
+apply  10000 changes (delete + insert, no index): median 34.3 ms
+replica check: sqlite=(225255, 137877.5) duckdb=(225255, 137877.5) equal=True
+apply      1 changes (delete + insert, unique index): median 2.9 ms
+apply    100 changes (delete + insert, unique index): median 4.5 ms
+apply  10000 changes (delete + insert, unique index): median 40.5 ms
+replica check: sqlite=(250510, 175755.0) duckdb=(250510, 175755.0) equal=True

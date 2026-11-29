@@ -1,0 +1,25 @@
+# GitHub Actions run 46319683582, job embed (macos-latest), 2026-11-29 UTC
+rustc 1.100.1 (20ddd0171 2026-11-25)
+rusqlite bundles SQLite 3.54.1 | duckdb v2.0.1
+sqlite extension ce0987fda4, 42627254 bytes
+journal=wal duckdb=absent: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=wal duckdb=child process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=wal duckdb=same process: other writer B: committed | A: committed | integrity_check: ok | rows: B=100 seed=1
+journal=delete duckdb=absent: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=child process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=same process: other writer B: committed | A: disk I/O error | integrity_check: ok | rows: A=2 seed=1
+scan, 1000000 rows, 4 DuckDB threads, medians of 5 (ms):
+  aggregate on DuckDB native table             12.0
+  aggregate on attached SQLite file           288.3
+  aggregate in SQLite                         573.0
+  own connection -> appender, 5 columns      1005.5
+  own connection -> appender, 3 columns       592.4
+SIZE sqlite build_s=36
+SIZE sqlite bin= 2109792 gz= 1063947
+SIZE prebuilt build_s=151
+SIZE prebuilt bin= 3005008 gz= 1380025
+SIZE prebuilt lib=t-prebuilt/release/build/libduckdb-sys/fe5f6edd15e151fa/out/libduckdb.dylib bytes= 133735472 gz= 40403960
+SIZE prebuilt lib=t-prebuilt/duckdb-download/aarch64-apple-darwin/v2.0.1/libduckdb.dylib bytes= 133735472 gz= 40403960
+SIZE bundled build_s=677
+SIZE bundled bin= 47758736 gz= 16641915
+774M	t-bundled

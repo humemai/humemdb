@@ -1,0 +1,85 @@
+# Product note: what HumemDB is for
+
+Research note, 2026-11-30, for [#8](https://github.com/humemai/humemdb/issues/8). **This is a recommendation. The decision is open.** Nothing described here is built yet.
+
+## Recommended promise
+
+> HumemDB keeps an agent's memory in one ordinary SQLite file that standard SQLite tools can open, answers SQL, Cypher, and vector questions over it from inside your process, and lets you choose what a commit survives, with published measurements of what each choice costs.
+
+"Tools" means other programs. On Linux and macOS, a second SQLite library on the same file **inside the same process** loses commits ([measured](analytics-path.md#1-two-copies-of-sqlite-in-one-process-lose-commits)).
+
+Three parts of that sentence can be tested, and each is a reason the project exists:
+
+1. **Your tables stay yours.** Rows live in tables you declare. The graph is a mapping over them, not a private node and edge store.
+2. **One commit covers everything you wrote.** Rows and the record of what changed are written in one SQLite transaction. Vector and analytical structures are derived from it and can be rebuilt.
+3. **The cost is stated.** Durability classes and query speed are measured in a public harness, including where HumemDB is slower.
+
+The analytical engine (DuckDB) is **not** in the recommended first promise. It is an accelerator that must earn its place: the [analytics note](analytics-path.md) shows that the simplest way to connect it is unsafe, and that the safe way is a maintained copy with its own cost.
+
+## Who needs it
+
+| | user | what they have today | what they need |
+|---|---|---|---|
+| first | a developer of an agent that runs on one machine (desktop, edge device, one service process) | SQLite plus a separate vector library plus hand-written graph joins | one place to write a turn, one way to ask for it back, no server to operate |
+| second | an author of a memory framework who wants a storage layer | their own glue over two or three stores | a defined consistency contract and a way to rebuild derived state |
+| not a target | a team with a shared, multi-writer, multi-host service | PostgreSQL and extensions | HumemDB would be the wrong tool |
+
+## Non-goals
+
+- No server, wire protocol, replication, or multi-host operation.
+- No concurrent writers inside one file. SQLite runs one write transaction at a time.
+- No new storage engine, file format, or query language.
+- No memory logic: extraction, summarising, deciding what to forget. That belongs to the layer above.
+- No claim to be the fastest graph or vector engine. Where a specialised engine is faster, the numbers will say so.
+- No requirement for special tables in the user's schema beyond HumemDB's own bookkeeping.
+
+## Why not PostgreSQL with extensions
+
+PostgreSQL with pgvector, Apache AGE, and pg_duckdb covers SQL, vectors, graph queries, and analytics, with many concurrent writers. For a shared service it is the better answer, and HumemDB should say so on its front page. What it does not give:
+
+- **It is a server.** Someone installs, upgrades, and backs it up, and extensions must match the server version. On 2026-11-30 the newest Apache AGE release I found on GitHub targets PostgreSQL 18 and is marked as a release candidate (`PG18/v1.8.0-rc0`), while PostgreSQL 19 is released.
+- **AGE keeps the graph in its own tables.** Its documentation describes one schema per graph with label tables, queried through a `cypher()` function with declared result columns. It does not map the user's existing tables ([CypherGlot prior art](cypherglot-prior-art.md)).
+- **pg_duckdb is opt-in per query shape.** Its settings page says `duckdb.force_execution` is off by default and DuckDB runs automatically only for DuckDB-only features.
+
+## Closest projects
+
+Versions and licences were read from GitHub or the package index on 2026-11-30. "Not checked" means I did not verify the point, not that the feature is missing. Descriptions marked (self-report) are the project's own claims.
+
+| project | release | licence | what it is | difference from the promise above |
+|---|---|---|---|---|
+| SQLite with vec1 or sqlite-vec | SQLite 3.54.1; sqlite-vec 0.1.9 | public domain; Apache-2.0 | the database plus a vector extension | no Cypher, no stated cross-structure contract; this is the baseline to beat |
+| DuckDB with extensions | 2.0.1 | MIT | analytical engine, vector and graph extensions | one process writes its file; built for analytics, not many small commits |
+| LadybugDB | 0.23.0 | MIT | embedded property graph database with Cypher | its own storage; relational tables of an application are not the source |
+| ArcadeDB (embedded) | 26.11.1 | Apache-2.0 | multi-model engine with documents, graph, vectors, SQL, and Cypher, in process through bindings | its own storage and a Java or native-image runtime; the closest feature match, so HumemDB must win on "ordinary SQLite file", not on features |
+| SurrealDB | 4.0.1 | not a standard OSI identifier on GitHub | multi-model, embedded or server, own query language | own storage and language |
+| LanceDB | 0.41.0 | Apache-2.0 | embedded vector and multimodal tables | no relational writes across structures (not checked beyond its description) |
+| GraphQLite | 1.0.0 | MIT | Cypher inside SQLite over its own tables (self-report) | does not map the user's tables |
+| Turso | 0.8.4 | MIT | SQLite rewrite in Rust, beta (blog) | a possible engine under HumemDB later |
+| CortexaDB, AgentDB, SochDB | 1.0.1; 0.7.0; 2.1.0 | MIT or Apache-2.0; Unlicense; AGPL-3.0 in the repository (its Python package says Apache-2.0) | embedded databases pitched at agent memory (self-report) | each claims "one embedded store for agent memory"; that phrase alone is not a difference |
+| PostgreSQL with pg_duckdb | PostgreSQL 19.0; pg_duckdb 1.2.2 (the pair not checked) | MIT for pg_duckdb | a server with an analytical engine inside | see above |
+
+## The promise tried on three workloads
+
+These are paper walk-throughs. Only the timing in W2 is measured, on a small synthetic table.
+
+| workload | what happens | what plain SQLite with an extension already does | where HumemDB would add | risk to the promise |
+|---|---|---|---|---|
+| W1: write a turn, then recall | one transaction inserts a message, facts, entity links, and an embedding; recall asks for the nearest facts of one user, then one hop to entities | stores it all; vector search with filters depends on the extension | Cypher for the hop; the vector index kept in step with the commit | if vec1 inside SQLite does this transactionally, the index glue adds little ([#14](https://github.com/humemai/humemdb/issues/14) decides) |
+| W2: consolidation | a periodic pass aggregates a million memories by agent, kind, and session, then writes scores back | correct, but slower on large aggregates | an analytical engine over a copy that is fresh to the last commit | the copy costs write overhead, memory, and disk; below some size SQLite is enough |
+| W3: correct and forget | supersede or delete a fact; it must not come back from any index | `DELETE` removes the row; a separate index can still return it | one rule: no query reads a derived structure that has not applied the delete | the rule must hold after crashes and after a restored backup ([state note](state-and-consistency.md)) |
+
+The measured aggregate over one million memory rows (grouped by agent and kind) is in the [analytics note](analytics-path.md). It is the size of gap HumemDB could close for W2.
+
+## When the project should stop
+
+If, after the first usable slice, none of these is true, I would recommend stopping:
+
+- A Cypher query over ordinary tables is clearly easier than the hand-written SQL, on real schemas ([#34](https://github.com/humemai/humemdb/issues/34)).
+- Derived vector and analytical state survives the crash tests of [#18](https://github.com/humemai/humemdb/issues/18) with the contract intact.
+- W2 is faster than SQLite alone by a margin that pays for the copy, at a size agents actually reach.
+
+## What has to be decided
+
+1. **First user.** Recommended: the single-machine agent developer. Memory framework authors second.
+2. **Is "one ordinary SQLite file that standard SQLite tools can open" the core promise?** Recommended: yes, for tools running as other processes. It is the one thing the closest feature match does not offer, and it rules out private storage.
+3. **Is analytics part of the first release?** Recommended: no. Ship SQL, then Cypher, then vectors. Add DuckDB when a measured workload needs it.

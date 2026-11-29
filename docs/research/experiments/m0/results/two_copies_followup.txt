@@ -1,0 +1,51 @@
+# GitHub Actions run 46320399840, job python (follow-up), ubuntu-latest, 2026-11-29 UTC
+apsw SQLite 3.54.1 | stdlib sqlite3 3.53.1 | duckdb 2.0.1
+[('ce0987fda4', '/home/runner/.duckdb/extensions/v2.0.1/linux_amd64/sqlite_scanner.duckdb_extension')]
+journal=wal second reader=absent
+  A's locks before: ['-shm:READ:124-124', '-shm:READ:128-128', '-shm:WRITE:120-120', 'db:READ:1073741826-1073742335']
+  A's locks after : ['-shm:READ:124-124', '-shm:READ:128-128', '-shm:WRITE:120-120', 'db:READ:1073741826-1073742335']
+  other writer B  : busy
+  A               : committed
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}
+journal=wal second reader=child process
+  A's locks before: ['-shm:READ:124-124', '-shm:READ:128-128', '-shm:WRITE:120-120', 'db:READ:1073741826-1073742335']
+  A's locks after : ['-shm:READ:124-124', '-shm:READ:128-128', '-shm:WRITE:120-120', 'db:READ:1073741826-1073742335']
+  other writer B  : busy
+  A               : committed
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}
+journal=wal second reader=same process
+  A's locks before: ['-shm:READ:124-124', '-shm:READ:128-128', '-shm:WRITE:120-120', 'db:READ:1073741826-1073742335']
+  A's locks after : []
+  other writer B  : committed
+  A               : committed
+  integrity_check : ok  rows: {'B': 100, 'seed': 1}
+journal=wal second reader=stdlib sqlite3, same process
+  A's locks before: ['-shm:READ:124-124', '-shm:READ:128-128', '-shm:WRITE:120-120', 'db:READ:1073741826-1073742335']
+  A's locks after : []
+  other writer B  : committed
+  A               : committed
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}
+journal=delete second reader=absent
+  A's locks before: ['db:READ:1073741826-1073742335', 'db:WRITE:1073741825-1073741825']
+  A's locks after : ['db:READ:1073741826-1073742335', 'db:WRITE:1073741825-1073741825']
+  other writer B  : busy
+  A               : committed
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}
+journal=delete second reader=child process
+  A's locks before: ['db:READ:1073741826-1073742335', 'db:WRITE:1073741825-1073741825']
+  A's locks after : ['db:READ:1073741826-1073742335', 'db:WRITE:1073741825-1073741825']
+  other writer B  : busy
+  A               : committed
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}
+journal=delete second reader=same process
+  A's locks before: ['db:READ:1073741826-1073742335', 'db:WRITE:1073741825-1073741825']
+  A's locks after : []
+  other writer B  : committed
+  A               : IOError: disk I/O error
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}
+journal=delete second reader=stdlib sqlite3, same process
+  A's locks before: ['db:READ:1073741826-1073742335', 'db:WRITE:1073741825-1073741825']
+  A's locks after : []
+  other writer B  : committed
+  A               : IOError: disk I/O error
+  integrity_check : ok  rows: {'A': 2, 'seed': 1}

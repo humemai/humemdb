@@ -1,0 +1,117 @@
+# CypherGlot architecture: parser, plan, renderers and API
+
+Research note, 2026-11-30, for issue #40. Nothing here is implemented yet.
+
+## Recommendation
+
+- **Parser:** use [`decypher`](https://crates.io/crates/decypher) pinned to `=0.4.1`, used by one module only (`syntax`), which lowers its tree into our own. Replacing the parser then changes one module.
+- **Our own limits come first:** refuse a query over a length and token limit before the parser sees it.
+- **Intermediate form:** a small relational algebra over the mapping, not SQL text.
+- **Output:** a program of one or more steps, not one SQL string.
+- **No database dependency** in `cypherglot`. It takes a mapping and returns a program; `humemdb` runs it.
+
+## Parser candidates
+
+Every query of the openCypher TCK and the LDBC SNB interactive Cypher queries was parsed with each crate's public entry point. "Valid accepted" counts the TCK queries that are not expected to raise a compile-time syntax error. The harness is `experiments/cypher/parser-eval/`.
+
+| crate | valid accepted | SNB accepted | expected syntax errors rejected | crates it pulls in | MSRV | licence | releases | last release |
+|---|---|---|---|---|---|---|---|---|
+| `decypher` 0.4.1 | 3294 of 3295 | 29 of 29 | 29 of 585 | 13 | 1.94 | EUPL-1.2 OR MIT OR Apache-2.0 | 11 | 2026-11-27 |
+| `open-cypher` 0.5.0 | 3294 of 3295 | 27 of 29 | 23 of 585 | 13 | 1.88 | Apache-2.0 | 9 | 2026-10-17 |
+| `uni-cypher` 6.0.0 | 3294 of 3295 | 29 of 29 | 27 of 585 | 166 | not declared | Apache-2.0 | 42 | 2026-11-24 |
+| `cyrs-syntax` 0.1.0 | 3073 of 3295 | 25 of 29 | 45 of 585 | 27 | 1.94 | Apache-2.0 OR MIT | 1 | 2026-05-11 |
+| `kyu-parser` 0.4.0 | 2450 of 3295 | 20 of 29 | 84 of 585 | not counted | not declared | MIT | 4 | 2026-10-13 |
+| `drasi-query-cypher` 0.3.7 | 2015 of 3295 | 0 of 29 | 362 of 585 | not counted | not declared | Apache-2.0 | 15 | 2026-11-11 |
+| `cypher-parser` 0.8.1 | 450 of 3295 | 0 of 29 | 423 of 585 | not counted | 1.89.0 | MIT | 10 | 2026-07-09 |
+
+How to read it:
+
+- Three crates accept all but one valid TCK query: `decypher`, `open-cypher`, and `uni-cypher`. The others are out.
+- The strong parsers reject few of the "syntax error" scenarios because most of those are errors of meaning (an undefined variable, an aggregation where none is allowed). Those belong to our resolver, whichever parser we take.
+- `open-cypher` fails SNB complex queries 3 and 14.
+- `uni-cypher` is the parser of a whole database (Uni): it pulls in 166 crates, and its syntax tree file mentions no source spans, which a resolver needs for good errors.
+
+Hostile input, default stack of the main thread:
+
+| input | `decypher` | `open-cypher` | `uni-cypher` |
+|---|---|---|---|
+| 200 nested parentheses | reject | accept | accept |
+| 20,000 nested parentheses | reject | accept | reject |
+| OR chain of 100 terms | accept | accept | accept |
+| OR chain of 500 terms | reject | accept | accept |
+| OR chain of 5,000 terms | panic | accept | accept |
+
+`decypher` stops at 256 levels of nesting with a clear error, and a long `OR` chain counts as nesting. A very long chain makes it panic. A library must not panic on input, so the token limit above is required, and a panic should be reported to the crate's author before we depend on it.
+
+Why `decypher`: typed tree with spans, error messages that point at the line and column with the expected token, few dependencies, and a nesting limit. The risk is real: a young crate with one main author. Its minimum Rust version is 1.94, so the workspace `rust-version` (1.85 today) would rise to it. The fallback is `open-cypher`. Writing our own parser is not worth it now: the grammar is large and none of our open questions are about parsing.
+
+## Layout
+
+| module | job |
+|---|---|
+| `syntax` | text to our syntax tree (wraps the parser; limits on size) |
+| `mapping` | the mapping model, its validation, inference from a catalog description |
+| `resolve` | names to mapping elements, variable scope, types, every "not supported" error |
+| `plan` | logical operators: scan, expand, join, left join of a sub-plan, filter, project, aggregate, sort, limit, unwind, recursive expand; write operators: guard, insert, update, delete |
+| `render` | plan to SQL, one `Dialect` implementation each for SQLite, DuckDB and PostgreSQL |
+| `value` | the result value type and the decoding of rows |
+
+The renderer builds a small SQL tree of its own and prints it through one function that quotes identifiers. I did not evaluate SQL builder crates: the list of dialect differences is short and known ([dialect study](cypher-dialects-and-paths.md)), and one quoting function is easier to audit.
+
+## Why a program and not a string
+
+Four things measured in the other notes need more than one statement: several `SET` items (applied left to right), `DETACH DELETE` (edges first), the guard before `DELETE`, and a shortest path search driven by the host. So `compile` returns steps:
+
+```rust
+pub fn compile(query: &str, mapping: &Mapping, dialect: Dialect, options: &Options) -> Result<Program, Error>;
+
+pub struct Program {
+    pub steps: Vec<Step>,          // run in order, writes inside one transaction
+    pub parameters: Vec<Parameter>,// name and expected type
+    pub columns: Vec<Column>,      // result names, Cypher types, how to build them from SQL columns
+    pub access: Access,            // ReadOnly or ReadWrite
+    pub notes: Vec<Note>,          // for example an inferred edge direction
+}
+
+pub enum Step {
+    Query { sql: String, binds: Vec<Bind> },
+    Execute { sql: String, binds: Vec<Bind> },
+    Refuse { sql: String, binds: Vec<Bind>, reason: RefusalCode }, // any row aborts
+    Search(ShortestPathSearch),    // later
+}
+
+pub enum Error {
+    Syntax { span: Span, message: String },
+    Semantic { span: Span, code: SemanticCode },
+    Unsupported { span: Span, feature: &'static str }, // an id of the support matrix
+    Mapping(MappingError),
+}
+```
+
+## One worked example
+
+`MATCH (p:person) OPTIONAL MATCH (p)-[r:knows]->(f) WHERE r.since > 2020 RETURN p.id, f.id` over tables `person(id, ...)` and `knows(id, a, b, since)`:
+
+```sql
+SELECT p.id, r.b FROM person p LEFT JOIN knows r ON r.a = p.id AND r.since > 2020
+```
+
+The plan is `LeftJoin(NodeScan(p), Filter(Expand(p, knows, out), r.since > 2020))` followed by a projection. The renderer may drop the join to `person f` because only the key of `f` is used and the foreign key guarantees the row; it may do that only when the mapping says the reference is enforced. This statement is the same on all three databases and returned the same rows as Neo4j in the differential test.
+
+## What the earlier Python CypherGlot did
+
+The Python version on the `legacy/main` branch of the archived `humemai/cypherglot` repository parsed with a vendored openCypher ANTLR grammar, validated an admitted subset, normalized it into a graph-relational form, and lowered it through SQLGlot to SQL over tables it generated itself (`cg_node_*`, `cg_edge_*`), one stored label per node. Five queries compiled with it:
+
+| Cypher | SQLite output or refusal |
+|---|---|
+| `MATCH (a:Person)-[r1:KNOWS]->(b:Person)<-[r2:KNOWS]-(c:Person) RETURN a.name, c.name` | refused: Type-aware lowering currently supports only outgoing fixed-length multi-hop MATCH reads. |
+| `MATCH (a:Person)-[:KNOWS*2..2]->(b:Person) RETURN b.name` | `SELECT * FROM (SELECT b.name AS "b.name" FROM cg_edge_knows AS __cg_edge_0 JOIN cg_node_person AS a ON a.id = __cg_edge_0.from_id JOIN cg_node_person AS __cg_variable_hop_2_node_1 ON __cg_variable_hop_2_node_1.id = __cg_edge_0.to_id JOIN cg_edge_knows AS __cg_edge_1 ON __cg_variable_hop_2_node_1.id = __cg_edge_1.from_id JOIN cg_node_person AS b ON b.id = __cg_edge_1.to_id) AS variable_length_q` |
+| `MATCH (a:Person)-[:KNOWS]-(b:Person) RETURN b.name` | refused: HumemCypher v0 only supports a single node pattern or one directed edge. |
+| `MATCH (a:Person) WHERE a.name STARTS WITH 'a' RETURN a.name` | `SELECT a.name AS "a.name" FROM cg_node_person AS a WHERE SUBSTRING(a.name, 1, LENGTH('a')) = 'a'` |
+| `MATCH (a:Person) RETURN a.name AS name ORDER BY name` | `SELECT a.name AS "name" FROM cg_node_person AS a ORDER BY a.name ASC` |
+
+What carries over: the phases, the explicit admitted subset, lowering short bounded paths to fixed joins, and comparing against Neo4j. What does not: the generated schema (this version maps the user's tables), and two behaviors visible above that differ from Cypher. The two-hop path has no condition that the two relationships differ, and `ORDER BY` has no null placement, so SQLite puts nulls first where Cypher puts them last.
+
+## Open for decision
+
+Accept `decypher` as a dependency (with the version pin, the raised `rust-version`, and the fallback), and the API shape above? Recommendation: yes. The API is not published, so it can still change while #46 and #47 are built.

@@ -1,0 +1,212 @@
+{
+ "decypher": {
+  "valid_total": 3295,
+  "valid_ok": 3294,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 29,
+  "v0_total": 1106,
+  "v0_ok": 1105,
+  "snb_total": 29,
+  "snb_ok": 29,
+  "median_us": 27,
+  "max_ms": 6.2,
+  "snb_fail": [],
+  "v0_fail_groups": {
+   "expressions/literals": 1
+  }
+ },
+ "open-cypher": {
+  "valid_total": 3295,
+  "valid_ok": 3294,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 23,
+  "v0_total": 1106,
+  "v0_ok": 1105,
+  "snb_total": 29,
+  "snb_ok": 27,
+  "median_us": 18,
+  "max_ms": 27.5,
+  "snb_fail": [
+   "complex-14",
+   "complex-3"
+  ],
+  "v0_fail_groups": {
+   "expressions/literals": 1
+  }
+ },
+ "kyu-parser": {
+  "valid_total": 3295,
+  "valid_ok": 2450,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 84,
+  "v0_total": 1106,
+  "v0_ok": 984,
+  "snb_total": 29,
+  "snb_ok": 20,
+  "median_us": 332,
+  "max_ms": 22.0,
+  "snb_fail": [
+   "complex-1",
+   "complex-10",
+   "complex-13",
+   "complex-14",
+   "complex-7",
+   "update-1",
+   "update-4",
+   "update-6",
+   "update-7"
+  ],
+  "v0_fail_groups": {
+   "expressions/literals": 40,
+   "clauses/remove": 20,
+   "expressions/list": 17,
+   "expressions/pattern": 15,
+   "clauses/set": 11,
+   "clauses/delete": 5
+  }
+ },
+ "uni-cypher": {
+  "valid_total": 3295,
+  "valid_ok": 3294,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 27,
+  "v0_total": 1106,
+  "v0_ok": 1105,
+  "snb_total": 29,
+  "snb_ok": 29,
+  "median_us": 49,
+  "max_ms": 8.6,
+  "snb_fail": [],
+  "v0_fail_groups": {
+   "expressions/literals": 1
+  }
+ },
+ "cypher-parser": {
+  "valid_total": 3295,
+  "valid_ok": 450,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 423,
+  "v0_total": 1106,
+  "v0_ok": 275,
+  "snb_total": 29,
+  "snb_ok": 0,
+  "median_us": 3,
+  "max_ms": 0.5,
+  "snb_fail": [
+   "complex-1",
+   "complex-10",
+   "complex-11",
+   "complex-12",
+   "complex-13",
+   "complex-14",
+   "complex-2",
+   "complex-3",
+   "complex-4",
+   "complex-5",
+   "complex-6",
+   "complex-7",
+   "complex-8",
+   "complex-9",
+   "short-1",
+   "short-2",
+   "short-3",
+   "short-4",
+   "short-5",
+   "short-6",
+   "short-7",
+   "update-1",
+   "update-2",
+   "update-3",
+   "update-4",
+   "update-5",
+   "update-6",
+   "update-7",
+   "update-8"
+  ],
+  "v0_fail_groups": {
+   "expressions/list": 158,
+   "expressions/literals": 106,
+   "clauses/with-orderBy": 66,
+   "expressions/precedence": 62,
+   "clauses/create": 54,
+   "clauses/merge": 51
+  }
+ },
+ "drasi-query-cypher": {
+  "valid_total": 3295,
+  "valid_ok": 2015,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 362,
+  "v0_total": 1106,
+  "v0_ok": 546,
+  "snb_total": 29,
+  "snb_ok": 0,
+  "median_us": 14,
+  "max_ms": 1.1,
+  "snb_fail": [
+   "complex-1",
+   "complex-10",
+   "complex-11",
+   "complex-12",
+   "complex-13",
+   "complex-14",
+   "complex-2",
+   "complex-3",
+   "complex-4",
+   "complex-5",
+   "complex-6",
+   "complex-7",
+   "complex-8",
+   "complex-9",
+   "short-1",
+   "short-2",
+   "short-3",
+   "short-4",
+   "short-5",
+   "short-6",
+   "short-7",
+   "update-1",
+   "update-2",
+   "update-3",
+   "update-4",
+   "update-5",
+   "update-6",
+   "update-7",
+   "update-8"
+  ],
+  "v0_fail_groups": {
+   "clauses/with-orderBy": 104,
+   "expressions/literals": 58,
+   "clauses/create": 54,
+   "clauses/merge": 51,
+   "clauses/match": 32,
+   "clauses/set": 29
+  }
+ },
+ "cyrs-syntax": {
+  "valid_total": 3295,
+  "valid_ok": 3073,
+  "syntax_err_total": 585,
+  "syntax_err_rejected": 45,
+  "v0_total": 1106,
+  "v0_ok": 1035,
+  "snb_total": 29,
+  "snb_ok": 25,
+  "median_us": 9,
+  "max_ms": 1.6,
+  "snb_fail": [
+   "complex-12",
+   "complex-14",
+   "short-6",
+   "update-1"
+  ],
+  "v0_fail_groups": {
+   "expressions/literals": 15,
+   "clauses/merge": 9,
+   "useCases/countingSubgraphMatches": 8,
+   "clauses/match": 7,
+   "clauses/with-orderBy": 7,
+   "clauses/set": 6
+  }
+ }
+}

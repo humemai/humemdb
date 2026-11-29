@@ -1,0 +1,77 @@
+{
+ "versions": {
+  "sqlite": "3.54.1",
+  "duckdb": "2.0.1"
+ },
+ "checks": {
+  "upsert_same_key_twice.sqlite": {
+   "result": "[(1, 2)]"
+  },
+  "upsert_same_key_twice.duckdb": {
+   "result": "[(1, 1)]"
+  },
+  "upsert_same_key_twice.postgres": {
+   "error": "CardinalityViolation: ON CONFLICT DO UPDATE command cannot affect row a second time"
+  },
+  "multi_statement.sqlite.apsw_execute": {
+   "result": "'second statement ran: victim dropped'"
+  },
+  "multi_statement.duckdb.execute": {
+   "result": "'second statement ran: victim dropped'"
+  },
+  "multi_statement.postgres.no_params": {
+   "result": "'second statement ran: victim dropped'"
+  },
+  "multi_statement.postgres.with_params": {
+   "error": "SyntaxError: cannot insert multiple commands into a prepared statement"
+  },
+  "sqlite.dqs_dml_off_unknown_name": {
+   "error": "SQLError: no such column: \"nosuch\" - should this be a string literal in single-quotes?"
+  },
+  "sqlite.is_readonly[SELECT * FROM t]": {
+   "result": "True"
+  },
+  "sqlite.is_readonly[DELETE FROM t]": {
+   "result": "False"
+  },
+  "sqlite.is_readonly[INSERT INTO t(k) VALUES (9) RETURNING k]": {
+   "result": "False"
+  },
+  "sqlite.is_readonly[PRAGMA journal_mode=DELETE]": {
+   "result": "False"
+  },
+  "sqlite.authorizer_read_only": {
+   "result": "([(3,)], 'delete denied: not authorized')"
+  },
+  "values.sqlite.json_nodes": {
+   "result": "[('[{\"k\":9007199254740993,\"score\":1.0,\"flag\":1,\"name\":null,\"text\":\"\u00e9\\\\\"\"}]',)]"
+  },
+  "values.sqlite.column_types": {
+   "result": "[('integer', 'real', 'integer', 'blob', 'null', 'integer')]"
+  },
+  "values.sqlite.declared_type_of_expression": {
+   "result": "(('a', None, None, None, None), ('b', None, None, None, None), ('c', None, None, None, None))"
+  },
+  "values.duckdb.list_of_struct": {
+   "result": "[([{'k': 9007199254740993, 'score': 1.0, 'flag': True, 'name': None}],)]"
+  },
+  "values.duckdb.description": {
+   "result": "['STRUCT(k INTEGER, v DOUBLE[])', 'BIGINT', 'HUGEINT', 'DOUBLE', 'DOUBLE', 'DECIMAL(2,1)']"
+  },
+  "values.postgres.jsonb_nodes": {
+   "result": "[('[{\"k\": 9007199254740993, \"flag\": true, \"name\": null, \"score\": 1}]',)]"
+  },
+  "values.postgres.sum_type": {
+   "result": "[('numeric', 'numeric', 'bigint', 'numeric')]"
+  },
+  "values.duckdb.sum_type": {
+   "result": "[('HUGEINT', 'DOUBLE', 'BIGINT', 'DECIMAL(2,1)')]"
+  },
+  "values.sqlite.sum_types": {
+   "result": "[('integer', 'real', 'integer', 'real')]"
+  },
+  "params.sqlite.max_variables": {
+   "result": "32766"
+  }
+ }
+}

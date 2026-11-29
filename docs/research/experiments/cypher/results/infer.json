@@ -1,0 +1,607 @@
+{
+ "chinook/sqlite": {
+  "tables": 11,
+  "views": 0,
+  "vertex": [
+   "Album",
+   "Artist",
+   "Customer",
+   "Employee",
+   "Genre",
+   "Invoice",
+   "InvoiceLine",
+   "MediaType",
+   "Playlist",
+   "Track"
+  ],
+  "edge_table": [
+   "PlaylistTrack"
+  ],
+  "ambiguous": [
+   "InvoiceLine"
+  ],
+  "no_key": [],
+  "fk_edges": 9,
+  "self_ref": [
+   "Employee(ReportsTo)"
+  ],
+  "composite_key": [
+   "PlaylistTrack"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 11,
+  "reference_edges": 11,
+  "declared_in_reference": 11,
+  "missed": 0,
+  "name_suggestions": 0,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [],
+  "wrong_examples": [],
+  "max_columns": 15
+ },
+ "sakila/sqlite": {
+  "tables": 16,
+  "views": 5,
+  "vertex": [
+   "actor",
+   "address",
+   "category",
+   "city",
+   "country",
+   "customer",
+   "film",
+   "film_text",
+   "inventory",
+   "language",
+   "payment",
+   "rental",
+   "staff",
+   "store"
+  ],
+  "edge_table": [
+   "film_actor",
+   "film_category"
+  ],
+  "ambiguous": [],
+  "no_key": [],
+  "fk_edges": 18,
+  "self_ref": [],
+  "composite_key": [
+   "film_actor",
+   "film_category"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [
+   "film->language"
+  ],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 22,
+  "reference_edges": 22,
+  "declared_in_reference": 22,
+  "missed": 0,
+  "name_suggestions": 0,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [],
+  "wrong_examples": [],
+  "max_columns": 13
+ },
+ "tpch/sqlite": {
+  "tables": 8,
+  "views": 0,
+  "vertex": [
+   "CUSTOMER",
+   "LINEITEM",
+   "NATION",
+   "ORDERS",
+   "PART",
+   "REGION",
+   "SUPPLIER"
+  ],
+  "edge_table": [
+   "PARTSUPP"
+  ],
+  "ambiguous": [
+   "LINEITEM"
+  ],
+  "no_key": [],
+  "fk_edges": 6,
+  "self_ref": [],
+  "composite_key": [
+   "LINEITEM",
+   "PARTSUPP"
+  ],
+  "composite_fk": [
+   "LINEITEM(L_PARTKEY,L_SUPPKEY)"
+  ],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 8,
+  "reference_edges": 10,
+  "declared_in_reference": 8,
+  "missed": 2,
+  "name_suggestions": 2,
+  "suggestions_recovering_missed": 2,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [
+   "lineitem.lpartkey->part",
+   "lineitem.lsuppkey->supplier"
+  ],
+  "wrong_examples": [],
+  "max_columns": 16
+ },
+ "northwind/sqlite": {
+  "tables": 13,
+  "views": 17,
+  "vertex": [
+   "Categories",
+   "CustomerDemographics",
+   "Customers",
+   "Employees",
+   "Orders",
+   "Products",
+   "Regions",
+   "Shippers",
+   "Suppliers",
+   "Territories"
+  ],
+  "edge_table": [
+   "CustomerCustomerDemo",
+   "EmployeeTerritories",
+   "Order Details"
+  ],
+  "ambiguous": [],
+  "no_key": [],
+  "fk_edges": 7,
+  "self_ref": [
+   "Employees(ReportsTo)"
+  ],
+  "composite_key": [
+   "CustomerCustomerDemo",
+   "EmployeeTerritories",
+   "Order Details"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 13,
+  "reference_edges": 13,
+  "declared_in_reference": 13,
+  "missed": 0,
+  "name_suggestions": 0,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [],
+  "wrong_examples": [],
+  "max_columns": 18
+ },
+ "tpch/duckdb-dbgen": {
+  "tables": 8,
+  "views": 0,
+  "vertex": [],
+  "edge_table": [],
+  "ambiguous": [],
+  "no_key": [
+   "customer",
+   "lineitem",
+   "nation",
+   "orders",
+   "part",
+   "partsupp",
+   "region",
+   "supplier"
+  ],
+  "fk_edges": 0,
+  "self_ref": [],
+  "composite_key": [],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 0,
+  "reference_edges": 10,
+  "declared_in_reference": 0,
+  "missed": 10,
+  "name_suggestions": 0,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [
+   "customer.cnationkey->nation",
+   "lineitem.lorderkey->order",
+   "lineitem.lpartkey,lsuppkey->partsupp",
+   "lineitem.lpartkey->part",
+   "lineitem.lsuppkey->supplier",
+   "nation.nregionkey->region",
+   "order.ocustkey->customer",
+   "partsupp.pspartkey->part",
+   "partsupp.pssuppkey->supplier",
+   "supplier.snationkey->nation"
+  ],
+  "wrong_examples": [],
+  "max_columns": 16
+ },
+ "chinook/duckdb-attached-sqlite": {
+  "tables": 11,
+  "views": 0,
+  "vertex": [
+   "Album",
+   "Artist",
+   "Customer",
+   "Employee",
+   "Genre",
+   "Invoice",
+   "InvoiceLine",
+   "MediaType",
+   "Playlist",
+   "PlaylistTrack",
+   "Track"
+  ],
+  "edge_table": [],
+  "ambiguous": [],
+  "no_key": [],
+  "fk_edges": 0,
+  "self_ref": [],
+  "composite_key": [
+   "PlaylistTrack"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 0,
+  "reference_edges": 11,
+  "declared_in_reference": 0,
+  "missed": 11,
+  "name_suggestions": 9,
+  "suggestions_recovering_missed": 9,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [
+   "album.artistid->artist",
+   "customer.supportrepid->employee",
+   "employee.reportsto->employee",
+   "invoice.customerid->customer",
+   "invoiceline.invoiceid->invoice",
+   "invoiceline.trackid->track",
+   "playlisttrack.playlistid->playlist",
+   "playlisttrack.trackid->track",
+   "track.albumid->album",
+   "track.genreid->genre",
+   "track.mediatypeid->mediatype"
+  ],
+  "wrong_examples": [],
+  "max_columns": 15
+ },
+ "chinook/postgres": {
+  "tables": 11,
+  "views": 0,
+  "vertex": [
+   "album",
+   "artist",
+   "customer",
+   "employee",
+   "genre",
+   "invoice",
+   "invoice_line",
+   "media_type",
+   "playlist",
+   "track"
+  ],
+  "edge_table": [
+   "playlist_track"
+  ],
+  "ambiguous": [
+   "invoice_line"
+  ],
+  "no_key": [],
+  "fk_edges": 9,
+  "self_ref": [
+   "employee(reports_to)"
+  ],
+  "composite_key": [
+   "playlist_track"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 11,
+  "reference_edges": 11,
+  "declared_in_reference": 11,
+  "missed": 0,
+  "name_suggestions": 0,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [],
+  "wrong_examples": [],
+  "max_columns": 15
+ },
+ "northwind/postgres": {
+  "tables": 14,
+  "views": 0,
+  "vertex": [
+   "categories",
+   "customer_demographics",
+   "customers",
+   "employees",
+   "orders",
+   "products",
+   "region",
+   "shippers",
+   "suppliers",
+   "territories",
+   "us_states"
+  ],
+  "edge_table": [
+   "customer_customer_demo",
+   "employee_territories",
+   "order_details"
+  ],
+  "ambiguous": [],
+  "no_key": [],
+  "fk_edges": 7,
+  "self_ref": [
+   "employees(reports_to)"
+  ],
+  "composite_key": [
+   "customer_customer_demo",
+   "employee_territories",
+   "order_details"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 13,
+  "reference_edges": 13,
+  "declared_in_reference": 13,
+  "missed": 0,
+  "name_suggestions": 0,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [],
+  "wrong_examples": [],
+  "max_columns": 18
+ },
+ "pagila/postgres": {
+  "tables": 15,
+  "views": 8,
+  "vertex": [
+   "actor",
+   "address",
+   "category",
+   "city",
+   "country",
+   "customer",
+   "film",
+   "inventory",
+   "language",
+   "payment",
+   "rental",
+   "staff",
+   "store"
+  ],
+  "edge_table": [
+   "film_actor",
+   "film_category"
+  ],
+  "ambiguous": [],
+  "no_key": [],
+  "fk_edges": 14,
+  "self_ref": [],
+  "composite_key": [
+   "film_actor",
+   "film_category",
+   "payment"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [
+   "film->language"
+  ],
+  "partitioned": [
+   "payment"
+  ],
+  "fks_only_on_partitions": [
+   "payment"
+  ],
+  "load_errors": 8,
+  "declared_fks": 18,
+  "reference_edges": 22,
+  "declared_in_reference": 18,
+  "missed": 4,
+  "name_suggestions": 3,
+  "suggestions_recovering_missed": 3,
+  "suggestions_not_in_reference": 0,
+  "missed_list": [
+   "payment.customerid->customer",
+   "payment.rentalid->rental",
+   "payment.staffid->staff",
+   "store.managerstaffid->staff"
+  ],
+  "wrong_examples": [],
+  "max_columns": 15
+ },
+ "ldbc-snb/postgres": {
+  "tables": 19,
+  "views": 0,
+  "vertex": [
+   "forum",
+   "message",
+   "organisation",
+   "person",
+   "person_email",
+   "person_language",
+   "place",
+   "tag",
+   "tagclass"
+  ],
+  "edge_table": [
+   "forum_person",
+   "forum_tag",
+   "knows",
+   "likes",
+   "message_tag",
+   "person_company",
+   "person_tag",
+   "person_university"
+  ],
+  "ambiguous": [],
+  "no_key": [
+   "comment",
+   "post"
+  ],
+  "fk_edges": 12,
+  "self_ref": [
+   "message(m_c_replyof)",
+   "place(pl_containerplaceid)",
+   "tagclass(tc_subclassoftagclassid)"
+  ],
+  "composite_key": [
+   "forum_person",
+   "forum_tag",
+   "knows",
+   "likes",
+   "message_tag",
+   "person_company",
+   "person_email",
+   "person_language",
+   "person_tag",
+   "person_university"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [
+   "knows->person"
+  ],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 28,
+  "reference_edges": 28,
+  "declared_in_reference": 28,
+  "missed": 0,
+  "name_suggestions": 2,
+  "suggestions_recovering_missed": 0,
+  "suggestions_not_in_reference": 2,
+  "missed_list": [],
+  "wrong_examples": [
+   "comment.mmessageid->message",
+   "post.mmessageid->message"
+  ],
+  "max_columns": 12
+ },
+ "ldbc-snb/postgres-no-fk-file": {
+  "tables": 19,
+  "views": 0,
+  "vertex": [
+   "forum",
+   "forum_person",
+   "forum_tag",
+   "knows",
+   "likes",
+   "message",
+   "message_tag",
+   "organisation",
+   "person",
+   "person_company",
+   "person_email",
+   "person_language",
+   "person_tag",
+   "person_university",
+   "place",
+   "tag",
+   "tagclass"
+  ],
+  "edge_table": [],
+  "ambiguous": [],
+  "no_key": [
+   "comment",
+   "post"
+  ],
+  "fk_edges": 0,
+  "self_ref": [],
+  "composite_key": [
+   "forum_person",
+   "forum_tag",
+   "knows",
+   "likes",
+   "message_tag",
+   "person_company",
+   "person_email",
+   "person_language",
+   "person_tag",
+   "person_university"
+  ],
+  "composite_fk": [],
+  "edge_table_extra_fk": [],
+  "multi_fk_same_target": [],
+  "partitioned": [],
+  "fks_only_on_partitions": [],
+  "load_errors": 0,
+  "declared_fks": 0,
+  "reference_edges": 28,
+  "declared_in_reference": 0,
+  "missed": 28,
+  "name_suggestions": 21,
+  "suggestions_recovering_missed": 19,
+  "suggestions_not_in_reference": 2,
+  "missed_list": [
+   "forum.fmoderatorid->person",
+   "forumperson.fpforumid->forum",
+   "forumperson.fppersonid->person",
+   "forumtag.ftforumid->forum",
+   "forumtag.fttagid->tag",
+   "know.kperson1id->person",
+   "know.kperson2id->person",
+   "like.lmessageid->message",
+   "like.lpersonid->person",
+   "message.mcreatorid->person",
+   "message.mcreplyof->message",
+   "message.mlocationid->place",
+   "message.mpsforumid->forum",
+   "messagetag.mtmessageid->message",
+   "messagetag.mttagid->tag",
+   "organisation.oplaceid->place",
+   "person.pplaceid->place",
+   "personcompany.pcorganisationid->organisation",
+   "personcompany.pcpersonid->person",
+   "personemail.pepersonid->person",
+   "personlanguage.plangpersonid->person",
+   "persontag.ptpersonid->person",
+   "persontag.pttagid->tag",
+   "personuniversity.puorganisationid->organisation",
+   "personuniversity.pupersonid->person",
+   "place.plcontainerplaceid->place",
+   "tag.ttagclassid->tagcla",
+   "tagcla.tcsubclassoftagclassid->tagcla"
+  ],
+  "wrong_examples": [
+   "comment.mmessageid->message",
+   "post.mmessageid->message"
+  ],
+  "max_columns": 12
+ }
+}

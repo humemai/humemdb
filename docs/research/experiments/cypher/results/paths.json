@@ -1,0 +1,3334 @@
+[
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 1.954,
+  "max_ms": 2.1,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.35,
+  "max_ms": 0.4,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 1.306,
+  "max_ms": 1.436,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 1.139,
+  "max_ms": 1.553,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.826,
+  "max_ms": 0.923,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 1.127,
+  "max_ms": 1.255,
+  "results": [
+   103,
+   97,
+   98,
+   95,
+   103
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 1.202,
+  "max_ms": 1.442,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 1.339,
+  "max_ms": 1.367,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 1.238,
+  "max_ms": 1.337,
+  "results": [
+   520,
+   485,
+   501,
+   500,
+   527
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 1.963,
+  "max_ms": 2.046,
+  "results": [
+   11109,
+   11101,
+   11109,
+   11106,
+   11096
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 2.219,
+  "max_ms": 2.339,
+  "results": [
+   11109,
+   11101,
+   11109,
+   11106,
+   11096
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 1.31,
+  "max_ms": 1.458,
+  "results": [
+   930,
+   905,
+   928,
+   920,
+   931
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 13.811,
+  "max_ms": 30.458,
+  "results": [
+   111042,
+   110938,
+   111051,
+   110984,
+   110821
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 7.612,
+  "max_ms": 11.584,
+  "results": [
+   111042,
+   110938,
+   111051,
+   110984,
+   110821
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 1.742,
+  "max_ms": 2.093,
+  "results": [
+   988,
+   984,
+   987,
+   985,
+   987
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 34.45,
+  "max_ms": 47.04,
+  "results": [
+   1109557,
+   1108149,
+   1109663,
+   1108796,
+   1106481
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 15.506,
+  "max_ms": 16.851,
+  "results": [
+   1109557,
+   1108149,
+   1109663,
+   1108796,
+   1106481
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 1.546,
+  "max_ms": 2.005,
+  "results": [
+   990,
+   990,
+   990,
+   990,
+   990
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 0.958,
+  "max_ms": 1.347,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 4.694,
+  "max_ms": 7.452,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 6.827,
+  "max_ms": 9.164,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_key",
+  "k": 15,
+  "median_ms": 1.886,
+  "max_ms": 2.624,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 5.669,
+  "max_ms": 6.321,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.328,
+  "max_ms": 0.363,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 5.217,
+  "max_ms": 7.312,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 8.666,
+  "max_ms": 8.924,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 1.164,
+  "max_ms": 1.482,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 3.509,
+  "max_ms": 4.966,
+  "results": [
+   107,
+   107,
+   104,
+   109,
+   106
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 6.886,
+  "max_ms": 8.043,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 3.365,
+  "max_ms": 5.353,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 7.677,
+  "max_ms": 10.024,
+  "results": [
+   846,
+   846,
+   812,
+   891,
+   822
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 9.255,
+  "max_ms": 11.275,
+  "results": [
+   11110,
+   11109,
+   11108,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 2.482,
+  "max_ms": 2.669,
+  "results": [
+   11110,
+   11109,
+   11108,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 8.133,
+  "max_ms": 9.79,
+  "results": [
+   4042,
+   4011,
+   3991,
+   4136,
+   3971
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 14.267,
+  "max_ms": 20.006,
+  "results": [
+   111099,
+   111086,
+   111064,
+   111101,
+   111096
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 6.479,
+  "max_ms": 8.279,
+  "results": [
+   111099,
+   111086,
+   111064,
+   111101,
+   111096
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 11.158,
+  "max_ms": 11.489,
+  "results": [
+   8457,
+   8419,
+   8420,
+   8494,
+   8405
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 39.136,
+  "max_ms": 45.054,
+  "results": [
+   1110736,
+   1110604,
+   1110237,
+   1110837,
+   1110750
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 24.18,
+  "max_ms": 28.035,
+  "results": [
+   1110736,
+   1110604,
+   1110237,
+   1110837,
+   1110750
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 5.992,
+  "max_ms": 6.94,
+  "results": [
+   9697,
+   9686,
+   9682,
+   9684,
+   9672
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 7.293,
+  "max_ms": 9.302,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 13.44,
+  "max_ms": 28.906,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 10.075,
+  "max_ms": 11.707,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_key",
+  "k": 15,
+  "median_ms": 5.933,
+  "max_ms": 7.982,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 22.222,
+  "max_ms": 22.949,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.368,
+  "max_ms": 0.464,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 19.381,
+  "max_ms": 21.941,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 20.538,
+  "max_ms": 24.913,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.866,
+  "max_ms": 1.057,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 19.32,
+  "max_ms": 23.411,
+  "results": [
+   108,
+   110,
+   110,
+   108,
+   109
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 21.13,
+  "max_ms": 25.834,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 1.863,
+  "max_ms": 2.714,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 19.138,
+  "max_ms": 21.173,
+  "results": [
+   996,
+   1029,
+   1018,
+   1002,
+   1007
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 24.247,
+  "max_ms": 25.905,
+  "results": [
+   11110,
+   11110,
+   11110,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 4.999,
+  "max_ms": 6.978,
+  "results": [
+   11110,
+   11110,
+   11110,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 22.69,
+  "max_ms": 27.936,
+  "results": [
+   7358,
+   7541,
+   7493,
+   7352,
+   7357
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 25.875,
+  "max_ms": 27.275,
+  "results": [
+   111107,
+   111109,
+   111106,
+   111106,
+   111107
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 7.411,
+  "max_ms": 7.537,
+  "results": [
+   111107,
+   111109,
+   111106,
+   111106,
+   111107
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 25.382,
+  "max_ms": 27.328,
+  "results": [
+   34440,
+   35112,
+   34983,
+   34484,
+   34350
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 51.038,
+  "max_ms": 59.999,
+  "results": [
+   1111016,
+   1111045,
+   1110998,
+   1111006,
+   1111023
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 19.184,
+  "max_ms": 19.844,
+  "results": [
+   1111016,
+   1111045,
+   1110998,
+   1111006,
+   1111023
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 34.104,
+  "max_ms": 60.124,
+  "results": [
+   77749,
+   78219,
+   78310,
+   77711,
+   77604
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 21.654,
+  "max_ms": 146.544,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 29.822,
+  "max_ms": 93.899,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 18.239,
+  "max_ms": 19.483,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "duckdb",
+  "version": "2.0.1",
+  "form": "sp_key",
+  "k": 15,
+  "median_ms": 40.982,
+  "max_ms": 53.256,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 0.288,
+  "max_ms": 0.332,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.305,
+  "max_ms": 0.726,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 0.259,
+  "max_ms": 0.306,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 0.504,
+  "max_ms": 0.693,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.387,
+  "max_ms": 0.42,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 0.289,
+  "max_ms": 0.345,
+  "results": [
+   103,
+   97,
+   98,
+   95,
+   103
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 1.117,
+  "max_ms": 1.386,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 0.796,
+  "max_ms": 0.813,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 0.589,
+  "max_ms": 0.959,
+  "results": [
+   520,
+   485,
+   501,
+   500,
+   527
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 5.487,
+  "max_ms": 5.575,
+  "results": [
+   11109,
+   11101,
+   11109,
+   11106,
+   11096
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 2.14,
+  "max_ms": 2.253,
+  "results": [
+   11109,
+   11101,
+   11109,
+   11106,
+   11096
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 1.384,
+  "max_ms": 1.728,
+  "results": [
+   930,
+   905,
+   928,
+   920,
+   931
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 61.118,
+  "max_ms": 62.021,
+  "results": [
+   111042,
+   110938,
+   111051,
+   110984,
+   110821
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 11.3,
+  "max_ms": 11.514,
+  "results": [
+   111042,
+   110938,
+   111051,
+   110984,
+   110821
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 2.664,
+  "max_ms": 3.266,
+  "results": [
+   988,
+   984,
+   987,
+   985,
+   987
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 595.429,
+  "max_ms": 599.217,
+  "results": [
+   1109557,
+   1108149,
+   1109663,
+   1108796,
+   1106481
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 85.202,
+  "max_ms": 87.25,
+  "results": [
+   1109557,
+   1108149,
+   1109663,
+   1108796,
+   1106481
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 4.664,
+  "max_ms": 5.327,
+  "results": [
+   990,
+   990,
+   990,
+   990,
+   990
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 0.499,
+  "max_ms": 1.139,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 7.929,
+  "max_ms": 13.471,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 11.396,
+  "max_ms": 15.576,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 0.203,
+  "max_ms": 0.515,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.097,
+  "max_ms": 0.116,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 0.14,
+  "max_ms": 0.166,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 0.245,
+  "max_ms": 0.269,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.191,
+  "max_ms": 0.225,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 0.164,
+  "max_ms": 0.191,
+  "results": [
+   107,
+   107,
+   104,
+   109,
+   106
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 0.868,
+  "max_ms": 1.066,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 0.564,
+  "max_ms": 0.581,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 0.477,
+  "max_ms": 0.498,
+  "results": [
+   846,
+   846,
+   812,
+   891,
+   822
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 5.378,
+  "max_ms": 5.468,
+  "results": [
+   11110,
+   11109,
+   11108,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 2.893,
+  "max_ms": 2.92,
+  "results": [
+   11110,
+   11109,
+   11108,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 2.373,
+  "max_ms": 2.496,
+  "results": [
+   4042,
+   4011,
+   3991,
+   4136,
+   3971
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 63.151,
+  "max_ms": 64.467,
+  "results": [
+   111099,
+   111086,
+   111064,
+   111101,
+   111096
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 18.033,
+  "max_ms": 18.106,
+  "results": [
+   111099,
+   111086,
+   111064,
+   111101,
+   111096
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 10.525,
+  "max_ms": 10.68,
+  "results": [
+   8457,
+   8419,
+   8420,
+   8494,
+   8405
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 618.639,
+  "max_ms": 632.167,
+  "results": [
+   1110736,
+   1110604,
+   1110237,
+   1110837,
+   1110750
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 103.976,
+  "max_ms": 107.865,
+  "results": [
+   1110736,
+   1110604,
+   1110237,
+   1110837,
+   1110750
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 26.318,
+  "max_ms": 32.773,
+  "results": [
+   9697,
+   9686,
+   9682,
+   9684,
+   9672
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 7.061,
+  "max_ms": 12.13,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 29.844,
+  "max_ms": 31.046,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 9.381,
+  "max_ms": 11.557,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 0.353,
+  "max_ms": 0.459,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.114,
+  "max_ms": 0.133,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 0.192,
+  "max_ms": 0.21,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 0.37,
+  "max_ms": 0.384,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.273,
+  "max_ms": 0.296,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 0.227,
+  "max_ms": 0.251,
+  "results": [
+   108,
+   110,
+   110,
+   108,
+   109
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 3.178,
+  "max_ms": 3.593,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 1.2,
+  "max_ms": 1.278,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 0.702,
+  "max_ms": 0.796,
+  "results": [
+   996,
+   1029,
+   1018,
+   1002,
+   1007
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 11.941,
+  "max_ms": 13.325,
+  "results": [
+   11110,
+   11110,
+   11110,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 4.999,
+  "max_ms": 5.072,
+  "results": [
+   11110,
+   11110,
+   11110,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 4.863,
+  "max_ms": 4.896,
+  "results": [
+   7358,
+   7541,
+   7493,
+   7352,
+   7357
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 66.631,
+  "max_ms": 69.362,
+  "results": [
+   111107,
+   111109,
+   111106,
+   111106,
+   111107
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 43.887,
+  "max_ms": 53.413,
+  "results": [
+   111107,
+   111109,
+   111106,
+   111106,
+   111107
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 23.535,
+  "max_ms": 23.674,
+  "results": [
+   34440,
+   35112,
+   34983,
+   34484,
+   34350
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 668.127,
+  "max_ms": 688.93,
+  "results": [
+   1111016,
+   1111045,
+   1110998,
+   1111006,
+   1111023
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 123.251,
+  "max_ms": 124.735,
+  "results": [
+   1111016,
+   1111045,
+   1110998,
+   1111006,
+   1111023
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 102.34,
+  "max_ms": 107.388,
+  "results": [
+   77749,
+   78219,
+   78310,
+   77711,
+   77604
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 18.668,
+  "max_ms": 2173.501,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 87.498,
+  "max_ms": 630.557,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "postgres",
+  "version": "19.0",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 23.519,
+  "max_ms": 26.125,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 0.035,
+  "max_ms": 0.052,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.024,
+  "max_ms": 0.049,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 0.025,
+  "max_ms": 0.042,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 0.083,
+  "max_ms": 0.097,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.059,
+  "max_ms": 0.109,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 0.126,
+  "max_ms": 0.127,
+  "results": [
+   103,
+   97,
+   98,
+   95,
+   103
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 0.938,
+  "max_ms": 1.046,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 0.216,
+  "max_ms": 0.244,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 0.582,
+  "max_ms": 0.703,
+  "results": [
+   520,
+   485,
+   501,
+   500,
+   527
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 3.193,
+  "max_ms": 3.224,
+  "results": [
+   11109,
+   11101,
+   11109,
+   11106,
+   11096
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 0.749,
+  "max_ms": 0.761,
+  "results": [
+   11109,
+   11101,
+   11109,
+   11106,
+   11096
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 1.431,
+  "max_ms": 1.505,
+  "results": [
+   930,
+   905,
+   928,
+   920,
+   931
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 32.838,
+  "max_ms": 34.085,
+  "results": [
+   111042,
+   110938,
+   111051,
+   110984,
+   110821
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 8.111,
+  "max_ms": 8.161,
+  "results": [
+   111042,
+   110938,
+   111051,
+   110984,
+   110821
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 3.348,
+  "max_ms": 3.395,
+  "results": [
+   988,
+   984,
+   987,
+   985,
+   987
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 324.74,
+  "max_ms": 330.053,
+  "results": [
+   1109557,
+   1108149,
+   1109663,
+   1108796,
+   1106481
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 92.294,
+  "max_ms": 93.086,
+  "results": [
+   1109557,
+   1108149,
+   1109663,
+   1108796,
+   1106481
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 5.361,
+  "max_ms": 5.48,
+  "results": [
+   990,
+   990,
+   990,
+   990,
+   990
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails_plain_join",
+  "k": 2,
+  "median_ms": 0.029,
+  "max_ms": 0.031,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails_plain_join",
+  "k": 3,
+  "median_ms": 0.303,
+  "max_ms": 0.308,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 0.43,
+  "max_ms": 2.458,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 0.423,
+  "max_ms": 1.254,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 1000,
+  "edges": 10000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 0.191,
+  "max_ms": 0.245,
+  "results": [
+   3,
+   2,
+   3,
+   4,
+   2
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 0.008,
+  "max_ms": 0.011,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.008,
+  "max_ms": 0.018,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 0.009,
+  "max_ms": 0.01,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 0.031,
+  "max_ms": 0.031,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.019,
+  "max_ms": 0.022,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 0.04,
+  "max_ms": 0.041,
+  "results": [
+   107,
+   107,
+   104,
+   109,
+   106
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 0.33,
+  "max_ms": 0.338,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 0.097,
+  "max_ms": 0.104,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 0.457,
+  "max_ms": 0.487,
+  "results": [
+   846,
+   846,
+   812,
+   891,
+   822
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 3.263,
+  "max_ms": 3.283,
+  "results": [
+   11110,
+   11109,
+   11108,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 0.832,
+  "max_ms": 0.861,
+  "results": [
+   11110,
+   11109,
+   11108,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 3.888,
+  "max_ms": 4.036,
+  "results": [
+   4042,
+   4011,
+   3991,
+   4136,
+   3971
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 33.871,
+  "max_ms": 34.426,
+  "results": [
+   111099,
+   111086,
+   111064,
+   111101,
+   111096
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 9.16,
+  "max_ms": 9.239,
+  "results": [
+   111099,
+   111086,
+   111064,
+   111101,
+   111096
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 16.133,
+  "max_ms": 16.248,
+  "results": [
+   8457,
+   8419,
+   8420,
+   8494,
+   8405
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 339.185,
+  "max_ms": 340.945,
+  "results": [
+   1110736,
+   1110604,
+   1110237,
+   1110837,
+   1110750
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 101.534,
+  "max_ms": 101.962,
+  "results": [
+   1110736,
+   1110604,
+   1110237,
+   1110837,
+   1110750
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 38.659,
+  "max_ms": 38.943,
+  "results": [
+   9697,
+   9686,
+   9682,
+   9684,
+   9672
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails_plain_join",
+  "k": 2,
+  "median_ms": 0.032,
+  "max_ms": 0.045,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails_plain_join",
+  "k": 3,
+  "median_ms": 0.33,
+  "max_ms": 0.339,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 28.207,
+  "max_ms": 30.364,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 13.31,
+  "max_ms": 13.827,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 10000,
+  "edges": 100000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 0.425,
+  "max_ms": 0.682,
+  "results": [
+   5,
+   4,
+   5,
+   4,
+   5
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 1,
+  "median_ms": 0.009,
+  "max_ms": 0.013,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 1,
+  "median_ms": 0.008,
+  "max_ms": 0.047,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 1,
+  "median_ms": 0.009,
+  "max_ms": 0.012,
+  "results": [
+   10,
+   10,
+   10,
+   10,
+   10
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 2,
+  "median_ms": 0.035,
+  "max_ms": 0.053,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 2,
+  "median_ms": 0.021,
+  "max_ms": 0.045,
+  "results": [
+   110,
+   110,
+   110,
+   110,
+   110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 2,
+  "median_ms": 0.042,
+  "max_ms": 0.093,
+  "results": [
+   108,
+   110,
+   110,
+   108,
+   109
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 3,
+  "median_ms": 0.37,
+  "max_ms": 0.38,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 3,
+  "median_ms": 0.111,
+  "max_ms": 0.115,
+  "results": [
+   1110,
+   1110,
+   1110,
+   1110,
+   1110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 3,
+  "median_ms": 0.547,
+  "max_ms": 0.554,
+  "results": [
+   996,
+   1029,
+   1018,
+   1002,
+   1007
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 4,
+  "median_ms": 3.837,
+  "max_ms": 3.961,
+  "results": [
+   11110,
+   11110,
+   11110,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 4,
+  "median_ms": 1.101,
+  "max_ms": 1.144,
+  "results": [
+   11110,
+   11110,
+   11110,
+   11110,
+   11110
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 4,
+  "median_ms": 6.464,
+  "max_ms": 6.572,
+  "results": [
+   7358,
+   7541,
+   7493,
+   7352,
+   7357
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 5,
+  "median_ms": 38.542,
+  "max_ms": 40.016,
+  "results": [
+   111107,
+   111109,
+   111106,
+   111106,
+   111107
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 5,
+  "median_ms": 10.414,
+  "max_ms": 10.656,
+  "results": [
+   111107,
+   111109,
+   111106,
+   111106,
+   111107
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 5,
+  "median_ms": 44.617,
+  "max_ms": 44.937,
+  "results": [
+   34440,
+   35112,
+   34983,
+   34484,
+   34350
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "trails",
+  "k": 6,
+  "median_ms": 383.053,
+  "max_ms": 387.708,
+  "results": [
+   1111016,
+   1111045,
+   1110998,
+   1111006,
+   1111023
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "unroll",
+  "k": 6,
+  "median_ms": 118.889,
+  "max_ms": 131.265,
+  "results": [
+   1111016,
+   1111045,
+   1110998,
+   1111006,
+   1111023
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "reach",
+  "k": 6,
+  "median_ms": 180.907,
+  "max_ms": 181.717,
+  "results": [
+   77749,
+   78219,
+   78310,
+   77711,
+   77604
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_cte",
+  "k": 15,
+  "median_ms": 131.385,
+  "max_ms": 4911.16,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_loop",
+  "k": 15,
+  "median_ms": 47.173,
+  "max_ms": 341.385,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ },
+ {
+  "n": 100000,
+  "edges": 1000000,
+  "engine": "sqlite",
+  "version": "3.54.1",
+  "form": "sp_bidi",
+  "k": 15,
+  "median_ms": 0.894,
+  "max_ms": 1.195,
+  "results": [
+   5,
+   6,
+   4,
+   5,
+   null
+  ]
+ }
+]

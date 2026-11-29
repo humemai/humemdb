@@ -1,0 +1,20 @@
+# Experiment crate, not part of the repository workspace.
+[workspace]
+
+[package]
+name = "m0-embed"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+duckdb = { version = "=1.20001.0", optional = true }
+
+[features]
+duck = ["dep:duckdb"]
+duck-bundled = ["duck", "duckdb/bundled"]
+
+[profile.release]
+strip = true

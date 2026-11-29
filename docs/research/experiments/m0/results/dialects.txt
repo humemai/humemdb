@@ -1,0 +1,22 @@
+# GitHub Actions run 46319683582, job python, ubuntu-latest, 2026-11-29 UTC
+SQLite 3.54.1, DuckDB 2.0.1
+| case | query | SQLite | DuckDB on the attached file | same |
+|---|---|---|---|---|
+| integer division | `SELECT 5 / 2` | `2` | `2.5` | no |
+| division by zero | `SELECT 1 / 0` | `NULL` | `inf` | no |
+| decimal literals | `SELECT 0.1 + 0.2 = 0.3` | `0` | `True` | no |
+| LIKE and case | `SELECT count(*) FROM t WHERE name LIKE 'a%'` | `1` | `0` | no |
+| declared NOCASE collation | `SELECT count(*) FROM t WHERE tag = 'work'` | `2` | `1` | no |
+| NULL ordering | `SELECT n FROM t ORDER BY n` | `NULL; 5; 7` | `5; 7; NULL` | no |
+| two-argument max | `SELECT max(1, 2)` | `2` | `[1]` | no |
+| double-quoted unknown name | `SELECT "nosuch" FROM t LIMIT 1` | `nosuch` | error: BinderException error | no |
+| text plus number | `SELECT '3' + 4` | `7` | error: BinderException error | no |
+| date formatting | `SELECT strftime('%Y', '2026-11-30')` | `2026` | error: BinderException error | no |
+| integer overflow | `SELECT 9223372036854775807 + 1` | `9.223372036854776e+18` | error: OutOfRangeException error | no |
+| bare column with aggregate | `SELECT name, max(n) FROM t` | `carol, 7` | error: BinderException error | no |
+| rowid | `SELECT rowid FROM t ORDER BY rowid LIMIT 1` | `1` | `1` | yes |
+| view | `SELECT count(*) FROM v` | `2` | `2` | yes |
+| FTS5 table | `SELECT body FROM docs WHERE docs MATCH 'memory'` | `agent memory` | error: ParserException error | no |
+| text stored in an INTEGER column | `SELECT count(*) FROM loose WHERE x IS NOT NULL` | `2` | error: TypeMismatchException error | no |
+| sum of that column | `SELECT sum(x) FROM loose` | `1.0` | error: TypeMismatchException error | no |
+15 of 17 answers differ

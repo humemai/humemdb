@@ -1,0 +1,6 @@
+# GitHub Actions run 46319683582, job python, ubuntu-latest, 2026-11-29 UTC
+/home/runner/.duckdb/extensions/v2.0.1/linux_amd64/sqlite_scanner.duckdb_extension 53726662 bytes
+dynamic sqlite3 symbols (empty means it carries its own copy):
+version strings:
+3.38.1
+2022-03-12 13:37:29 38c210fdd258658321c85ec9c01a072fda3ada94540e3239d29b34dc547a8cbc

@@ -1,0 +1,10 @@
+# GitHub Actions run 46319683582, job python, ubuntu-latest, 2026-11-29 UTC
+apsw SQLite 3.54.1 | duckdb 2.0.1 | rows per table 1000000
+journal=wal writer alone (10s): commits=62792 busy=0 worst_ms=78 max_wal_mib=4
+journal=wal threads=1: duckdb queries=108 wrong_total=0 errors=0 first_error='' drift_min_max=None | writer commits=87240 busy=0 worst_ms=1368 max_wal_mib=1028
+journal=wal threads=8: duckdb queries=227 wrong_total=58 errors=0 first_error='' drift_min_max=(-1040, 1045) | writer commits=96258 busy=0 worst_ms=592 max_wal_mib=1134
+journal=delete threads=8: duckdb queries=13 wrong_total=0 errors=1 first_error='database is locked' drift_min_max=None | writer commits=14358 busy=1 worst_ms=10019 max_wal_mib=0
+explicit DuckDB transaction: first=(1000000, 100000000) after another process committed=(1000000, 100000000) after COMMIT=(1000001, 100000005) writer_rc=0 
+  after schema change, 'SELECT count(*) FROM s.later': [(0,)]
+  after schema change, 'SELECT extra FROM s.b LIMIT 1': [(None,)]
+  after re-attach: (0,)

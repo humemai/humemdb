@@ -1,0 +1,28 @@
+# GitHub Actions run 46319683582, job embed (windows-latest), 2026-11-29 UTC
+rustc 1.100.1 (20ddd0171 2026-11-25)
+rusqlite bundles SQLite 3.54.1 | duckdb v2.0.1
+sqlite extension ce0987fda4, 48428566 bytes
+journal=wal duckdb=absent: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=wal duckdb=child process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=wal duckdb=same process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=absent: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=child process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=same process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+scan, 1000000 rows, 4 DuckDB threads, medians of 5 (ms):
+  aggregate on DuckDB native table              6.7
+  aggregate on attached SQLite file           120.2
+  aggregate in SQLite                         380.6
+  own connection -> appender, 5 columns       788.5
+  own connection -> appender, 3 columns       439.2
+SIZE sqlite build_s=23
+SIZE sqlite bin=1841664 gz=998894
+SIZE sqlite bin=1841664 gz=998898
+SIZE prebuilt build_s=137
+SIZE prebuilt bin=3009024 gz=1390350
+SIZE prebuilt bin=3009024 gz=1390354
+SIZE prebuilt lib=t-prebuilt/duckdb-download/x86_64-pc-windows-msvc/v2.0.1/duckdb.dll bytes=61957416 gz=19488514
+SIZE prebuilt lib=t-prebuilt/release/build/libduckdb-sys/07b71329d49fcb16/out/duckdb.dll bytes=61957416 gz=19488514
+SIZE bundled build_s=970
+SIZE bundled bin=41478656 gz=14186907
+SIZE bundled bin=41478656 gz=14186911
+3.2G	t-bundled

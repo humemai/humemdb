@@ -1,0 +1,25 @@
+# GitHub Actions run 46319683582, job embed (ubuntu-latest), 2026-11-29 UTC
+rustc 1.100.1 (20ddd0171 2026-11-25)
+rusqlite bundles SQLite 3.54.1 | duckdb v2.0.1
+sqlite extension ce0987fda4, 53726662 bytes
+journal=wal duckdb=absent: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=wal duckdb=child process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=wal duckdb=same process: other writer B: committed | A: committed | integrity_check: ok | rows: B=100 seed=1
+journal=delete duckdb=absent: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=child process: other writer B: database is locked | A: committed | integrity_check: ok | rows: A=2 seed=1
+journal=delete duckdb=same process: other writer B: committed | A: disk I/O error | integrity_check: ok | rows: A=2 seed=1
+scan, 1000000 rows, 4 DuckDB threads, medians of 5 (ms):
+  aggregate on DuckDB native table              8.9
+  aggregate on attached SQLite file           309.7
+  aggregate in SQLite                         419.3
+  own connection -> appender, 5 columns       839.7
+  own connection -> appender, 3 columns       423.8
+SIZE sqlite build_s=45
+SIZE sqlite bin=2425512 gz=1237823
+SIZE prebuilt build_s=109
+SIZE prebuilt bin=4050864 gz=1783410
+SIZE prebuilt lib=t-prebuilt/duckdb-download/x86_64-unknown-linux-gnu/v2.0.1/libduckdb.so bytes=96530664 gz=27805541
+SIZE prebuilt lib=t-prebuilt/release/build/libduckdb-sys/28d7756b202a9d5c/out/libduckdb.so bytes=96530664 gz=27805541
+SIZE bundled build_s=825
+SIZE bundled bin=57276752 gz=20979833
+931M	t-bundled

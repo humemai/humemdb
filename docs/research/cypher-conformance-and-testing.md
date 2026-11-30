@@ -2,6 +2,11 @@
 
 Research note, 2026-11-30, for issues #38 and #43.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- [Engine prior work](engine-prior-work.md): ClickGraph reports 402 of 402 TCK read scenarios passing, yet its own comparison with Neo4j scored 353 correct and 94 wrong or failing. It recommends committing Neo4j results as expected files, so that pull requests compare without a server, and never reporting a TCK count without the differential result.
+- Strategy B is said below to test a mapping users do not have. With the open graph of [graph first use](graph-first-use.md) they would have it, and that note recommends running both strategies ([#38](https://github.com/humemai/humemdb/issues/38)).
+
 ## The openCypher TCK
 
 3878 scenarios after expanding outlines (`experiments/cypher/tck_census.py`). 919 of them build a graph first, 2959 do not. 694 expect an error. 318 run a writing query. 442 of the setups create a node without a label, 18 create a node with several labels.

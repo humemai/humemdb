@@ -76,6 +76,12 @@ MAPPING = """# How tables become a graph, how the mapping is declared, and where
 
 Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is implemented yet.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- [Graph storage designs](graph-storage-designs.md) ran this mapping (its design A) on SQLite, with plain SQL writes and foreign keys off. Deleting a person left 10 relationships pointing nowhere, a reused id inherited the old label, and the text `'0.95'` written to a `REAL` column became a number, which changed a later filter. Today's plan adds no triggers on the user's tables.
+- That note and [graph first use](graph-first-use.md) recommend generic tables, on request, as a second source of the same mapping for names the schema does not have. Graph first use would then move a relationship type column, labels from a second table, and a JSON property column into the first mapping work ([#62](https://github.com/humemai/humemdb/issues/62)).
+- The [landscape note](landscape.md) recommends a library over plain SQLite first. This note gives catalog reading, the metadata table, and the fingerprint check to `humemdb`, so a library-only release needs another owner for them ([#58](https://github.com/humemai/humemdb/issues/58)).
+
 ## Recommendation
 
 - The mapping is **data**: a list of node sources and relationship sources over the user's tables. No special tables.
@@ -254,6 +260,13 @@ SEM = """# Cypher semantics over SQL, and how writes translate
 
 Research note, 2026-11-30, for issues #36 and #35. The SQL here is written by hand: there is no translator yet.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- Deciding type mismatches at compile time is not enough on SQLite, where one column can hold values of several types. In [graph storage designs](graph-storage-designs.md), after one property held `0.9`, `'certain'`, and `'0.95'`, the plain filter `confidence > 0.5` returned facts [1, 2, 3] in all four designs, where Cypher returns [3]. A compiler has to add a type test (`typeof` or `json_type`).
+- Version 0 refuses unknown names, `SET n:Label`, and `MERGE` without a unique constraint. [Graph first use](graph-first-use.md) proposes to allow all three inside generic tables that a database asks for, and to keep the refusals elsewhere ([#62](https://github.com/humemai/humemdb/issues/62)).
+- The [landscape note](landscape.md) would build writes only after outside users want the Cypher path, while [engine prior work](engine-prior-work.md) counts writes as part of the narrow gap ([#58](https://github.com/humemai/humemdb/issues/58)).
+- Raising on division by zero relies on a registered function. For connections without one, engine prior work proposes SQL that fails on purpose.
+
 ## How this was checked
 
 `experiments/cypher/diff.py` loads one small graph into Neo4j 2026.10.2 and, as mapped tables, into SQLite 3.54.1, DuckDB 2.0.1, and PostgreSQL 19. It runs «n_read» read rules and «n_write» write statements and compares rows, or the whole graph after a write. The toy data has parallel relationships, a self loop, nulls, a non-ASCII name, a name with `%` and `_`, and an isolated node.
@@ -387,6 +400,12 @@ DIA = """# SQLite, DuckDB, and PostgreSQL for a Cypher translator, and the cost 
 
 Research note, 2026-11-30, for issues #41 and #37.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged. The path proposals are extended by [the paths check](cypher-paths-checked.md) ([#37](https://github.com/humemai/humemdb/issues/37)):
+
+- A cap of 6 does not bound the work: from a leaf of a hub of degree 1,000, `*1..4` already builds 1,000,001 trails. The check recommends a budget of 10 million rows of the recursion per statement, with an error when it is exceeded.
+- For undirected recursion it recommends two recursive terms on SQLite and `UNION ALL` on DuckDB.
+- DuckDB `USING KEY` is good on short paths and slow on long ones: 2,002 ms on a chain of 4,000, against 68 for the plain recursion.
+
 ## Feature table
 
 `experiments/cypher/dialect_probe.py` runs «n_probes» small probes against SQLite 3.38.5, 3.44.2, and 3.54.1, DuckDB 1.1.3, 1.4.5, and 2.0.1, and PostgreSQL 14, 18, and 19. A cell shows the returned rows, `error`, or what happened. The full results are in `experiments/cypher/results/`.
@@ -444,12 +463,14 @@ Shortest path between 5 fixed pairs, bound 15, median (worst) in milliseconds. O
 | form | version | plan | limit |
 |---|---|---|---|
 | `*m..n`, `*0..n` | 0 | unroll up to 6 hops, recursive CTE above | `n` at most a cap, default 6; a larger bound is a compile error |
-| `count(DISTINCT end)` over a bounded path | later | reach | as above |
-| `*`, `*m..` | later | reach or recursive CTE with a cap | reaching the cap is an error, never a silently shorter answer |
+| `count(DISTINCT end)` over a bounded path | later | reach, only for a lower bound of 0 or 1 | as above |
+| `*`, `*m..` | later | recursive CTE with a cap, or reach for `*0..` and `*1..` | reaching the cap is an error, never a silently shorter answer |
 | `shortestPath` | later | two-sided host search | default depth 15 |
 | `allShortestPaths` | later | the same search, keeping predecessors | not measured |
 
 Every statement runs under a timeout through the database's interrupt call. A depth cap alone does not bound the work: DuckDB also accepts an aggregate inside recursion that never ends.
+
+The conditions on reach come from [a later check](cypher-paths-checked.md), which compared these forms with a breadth-first search, found that undirected patterns also need a check for the start node, and recommends a row budget.
 
 ## Open for decision
 
@@ -480,6 +501,11 @@ VAL = table(["check", "observed"], val_rows)
 VS = """# Result values, explain, and safety
 
 Research note, 2026-11-30, for issues #42 and #44. Nothing here is implemented yet.
+
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- If the open graph of [graph first use](graph-first-use.md) is accepted, an open node can have several labels, so its element id would name the open graph and the node id. Whether moving a name into a typed table may change ids has to be decided before ids are public. Unknown names, refused below, would be allowed there.
+- [Engine prior work](engine-prior-work.md) recommends that `cypherglot` also raise errors by making the SQL fail on purpose, for connections without registered functions.
 
 ## The value type
 
@@ -582,6 +608,11 @@ quant = census["by_group"]["expressions/quantifier"]
 CT = """# Conformance on a fixed schema, and how translations are tested
 
 Research note, 2026-11-30, for issues #38 and #43.
+
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- [Engine prior work](engine-prior-work.md): ClickGraph reports 402 of 402 TCK read scenarios passing, yet its own comparison with Neo4j scored 353 correct and 94 wrong or failing. It recommends committing Neo4j results as expected files, so that pull requests compare without a server, and never reporting a TCK count without the differential result.
+- Strategy B is said below to test a mapping users do not have. With the open graph of [graph first use](graph-first-use.md) they would have it, and that note recommends running both strategies ([#38](https://github.com/humemai/humemdb/issues/38)).
 
 ## The openCypher TCK
 

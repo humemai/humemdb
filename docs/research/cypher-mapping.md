@@ -2,6 +2,12 @@
 
 Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is implemented yet.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- [Graph storage designs](graph-storage-designs.md) ran this mapping (its design A) on SQLite, with plain SQL writes and foreign keys off. Deleting a person left 10 relationships pointing nowhere, a reused id inherited the old label, and the text `'0.95'` written to a `REAL` column became a number, which changed a later filter. Today's plan adds no triggers on the user's tables.
+- That note and [graph first use](graph-first-use.md) recommend generic tables, on request, as a second source of the same mapping for names the schema does not have. Graph first use would then move a relationship type column, labels from a second table, and a JSON property column into the first mapping work ([#62](https://github.com/humemai/humemdb/issues/62)).
+- The [landscape note](landscape.md) recommends a library over plain SQLite first. This note gives catalog reading, the metadata table, and the fingerprint check to `humemdb`, so a library-only release needs another owner for them ([#58](https://github.com/humemai/humemdb/issues/58)).
+
 ## Recommendation
 
 - The mapping is **data**: a list of node sources and relationship sources over the user's tables. No special tables.

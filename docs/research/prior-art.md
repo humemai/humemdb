@@ -6,6 +6,8 @@ Confidence: (primary) means we read the project's own documentation. (blog) mean
 
 Update, 2026-11-30: LadybugDB now replicates SQLite into its own store, which the [engine prior work note](engine-prior-work.md) covers. Two points below were also followed up. The position in section 1, DuckDB attached to the SQLite file, does not hold for an embedded library ([analytics note](analytics-path.md)). The `vec1` documentation that section 2 could not read is covered by the [vector note](vector-path.md).
 
+Update, 2026-11-30, later: the [landscape note](landscape.md) covers Mem0, Cognee, Graphiti, LanceDB, and SurrealDB, which section 3 did not. It finds more projects with the same idea, some of them storing the graph in a SQLite file (Velr, GraphQLite), and a graph over your own tables is no longer open ground for reads (LadybugDB's SQLite extension), which weakens the position of section 3.
+
 ## 1. Combining SQLite and DuckDB
 
 - **DuckDB's `sqlite` extension** (primary). `ATTACH 'file.db' (TYPE sqlite)` lets DuckDB read **and write** a SQLite file with ordinary SQL. Locking stays SQLite's: many readers, one writer, handled by the SQLite library. The extension is listed as a DuckDB-team extension in the secondary support tier (best effort), and it can read databases written by Turso. The older `sqlite_scan` and `sqlite_attach` functions are deprecated.

@@ -6,7 +6,7 @@ CypherGlot is meant to be a Rust library that compiles Cypher, reads and writes,
 
 What is not decided, on purpose: how tables map to a graph (inferred from keys, declared, or both, and in which language), how writes are translated, which part of Cypher comes first, and how results are typed. These are research questions, tracked in the issues with the label `crate:cypherglot`.
 
-The crate lives in the HumemDB repository and does not depend on `humemdb`, so it can be published on its own. The research note is `docs/research/cypherglot-prior-art.md` at the repository root.
+The crate lives in the HumemDB repository and does not depend on `humemdb`, so it can be published on its own. The research notes are in `docs/research` at the repository root; start with `docs/README.md` there.
 
 The earlier Python version is kept on the `legacy/main` branch (tag `legacy-final`) of the archived `humemai/cypherglot` repository, which is private. Nothing of it carries over unless the research reuses it on purpose.
 

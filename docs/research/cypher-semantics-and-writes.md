@@ -2,6 +2,13 @@
 
 Research note, 2026-11-30, for issues #36 and #35. The SQL here is written by hand: there is no translator yet.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- Deciding type mismatches at compile time is not enough on SQLite, where one column can hold values of several types. In [graph storage designs](graph-storage-designs.md), after one property held `0.9`, `'certain'`, and `'0.95'`, the plain filter `confidence > 0.5` returned facts [1, 2, 3] in all four designs, where Cypher returns [3]. A compiler has to add a type test (`typeof` or `json_type`).
+- Version 0 refuses unknown names, `SET n:Label`, and `MERGE` without a unique constraint. [Graph first use](graph-first-use.md) proposes to allow all three inside generic tables that a database asks for, and to keep the refusals elsewhere ([#62](https://github.com/humemai/humemdb/issues/62)).
+- The [landscape note](landscape.md) would build writes only after outside users want the Cypher path, while [engine prior work](engine-prior-work.md) counts writes as part of the narrow gap ([#58](https://github.com/humemai/humemdb/issues/58)).
+- Raising on division by zero relies on a registered function. For connections without one, engine prior work proposes SQL that fails on purpose.
+
 ## How this was checked
 
 `experiments/cypher/diff.py` loads one small graph into Neo4j 2026.10.2 and, as mapped tables, into SQLite 3.54.1, DuckDB 2.0.1, and PostgreSQL 19. It runs 38 read rules and 16 write statements and compares rows, or the whole graph after a write. The toy data has parallel relationships, a self loop, nulls, a non-ASCII name, a name with `%` and `_`, and an isolated node.

@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for [#16](https://github.com/humemai/humemdb/issues/16). Current releases on that day: SQLite 3.54.1, DuckDB 2.0.1 (LTS), `rusqlite` 0.43.0 with `libsqlite3-sys` 0.40.0, `duckdb` (duckdb-rs) 1.20001.0.
 
+Later finding, 2026-11-30: Cargo allows one `libsqlite3-sys` in a build, so by their version requirements (not run) an application on sqlx 0.8.6 cannot add a library that needs `rusqlite` 0.43.0, while sqlx 0.9.1 accepts the newer binding ([engine prior work](engine-prior-work.md#7-rust-access-to-sqlite-and-duckdb)).
+
 ## Recommendation
 
 1. **SQLite: `rusqlite` with `bundled`.** The same SQLite on every platform, a version above the [WAL-reset floor](concurrency-and-durability.md#version-floor), and compile options under the project's control. A system build can be offered to distributors, with a version check at open.
@@ -62,7 +64,7 @@ The build directory after compiling DuckDB from source took 931M (Linux x86_64),
 | sqlite-vec | MIT or Apache-2.0 | two licence files |
 | usearch | Apache-2.0 | only if chosen |
 | tiervec | Apache-2.0 | |
-| SQLite.ai `sqlite-vector` | Elastic License 2.0 | excluded ([prior art](prior-art.md)) |
+| SQLite.ai `sqlite-vector` | Elastic License 2.0 | excluded ([prior art](prior-art.md)). Correction, 2026-11-30: its licence file, changed 2026-09-10, is now Apache-2.0 ([landscape note](landscape.md)) |
 | HumemDB | Apache-2.0 | |
 
 Everything the recommendation uses is compatible with an Apache-2.0 library. A binary release still needs a notices file: crate licences can be collected and checked in CI (for example with `cargo-deny`), and the C and C++ code inside DuckDB has to be listed from its own source tree. That list has not been made.

@@ -6,6 +6,8 @@ This note was written before `crates/cypherglot` moved into the HumemDB reposito
 
 Update, 2026-11-30: the [engine prior work note](engine-prior-work.md) adds active translators that this note missed, confirms the PostgreSQL revert of section 1 from the commit itself, and corrects section 4: GQL parsers in Rust now exist inside database projects.
 
+Update, 2026-11-30, later: section 2 misses that LadybugDB's SQLite extension declares a relationship table over a SQLite table and runs `MATCH` over it, in its source and tests ([landscape note](landscape.md)), so a graph over your own tables is no longer open ground for reads. The landscape and engine prior work notes still found no tool that writes through Cypher to an application's own SQLite tables. Section 6 left GraphQLite's version open: its latest release is v1.0.0 (2026-11-10).
+
 Confidence: facts marked (primary) come from the vendor or project documentation we could read. Facts marked (blog) come from third-party posts and need confirming before we rely on them. Facts marked (self-report) are claims by the project itself.
 
 ## 1. The standards path is read-only everywhere we looked

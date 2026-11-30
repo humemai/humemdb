@@ -2,6 +2,12 @@
 
 Research note, 2026-11-30, for issues #41 and #37.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged. The path proposals are extended by [the paths check](cypher-paths-checked.md) ([#37](https://github.com/humemai/humemdb/issues/37)):
+
+- A cap of 6 does not bound the work: from a leaf of a hub of degree 1,000, `*1..4` already builds 1,000,001 trails. The check recommends a budget of 10 million rows of the recursion per statement, with an error when it is exceeded.
+- For undirected recursion it recommends two recursive terms on SQLite and `UNION ALL` on DuckDB.
+- DuckDB `USING KEY` is good on short paths and slow on long ones: 2,002 ms on a chain of 4,000, against 68 for the plain recursion.
+
 ## Feature table
 
 `experiments/cypher/dialect_probe.py` runs 93 small probes against SQLite 3.38.5, 3.44.2, and 3.54.1, DuckDB 1.1.3, 1.4.5, and 2.0.1, and PostgreSQL 14, 18, and 19. A cell shows the returned rows, `error`, or what happened. The full results are in `experiments/cypher/results/`.

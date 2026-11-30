@@ -1,0 +1,12 @@
+# Experiment crate, not part of the repository workspace.
+[workspace]
+
+[package]
+name = "rusqlite-probe"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }

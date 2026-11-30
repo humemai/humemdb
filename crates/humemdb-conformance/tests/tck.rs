@@ -15,7 +15,7 @@ use humemdb_conformance::tck::{self, Listing};
 fn the_listing_agrees_with_its_summary() {
     let l = Listing::load().unwrap();
     assert_eq!(
-        l.scenarios_in_tck, 3878,
+        l.scenarios_in_tck, 3880,
         "the census of docs/research/cypher-conformance-and-testing.md"
     );
     let mut per: BTreeMap<&str, [u64; 2]> = BTreeMap::new();
@@ -99,6 +99,22 @@ fn every_scenario_keeps_its_outcome() {
         .filter(|(g, w)| g != w)
         .map(|(g, w)| format!("{g}, was {w}"))
         .collect();
+    // name the scenarios that came or went, with their outcome, rather than only their number
+    let id = |l: &String| l.split('\t').next().unwrap_or_default().to_owned();
+    let known: BTreeSet<String> = want.iter().map(id).collect();
+    let listed: BTreeSet<String> = got.iter().map(id).collect();
+    let added: Vec<&str> = lines
+        .iter()
+        .filter(|l| !known.contains(&id(l)))
+        .map(String::as_str)
+        .collect();
+    let removed: Vec<&str> = known.difference(&listed).map(String::as_str).collect();
+    assert!(
+        added.is_empty() && removed.is_empty(),
+        "scenarios added (write them with HUMEMDB_BLESS=1):\n{}\nscenarios removed:\n{}",
+        added.join("\n"),
+        removed.join("\n")
+    );
     assert_eq!(got.len(), want.len(), "a scenario was added or removed");
     assert!(
         changed.is_empty(),

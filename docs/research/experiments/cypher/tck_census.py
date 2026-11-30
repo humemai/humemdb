@@ -95,6 +95,11 @@ def parse_feature(path: Path):
 
     while i < len(lines):
         t = lines[i].strip()
+        if t.startswith("#"):
+            # a comment line outside a docstring (block() reads docstrings whole): a commented-out
+            # step or scenario, as [15] of Literals3.feature and Literals7.feature (#124)
+            i += 1
+            continue
         if t.startswith("Scenario Outline:") or t.startswith("Scenario:"):
             cur = {"name": t.split(":", 1)[1].strip(), "outline": t.startswith("Scenario Outline"),
                    "setup": [], "query": [], "control": [], "examples": [], "error": None,

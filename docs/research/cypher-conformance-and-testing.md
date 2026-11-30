@@ -11,14 +11,14 @@ Research note, 2026-11-30, for issues #38 and #43.
 
 ## The openCypher TCK
 
-3878 scenarios after expanding outlines (`experiments/cypher/tck_census.py`). 919 of them build a graph first, 2959 do not. 694 expect an error. 318 run a writing query. 442 of the setups create a node without a label, 18 create a node with several labels.
+3880 scenarios after expanding outlines (`experiments/cypher/tck_census.py`). 919 of them build a graph first, 2961 do not. 695 expect an error. 318 run a writing query. 442 of the setups create a node without a label, 18 create a node with several labels.
 
 | strategy | scenarios it can represent | what the number means |
 |---|---|---|
-| A: the harness creates one table per label from each scenario's setup | 3812 | the product's mapping model before #102; no multi-label node, no property with two types, no list property in setup |
-| A, also without unlabeled nodes | 3410 | if there is no catch-all table for them |
-| B: one dynamic label column and a JSON property column | 3856 | tests a mapping users do not have; hides type and key behavior |
-| C: read queries only, data loaded outside the library | 3560 | says nothing about writes |
+| A: the harness creates one table per label from each scenario's setup | 3814 | the product's mapping model before #102; no multi-label node, no property with two types, no list property in setup |
+| A, also without unlabeled nodes | 3412 | if there is no catch-all table for them |
+| B: one dynamic label column and a JSON property column | 3858 | tests a mapping users do not have; hides type and key behavior |
+| C: read queries only, data loaded outside the library | 3562 | says nothing about writes |
 
 These counts say what each strategy can hold, not what passes.
 
@@ -27,7 +27,7 @@ These counts say what each strategy can hold, not what passes.
 1. The harness builds tables and a mapping from the scenario's setup with its own small loader (strategy A). The setup never goes through the translator. Unlabeled nodes go to one catch-all node table.
 2. The query is compiled against that mapping and run on SQLite. It passes only if the result matches (in order where the TCK says so), the side effects computed by comparing the tables before and after match, or the expected error is raised in the expected phase.
 3. Every scenario gets exactly one outcome: passed, failed, unsupported (a matrix id), or not representable (with the reason). Nothing leaves the denominator.
-4. Publish a table per TCK group with those four counts, split by with and without graph data. No single percentage. For scale: the temporal and quantifier groups alone hold 1608 of 3878 scenarios, and a large part of the rest never touches a table.
+4. Publish a table per TCK group with those four counts, split by with and without graph data. No single percentage. For scale: the temporal and quantifier groups alone hold 1608 of 3880 scenarios, and a large part of the rest never touches a table.
 5. A new failure fails CI. An unsupported scenario that starts to pass must be moved by updating the matrix.
 
 ## Test layers

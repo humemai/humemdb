@@ -113,14 +113,14 @@ The smallest set that expresses all of them is much larger than a first version:
 
 ## openCypher TCK
 
-The TCK at 677cbaf (2026-03-20) has 3878 scenarios after expanding scenario outlines. The five largest groups are `expressions/temporal` (1004), `expressions/quantifier` (604), `clauses/match` (381), `clauses/with-orderBy` (292), `expressions/list` (185).
+The TCK at 677cbaf (2026-03-20) has 3880 scenarios after expanding scenario outlines. The five largest groups are `expressions/temporal` (1004), `expressions/quantifier` (604), `clauses/match` (381), `clauses/with-orderBy` (292), `expressions/list` (185).
 
 The table gives an **upper bound**: scenarios whose query uses no excluded feature and whose setup fits the mapping: a table per label set, with a label on every table that carries it. Passing them still has to be shown ([conformance note](cypher-conformance-and-testing.md)).
 
 | step | scenarios at most | with graph data | without graph data | of them expecting an error |
 |---|---|---|---|---|
-| first slice (reads) | 817 | 192 | 625 | 295 |
-| version 0, reads | 1504 | 527 | 977 | 440 |
+| first slice (reads) | 819 | 192 | 627 | 296 |
+| version 0, reads | 1506 | 527 | 979 | 441 |
 | version 0, writes | 284 | 168 | 116 | 38 |
 
 A large share of these scenarios builds no graph, so they test expression meaning and not the mapping. This is why counts are published per group and never as one percentage.

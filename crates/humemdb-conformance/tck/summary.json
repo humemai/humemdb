@@ -1,10 +1,10 @@
 {
  "tck": "https://github.com/opencypher/openCypher",
  "commit": "677cbafabb8c3c5eed458fd3b1ec0daec8d67d23",
- "scenarios_in_tck": 3878,
- "scenarios_in_scope": 1687,
+ "scenarios_in_tck": 3880,
+ "scenarios_in_scope": 1689,
  "totals": {
-  "scenarios": 1687,
+  "scenarios": 1689,
   "not representable": 305
  },
  "with_setup": {
@@ -12,7 +12,7 @@
   "not representable": 305
  },
  "expect_error": {
-  "scenarios": 536,
+  "scenarios": 537,
   "not representable": 7
  },
  "groups": {
@@ -81,7 +81,7 @@
    "not representable": 1
   },
   "expressions/literals": {
-   "scenarios": 129,
+   "scenarios": 131,
    "not representable": 0
   },
   "expressions/map": {

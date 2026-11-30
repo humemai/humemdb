@@ -73,26 +73,6 @@ def table_rows(lines, j):
     return rows, j
 
 
-class Uncommented:
-    """A feature file with its comment lines outside docstrings blanked, as Gherkin skips them; it
-    has the `read_text` of a path, for census.parse_feature and extras. The census parser reads a
-    commented-out `When executing query:` as a step, so in Literals3.feature and Literals7.feature
-    scenario [14] took the query of the commented-out [15] and the query and outcome of [16] (the
-    census does not list [16], so it gets no case either way)."""
-
-    def __init__(self, path):
-        lines, inside = path.read_text(encoding="utf-8").split("\n"), False
-        for i, line in enumerate(lines):
-            if line.strip() == '"""':
-                inside = not inside
-            elif not inside and line.lstrip().startswith("#"):
-                lines[i] = ""
-        self.text = "\n".join(lines)
-
-    def read_text(self, encoding="utf-8"):
-        return self.text
-
-
 def extras(path):
     """Per scenario, in file order: parameters, result table, order and list flags, control query.
     Also the setup blocks of the file's Background, which census.parse_feature does not read."""
@@ -101,6 +81,9 @@ def extras(path):
     while i < len(lines):
         t = lines[i].strip()
         low = t.lower()
+        if t.startswith("#"):  # a comment line outside a docstring, as in census.parse_feature
+            i += 1
+            continue
         if cur is None and low.endswith("having executed:"):  # in the Background
             j, block = i + 2, []
             while lines[j].strip() != '"""':
@@ -331,9 +314,8 @@ def main():
     for f in sorted(root.rglob("*.feature")):
         rel = f.relative_to(root)
         group = "/".join(rel.parts[:2]) if len(rel.parts) > 2 else rel.parts[0] + "/" + rel.stem
-        text = Uncommented(f)
-        parsed, more = census.parse_feature(text), {}
-        scenario_extras, background = extras(text)
+        parsed, more = census.parse_feature(f), {}
+        scenario_extras, background = extras(f)
         for m in scenario_extras:  # by name, so that a scenario one parser skips cannot shift the others
             more.setdefault(m["name"], []).append(m)
         for sc in parsed:

@@ -4,12 +4,13 @@ Status: pre-alpha, restarted from scratch on 2026-11-15. There is no code yet.
 
 The idea to test: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries, a vector index (SQLite's `vec1` or tiervec) serves vector search, `humemdb-cypher` gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety and routing. SQL and Cypher in, one database file out. The research notes below test this idea. Among other things they recommend `vec1` before tiervec, and no DuckDB in the first release. Two of the newest notes recommend starting narrower, with a Cypher library over the application's own SQLite tables, and on 2026-11-30 that became the current decision: the first product is `humemdb-cypher` on the application's connection and in its transaction, and writes, the database layer, and the generic graph tables wait until three schemas or users from outside the project want the Cypher path. Each decision is open to change: see the [state of the research](docs/README.md).
 
-## One repository, two crates
+## One repository, three crates
 
 | Path | What it is |
 |---|---|
 | `crates/humemdb-cypher` | Cypher to SQL over ordinary tables. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
+| `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
 | `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. Its crate here was renamed to `humemdb-cypher` on 2026-11-30 and is the Cypher path of HumemDB. At the merge both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.

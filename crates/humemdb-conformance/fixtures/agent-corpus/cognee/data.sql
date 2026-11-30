@@ -1,0 +1,15 @@
+INSERT INTO "documentchunk_node" ("_key", "belongs_to_set", "chunk_index", "id", "name", "text", "type") VALUES (1, '["set1"]', 0, 'c1', 'chunk 1', 'Alice met Bob', 'DocumentChunk');
+INSERT INTO "entity_node" ("_key", "belongs_to_set", "description", "feedback_weight", "id", "name", "type") VALUES (1, '["set1"]', 'a person', 0.5, 'n1', 'alice', 'Entity');
+INSERT INTO "entity_node" ("_key", "belongs_to_set", "description", "feedback_weight", "id", "name", "type") VALUES (2, '["set1"]', 'a person', 0.5, 'n2', 'bob', 'Entity');
+INSERT INTO "entitytype_node" ("_key", "id", "name", "type") VALUES (1, 'n3', 'person', 'EntityType');
+INSERT INTO "nodeset_node" ("_key", "id", "name", "type") VALUES (1, 'ns1', 'set1', 'NodeSet');
+INSERT INTO "textdocument_node" ("_key", "belongs_to_set", "id", "name", "type", "updated_at") VALUES (1, '["set1"]', 'd1', 'notes.txt', 'TextDocument', 1767225600000);
+INSERT INTO "timestamp_node" ("_key", "id", "name", "time_at", "timestamp_str", "type") VALUES (1, 'n4', '2026-01-01', 1767225600000, '2026-01-01', 'Timestamp');
+INSERT INTO "belongs_to_set" ("_key", "_from", "_to", "relationship_name") VALUES (1, 1, 1, 'belongs_to_set');
+INSERT INTO "contains" ("_key", "_from", "_to", "edge_object_id", "feedback_weight", "relationship_name") VALUES (1, 1, 1, 'r1', 0.5, 'contains');
+INSERT INTO "contains" ("_key", "_from", "_to", "edge_object_id", "feedback_weight", "relationship_name") VALUES (2, 1, 2, 'r2', 0.5, 'contains');
+INSERT INTO "is_a" ("_key", "_from", "_to", "edge_object_id", "relationship_name") VALUES (1, 1, 1, 'r3', 'is_a');
+INSERT INTO "is_a" ("_key", "_from", "_to", "edge_object_id", "relationship_name") VALUES (2, 2, 1, 'r4', 'is_a');
+INSERT INTO "is_part_of" ("_key", "_from", "_to", "edge_object_id", "relationship_name") VALUES (1, 1, 1, 'r0', 'is_part_of');
+INSERT INTO "knows" ("_key", "_from", "_to", "edge_object_id", "relationship_name") VALUES (1, 1, 2, 'r5', 'knows');
+INSERT INTO "made_from" ("_key", "_from", "_to", "relationship_name") VALUES (1, 1, 1, 'made_from');

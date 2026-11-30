@@ -1,0 +1,270 @@
+{
+ "nodes": [
+  {
+   "table": "person",
+   "labels": [
+    "Person"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "city",
+     "column": "city",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "session",
+   "labels": [
+    "Session"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "title",
+     "column": "title",
+     "type": "string"
+    },
+    {
+     "name": "started_at",
+     "column": "started_at",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "message",
+   "labels": [
+    "Message"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "seq",
+     "column": "seq",
+     "type": "integer"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "tool",
+   "labels": [
+    "Tool"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "version",
+     "column": "version",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "fact",
+   "labels": [
+    "Fact"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "predicate",
+     "column": "predicate",
+     "type": "string"
+    },
+    {
+     "name": "object",
+     "column": "object",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "IN_SESSION",
+   "kind": "foreign_key",
+   "table": "message",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "session",
+    "columns": [
+     "session_id"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "AUTHOR",
+   "kind": "foreign_key",
+   "table": "message",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "author_id"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "ABOUT",
+   "kind": "foreign_key",
+   "table": "fact",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "fact",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "subject_id"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "SOURCE",
+   "kind": "foreign_key",
+   "table": "fact",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "fact",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "message",
+    "columns": [
+     "source_id"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "SUPERSEDED_BY",
+   "kind": "foreign_key",
+   "table": "fact",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "fact",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "fact",
+    "columns": [
+     "superseded_by"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "USED",
+   "kind": "junction",
+   "table": "message_tool",
+   "key": [
+    "message_id",
+    "tool_id"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "message_id"
+    ]
+   },
+   "to": {
+    "table": "tool",
+    "columns": [
+     "tool_id"
+    ]
+   },
+   "properties": [
+    {
+     "name": "ok",
+     "column": "ok",
+     "type": "boolean"
+    }
+   ]
+  }
+ ],
+ "needs": []
+}

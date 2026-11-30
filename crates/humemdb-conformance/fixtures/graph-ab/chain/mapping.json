@@ -1,0 +1,42 @@
+{
+ "nodes": [
+  {
+   "table": "step",
+   "labels": [
+    "Step"
+   ],
+   "key": [
+    "i"
+   ],
+   "properties": [
+    {
+     "name": "i",
+     "column": "i",
+     "type": "integer"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "NEXT",
+   "kind": "junction",
+   "table": "next",
+   "key": [],
+   "from": {
+    "table": "step",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "step",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": []
+}

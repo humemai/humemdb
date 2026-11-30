@@ -1,0 +1,103 @@
+# humemdb-conformance
+
+The test side of milestone M1: Cypher cases over small SQLite fixtures, with the answer Neo4j gave on the same graph, and a runner that gives each case one of four outcomes. A compiler plugs in through one trait. Until `humemdb-cypher` has a compiler, a stub refuses every statement, so CI shows every case as refused. Not published. The rules come from [the conformance note](../../docs/research/cypher-conformance-and-testing.md) (issues [#38](https://github.com/humemai/humemdb/issues/38) and [#43](https://github.com/humemai/humemdb/issues/43)).
+
+| path | what |
+|---|---|
+| `fixtures/agent-corpus/` | the 158 statements of the [agent Cypher corpus](../../docs/research/experiments/agent-cypher/README.md) that version 0 runs, over that note's 8 fixtures |
+| `fixtures/graph-ab/` | the 35 read cases of the [graph engines A/B](../../docs/research/graph-engines-ab.md) (awkward and own), over that experiment's application tables |
+| `fixtures/<suite>/cases.jsonl` | one case per line: statement, parameters, fixture, whether order counts, Neo4j's answer |
+| `fixtures/<suite>/<fixture>/` | `schema.sql`, `data.sql`, and `mapping.json` |
+| `fixtures/neo4j.json` | the Neo4j image (by digest), version, and driver the answers came from |
+| `tck/scope.jsonl`, `tck/summary.json` | the openCypher TCK scenarios in the version 0 subset, each with its outcome |
+| `src/lib.rs` | loading, the `Subject` trait, the judge, the runner, and the tables |
+| `src/stub.rs` | the stub compiler, `RefuseAll` |
+| `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
+| `tools/tck_scope.py` | write the TCK listing from an openCypher checkout |
+| `../../.github/workflows/conformance-neo4j.yml` | the nightly comparison with the pinned Neo4j, off by default |
+
+Run `cargo run -p humemdb-conformance` for the tables below, `cargo test -p humemdb-conformance` for the checks.
+
+## Outcomes
+
+Every case gets exactly one outcome, and nothing leaves the count.
+
+| outcome | when |
+|---|---|
+| same answer | Neo4j answered, and the subject returned the same column names and the same rows: as a multiset, or in order when the statement ends with `ORDER BY`. Values are typed: `1` is not `1.0`, `true` is not `1`. Floats compare to 12 significant digits. |
+| same error | both raised, with the same Neo4j error class (the last part of the code, for example `ParameterMissing`) |
+| refused with a named fix | the subject refused with a support matrix id and the fix (the table, mapping entry, or option that would make it work). A refusal without a fix is wrong. |
+| wrong | anything else: other rows or columns, an error where Neo4j answered, an answer where Neo4j raised, another error class, or a panic |
+
+The TCK listing uses the four outcomes of the note: passed (same answer or same error), failed (wrong), unsupported (refused with a named fix), and not representable (one table per label, built from the scenario's setup, cannot hold the graph). It reports four counts per TCK group and no single percentage.
+
+## Answers
+
+Rows are lists of values in the order of `columns`, in JSON with tags for what JSON has no type for:
+
+| Cypher value | JSON |
+|---|---|
+| null, boolean, integer, float, string | the JSON value (`1` and `1.0` stay apart) |
+| list, map | array, object |
+| node | `{"$node": {"labels": [...sorted], "properties": {...}}}` |
+| relationship | `{"$relationship": {"type": "T", "properties": {...}}}` |
+| path | `{"$path": {"nodes": [...], "relationships": [...]}}` |
+| date, datetime, localdatetime, time, localtime, duration | `{"$date": "2026-01-01"}` and so on, ISO text |
+| point | `{"$point": {"srid": 4326, "coordinates": [x, y]}}` |
+| `elementId()`, and `id()` in a column `id(x) AS name` | `{"$id": "<table>:<key>"}`, the fixture row it names |
+
+`labels()` has no defined order, so a list of strings that is the label set of a node table is sorted on both sides. Parameters use the same form.
+
+## Mapping
+
+`mapping.json` describes how the fixture's tables are a graph, in the harness's own form; an adapter turns it into the compiler's mapping.
+
+```json
+{"nodes": [{"table": "person", "labels": ["Person"], "key": ["id"],
+            "properties": [{"name": "age", "column": "age", "type": "integer"}]}],
+ "relationships": [
+   {"type": "KNOWS", "kind": "junction", "table": "knows", "key": ["id"],
+    "from": {"table": "person", "columns": ["a"]}, "to": {"table": "person", "columns": ["b"]}, "properties": []},
+   {"type": "LIVES_IN", "kind": "foreign_key", "table": "person", "key": ["id"],
+    "from": {"table": "person", "columns": ["id"]}, "to": {"table": "city", "columns": ["city_id"]}, "properties": []}],
+ "needs": []}
+```
+
+`from.columns` and `to.columns` are columns of the relationship's `table` that hold the key of the end table. `needs` lists what a fixture uses beyond one label per table and one table per label: several labels on one table, a label or a relationship type on several tables, and list, point, or temporal properties (stored as JSON or ISO text). The graph A/B fixtures are the application's own tables and need nothing. The agent corpus fixtures are built from the Neo4j graph (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`), 6 of the 8 spread a label or a relationship type over several tables, and 5 of them also put several labels on one table, which the [mapping note](../../docs/research/cypher-mapping.md) lists as later. 149 of the 158 cases are on those 6 fixtures.
+
+## Plugging in the compiler
+
+Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's mapping, call `compile(statement, mapping, Dialect::Sqlite, options)`, run the steps on the connection the runner passes (a fresh in-memory database holding the fixture), and decode the rows into the values above. A syntax error becomes `Response::Error` with class `SyntaxError`, a semantic error the Neo4j class it stands for, and `Error::Unsupported { feature }` becomes `Response::Refused` with the matrix id and its fix. Then run the adapter where `src/main.rs` runs `RefuseAll`, and turn `the_stub_refuses_every_case` into the list of outcomes each case must keep, so that a new wrong answer fails CI.
+
+`tests/hand_sql.rs` shows a subject that runs SQL: the hand-written SQLite of the graph A/B, on the same fixtures.
+
+## Today
+
+<!-- counts:start -->
+Generated by `cargo run -p humemdb-conformance` (the full tables, per group, are in the CI job summary).
+
+Subject: `stub (refuses everything)`. Cases: 193.
+
+| suite | group | cases | same answer | same error | refused with a named fix | wrong |
+|---|---|---:|---:|---:|---:|---:|
+| **agent-corpus** | all | 158 | 0 | 0 | 158 | 0 |
+| **graph-ab** | all | 35 | 0 | 0 | 35 | 0 |
+
+openCypher at `677cbafabb8c`: 1684 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
+
+| group | scenarios | with a graph | passed | failed | unsupported | not representable |
+|---|---:|---:|---:|---:|---:|---:|
+| **all** | 1684 | 608 | 0 | 0 | 1377 | 307 |
+<!-- counts:end -->
+
+## Recording again
+
+`tools/record.sh` starts the Neo4j image of `fixtures/neo4j.json` (2 CPUs on cores 4 to 15, 4 GB), loads each fixture, exports its graph into tables, runs every case in a transaction that is rolled back, and removes the container. With `--check` it writes nothing and exits 1 when an answer differs from the committed one; the nightly job runs that. `tools/tck_scope.py <openCypher checkout>` writes the TCK listing at the commit it pins.
+
+## Limits
+
+- Under `ORDER BY`, rows that tie may come in another order and then count as wrong.
+- `id()` is mapped to a fixture row only in a result column of the form `id(x) AS name` or `id(x)`, and only for nodes.
+- The agent corpus answers come from that note's parameters and fixtures, so many reads return few rows (61 of 158 return none).
+- Neo4j answered in its default language, `CYPHER 25`.
+- The TCK listing is not run yet: running it needs the loader that builds tables and a mapping from each scenario's setup (strategy A of the note), and the scenario parameters, which the census parser does not read.

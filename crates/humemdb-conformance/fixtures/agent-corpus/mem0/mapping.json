@@ -1,0 +1,125 @@
+{
+ "nodes": [
+  {
+   "table": "entity",
+   "labels": [
+    "__Entity__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created",
+     "column": "created",
+     "type": "integer"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "mentions",
+     "column": "mentions",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "user_id",
+     "column": "user_id",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "integer"
+    },
+    {
+     "name": "mentions",
+     "column": "mentions",
+     "type": "integer"
+    },
+    {
+     "name": "valid",
+     "column": "valid",
+     "type": "boolean"
+    }
+   ]
+  },
+  {
+   "type": "LIKES",
+   "kind": "junction",
+   "table": "likes",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "integer"
+    },
+    {
+     "name": "invalidated_at",
+     "column": "invalidated_at",
+     "type": "datetime"
+    },
+    {
+     "name": "mentions",
+     "column": "mentions",
+     "type": "integer"
+    },
+    {
+     "name": "valid",
+     "column": "valid",
+     "type": "boolean"
+    }
+   ]
+  }
+ ],
+ "needs": [
+  "a datetime property",
+  "a list property"
+ ]
+}

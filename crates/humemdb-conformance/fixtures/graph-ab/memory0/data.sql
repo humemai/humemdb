@@ -1,0 +1,13 @@
+INSERT INTO "person" ("id", "name", "city") VALUES (1, 'Ada', 'Utrecht');
+INSERT INTO "person" ("id", "name", "city") VALUES (2, 'Bo', 'Delft');
+INSERT INTO "session" ("id", "title", "started_at") VALUES (1, 'trip planning', '2026-11-01');
+INSERT INTO "session" ("id", "title", "started_at") VALUES (2, 'health', '2026-11-20');
+INSERT INTO "message" ("id", "seq", "text", "session_id", "author_id") VALUES (1, 1, 'I live in Utrecht', 1, 1);
+INSERT INTO "message" ("id", "seq", "text", "session_id", "author_id") VALUES (2, 2, 'Book a train', 1, 1);
+INSERT INTO "message" ("id", "seq", "text", "session_id", "author_id") VALUES (3, 1, 'Hi', 2, 2);
+INSERT INTO "tool" ("id", "name", "version") VALUES (1, 'calendar', '1');
+INSERT INTO "tool" ("id", "name", "version") VALUES (2, 'search', '3');
+INSERT INTO "fact" ("id", "predicate", "object", "subject_id", "source_id", "superseded_by") VALUES (1, 'lives_in', 'Utrecht', 1, 1, NULL);
+INSERT INTO "fact" ("id", "predicate", "object", "subject_id", "source_id", "superseded_by") VALUES (2, 'likes', 'trains', 1, 2, NULL);
+INSERT INTO "fact" ("id", "predicate", "object", "subject_id", "source_id", "superseded_by") VALUES (4, 'lives_in', 'Leiden', 1, NULL, 1);
+INSERT INTO "message_tool" ("message_id", "tool_id", "ok") VALUES (2, 1, 1);

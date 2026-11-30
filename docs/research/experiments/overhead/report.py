@@ -3,6 +3,7 @@
 One run:   uv run --no-project python report.py results/<run> --note ../../cypher-overhead.md
            [--comment comment.md]
 A study:   uv run --no-project python report.py --study results/<study>/rep-*
+A change:  uv run --no-project python report.py results/<after> --before results/<before>
 
 The first form writes the generated tables between the result markers of the note (and the
 summary for the issue comment). The second form reads repeated runs of the same parts and
@@ -241,6 +242,43 @@ def verdicts(recs):
     return table(["rule", "limit", "checked", "over", "which"], rows)
 
 
+def over(r):
+    """The rules R3 to R5 that one pair crosses."""
+    c, h = r["compiled"], r["hand"]
+    hn, cn = h["exec_ns"]["median"], c["exec_ns"]["median"]
+    out = []
+    if (cn - hn > SMALL_DIFF_NS) if hn < SMALL_NS else (cn / hn > RATIO):
+        out.append("R3")
+    if c["run"]["memory_peak_bytes"] > MEM_FACTOR * h["memory_peak_bytes"] + MEM_SLACK:
+        out.append("R4")
+    if c["run"]["pages_warm"] > PAGE_FACTOR * h["pages_warm"] + PAGE_SLACK:
+        out.append("R5")
+    return out
+
+
+def compare(before, after):
+    """Pairs over a limit in either run, before and after (a -> b), and the R3 geometric mean."""
+    b = {(r["workload"], r["id"]): r for r in paired(before)}
+    rows = []
+    for r in paired(after):
+        o = b.get((r["workload"], r["id"]))
+        if not o or not (over(o) or over(r)):
+            continue
+        def pair(f):
+            return f"{f(o)} → {f(r)}"
+        rows.append([f"`{r['id']}`", r["workload"],
+                     pair(lambda x: f"{ratio(x):.2f}"),
+                     pair(lambda x: f"{x['compiled']['run']['vm_steps']:,}/{x['hand']['vm_steps']:,}"),
+                     pair(lambda x: f"{x['compiled']['run']['pages_warm']}/{x['hand']['pages_warm']}"),
+                     pair(lambda x: f"{x['compiled']['run']['memory_peak_bytes'] / 1024:,.0f}/{x['hand']['memory_peak_bytes'] / 1024:,.0f}"),
+                     ", ".join(over(o)) or "none", ", ".join(over(r)) or "none"])
+    def big(recs):
+        return [ratio(r) for r in paired(recs) if family(r["workload"]) in ("tpch", "ldbc") and size(r["workload"]) == "large"]
+    gb, ga = big(before), big(after)
+    return (table(["pair", "workload", "time c/h", "VM steps c/h", "pages c/h", "memory KiB c/h", "over before", "over after"], rows)
+            + f"\n\nR3 geometric mean over the {len(ga)} large TPC-H and LDBC pairs: {gm(gb):.2f} → {gm(ga):.2f} (limit {GEOMEAN:.2f}).")
+
+
 def plan_list(recs):
     out = []
     for r in paired(recs):
@@ -316,6 +354,7 @@ def main():
     ap.add_argument("--note")
     ap.add_argument("--comment")
     ap.add_argument("--study", action="store_true")
+    ap.add_argument("--before", help="results of the same parts before a change")
     a = ap.parse_args()
     if a.study:
         print(study(a.dirs))
@@ -324,6 +363,10 @@ def main():
     if not runs:
         sys.exit("no runs found")
     block = note_block(runs, recs, a.dirs)
+    if a.before:
+        before_runs, before = load([a.before])
+        print(f"Before: {header(before_runs, [a.before])}\n\nAfter: {header(runs, a.dirs)}\n\n{compare(before, recs)}")
+        return
     if a.note:
         text = open(a.note, encoding="utf-8").read()
         head, rest = text.split(BEGIN, 1)

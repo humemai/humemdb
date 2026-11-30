@@ -131,7 +131,7 @@
    "result": {
     "rows": 40000
    },
-   "ms": 10
+   "ms": 11
   },
   "no_limit_cross3": {
    "ok": true,

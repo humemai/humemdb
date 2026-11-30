@@ -202,7 +202,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.876
+     "ms": 0.803
     }
    ],
    "before_error": {
@@ -781,7 +781,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.701
+     "ms": 0.8
     }
    ],
    "before_error": {
@@ -1360,7 +1360,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.729
+     "ms": 0.896
     }
    ],
    "before_error": {
@@ -1939,7 +1939,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.411
+     "ms": 0.863
     }
    ],
    "before_error": {
@@ -2518,7 +2518,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.575
+     "ms": 1.149
     }
    ],
    "before_error": {
@@ -3508,7 +3508,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind next as a relationship pattern label.",
-     "ms": 0.807
+     "ms": 0.98
     }
    ],
    "before_error": {
@@ -4909,7 +4909,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.798
+     "ms": 0.838
     }
    ],
    "before_error": {
@@ -5488,7 +5488,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.897
+     "ms": 0.824
     }
    ],
    "before_error": {
@@ -6067,7 +6067,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.647
+     "ms": 0.824
     }
    ],
    "before_error": {
@@ -6646,7 +6646,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.686
+     "ms": 0.855
     }
    ],
    "before_error": {
@@ -7225,7 +7225,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.593
+     "ms": 0.905
     }
    ],
    "before_error": {
@@ -7804,7 +7804,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.863
+     "ms": 0.897
     }
    ],
    "before_error": {
@@ -8383,7 +8383,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.821
+     "ms": 0.911
     }
    ],
    "before_error": {
@@ -8962,7 +8962,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.47
+     "ms": 1.088
     }
    ],
    "before_error": {
@@ -9541,7 +9541,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.795
+     "ms": 0.995
     }
    ],
    "before_error": {
@@ -10130,7 +10130,7 @@
        6
       ]
      ],
-     "ms": 1.543
+     "ms": 1.984
     }
    ],
    "after": {
@@ -10545,7 +10545,7 @@
        false
       ]
      ],
-     "ms": 1.801
+     "ms": 3.035
     }
    ],
    "after": {
@@ -10954,7 +10954,7 @@
        2
       ]
      ],
-     "ms": 1.876
+     "ms": 2.032
     }
    ],
    "after": {
@@ -11350,7 +11350,7 @@
        null
       ]
      ],
-     "ms": 1.092
+     "ms": 0.582
     }
    ],
    "after": {
@@ -11747,7 +11747,7 @@
        4
       ]
      ],
-     "ms": 1.608
+     "ms": 1.984
     }
    ],
    "after": {
@@ -12143,7 +12143,7 @@
        true
       ]
      ],
-     "ms": 1.24
+     "ms": 1.232
     }
    ],
    "after": {
@@ -12541,7 +12541,7 @@
        8.0
       ]
      ],
-     "ms": 1.217
+     "ms": 1.412
     }
    ],
    "after": {
@@ -12931,7 +12931,7 @@
    "steps": [
     {
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 1.37
+     "ms": 1.727
     }
    ],
    "before_error": {
@@ -13514,7 +13514,7 @@
        4
       ]
      ],
-     "ms": 1.645
+     "ms": 2.012
     }
    ],
    "after": {
@@ -13911,7 +13911,7 @@
        []
       ]
      ],
-     "ms": 2.506
+     "ms": 3.068
     }
    ],
    "after": {
@@ -14301,7 +14301,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.369
+     "ms": 0.528
     }
    ],
    "before_error": {
@@ -14880,7 +14880,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.701
+     "ms": 0.826
     }
    ],
    "before_error": {
@@ -15459,7 +15459,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.654
+     "ms": 0.788
     }
    ],
    "before_error": {
@@ -16045,7 +16045,7 @@
        3
       ]
      ],
-     "ms": 1.828
+     "ms": 2.031
     }
    ],
    "after": {
@@ -16435,7 +16435,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 1.678
+     "ms": 3.215
     }
    ],
    "after": {
@@ -16825,7 +16825,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 1.44
+     "ms": 1.918
     }
    ],
    "after": {
@@ -17241,7 +17241,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table ABOUT does not exist.",
-     "ms": 0.812
+     "ms": 1.158
     }
    ],
    "before_error": {
@@ -17904,7 +17904,7 @@
    "steps": [
     {
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 0.964
+     "ms": 0.617
     }
    ],
    "before_error": {
@@ -18567,7 +18567,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table SUPERSEDED_BY does not exist.",
-     "ms": 0.571
+     "ms": 1.096
     }
    ],
    "before_error": {
@@ -19236,7 +19236,7 @@
        1
       ]
      ],
-     "ms": 2.894
+     "ms": 4.646
     }
    ],
    "after": {

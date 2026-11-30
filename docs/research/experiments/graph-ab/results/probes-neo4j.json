@@ -1,0 +1,315 @@
+{
+ "arm": "neo4j",
+ "mistakes": {
+  "syntax": {
+   "ok": false,
+   "error": "CypherSyntaxError: {neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Invalid input 'RETRUN': expected a graph pattern, ',', 'ORDER BY', 'CALL', 'CREATE', 'LOAD CSV', 'DELETE', 'DETACH', 'FILTER', 'FINISH', 'FOR', 'FOREACH', 'INSERT', 'LET', 'LIMIT', 'MATCH', 'MERGE', 'NEXT', 'NODETACH', 'OFFSET', 'OPTIONAL', 'REMOVE', 'RETURN', 'SEARCH', 'SET', 'SHOW', 'SKIP', 'TERMINATE', 'UNION', 'UNWIND', 'USE', 'USING', 'WHERE', 'WITH' or <EOF> (line 1, column 18 (offset: 17))\n\"MATCH (p:Person) RETRUN p.name\"\n                  ^} {gql_status: 42001} {gql_status_description: error: syntax error ",
+   "ms": 39
+  },
+  "unknown label": {
+   "ok": true,
+   "result": {
+    "rows": 0,
+    "first": []
+   },
+   "ms": 203
+  },
+  "unknown relationship type": {
+   "ok": true,
+   "result": {
+    "rows": 0,
+    "first": []
+   },
+   "ms": 235
+  },
+  "unknown property": {
+   "ok": true,
+   "result": {
+    "rows": 0,
+    "first": []
+   },
+   "ms": 109
+  },
+  "unknown function": {
+   "ok": false,
+   "error": "CypherSyntaxError: {neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Unknown function 'lenght' (line 1, column 25 (offset: 24))\n\"MATCH (p:Person) RETURN lenght(p.name)\"\n                         ^} {gql_status: 42001} {gql_status_description: error: syntax error or access rule violation - invalid syntax}",
+   "ms": 73
+  },
+  "wrong argument type": {
+   "ok": false,
+   "error": "CypherSyntaxError: {neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Type mismatch: expected String, Vector or List<T> but was Integer (line 1, column 13 (offset: 12))\n\"RETURN size(5)\"\n             ^} {gql_status: 22G03} {gql_status_description: error: data exception - invalid value type}",
+   "ms": 20
+  },
+  "missing parameter": {
+   "ok": false,
+   "error": "ClientError: {neo4j_code: Neo.ClientError.Statement.ParameterMissing} {message: Expected parameter(s): id} {gql_status: 42001} {gql_status_description: error: syntax error or access rule violation - invalid syntax}",
+   "ms": 71
+  },
+  "later Cypher construct": {
+   "ok": true,
+   "result": {
+    "rows": 6,
+    "first": [
+     [
+      2
+     ],
+     [
+      2
+     ],
+     [
+      2
+     ]
+    ]
+   },
+   "ms": 129
+  }
+ },
+ "schema": {
+  "CALL db.labels()": {
+   "ok": true,
+   "result": {
+    "rows": 2,
+    "first": [
+     [
+      "City"
+     ],
+     [
+      "Person"
+     ]
+    ]
+   },
+   "ms": 87
+  },
+  "CALL db.relationshipTypes()": {
+   "ok": true,
+   "result": {
+    "rows": 2,
+    "first": [
+     [
+      "LIVES_IN"
+     ],
+     [
+      "KNOWS"
+     ]
+    ]
+   },
+   "ms": 37
+  },
+  "CALL db.propertyKeys()": {
+   "ok": true,
+   "result": {
+    "rows": 4,
+    "first": [
+     [
+      "name"
+     ],
+     [
+      "id"
+     ],
+     [
+      "age"
+     ],
+     [
+      "since"
+     ]
+    ]
+   },
+   "ms": 37
+  },
+  "CALL db.schema.nodeTypeProperties()": {
+   "ok": true,
+   "result": {
+    "rows": 5,
+    "first": [
+     [
+      ":`Person`",
+      [
+       "Person"
+      ],
+      "name",
+      [
+       "STRING NOT NULL"
+      ],
+      true
+     ],
+     [
+      ":`Person`",
+      [
+       "Person"
+      ],
+      "id",
+      [
+       "INTEGER NOT NULL"
+      ],
+      true
+     ],
+     [
+      ":`Person`",
+      [
+       "Person"
+      ],
+      "age",
+      [
+       "INTEGER NOT NULL"
+      ],
+      false
+     ],
+     [
+      ":`City`",
+      [
+       "City"
+      ],
+      "name",
+      [
+       "STRING NOT NULL"
+      ],
+      true
+     ],
+     [
+      ":`City`",
+      [
+       "City"
+      ],
+      "id",
+      [
+       "INTEGER NOT NULL"
+      ],
+      true
+     ]
+    ]
+   },
+   "ms": 70
+  }
+ },
+ "parameter_types": {
+  "int": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1
+     ]
+    ]
+   },
+   "ms": 29
+  },
+  "float": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1.5
+     ]
+    ]
+   },
+   "ms": 41
+  },
+  "bool": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      true
+     ]
+    ]
+   },
+   "ms": 25
+  },
+  "string": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      "s"
+     ]
+    ]
+   },
+   "ms": 24
+  },
+  "null": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      null
+     ]
+    ]
+   },
+   "ms": 8
+  },
+  "list": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      [
+       1,
+       2
+      ]
+     ]
+    ]
+   },
+   "ms": 22
+  },
+  "map": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      {
+       "a": 1
+      }
+     ]
+    ]
+   },
+   "ms": 22
+  }
+ },
+ "limits": {
+  "rows_40000": {
+   "ok": true,
+   "result": {
+    "rows": 40000
+   },
+   "ms": 1061
+  },
+  "timeout_1s": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1600000000
+     ]
+    ]
+   },
+   "ms": 60
+  }
+ },
+ "read_only": {
+  "write": {
+   "ok": false,
+   "error": "ClientError: {neo4j_code: Neo.ClientError.Statement.AccessMode} {message: Writing in read access mode not allowed. Attempted write to neo4j} {gql_status: 08N03} {gql_status_description: error: connection exception - failed to write to graph. Failed to write to graph `neo4j`. Check the defined access mode in both driver and database.}",
+   "ms": 11
+  },
+  "read": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      6
+     ]
+    ]
+   },
+   "ms": 69
+  }
+ }
+}

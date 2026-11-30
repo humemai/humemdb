@@ -51,152 +51,152 @@
      "outcome": "same",
      "group": "memory",
      "title": "MERGE a node that exists, set a new property",
-     "ms": 8.2
+     "ms": 8.342
     },
     "s02": {
      "outcome": "same",
      "group": "memory",
      "title": "MERGE a node with a new label",
-     "ms": 1.163
+     "ms": 1.38
     },
     "s03": {
      "outcome": "same",
      "group": "memory",
      "title": "CREATE a node and two relationships",
-     "ms": 4.119
+     "ms": 4.369
     },
     "s04": {
      "outcome": "same",
      "group": "memory",
      "title": "CREATE a node with a new property",
-     "ms": 9.944
+     "ms": 2.132
     },
     "s05": {
      "outcome": "same",
      "group": "memory",
      "title": "Supersede a fact",
-     "ms": 15.425
+     "ms": 16.067
     },
     "s06": {
      "outcome": "same",
      "group": "memory",
      "title": "A relationship type the model invented, with a boolean and a list",
-     "ms": 5.215
+     "ms": 5.226
     },
     "s07": {
      "outcome": "same",
      "group": "memory",
      "title": "One relationship type between three label pairs",
-     "ms": 1.345
+     "ms": 1.493
     },
     "s08": {
      "outcome": "same",
      "group": "memory",
      "title": "MERGE a relationship (run twice)",
-     "ms": 8.043
+     "ms": 8.5
     },
     "s09": {
      "outcome": "same",
      "group": "memory",
      "title": "Two labels: create a node with both, add one to another node",
-     "ms": 2.309
+     "ms": 2.578
     },
     "s10": {
      "outcome": "same",
      "group": "memory",
      "title": "Read by label",
-     "ms": 1.955
+     "ms": 2.07
     },
     "s11": {
      "outcome": "same",
      "group": "memory",
      "title": "SET += a map that holds a null",
-     "ms": 2.742
+     "ms": 2.896
     },
     "s12": {
      "outcome": "same",
      "group": "memory",
      "title": "Current facts (a pattern predicate)",
-     "ms": 11.263
+     "ms": 10.715
     },
     "s13": {
      "outcome": "same",
      "group": "memory",
      "title": "Untyped pattern, both directions",
-     "ms": 3.214
+     "ms": 3.376
     },
     "s14": {
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, one type",
-     "ms": 2.431
+     "ms": 2.49
     },
     "s15": {
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, untyped",
-     "ms": 2.096
+     "ms": 1.822
     },
     "s16": {
      "outcome": "same",
      "group": "memory",
      "title": "The same property, now with text",
-     "ms": 3.488
+     "ms": 3.424
     },
     "s17": {
      "outcome": "same",
      "group": "memory",
      "title": "A numeric filter over that property",
-     "ms": 1.771
+     "ms": 1.759
     },
     "s18": {
      "outcome": "same",
      "group": "memory",
      "title": "DELETE a relationship",
-     "ms": 3.039
+     "ms": 3.498
     },
     "s19": {
      "outcome": "same",
      "group": "memory",
      "title": "DETACH DELETE a node",
-     "ms": 1.687
+     "ms": 1.372
     },
     "s20": {
      "outcome": "same-error",
      "group": "memory",
      "title": "DELETE a connected node (Cypher requires an error)",
      "error": "CypherConstraintError: Cannot delete a node that still has relationships; use DETACH DELETE",
-     "ms": 1.313
+     "ms": 1.194
     },
     "var.cycle": {
      "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, directed *1..3",
-     "ms": 1.256
+     "ms": 1.093
     },
     "var.undirected": {
      "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, undirected *1..2",
-     "ms": 1.173
+     "ms": 1.254
     },
     "var.unbounded": {
      "outcome": "same",
      "group": "awkward",
      "title": "unbounded * over cycles ends and counts trails",
-     "ms": 2.957
+     "ms": 3.135
     },
     "var.zero": {
      "outcome": "same",
      "group": "awkward",
      "title": "*0..1 includes the start node",
-     "ms": 0.903
+     "ms": 0.961
     },
     "var.rel_list": {
      "outcome": "same",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
-     "ms": 5.45
+     "ms": 5.439
     },
     "var.long_chain": {
      "outcome": "different",
@@ -221,25 +221,25 @@
       }
      ],
      "flag": "F1",
-     "ms": 4.068
+     "ms": 4.035
     },
     "uniq.one_pattern": {
      "outcome": "same",
      "group": "awkward",
      "title": "a relationship is used once per pattern",
-     "ms": 0.92
+     "ms": 0.835
     },
     "uniq.comma": {
      "outcome": "same",
      "group": "awkward",
      "title": "uniqueness across comma-separated patterns",
-     "ms": 1.282
+     "ms": 1.339
     },
     "uniq.two_clauses": {
      "outcome": "same",
      "group": "awkward",
      "title": "two MATCH clauses may reuse a relationship",
-     "ms": 0.52
+     "ms": 0.492
     },
     "uniq.nodes_repeat": {
      "outcome": "same",
@@ -251,250 +251,250 @@
      "outcome": "same",
      "group": "awkward",
      "title": "an undirected pattern matches a self loop once",
-     "ms": 0.559
+     "ms": 0.547
     },
     "dir.two_hop": {
      "outcome": "same",
      "group": "awkward",
      "title": "two undirected hops never reuse a relationship",
-     "ms": 0.903
+     "ms": 0.952
     },
     "opt.whole": {
      "outcome": "same",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
-     "ms": 1.325
+     "ms": 1.523
     },
     "opt.where": {
      "outcome": "same",
      "group": "awkward",
      "title": "WHERE of an OPTIONAL MATCH filters the optional part",
-     "ms": 0.773
+     "ms": 0.979
     },
     "opt.count": {
      "outcome": "same",
      "group": "awkward",
      "title": "count(x) skips unmatched rows, count(*) does not",
-     "ms": 1.434
+     "ms": 1.298
     },
     "null.neq": {
      "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "ms": 0.52
+     "ms": 0.491
     },
     "null.in": {
      "outcome": "same",
      "group": "awkward",
      "title": "IN over a list with null is unknown",
-     "ms": 5.036
+     "ms": 5.126
     },
     "null.order": {
      "outcome": "same",
      "group": "awkward",
      "title": "descending order puts null first",
-     "ms": 4.096
+     "ms": 4.608
     },
     "null.literals": {
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 2.333
+     "ms": 2.754
     },
     "type.int_string": {
      "outcome": "same",
      "group": "awkward",
      "title": "a number never equals a string",
-     "ms": 1.128
+     "ms": 1.355
     },
     "type.cross": {
      "outcome": "same",
      "group": "awkward",
      "title": "ordering across types is null, equality is false",
-     "ms": 1.44
+     "ms": 1.656
     },
     "num.arithmetic": {
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 12.807
+     "ms": 3.438
     },
     "num.div_zero": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "integer division by zero raises",
      "error": "CypherArgumentError: Division by zero (line 1, column 32)",
-     "ms": 5.055
+     "ms": 1.555
     },
     "str.contains": {
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 2.459
+     "ms": 2.5
     },
     "agg.empty": {
      "outcome": "same",
      "group": "awkward",
      "title": "aggregates over no rows",
-     "ms": 1.567
+     "ms": 1.977
     },
     "unknown.label": {
      "outcome": "same",
      "group": "awkward",
      "title": "a label that does not exist",
-     "ms": 0.23
+     "ms": 0.336
     },
     "unknown.type": {
      "outcome": "same",
      "group": "awkward",
      "title": "a relationship type that does not exist",
-     "ms": 0.466
+     "ms": 0.447
     },
     "unknown.property": {
      "outcome": "same",
      "group": "awkward",
      "title": "a property that does not exist",
-     "ms": 0.503
+     "ms": 0.461
     },
     "param.list": {
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 3.334
+     "ms": 3.596
     },
     "param.quote": {
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 1.292
+     "ms": 1.379
     },
     "param.missing": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "a missing parameter raises",
      "error": "SemanticError: Missing parameter $missing (line 1, column 21)",
-     "ms": 0.583
+     "ms": 0.467
     },
     "merge.match": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that matches",
-     "ms": 1.252
+     "ms": 1.537
     },
     "merge.create": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that creates",
-     "ms": 1.608
+     "ms": 1.696
     },
     "merge.rows": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE over several input rows creates once",
-     "ms": 17.499
+     "ms": 7.97
     },
     "merge.rel": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE a relationship between bound nodes",
-     "ms": 2.412
+     "ms": 2.465
     },
     "merge.whole": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE of a partly existing path creates the whole path",
-     "ms": 1.611
+     "ms": 1.681
     },
     "merge.null": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "MERGE on a null property raises",
      "error": "SemanticError: MERGE cannot use a null property value (for \"name\") [hint: A pattern with a null property never matches; leave the property out.]",
-     "ms": 0.699
+     "ms": 0.73
     },
     "set.null": {
      "outcome": "same",
      "group": "awkward",
      "title": "SET to null removes the property",
-     "ms": 1.176
+     "ms": 1.596
     },
     "set.order": {
      "outcome": "same",
      "group": "awkward",
      "title": "SET items apply from left to right",
-     "ms": 2.426
+     "ms": 2.527
     },
     "create.rel": {
      "outcome": "same",
      "group": "awkward",
      "title": "CREATE one relationship per matched row",
-     "ms": 4.317
+     "ms": 4.572
     },
     "create.new_label": {
      "outcome": "same",
      "group": "awkward",
      "title": "CREATE with a label that does not exist yet",
-     "ms": 0.216
+     "ms": 0.211
     },
     "write.error_midway": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "a statement that fails on its third row writes nothing",
      "error": "CypherArgumentError: Division by zero (line 1, column 64)",
-     "ms": 5.849
+     "ms": 5.598
     },
     "delete.detach": {
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE removes the node and its relationships",
-     "ms": 1.043
+     "ms": 1.197
     },
     "delete.connected": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "DELETE of a connected node raises",
      "error": "CypherConstraintError: Cannot delete a node that still has relationships; use DETACH DELETE",
-     "ms": 0.957
+     "ms": 1.424
     },
     "delete.fk_only": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "a node whose only relationship is its own foreign key is connected",
      "error": "CypherConstraintError: Cannot delete a node that still has relationships; use DETACH DELETE",
-     "ms": 0.933
+     "ms": 1.049
     },
     "delete.target": {
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE of the target of a foreign key",
-     "ms": 1.177
+     "ms": 1.26
     },
     "own.s12": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 5.042
+     "ms": 4.375
     },
     "own.s13": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 1.024
+     "ms": 1.191
     },
     "own.s14": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 1.105
+     "ms": 1.214
     },
     "own.used": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.678
+     "ms": 0.744
     }
    },
-   "median_ms_of_same": 1.61
+   "median_ms_of_same": 1.688
   },
   "c2s-views": {
    "meta": {
@@ -505,225 +505,248 @@
    },
    "counts": {
     "awkward": {
-     "cannot-load": 31
+     "same": 28,
+     "different": 1,
+     "same-error": 2
     },
     "own": {
-     "cannot-load": 4
+     "same": 4
     }
    },
    "cases": {
     "var.cycle": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, directed *1..3",
-     "error": "Error: view nodes already exists"
+     "ms": 6.237
     },
     "var.undirected": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, undirected *1..2",
-     "error": "Error: view nodes already exists"
+     "ms": 6.01
     },
     "var.unbounded": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "unbounded * over cycles ends and counts trails",
-     "error": "Error: view nodes already exists"
+     "ms": 4.34
     },
     "var.zero": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "*0..1 includes the start node",
-     "error": "Error: view nodes already exists"
+     "ms": 5.649
     },
     "var.rel_list": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
-     "error": "Error: view nodes already exists"
+     "ms": 9.039
     },
     "var.long_chain": {
-     "outcome": "cannot-load",
+     "outcome": "different",
      "group": "awkward",
      "title": "unbounded * on a chain of 39 relationships",
-     "error": "Error: view nodes already exists"
+     "why": "other rows or graph",
+     "problems": [
+      {
+       "statement": 0,
+       "reference_rows": [
+        [
+         39,
+         39
+        ]
+       ],
+       "rows": [
+        [
+         10,
+         10
+        ]
+       ]
+      }
+     ],
+     "flag": "F1",
+     "ms": 9.197
     },
     "uniq.one_pattern": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a relationship is used once per pattern",
-     "error": "Error: view nodes already exists"
+     "ms": 8.757
     },
     "uniq.comma": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "uniqueness across comma-separated patterns",
-     "error": "Error: view nodes already exists"
+     "ms": 2.405
     },
     "uniq.two_clauses": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "two MATCH clauses may reuse a relationship",
-     "error": "Error: view nodes already exists"
+     "ms": 2.255
     },
     "uniq.nodes_repeat": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "nodes may repeat inside a pattern",
-     "error": "Error: view nodes already exists"
+     "ms": 7.54
     },
     "dir.selfloop": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "an undirected pattern matches a self loop once",
-     "error": "Error: view nodes already exists"
+     "ms": 4.38
     },
     "dir.two_hop": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "two undirected hops never reuse a relationship",
-     "error": "Error: view nodes already exists"
+     "ms": 11.549
     },
     "opt.whole": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
-     "error": "Error: view nodes already exists"
+     "ms": 7.776
     },
     "opt.where": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "WHERE of an OPTIONAL MATCH filters the optional part",
-     "error": "Error: view nodes already exists"
+     "ms": 3.806
     },
     "opt.count": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "count(x) skips unmatched rows, count(*) does not",
-     "error": "Error: view nodes already exists"
+     "ms": 2.977
     },
     "null.neq": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "error": "Error: view nodes already exists"
+     "ms": 2.407
     },
     "null.in": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "IN over a list with null is unknown",
-     "error": "Error: view nodes already exists"
+     "ms": 8.55
     },
     "null.order": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "descending order puts null first",
-     "error": "Error: view nodes already exists"
+     "ms": 12.162
     },
     "null.literals": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "error": "Error: view nodes already exists"
+     "ms": 1.233
     },
     "type.int_string": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a number never equals a string",
-     "error": "Error: view nodes already exists"
+     "ms": 2.091
     },
     "type.cross": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "ordering across types is null, equality is false",
-     "error": "Error: view nodes already exists"
+     "ms": 1.258
     },
     "num.arithmetic": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "error": "Error: view nodes already exists"
+     "ms": 1.623
     },
     "num.div_zero": {
-     "outcome": "cannot-load",
+     "outcome": "same-error",
      "group": "awkward",
      "title": "integer division by zero raises",
-     "error": "Error: view nodes already exists"
+     "error": "CypherArgumentError: Division by zero (line 1, column 32)",
+     "ms": 4.337
     },
     "str.contains": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "error": "Error: view nodes already exists"
+     "ms": 2.631
     },
     "agg.empty": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "aggregates over no rows",
-     "error": "Error: view nodes already exists"
+     "ms": 3.306
     },
     "unknown.label": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a label that does not exist",
-     "error": "Error: view nodes already exists"
+     "ms": 1.479
     },
     "unknown.type": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a relationship type that does not exist",
-     "error": "Error: view nodes already exists"
+     "ms": 4.066
     },
     "unknown.property": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a property that does not exist",
-     "error": "Error: view nodes already exists"
+     "ms": 2.617
     },
     "param.list": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "error": "Error: view nodes already exists"
+     "ms": 8.595
     },
     "param.quote": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "error": "Error: view nodes already exists"
+     "ms": 4.328
     },
     "param.missing": {
-     "outcome": "cannot-load",
+     "outcome": "same-error",
      "group": "awkward",
      "title": "a missing parameter raises",
-     "error": "Error: view nodes already exists"
+     "error": "SemanticError: Missing parameter $missing (line 1, column 21)",
+     "ms": 1.984
     },
     "own.s12": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "error": "Error: view nodes already exists"
+     "ms": 15.388
     },
     "own.s13": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "error": "Error: view nodes already exists"
+     "ms": 115.739
     },
     "own.s14": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "error": "Error: view nodes already exists"
+     "ms": 23.482
     },
     "own.used": {
-     "outcome": "cannot-load",
+     "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "error": "Error: view nodes already exists"
+     "ms": 23.843
     }
    },
-   "median_ms_of_same": null
+   "median_ms_of_same": 4.36
   },
   "graphqlite": {
    "meta": {
@@ -750,164 +773,164 @@
      "outcome": "same",
      "group": "memory",
      "title": "MERGE a node that exists, set a new property",
-     "ms": 0.082
+     "ms": 0.128
     },
     "s02": {
      "outcome": "same",
      "group": "memory",
      "title": "MERGE a node with a new label",
-     "ms": 0.076
+     "ms": 0.113
     },
     "s03": {
      "outcome": "same",
      "group": "memory",
      "title": "CREATE a node and two relationships",
-     "ms": 0.15
+     "ms": 0.216
     },
     "s04": {
      "outcome": "same",
      "group": "memory",
      "title": "CREATE a node with a new property",
-     "ms": 0.158
+     "ms": 0.239
     },
     "s05": {
      "outcome": "same",
      "group": "memory",
      "title": "Supersede a fact",
-     "ms": 0.324
+     "ms": 0.51
     },
     "s06": {
      "outcome": "same",
      "group": "memory",
      "title": "A relationship type the model invented, with a boolean and a list",
-     "ms": 0.158
+     "ms": 0.232
     },
     "s07": {
      "outcome": "same",
      "group": "memory",
      "title": "One relationship type between three label pairs",
-     "ms": 0.259
+     "ms": 0.395
     },
     "s08": {
      "outcome": "same",
      "group": "memory",
      "title": "MERGE a relationship (run twice)",
-     "ms": 0.597
+     "ms": 0.902
     },
     "s09": {
      "outcome": "same",
      "group": "memory",
      "title": "Two labels: create a node with both, add one to another node",
-     "ms": 0.097
+     "ms": 0.154
     },
     "s10": {
      "outcome": "same",
      "group": "memory",
      "title": "Read by label",
-     "ms": 0.147
+     "ms": 0.22
     },
     "s11": {
      "outcome": "same",
      "group": "memory",
      "title": "SET += a map that holds a null",
-     "ms": 0.099
+     "ms": 0.154
     },
     "s12": {
      "outcome": "same",
      "group": "memory",
      "title": "Current facts (a pattern predicate)",
-     "ms": 0.256
+     "ms": 0.395
     },
     "s13": {
      "outcome": "same",
      "group": "memory",
      "title": "Untyped pattern, both directions",
-     "ms": 0.342
+     "ms": 0.548
     },
     "s14": {
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, one type",
-     "ms": 0.22
+     "ms": 0.324
     },
     "s15": {
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, untyped",
-     "ms": 0.834
+     "ms": 1.539
     },
     "s16": {
      "outcome": "same",
      "group": "memory",
      "title": "The same property, now with text",
-     "ms": 0.143
+     "ms": 0.21
     },
     "s17": {
      "outcome": "same",
      "group": "memory",
      "title": "A numeric filter over that property",
-     "ms": 0.087
+     "ms": 0.136
     },
     "s18": {
      "outcome": "same",
      "group": "memory",
      "title": "DELETE a relationship",
-     "ms": 0.205
+     "ms": 0.309
     },
     "s19": {
      "outcome": "same",
      "group": "memory",
      "title": "DETACH DELETE a node",
-     "ms": 0.209
+     "ms": 0.336
     },
     "s20": {
      "outcome": "same-error",
      "group": "memory",
      "title": "DELETE a connected node (Cypher requires an error)",
-     "error": "SQLError: {\"error\":\"ConstraintVerificationFailed: DeleteConnectedNode: Cannot delete node 14 because it still has relationships. To delete this node, you must first delete its relationships (or use DETACH DELETE).\",\"code\":\"EXECUTION_ERROR\"}",
-     "ms": 0.139
+     "error": "SQLError: {\"error\":\"ConstraintVerificationFailed: DeleteConnectedNode: Cannot delete node 4 because it still has relationships. To delete this node, you must first delete its relationships (or use DETACH DELETE).\",\"code\":\"EXECUTION_ERROR\"}",
+     "ms": 0.211
     },
     "var.cycle": {
      "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, directed *1..3",
-     "ms": 0.217
+     "ms": 0.319
     },
     "var.undirected": {
      "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, undirected *1..2",
-     "ms": 0.247
+     "ms": 0.375
     },
     "var.unbounded": {
      "outcome": "same",
      "group": "awkward",
      "title": "unbounded * over cycles ends and counts trails",
-     "ms": 0.219
+     "ms": 0.32
     },
     "var.zero": {
      "outcome": "same",
      "group": "awkward",
      "title": "*0..1 includes the start node",
-     "ms": 0.197
+     "ms": 0.296
     },
     "var.rel_list": {
      "outcome": "same",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
-     "ms": 0.537
+     "ms": 0.834
     },
     "var.long_chain": {
      "outcome": "same",
      "group": "awkward",
      "title": "unbounded * on a chain of 39 relationships",
-     "ms": 0.658
+     "ms": 0.925
     },
     "uniq.one_pattern": {
      "outcome": "same",
      "group": "awkward",
      "title": "a relationship is used once per pattern",
-     "ms": 0.174
+     "ms": 0.261
     },
     "uniq.comma": {
      "outcome": "different",
@@ -930,91 +953,91 @@
       }
      ],
      "flag": "F1",
-     "ms": 0.056
+     "ms": 0.086
     },
     "uniq.two_clauses": {
      "outcome": "same",
      "group": "awkward",
      "title": "two MATCH clauses may reuse a relationship",
-     "ms": 0.054
+     "ms": 0.085
     },
     "uniq.nodes_repeat": {
      "outcome": "same",
      "group": "awkward",
      "title": "nodes may repeat inside a pattern",
-     "ms": 0.157
+     "ms": 0.263
     },
     "dir.selfloop": {
      "outcome": "same",
      "group": "awkward",
      "title": "an undirected pattern matches a self loop once",
-     "ms": 0.138
+     "ms": 0.205
     },
     "dir.two_hop": {
      "outcome": "same",
      "group": "awkward",
      "title": "two undirected hops never reuse a relationship",
-     "ms": 0.152
+     "ms": 0.231
     },
     "opt.whole": {
      "outcome": "same",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
-     "ms": 0.179
+     "ms": 0.272
     },
     "opt.where": {
      "outcome": "same",
      "group": "awkward",
      "title": "WHERE of an OPTIONAL MATCH filters the optional part",
-     "ms": 0.148
+     "ms": 0.225
     },
     "opt.count": {
      "outcome": "same",
      "group": "awkward",
      "title": "count(x) skips unmatched rows, count(*) does not",
-     "ms": 0.134
+     "ms": 0.209
     },
     "null.neq": {
      "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "ms": 0.12
+     "ms": 0.196
     },
     "null.in": {
      "outcome": "same",
      "group": "awkward",
      "title": "IN over a list with null is unknown",
-     "ms": 0.171
+     "ms": 0.264
     },
     "null.order": {
      "outcome": "same",
      "group": "awkward",
      "title": "descending order puts null first",
-     "ms": 0.16
+     "ms": 0.259
     },
     "null.literals": {
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 0.039
+     "ms": 0.064
     },
     "type.int_string": {
      "outcome": "same",
      "group": "awkward",
      "title": "a number never equals a string",
-     "ms": 0.075
+     "ms": 0.119
     },
     "type.cross": {
      "outcome": "same",
      "group": "awkward",
      "title": "ordering across types is null, equality is false",
-     "ms": 0.045
+     "ms": 0.07
     },
     "num.arithmetic": {
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 0.051
+     "ms": 0.104
     },
     "num.div_zero": {
      "outcome": "different",
@@ -1030,49 +1053,49 @@
       ]
      ],
      "flag": "F1",
-     "ms": 0.102
+     "ms": 0.148
     },
     "str.contains": {
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 0.136
+     "ms": 0.213
     },
     "agg.empty": {
      "outcome": "same",
      "group": "awkward",
      "title": "aggregates over no rows",
-     "ms": 0.163
+     "ms": 0.251
     },
     "unknown.label": {
      "outcome": "same",
      "group": "awkward",
      "title": "a label that does not exist",
-     "ms": 0.054
+     "ms": 0.085
     },
     "unknown.type": {
      "outcome": "same",
      "group": "awkward",
      "title": "a relationship type that does not exist",
-     "ms": 0.095
+     "ms": 0.147
     },
     "unknown.property": {
      "outcome": "same",
      "group": "awkward",
      "title": "a property that does not exist",
-     "ms": 0.131
+     "ms": 0.198
     },
     "param.list": {
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 0.153
+     "ms": 0.247
     },
     "param.quote": {
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 0.137
+     "ms": 0.205
     },
     "param.missing": {
      "outcome": "different",
@@ -1084,68 +1107,68 @@
       []
      ],
      "flag": "F1",
-     "ms": 0.12
+     "ms": 0.176
     },
     "merge.match": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that matches",
-     "ms": 0.076
+     "ms": 0.124
     },
     "merge.create": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that creates",
-     "ms": 0.08
+     "ms": 0.127
     },
     "merge.rows": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE over several input rows creates once",
-     "ms": 0.128
+     "ms": 0.192
     },
     "merge.rel": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE a relationship between bound nodes",
-     "ms": 0.435
+     "ms": 0.651
     },
     "merge.whole": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE of a partly existing path creates the whole path",
-     "ms": 0.232
+     "ms": 0.342
     },
     "merge.null": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "MERGE on a null property raises",
      "error": "SQLError: {\"error\":\"SemanticError: MergeReadOwnWrites: MERGE with null property value 'name' is not allowed\",\"code\":\"VALIDATION_ERROR\"}",
-     "ms": 0.029
+     "ms": 0.039
     },
     "set.null": {
      "outcome": "same",
      "group": "awkward",
      "title": "SET to null removes the property",
-     "ms": 0.076
+     "ms": 0.118
     },
     "set.order": {
      "outcome": "same",
      "group": "awkward",
      "title": "SET items apply from left to right",
-     "ms": 0.171
+     "ms": 0.248
     },
     "create.rel": {
      "outcome": "same",
      "group": "awkward",
      "title": "CREATE one relationship per matched row",
-     "ms": 0.275
+     "ms": 0.402
     },
     "create.new_label": {
      "outcome": "same",
      "group": "awkward",
      "title": "CREATE with a label that does not exist yet",
-     "ms": 0.029
+     "ms": 0.048
     },
     "write.error_midway": {
      "outcome": "different",
@@ -1157,60 +1180,60 @@
       []
      ],
      "flag": "F1",
-     "ms": 0.103
+     "ms": 0.166
     },
     "delete.detach": {
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE removes the node and its relationships",
-     "ms": 0.209
+     "ms": 0.323
     },
     "delete.connected": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "DELETE of a connected node raises",
      "error": "SQLError: {\"error\":\"ConstraintVerificationFailed: DeleteConnectedNode: Cannot delete node 4 because it still has relationships. To delete this node, you must first delete its relationships (or use DETACH DELETE).\",\"code\":\"EXECUTION_ERROR\"}",
-     "ms": 0.134
+     "ms": 0.191
     },
     "delete.fk_only": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "a node whose only relationship is its own foreign key is connected",
      "error": "SQLError: {\"error\":\"ConstraintVerificationFailed: DeleteConnectedNode: Cannot delete node 9 because it still has relationships. To delete this node, you must first delete its relationships (or use DETACH DELETE).\",\"code\":\"EXECUTION_ERROR\"}",
-     "ms": 0.122
+     "ms": 0.184
     },
     "delete.target": {
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE of the target of a foreign key",
-     "ms": 0.195
+     "ms": 0.293
     },
     "own.s12": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.253
+     "ms": 0.392
     },
     "own.s13": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.296
+     "ms": 0.478
     },
     "own.s14": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.205
+     "ms": 0.309
     },
     "own.used": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.141
+     "ms": 0.241
     }
    },
-   "median_ms_of_same": 0.158
+   "median_ms_of_same": 0.244
   },
   "ladybug-any": {
    "meta": {
@@ -1246,7 +1269,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 0.4,
+     "ms": 0.359,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1270,7 +1293,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 0.88,
+     "ms": 0.993,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1293,7 +1316,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 1.163,
+     "ms": 1.654,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1316,7 +1339,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 2], \"seq\": [\"int\", 2], \"text\": [\"str\", \"Book a train\"]}]]"
      ],
      "count": 56,
-     "ms": 1.159,
+     "ms": 1.183,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1363,7 +1386,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 1], \"seq\": [\"int\", 1], \"text\": [\"str\", \"I live in Utrecht\"]}]]"
      ],
      "count": 64,
-     "ms": 1.611,
+     "ms": 1.526,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1386,7 +1409,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 1], \"seq\": [\"int\", 1], \"text\": [\"str\", \"I live in Utrecht\"]}]]"
      ],
      "count": 66,
-     "ms": 1.987,
+     "ms": 2.058,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1409,7 +1432,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 1], \"seq\": [\"int\", 1], \"text\": [\"str\", \"I live in Utrecht\"]}]]"
      ],
      "count": 72,
-     "ms": 0.596,
+     "ms": 0.994,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1434,7 +1457,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 1], \"seq\": [\"int\", 1], \"text\": [\"str\", \"I live in Utrecht\"]}]]"
      ],
      "count": 74,
-     "ms": 0.8,
+     "ms": 0.715,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1459,7 +1482,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 1.065,
+     "ms": 0.987,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1483,7 +1506,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 0.185,
+     "ms": 0.155,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1507,7 +1530,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 3.667,
+     "ms": 3.744,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1548,7 +1571,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 0.519,
+     "ms": 0.762,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1572,7 +1595,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 1.774,
+     "ms": 2.019,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1600,6 +1623,62 @@
          ],
          [
           "10",
+          null
+         ],
+         [
+          "1",
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          null,
+          null
+         ],
+         [
+          "1",
+          null
+         ],
+         [
+          "1",
+          null
+         ],
+         [
+          "1",
+          null
+         ],
+         [
+          "1",
+          null
+         ],
+         [
+          "1",
+          null
+         ],
+         [
+          "1",
           null
          ],
          [
@@ -1640,63 +1719,7 @@
          ],
          [
           "1",
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          null,
-          null
-         ],
-         [
-          "1",
           "Utrecht"
-         ],
-         [
-          "1",
-          null
-         ],
-         [
-          "1",
-          null
-         ],
-         [
-          "1",
-          null
-         ],
-         [
-          "1",
-          null
-         ],
-         [
-          "1",
-          null
-         ],
-         [
-          "1",
-          null
          ]
         ]
        }
@@ -1718,7 +1741,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 4.299,
+     "ms": 4.97,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1741,7 +1764,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 0.402,
+     "ms": 0.612,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1765,7 +1788,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 0.871,
+     "ms": 0.881,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1786,10 +1809,10 @@
           "1"
          ],
          [
-          "3"
+          "2"
          ],
          [
-          "2"
+          "3"
          ]
         ]
        }
@@ -1811,7 +1834,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 76,
-     "ms": 1.248,
+     "ms": 1.346,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1834,7 +1857,7 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 74,
-     "ms": 0.623,
+     "ms": 0.574,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1857,14 +1880,14 @@
       "missing node: [[\"Fact\"], [\"map\", {\"id\": [\"int\", 4], \"object\": [\"str\", \"Leiden\"], \"predicate\": [\"str\", \"lives_in\"]}]]"
      ],
      "count": 60,
-     "ms": 0.677,
+     "ms": 0.903,
      "adapted": {
       "outcome": "same-error",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
       "statements": [
        "MATCH (p:Person {name: 'Ada'}) DELETE p"
       ],
-      "error": "RuntimeError: Runtime exception: Node(nodeOffset: 8) has connected edges in table _edges in the fwd direction, which cannot be deleted. Please delete the edges first or try DETACH DELETE."
+      "error": "RuntimeError: Runtime exception: Node(nodeOffset: 9) has connected edges in table _edges in the fwd direction, which cannot be deleted. Please delete the edges first or try DETACH DELETE."
      }
     },
     "var.cycle": {
@@ -1881,7 +1904,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.621,
+     "ms": 2.114,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -1897,7 +1920,19 @@
           2
          ],
          [
+          3
+         ],
+         [
           1
+         ],
+         [
+          3
+         ],
+         [
+          1
+         ],
+         [
+          2
          ],
          [
           2
@@ -1912,22 +1947,10 @@
           3
          ],
          [
-          2
-         ],
-         [
           1
          ],
          [
           2
-         ],
-         [
-          3
-         ],
-         [
-          1
-         ],
-         [
-          3
          ]
         ],
         "rows": [
@@ -2008,7 +2031,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.556,
+     "ms": 2.169,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2042,10 +2065,10 @@
           2
          ],
          [
-          4
+          2
          ],
          [
-          2
+          4
          ],
          [
           3
@@ -2147,7 +2170,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.677,
+     "ms": 1.882,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2171,7 +2194,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.471,
+     "ms": 1.772,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2211,7 +2234,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.461,
+     "ms": 0.797,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2226,7 +2249,7 @@
      "group": "awkward",
      "title": "unbounded * on a chain of 39 relationships",
      "error": "RuntimeError: Binder exception: Function MAX did not receive correct arguments:\nActual:   (JSON)\nExpected: DISTINCT (BOOL) -> BOOL\n          (BOOL) -> BOOL\n          DISTINCT (INT64) -> INT64\n          (INT64) -> INT64\n          DISTINCT (INT32) -> INT32\n          (INT32) -> INT32\n          DISTINCT (INT16) -> INT16\n          (INT16) -> INT16\n          DISTINCT (INT8) -> INT8\n          (INT8) -> INT8\n          DISTINCT (UINT64) -> UINT64\n          (UINT64) -> UINT64\n          DISTINCT (UINT32) -> UINT32\n          (UINT32) -> UINT32\n          DISTINCT (UINT16) -> UINT16\n          (UINT16) -> UI",
-     "ms": 0.652,
+     "ms": 0.459,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2250,7 +2273,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.571,
+     "ms": 1.67,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2263,14 +2286,9 @@
         "statement": 0,
         "reference_rows": [
          [
-          2,
-          1,
-          3
-         ],
-         [
           4,
           1,
-          3
+          2
          ],
          [
           3,
@@ -2278,9 +2296,9 @@
           2
          ],
          [
-          4,
+          2,
           1,
-          2
+          4
          ],
          [
           3,
@@ -2290,7 +2308,12 @@
          [
           2,
           1,
-          4
+          3
+         ],
+         [
+          4,
+          1,
+          3
          ],
          [
           1,
@@ -2303,14 +2326,14 @@
           1
          ],
          [
-          3,
-          3,
-          2
-         ],
-         [
           2,
           3,
           3
+         ],
+         [
+          3,
+          3,
+          2
          ]
         ],
         "rows": [
@@ -2419,7 +2442,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.869,
+     "ms": 1.05,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2459,7 +2482,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.974,
+     "ms": 1.408,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2499,7 +2522,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.154,
+     "ms": 1.533,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2517,12 +2540,12 @@
           2
          ],
          [
-          3,
+          2,
           1,
           2
          ],
          [
-          2,
+          3,
           1,
           2
          ],
@@ -2532,16 +2555,16 @@
           2
          ],
          [
+          2,
+          1,
+          2
+         ],
+         [
           3,
           1,
           2
          ],
          [
-          2,
-          1,
-          2
-         ],
-         [
           1,
           2,
           3
@@ -2552,12 +2575,12 @@
           3
          ],
          [
-          2,
+          3,
           3,
           1
          ],
          [
-          3,
+          2,
           3,
           1
          ],
@@ -2693,7 +2716,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.695,
+     "ms": 0.776,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2710,12 +2733,12 @@
           2
          ],
          [
-          13,
-          1
-         ],
-         [
           14,
           3
+         ],
+         [
+          13,
+          1
          ]
         ],
         "rows": [
@@ -2755,7 +2778,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.628,
+     "ms": 1.79,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2768,12 +2791,6 @@
         "statement": 0,
         "reference_rows": [
          [
-          1
-         ],
-         [
-          1
-         ],
-         [
           3
          ],
          [
@@ -2786,19 +2803,25 @@
           3
          ],
          [
-          3
+          1
+         ],
+         [
+          1
          ],
          [
           2
          ],
          [
-          1
-         ],
-         [
-          1
+          3
          ],
          [
           3
+         ],
+         [
+          1
+         ],
+         [
+          1
          ]
         ],
         "rows": [
@@ -2806,12 +2829,6 @@
           "1"
          ],
          [
-          "1"
-         ],
-         [
-          "1"
-         ],
-         [
           "3"
          ],
          [
@@ -2825,6 +2842,12 @@
          ],
          [
           "2"
+         ],
+         [
+          "1"
+         ],
+         [
+          "1"
          ],
          [
           "1"
@@ -2891,7 +2914,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 3.408,
+     "ms": 3.652,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -2903,16 +2926,6 @@
        {
         "statement": 0,
         "reference_rows": [
-         [
-          6,
-          null,
-          null
-         ],
-         [
-          5,
-          null,
-          null
-         ],
          [
           1,
           2,
@@ -2937,6 +2950,16 @@
           4,
           1,
           1
+         ],
+         [
+          5,
+          null,
+          null
+         ],
+         [
+          6,
+          null,
+          null
          ]
         ],
         "rows": [
@@ -3065,7 +3088,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 4.142,
+     "ms": 4.771,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3147,7 +3170,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 3.65,
+     "ms": 7.669,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3159,6 +3182,16 @@
        {
         "statement": 0,
         "reference_rows": [
+         [
+          1,
+          2,
+          2
+         ],
+         [
+          2,
+          2,
+          2
+         ],
          [
           3,
           2,
@@ -3178,28 +3211,18 @@
           6,
           0,
           1
-         ],
-         [
-          1,
-          2,
-          2
-         ],
-         [
-          2,
-          2,
-          2
          ]
         ],
         "rows": [
          [
-          "6",
-          1,
-          1
-         ],
-         [
           "5",
           0,
           1
+         ],
+         [
+          "3",
+          2,
+          2
          ],
          [
           "1",
@@ -3207,9 +3230,9 @@
           3
          ],
          [
-          "3",
-          2,
-          2
+          "6",
+          1,
+          1
          ],
          [
           "2",
@@ -3241,7 +3264,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.622,
+     "ms": 0.732,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3293,7 +3316,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.599,
+     "ms": 0.662,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3375,7 +3398,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.956,
+     "ms": 1.092,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3445,7 +3468,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.372,
+     "ms": 0.679,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3468,7 +3491,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.611,
+     "ms": 0.618,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3507,7 +3530,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.446,
+     "ms": 0.725,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3551,7 +3574,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.495,
+     "ms": 0.433,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3574,7 +3597,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.554,
+     "ms": 0.69,
      "adapted": {
       "outcome": "same-error",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3598,7 +3621,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.488,
+     "ms": 0.477,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3638,7 +3661,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.598,
+     "ms": 0.532,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3662,7 +3685,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.366,
+     "ms": 0.407,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3685,7 +3708,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.736,
+     "ms": 0.621,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3727,7 +3750,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.466,
+     "ms": 0.54,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3750,7 +3773,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.571,
+     "ms": 0.567,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3796,7 +3819,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.474,
+     "ms": 0.553,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3819,7 +3842,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.369,
+     "ms": 0.458,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3848,7 +3871,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.498,
+     "ms": 0.412,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3872,7 +3895,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.36,
+     "ms": 0.46,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3896,7 +3919,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.481,
+     "ms": 0.782,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3920,7 +3943,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.479,
+     "ms": 0.447,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3944,7 +3967,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.742,
+     "ms": 1.932,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3967,7 +3990,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.99,
+     "ms": 0.806,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -3996,7 +4019,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.31,
+     "ms": 0.322,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4020,7 +4043,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.366,
+     "ms": 0.401,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4044,7 +4067,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.173,
+     "ms": 1.388,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4080,7 +4103,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.501,
+     "ms": 0.565,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4103,7 +4126,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.482,
+     "ms": 0.575,
      "adapted": {
       "outcome": "same-error",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4127,7 +4150,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.65,
+     "ms": 0.67,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4150,7 +4173,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 0.769,
+     "ms": 0.622,
      "adapted": {
       "outcome": "same-error",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4174,7 +4197,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.139,
+     "ms": 0.622,
      "adapted": {
       "outcome": "same-error",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4198,7 +4221,7 @@
       "missing node: [[\"Person\"], [\"map\", {\"age\": [\"int\", 30], \"id\": [\"int\", 4], \"name\": [\"str\", \"Dana_100%\"]}]]"
      ],
      "count": 40,
-     "ms": 1.179,
+     "ms": 0.595,
      "adapted": {
       "outcome": "same",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4221,7 +4244,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 3.908,
+     "ms": 4.091,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4262,7 +4285,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 0.823,
+     "ms": 0.671,
      "adapted": {
       "outcome": "refused",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4286,7 +4309,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 1.305,
+     "ms": 1.379,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4348,7 +4371,7 @@
       "missing node: [[\"Message\"], [\"map\", {\"id\": [\"int\", 3], \"seq\": [\"int\", 1], \"text\": [\"str\", \"Hi\"]}]]"
      ],
      "count": 50,
-     "ms": 0.917,
+     "ms": 1.044,
      "adapted": {
       "outcome": "different",
       "note": "the property id renamed to uid in the data and in the statements (an open graph loses a property called id)",
@@ -4404,111 +4427,111 @@
      "group": "awkward",
      "title": "variable length over cycles, directed *1..3",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.876
+     "ms": 0.803
     },
     "var.undirected": {
      "outcome": "refused",
      "group": "awkward",
      "title": "variable length over cycles, undirected *1..2",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.701
+     "ms": 0.8
     },
     "var.unbounded": {
      "outcome": "refused",
      "group": "awkward",
      "title": "unbounded * over cycles ends and counts trails",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.729
+     "ms": 0.896
     },
     "var.zero": {
      "outcome": "refused",
      "group": "awkward",
      "title": "*0..1 includes the start node",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.411
+     "ms": 0.863
     },
     "var.rel_list": {
      "outcome": "refused",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.575
+     "ms": 1.149
     },
     "var.long_chain": {
      "outcome": "refused",
      "group": "awkward",
      "title": "unbounded * on a chain of 39 relationships",
      "error": "RuntimeError: Binder exception: Cannot bind next as a relationship pattern label.",
-     "ms": 0.807
+     "ms": 0.98
     },
     "uniq.one_pattern": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a relationship is used once per pattern",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.798
+     "ms": 0.838
     },
     "uniq.comma": {
      "outcome": "refused",
      "group": "awkward",
      "title": "uniqueness across comma-separated patterns",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.897
+     "ms": 0.824
     },
     "uniq.two_clauses": {
      "outcome": "refused",
      "group": "awkward",
      "title": "two MATCH clauses may reuse a relationship",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.647
+     "ms": 0.824
     },
     "uniq.nodes_repeat": {
      "outcome": "refused",
      "group": "awkward",
      "title": "nodes may repeat inside a pattern",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.686
+     "ms": 0.855
     },
     "dir.selfloop": {
      "outcome": "refused",
      "group": "awkward",
      "title": "an undirected pattern matches a self loop once",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.593
+     "ms": 0.905
     },
     "dir.two_hop": {
      "outcome": "refused",
      "group": "awkward",
      "title": "two undirected hops never reuse a relationship",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.863
+     "ms": 0.897
     },
     "opt.whole": {
      "outcome": "refused",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.821
+     "ms": 0.911
     },
     "opt.where": {
      "outcome": "refused",
      "group": "awkward",
      "title": "WHERE of an OPTIONAL MATCH filters the optional part",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.47
+     "ms": 1.088
     },
     "opt.count": {
      "outcome": "refused",
      "group": "awkward",
      "title": "count(x) skips unmatched rows, count(*) does not",
      "error": "RuntimeError: Binder exception: Cannot bind knows as a relationship pattern label.",
-     "ms": 0.795
+     "ms": 0.995
     },
     "null.neq": {
      "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "ms": 1.543
+     "ms": 1.984
     },
     "null.in": {
      "outcome": "different",
@@ -4573,7 +4596,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.801
+     "ms": 3.035
     },
     "null.order": {
      "outcome": "different",
@@ -4626,13 +4649,13 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.876
+     "ms": 2.032
     },
     "null.literals": {
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 1.092
+     "ms": 0.582
     },
     "type.int_string": {
      "outcome": "different",
@@ -4654,7 +4677,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.608
+     "ms": 1.984
     },
     "type.cross": {
      "outcome": "different",
@@ -4681,26 +4704,26 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.24
+     "ms": 1.232
     },
     "num.arithmetic": {
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 1.217
+     "ms": 1.412
     },
     "num.div_zero": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "integer division by zero raises",
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 1.37
+     "ms": 1.727
     },
     "str.contains": {
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 1.645
+     "ms": 2.012
     },
     "agg.empty": {
      "outcome": "different",
@@ -4729,40 +4752,40 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.506
+     "ms": 3.068
     },
     "unknown.label": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a label that does not exist",
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.369
+     "ms": 0.528
     },
     "unknown.type": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a relationship type that does not exist",
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.701
+     "ms": 0.826
     },
     "unknown.property": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a property that does not exist",
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.654
+     "ms": 0.788
     },
     "param.list": {
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 1.828
+     "ms": 2.031
     },
     "param.quote": {
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 1.678
+     "ms": 3.215
     },
     "param.missing": {
      "outcome": "different",
@@ -4774,28 +4797,28 @@
       []
      ],
      "flag": "F1",
-     "ms": 1.44
+     "ms": 1.918
     },
     "own.s12": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Binder exception: Table ABOUT does not exist.",
-     "ms": 0.812
+     "ms": 1.158
     },
     "own.s13": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 0.964
+     "ms": 0.617
     },
     "own.s14": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Binder exception: Table SUPERSEDED_BY does not exist.",
-     "ms": 0.571
+     "ms": 1.096
     },
     "own.used": {
      "outcome": "different",
@@ -4822,10 +4845,10 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.894
+     "ms": 4.646
     }
    },
-   "median_ms_of_same": 1.594
+   "median_ms_of_same": 1.998
   },
   "ladybug-sqlite-copies": {
    "meta": {
@@ -4858,7 +4881,19 @@
          2
         ],
         [
+         3
+        ],
+        [
          1
+        ],
+        [
+         3
+        ],
+        [
+         1
+        ],
+        [
+         2
         ],
         [
          2
@@ -4873,29 +4908,17 @@
          3
         ],
         [
-         2
-        ],
-        [
          1
         ],
         [
          2
-        ],
-        [
-         3
-        ],
-        [
-         1
-        ],
-        [
-         3
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 4.619
+     "ms": 4.412
     },
     "var.undirected": {
      "outcome": "different",
@@ -4928,10 +4951,10 @@
          2
         ],
         [
-         4
+         2
         ],
         [
-         2
+         4
         ],
         [
          3
@@ -4947,7 +4970,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.137
+     "ms": 4.053
     },
     "var.unbounded": {
      "outcome": "different",
@@ -4970,7 +4993,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 4.27
+     "ms": 7.192
     },
     "var.zero": {
      "outcome": "different",
@@ -4989,14 +5012,14 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.235
+     "ms": 3.927
     },
     "var.rel_list": {
      "outcome": "refused",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
      "error": "RuntimeError: Binder exception: Variable r is not in scope.",
-     "ms": 1.053
+     "ms": 1.507
     },
     "var.long_chain": {
      "outcome": "different",
@@ -5021,7 +5044,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.504
+     "ms": 5.71
     },
     "uniq.one_pattern": {
      "outcome": "different",
@@ -5033,14 +5056,9 @@
        "statement": 0,
        "reference_rows": [
         [
-         2,
-         1,
-         3
-        ],
-        [
          4,
          1,
-         3
+         2
         ],
         [
          3,
@@ -5048,9 +5066,9 @@
          2
         ],
         [
-         4,
+         2,
          1,
-         2
+         4
         ],
         [
          3,
@@ -5060,7 +5078,12 @@
         [
          2,
          1,
-         4
+         3
+        ],
+        [
+         4,
+         1,
+         3
         ],
         [
          1,
@@ -5073,21 +5096,21 @@
          1
         ],
         [
-         3,
-         3,
-         2
-        ],
-        [
          2,
          3,
          3
+        ],
+        [
+         3,
+         3,
+         2
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 5.696
+     "ms": 6.332
     },
     "uniq.comma": {
      "outcome": "different",
@@ -5110,7 +5133,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 6.21
+     "ms": 7.511
     },
     "uniq.two_clauses": {
      "outcome": "different",
@@ -5133,7 +5156,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 7.162
+     "ms": 8.458
     },
     "uniq.nodes_repeat": {
      "outcome": "different",
@@ -5150,12 +5173,12 @@
          2
         ],
         [
-         3,
+         2,
          1,
          2
         ],
         [
-         2,
+         3,
          1,
          2
         ],
@@ -5165,16 +5188,16 @@
          2
         ],
         [
+         2,
+         1,
+         2
+        ],
+        [
          3,
          1,
          2
         ],
         [
-         2,
-         1,
-         2
-        ],
-        [
          1,
          2,
          3
@@ -5185,12 +5208,12 @@
          3
         ],
         [
-         2,
+         3,
          3,
          1
         ],
         [
-         3,
+         2,
          3,
          1
         ],
@@ -5214,7 +5237,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 5.476
+     "ms": 6.654
     },
     "dir.selfloop": {
      "outcome": "different",
@@ -5230,19 +5253,19 @@
          2
         ],
         [
-         13,
-         1
-        ],
-        [
          14,
          3
+        ],
+        [
+         13,
+         1
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 3.723
+     "ms": 4.178
     },
     "dir.two_hop": {
      "outcome": "different",
@@ -5254,12 +5277,6 @@
        "statement": 0,
        "reference_rows": [
         [
-         1
-        ],
-        [
-         1
-        ],
-        [
          3
         ],
         [
@@ -5272,26 +5289,32 @@
          3
         ],
         [
-         3
+         1
+        ],
+        [
+         1
         ],
         [
          2
         ],
         [
-         1
-        ],
-        [
-         1
+         3
         ],
         [
          3
+        ],
+        [
+         1
+        ],
+        [
+         1
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 5.9
+     "ms": 6.798
     },
     "opt.whole": {
      "outcome": "different",
@@ -5302,16 +5325,6 @@
       {
        "statement": 0,
        "reference_rows": [
-        [
-         6,
-         null,
-         null
-        ],
-        [
-         5,
-         null,
-         null
-        ],
         [
          1,
          2,
@@ -5336,6 +5349,16 @@
          4,
          1,
          1
+        ],
+        [
+         5,
+         null,
+         null
+        ],
+        [
+         6,
+         null,
+         null
         ]
        ],
        "rows": [
@@ -5373,7 +5396,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.156
+     "ms": 9.309
     },
     "opt.where": {
      "outcome": "different",
@@ -5438,7 +5461,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.787
+     "ms": 7.444
     },
     "opt.count": {
      "outcome": "different",
@@ -5449,6 +5472,16 @@
       {
        "statement": 0,
        "reference_rows": [
+        [
+         1,
+         2,
+         2
+        ],
+        [
+         2,
+         2,
+         2
+        ],
         [
          3,
          2,
@@ -5468,16 +5501,6 @@
          6,
          0,
          1
-        ],
-        [
-         1,
-         2,
-         2
-        ],
-        [
-         2,
-         2,
-         2
         ]
        ],
        "rows": [
@@ -5515,13 +5538,13 @@
       }
      ],
      "flag": "F1",
-     "ms": 8.327
+     "ms": 9.4
     },
     "null.neq": {
      "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "ms": 1.567
+     "ms": 1.676
     },
     "null.in": {
      "outcome": "different",
@@ -5586,7 +5609,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.606
+     "ms": 3.638
     },
     "null.order": {
      "outcome": "different",
@@ -5639,13 +5662,13 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.506
+     "ms": 1.728
     },
     "null.literals": {
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 0.422
+     "ms": 1.056
     },
     "type.int_string": {
      "outcome": "different",
@@ -5667,7 +5690,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.708
+     "ms": 1.884
     },
     "type.cross": {
      "outcome": "different",
@@ -5694,26 +5717,26 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.184
+     "ms": 1.169
     },
     "num.arithmetic": {
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 1.189
+     "ms": 1.237
     },
     "num.div_zero": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "integer division by zero raises",
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 0.928
+     "ms": 1.743
     },
     "str.contains": {
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 1.488
+     "ms": 1.705
     },
     "agg.empty": {
      "outcome": "different",
@@ -5742,40 +5765,40 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.753
+     "ms": 4.83
     },
     "unknown.label": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a label that does not exist",
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.427
+     "ms": 0.541
     },
     "unknown.type": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a relationship type that does not exist",
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.337
+     "ms": 0.94
     },
     "unknown.property": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a property that does not exist",
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.324
+     "ms": 0.831
     },
     "param.list": {
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 1.675
+     "ms": 2.088
     },
     "param.quote": {
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 3.221
+     "ms": 4.012
     },
     "param.missing": {
      "outcome": "different",
@@ -5787,7 +5810,7 @@
       []
      ],
      "flag": "F1",
-     "ms": 1.264
+     "ms": 1.518
     },
     "own.s12": {
      "outcome": "different",
@@ -5811,14 +5834,14 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.799
+     "ms": 6.157
     },
     "own.s13": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 0.546
+     "ms": 1.364
     },
     "own.s14": {
      "outcome": "different",
@@ -5838,7 +5861,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.914
+     "ms": 4.981
     },
     "own.used": {
      "outcome": "different",
@@ -5865,10 +5888,10 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.102
+     "ms": 2.696
     }
    },
-   "median_ms_of_same": 1.527
+   "median_ms_of_same": 1.691
   },
   "ladybug-sqlite-renamed": {
    "meta": {
@@ -5901,7 +5924,19 @@
          2
         ],
         [
+         3
+        ],
+        [
          1
+        ],
+        [
+         3
+        ],
+        [
+         1
+        ],
+        [
+         2
         ],
         [
          2
@@ -5916,29 +5951,17 @@
          3
         ],
         [
-         2
-        ],
-        [
          1
         ],
         [
          2
-        ],
-        [
-         3
-        ],
-        [
-         1
-        ],
-        [
-         3
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 3.405
+     "ms": 4.285
     },
     "var.undirected": {
      "outcome": "different",
@@ -5971,10 +5994,10 @@
          2
         ],
         [
-         4
+         2
         ],
         [
-         2
+         4
         ],
         [
          3
@@ -5990,7 +6013,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.575
+     "ms": 4.437
     },
     "var.unbounded": {
      "outcome": "different",
@@ -6013,7 +6036,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.816
+     "ms": 6.753
     },
     "var.zero": {
      "outcome": "different",
@@ -6032,14 +6055,14 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.379
+     "ms": 3.924
     },
     "var.rel_list": {
      "outcome": "refused",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
      "error": "RuntimeError: Binder exception: Variable r is not in scope.",
-     "ms": 0.526
+     "ms": 1.376
     },
     "var.long_chain": {
      "outcome": "different",
@@ -6064,7 +6087,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 3.526
+     "ms": 5.422
     },
     "uniq.one_pattern": {
      "outcome": "different",
@@ -6076,14 +6099,9 @@
        "statement": 0,
        "reference_rows": [
         [
-         2,
-         1,
-         3
-        ],
-        [
          4,
          1,
-         3
+         2
         ],
         [
          3,
@@ -6091,9 +6109,9 @@
          2
         ],
         [
-         4,
+         2,
          1,
-         2
+         4
         ],
         [
          3,
@@ -6103,7 +6121,12 @@
         [
          2,
          1,
-         4
+         3
+        ],
+        [
+         4,
+         1,
+         3
         ],
         [
          1,
@@ -6116,21 +6139,21 @@
          1
         ],
         [
-         3,
-         3,
-         2
-        ],
-        [
          2,
          3,
          3
+        ],
+        [
+         3,
+         3,
+         2
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 5.588
+     "ms": 6.179
     },
     "uniq.comma": {
      "outcome": "different",
@@ -6153,7 +6176,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 6.546
+     "ms": 7.163
     },
     "uniq.two_clauses": {
      "outcome": "different",
@@ -6176,7 +6199,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 7.164
+     "ms": 8.472
     },
     "uniq.nodes_repeat": {
      "outcome": "different",
@@ -6193,12 +6216,12 @@
          2
         ],
         [
-         3,
+         2,
          1,
          2
         ],
         [
-         2,
+         3,
          1,
          2
         ],
@@ -6208,16 +6231,16 @@
          2
         ],
         [
+         2,
+         1,
+         2
+        ],
+        [
          3,
          1,
          2
         ],
         [
-         2,
-         1,
-         2
-        ],
-        [
          1,
          2,
          3
@@ -6228,12 +6251,12 @@
          3
         ],
         [
-         2,
+         3,
          3,
          1
         ],
         [
-         3,
+         2,
          3,
          1
         ],
@@ -6257,7 +6280,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.562
+     "ms": 6.185
     },
     "dir.selfloop": {
      "outcome": "different",
@@ -6273,19 +6296,19 @@
          2
         ],
         [
-         13,
-         1
-        ],
-        [
          14,
          3
+        ],
+        [
+         13,
+         1
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 3.805
+     "ms": 4.274
     },
     "dir.two_hop": {
      "outcome": "different",
@@ -6297,12 +6320,6 @@
        "statement": 0,
        "reference_rows": [
         [
-         1
-        ],
-        [
-         1
-        ],
-        [
          3
         ],
         [
@@ -6315,33 +6332,39 @@
          3
         ],
         [
-         3
+         1
+        ],
+        [
+         1
         ],
         [
          2
         ],
         [
-         1
-        ],
-        [
-         1
+         3
         ],
         [
          3
+        ],
+        [
+         1
+        ],
+        [
+         1
         ]
        ],
        "rows": []
       }
      ],
      "flag": "F1",
-     "ms": 6.091
+     "ms": 6.598
     },
     "opt.whole": {
      "outcome": "refused",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
      "error": "RuntimeError: Binder exception: Table LIVES_IN does not exist.",
-     "ms": 0.886
+     "ms": 1.12
     },
     "opt.where": {
      "outcome": "different",
@@ -6406,7 +6429,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 7.135
+     "ms": 7.743
     },
     "opt.count": {
      "outcome": "different",
@@ -6418,6 +6441,16 @@
        "statement": 0,
        "reference_rows": [
         [
+         1,
+         2,
+         2
+        ],
+        [
+         2,
+         2,
+         2
+        ],
+        [
          3,
          2,
          2
@@ -6436,35 +6469,10 @@
          6,
          0,
          1
-        ],
-        [
-         1,
-         2,
-         2
-        ],
-        [
-         2,
-         2,
-         2
         ]
        ],
        "rows": [
         [
-         1,
-         0,
-         1
-        ],
-        [
-         5,
-         0,
-         1
-        ],
-        [
-         2,
-         0,
-         1
-        ],
-        [
          3,
          0,
          1
@@ -6476,6 +6484,21 @@
         ],
         [
          6,
+         0,
+         1
+        ],
+        [
+         1,
+         0,
+         1
+        ],
+        [
+         5,
+         0,
+         1
+        ],
+        [
+         2,
          0,
          1
         ]
@@ -6483,13 +6506,13 @@
       }
      ],
      "flag": "F1",
-     "ms": 8.597
+     "ms": 10.594
     },
     "null.neq": {
      "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "ms": 1.622
+     "ms": 2.403
     },
     "null.in": {
      "outcome": "different",
@@ -6554,7 +6577,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.407
+     "ms": 1.961
     },
     "null.order": {
      "outcome": "different",
@@ -6607,13 +6630,13 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.681
+     "ms": 1.867
     },
     "null.literals": {
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 1.113
+     "ms": 1.209
     },
     "type.int_string": {
      "outcome": "different",
@@ -6635,7 +6658,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.555
+     "ms": 3.371
     },
     "type.cross": {
      "outcome": "different",
@@ -6662,26 +6685,26 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.183
+     "ms": 1.197
     },
     "num.arithmetic": {
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 1.161
+     "ms": 1.373
     },
     "num.div_zero": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "integer division by zero raises",
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 1.357
+     "ms": 2.027
     },
     "str.contains": {
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 1.871
+     "ms": 1.827
     },
     "agg.empty": {
      "outcome": "different",
@@ -6710,40 +6733,40 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.755
+     "ms": 3.419
     },
     "unknown.label": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a label that does not exist",
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.219
+     "ms": 0.596
     },
     "unknown.type": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a relationship type that does not exist",
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.622
+     "ms": 0.948
     },
     "unknown.property": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a property that does not exist",
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.714
+     "ms": 0.822
     },
     "param.list": {
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 1.065
+     "ms": 2.072
     },
     "param.quote": {
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 1.459
+     "ms": 1.97
     },
     "param.missing": {
      "outcome": "different",
@@ -6755,28 +6778,28 @@
       []
      ],
      "flag": "F1",
-     "ms": 1.087
+     "ms": 1.7
     },
     "own.s12": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Binder exception: Table ABOUT does not exist.",
-     "ms": 1.074
+     "ms": 1.266
     },
     "own.s13": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 1.292
+     "ms": 1.333
     },
     "own.s14": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Binder exception: Table SUPERSEDED_BY does not exist.",
-     "ms": 1.005
+     "ms": 1.067
     },
     "own.used": {
      "outcome": "different",
@@ -6803,10 +6826,10 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.216
+     "ms": 2.68
     }
    },
-   "median_ms_of_same": 1.31
+   "median_ms_of_same": 1.898
   },
   "ladybug-typed": {
    "meta": {
@@ -6817,7 +6840,7 @@
    "counts": {
     "memory": {
      "refused": 11,
-     "same-after-adaptation": 9,
+     "same-after-adaptation": 10,
      "same": 5,
      "cannot-load": 2,
      "different": 1,
@@ -6842,7 +6865,7 @@
      "group": "memory",
      "title": "MERGE a node that exists, set a new property",
      "error": "RuntimeError: Binder exception: Cannot find property last_seen for p.",
-     "ms": 3.808,
+     "ms": 4.081,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6856,21 +6879,20 @@
      "group": "memory",
      "title": "MERGE a node with a new label",
      "error": "RuntimeError: Binder exception: Table Allergen does not exist.",
-     "ms": 0.294,
+     "ms": 0.296,
      "adapted": {
-      "outcome": "refused",
+      "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
       "statements": [
        "MERGE (a:Allergen {name: 'peanut'})"
-      ],
-      "error": "RuntimeError: Binder exception: Table Allergen does not exist."
+      ]
      }
     },
     "s03": {
      "outcome": "same",
      "group": "memory",
      "title": "CREATE a node and two relationships",
-     "ms": 3.227,
+     "ms": 2.951,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6884,7 +6906,7 @@
      "group": "memory",
      "title": "CREATE a node with a new property",
      "error": "RuntimeError: Binder exception: Cannot find property confidence for f.",
-     "ms": 1.048,
+     "ms": 1.023,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6898,7 +6920,7 @@
      "group": "memory",
      "title": "Supersede a fact",
      "error": "RuntimeError: Binder exception: Cannot find property valid_to for old.",
-     "ms": 13.567,
+     "ms": 9.644,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6912,7 +6934,7 @@
      "group": "memory",
      "title": "A relationship type the model invented, with a boolean and a list",
      "error": "RuntimeError: Binder exception: Table ALLERGIC_TO does not exist.",
-     "ms": 4.385,
+     "ms": 4.482,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6926,7 +6948,7 @@
      "group": "memory",
      "title": "One relationship type between three label pairs",
      "error": "RuntimeError: Binder exception: Table MENTIONS does not exist.",
-     "ms": 0.611,
+     "ms": 0.677,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6940,7 +6962,7 @@
      "group": "memory",
      "title": "MERGE a relationship (run twice)",
      "error": "RuntimeError: Binder exception: Table PREFERS does not exist.",
-     "ms": 2.256,
+     "ms": 1.908,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6955,7 +6977,7 @@
      "group": "memory",
      "title": "Two labels: create a node with both, add one to another node",
      "error": "RuntimeError: Binder exception: Table Agent does not exist.",
-     "ms": 0.381,
+     "ms": 0.487,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6986,7 +7008,7 @@
      "group": "memory",
      "title": "SET += a map that holds a null",
      "error": "RuntimeError: Parser exception: Invalid input <MATCH (p:Person {name: 'Ada'}) SET p +>: expected rule oC_SingleQuery (line: 1, offset: 37)\n\"MATCH (p:Person {name: 'Ada'}) SET p += {city: 'Delft', pronouns: 'she', last_seen: null}\"\n                                      ^",
-     "ms": 0.461,
+     "ms": 0.527,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -6999,7 +7021,7 @@
      "outcome": "same",
      "group": "memory",
      "title": "Current facts (a pattern predicate)",
-     "ms": 5.451,
+     "ms": 5.372,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7013,7 +7035,7 @@
      "group": "memory",
      "title": "Untyped pattern, both directions",
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 5.198,
+     "ms": 5.003,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7026,7 +7048,7 @@
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, one type",
-     "ms": 2.099,
+     "ms": 2.772,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7046,15 +7068,15 @@
        "reference_rows": [
         [
          [
-          "Person"
-         ],
-         "Ada"
-        ],
-        [
-         [
           "Message"
          ],
          "I moved to Delft and I am allergic to peanuts"
+        ],
+        [
+         [
+          "Person"
+         ],
+         "Ada"
         ],
         [
          [
@@ -7064,21 +7086,15 @@
         ],
         [
          [
-          "Fact"
+          "Session"
          ],
-         "trains"
+         "health"
         ],
         [
          [
           "Tool"
          ],
          "calendar"
-        ],
-        [
-         [
-          "Fact"
-         ],
-         "Leiden"
         ],
         [
          [
@@ -7090,7 +7106,7 @@
          [
           "Fact"
          ],
-         "Utrecht"
+         "trains"
         ],
         [
          [
@@ -7100,9 +7116,15 @@
         ],
         [
          [
-          "Session"
+          "Fact"
          ],
-         "health"
+         "Utrecht"
+        ],
+        [
+         [
+          "Fact"
+         ],
+         "Leiden"
         ],
         [
          [
@@ -7125,16 +7147,12 @@
        ],
        "rows": [
         [
-         "Fact",
-         "trains"
+         "Message",
+         "Book a train"
         ],
         [
          "Fact",
          "Leiden"
-        ],
-        [
-         "Message",
-         "Book a train"
         ],
         [
          "Message",
@@ -7158,19 +7176,23 @@
         ],
         [
          "Fact",
-         "Utrecht"
+         "trains"
         ],
         [
          "Person",
          "Ada"
         ],
         [
-         "Allergen",
-         "peanut"
+         "Fact",
+         "Utrecht"
         ],
         [
          "Message",
          "I live in Utrecht"
+        ],
+        [
+         "Allergen",
+         "peanut"
         ],
         [
          "Session",
@@ -7180,7 +7202,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 5.534,
+     "ms": 5.77,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7194,7 +7216,7 @@
      "group": "memory",
      "title": "The same property, now with text",
      "error": "RuntimeError: Binder exception: Expression certain has data type STRING but expected DOUBLE. Implicit cast is not supported.",
-     "ms": 0.644,
+     "ms": 0.623,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7222,7 +7244,7 @@
      "outcome": "same",
      "group": "memory",
      "title": "DELETE a relationship",
-     "ms": 2.053,
+     "ms": 1.98,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7235,7 +7257,7 @@
      "outcome": "same",
      "group": "memory",
      "title": "DETACH DELETE a node",
-     "ms": 1.079,
+     "ms": 1.06,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7249,7 +7271,7 @@
      "group": "memory",
      "title": "DELETE a connected node (Cypher requires an error)",
      "error": "RuntimeError: Runtime exception: Node(nodeOffset: 2) has connected edges in table PREFERS in the fwd direction, which cannot be deleted. Please delete the edges first or try DETACH DELETE.",
-     "ms": 1.257,
+     "ms": 0.943,
      "adapted": {
       "outcome": "same-error",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7272,7 +7294,19 @@
          2
         ],
         [
+         3
+        ],
+        [
          1
+        ],
+        [
+         3
+        ],
+        [
+         1
+        ],
+        [
+         2
         ],
         [
          2
@@ -7287,22 +7321,10 @@
          3
         ],
         [
-         2
-        ],
-        [
          1
         ],
         [
          2
-        ],
-        [
-         3
-        ],
-        [
-         1
-        ],
-        [
-         3
         ]
        ],
        "rows": [
@@ -7352,7 +7374,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.647,
+     "ms": 1.917,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7368,7 +7390,19 @@
           2
          ],
          [
+          3
+         ],
+         [
           1
+         ],
+         [
+          3
+         ],
+         [
+          1
+         ],
+         [
+          2
          ],
          [
           2
@@ -7383,22 +7417,10 @@
           3
          ],
          [
-          2
-         ],
-         [
           1
          ],
          [
           2
-         ],
-         [
-          3
-         ],
-         [
-          1
-         ],
-         [
-          3
          ]
         ],
         "rows": [
@@ -7481,10 +7503,10 @@
          2
         ],
         [
-         4
+         2
         ],
         [
-         2
+         4
         ],
         [
          3
@@ -7564,7 +7586,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.995,
+     "ms": 1.597,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7598,10 +7620,10 @@
           2
          ],
          [
-          4
+          2
          ],
          [
-          2
+          4
          ],
          [
           3
@@ -7688,7 +7710,7 @@
      "group": "awkward",
      "title": "unbounded * over cycles ends and counts trails",
      "error": "RuntimeError: Interrupted.",
-     "ms": 30003.506,
+     "ms": 30003.896,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7702,7 +7724,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "*0..1 includes the start node",
-     "ms": 1.652,
+     "ms": 1.846,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7716,7 +7738,7 @@
      "group": "awkward",
      "title": "the relationships of a variable-length match",
      "error": "RuntimeError: Binder exception: Variable r is not in scope.",
-     "ms": 3.973,
+     "ms": 6.512,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7749,7 +7771,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.365,
+     "ms": 2.428,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7787,14 +7809,9 @@
        "statement": 0,
        "reference_rows": [
         [
-         2,
-         1,
-         3
-        ],
-        [
          4,
          1,
-         3
+         2
         ],
         [
          3,
@@ -7802,9 +7819,9 @@
          2
         ],
         [
-         4,
+         2,
          1,
-         2
+         4
         ],
         [
          3,
@@ -7814,7 +7831,12 @@
         [
          2,
          1,
-         4
+         3
+        ],
+        [
+         4,
+         1,
+         3
         ],
         [
          1,
@@ -7827,14 +7849,14 @@
          1
         ],
         [
-         3,
-         3,
-         2
-        ],
-        [
          2,
          3,
          3
+        ],
+        [
+         3,
+         3,
+         2
         ]
        ],
        "rows": [
@@ -7927,7 +7949,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.523,
+     "ms": 1.931,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -7940,14 +7962,9 @@
         "statement": 0,
         "reference_rows": [
          [
-          2,
-          1,
-          3
-         ],
-         [
           4,
           1,
-          3
+          2
          ],
          [
           3,
@@ -7955,9 +7972,9 @@
           2
          ],
          [
-          4,
+          2,
           1,
-          2
+          4
          ],
          [
           3,
@@ -7967,7 +7984,12 @@
          [
           2,
           1,
-          4
+          3
+         ],
+         [
+          4,
+          1,
+          3
          ],
          [
           1,
@@ -7980,14 +8002,14 @@
           1
          ],
          [
-          3,
-          3,
-          2
-         ],
-         [
           2,
           3,
           3
+         ],
+         [
+          3,
+          3,
+          2
          ]
         ],
         "rows": [
@@ -8103,7 +8125,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.397,
+     "ms": 2.464,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8133,7 +8155,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "two MATCH clauses may reuse a relationship",
-     "ms": 1.022,
+     "ms": 1.019,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8157,12 +8179,12 @@
          2
         ],
         [
-         3,
+         2,
          1,
          2
         ],
         [
-         2,
+         3,
          1,
          2
         ],
@@ -8172,16 +8194,16 @@
          2
         ],
         [
+         2,
+         1,
+         2
+        ],
+        [
          3,
          1,
          2
         ],
         [
-         2,
-         1,
-         2
-        ],
-        [
          1,
          2,
          3
@@ -8192,12 +8214,12 @@
          3
         ],
         [
-         2,
+         3,
          3,
          1
         ],
         [
-         3,
+         2,
          3,
          1
         ],
@@ -8292,7 +8314,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.402,
+     "ms": 1.559,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8310,12 +8332,12 @@
           2
          ],
          [
-          3,
+          2,
           1,
           2
          ],
          [
-          2,
+          3,
           1,
           2
          ],
@@ -8325,16 +8347,16 @@
           2
          ],
          [
+          2,
+          1,
+          2
+         ],
+         [
           3,
           1,
           2
          ],
          [
-          2,
-          1,
-          2
-         ],
-         [
           1,
           2,
           3
@@ -8345,12 +8367,12 @@
           3
          ],
          [
-          2,
+          3,
           3,
           1
          ],
          [
-          3,
+          2,
           3,
           1
          ],
@@ -8461,12 +8483,12 @@
          2
         ],
         [
-         13,
-         1
-        ],
-        [
          14,
          3
+        ],
+        [
+         13,
+         1
         ]
        ],
        "rows": [
@@ -8490,7 +8512,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 0.616,
+     "ms": 0.933,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8507,12 +8529,12 @@
           2
          ],
          [
-          13,
-          1
-         ],
-         [
           14,
           3
+         ],
+         [
+          13,
+          1
          ]
         ],
         "rows": [
@@ -8548,12 +8570,6 @@
        "statement": 0,
        "reference_rows": [
         [
-         1
-        ],
-        [
-         1
-        ],
-        [
          3
         ],
         [
@@ -8566,19 +8582,25 @@
          3
         ],
         [
-         3
+         1
+        ],
+        [
+         1
         ],
         [
          2
         ],
         [
-         1
-        ],
-        [
-         1
+         3
         ],
         [
          3
+        ],
+        [
+         1
+        ],
+        [
+         1
         ]
        ],
        "rows": [
@@ -8592,19 +8614,19 @@
          1
         ],
         [
-         1
-        ],
-        [
-         1
-        ],
-        [
-         1
-        ],
-        [
-         1
-        ],
-        [
          3
+        ],
+        [
+         1
+        ],
+        [
+         1
+        ],
+        [
+         1
+        ],
+        [
+         1
         ],
         [
          1
@@ -8637,7 +8659,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.849,
+     "ms": 1.869,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8650,12 +8672,6 @@
         "statement": 0,
         "reference_rows": [
          [
-          1
-         ],
-         [
-          1
-         ],
-         [
           3
          ],
          [
@@ -8668,19 +8684,25 @@
           3
          ],
          [
-          3
+          1
+         ],
+         [
+          1
          ],
          [
           2
          ],
          [
-          1
-         ],
-         [
-          1
+          3
          ],
          [
           3
+         ],
+         [
+          1
+         ],
+         [
+          1
          ]
         ],
         "rows": [
@@ -8688,6 +8710,18 @@
           1
          ],
          [
+          1
+         ],
+         [
+          1
+         ],
+         [
+          1
+         ],
+         [
+          1
+         ],
+         [
           3
          ],
          [
@@ -8695,18 +8729,6 @@
          ],
          [
           3
-         ],
-         [
-          1
-         ],
-         [
-          1
-         ],
-         [
-          1
-         ],
-         [
-          1
          ],
          [
           1
@@ -8745,7 +8767,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
-     "ms": 3.585,
+     "ms": 4.751,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8758,7 +8780,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "WHERE of an OPTIONAL MATCH filters the optional part",
-     "ms": 3.074,
+     "ms": 6.088,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8771,7 +8793,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "count(x) skips unmatched rows, count(*) does not",
-     "ms": 3.495,
+     "ms": 4.823,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8784,7 +8806,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "<> never matches null",
-     "ms": 0.502,
+     "ms": 0.468,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8856,7 +8878,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.589,
+     "ms": 2.542,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8928,7 +8950,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "descending order puts null first",
-     "ms": 0.885,
+     "ms": 0.883,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8941,7 +8963,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 4.147,
+     "ms": 3.813,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -8970,7 +8992,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 1.318,
+     "ms": 1.17,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9020,7 +9042,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 2.074,
+     "ms": 2.119,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9054,7 +9076,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 4.294,
+     "ms": 7.534,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9068,7 +9090,7 @@
      "group": "awkward",
      "title": "integer division by zero raises",
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 0.622,
+     "ms": 0.705,
      "adapted": {
       "outcome": "same-error",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9082,7 +9104,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 1.544,
+     "ms": 1.571,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9118,7 +9140,7 @@
       }
      ],
      "flag": "F1",
-     "ms": 0.97,
+     "ms": 0.966,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9155,7 +9177,7 @@
      "group": "awkward",
      "title": "a label that does not exist",
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.212,
+     "ms": 0.303,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9170,7 +9192,7 @@
      "group": "awkward",
      "title": "a relationship type that does not exist",
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.316,
+     "ms": 0.446,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9185,7 +9207,7 @@
      "group": "awkward",
      "title": "a property that does not exist",
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.392,
+     "ms": 0.338,
      "adapted": {
       "outcome": "refused",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9199,7 +9221,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 1.739,
+     "ms": 1.734,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9212,7 +9234,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 1.091,
+     "ms": 1.243,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9231,7 +9253,7 @@
       []
      ],
      "flag": "F1",
-     "ms": 0.395,
+     "ms": 0.446,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9250,7 +9272,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that matches",
-     "ms": 0.738,
+     "ms": 0.797,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9263,7 +9285,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that creates",
-     "ms": 0.869,
+     "ms": 0.737,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9276,7 +9298,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE over several input rows creates once",
-     "ms": 3.511,
+     "ms": 4.183,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9289,7 +9311,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE a relationship between bound nodes",
-     "ms": 2.555,
+     "ms": 3.265,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9303,7 +9325,7 @@
      "group": "awkward",
      "title": "MERGE of a partly existing path creates the whole path",
      "error": "RuntimeError: Binder exception: Query node b violates schema. Expected labels are Person.",
-     "ms": 0.957,
+     "ms": 1.892,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9322,7 +9344,7 @@
       []
      ],
      "flag": "F1",
-     "ms": 0.792,
+     "ms": 0.893,
      "adapted": {
       "outcome": "different",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9341,7 +9363,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "SET to null removes the property",
-     "ms": 0.75,
+     "ms": 0.913,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9354,7 +9376,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "SET items apply from left to right",
-     "ms": 1.404,
+     "ms": 1.584,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9367,7 +9389,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "CREATE one relationship per matched row",
-     "ms": 3.197,
+     "ms": 3.03,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9381,7 +9403,7 @@
      "group": "awkward",
      "title": "CREATE with a label that does not exist yet",
      "error": "RuntimeError: Binder exception: Table Allergen does not exist.",
-     "ms": 0.258,
+     "ms": 0.208,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9395,7 +9417,7 @@
      "group": "awkward",
      "title": "a statement that fails on its third row writes nothing",
      "error": "RuntimeError: Catalog exception: function TOSTRING does not exist.",
-     "ms": 3.201,
+     "ms": 5.534,
      "adapted": {
       "outcome": "same-error",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9409,7 +9431,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE removes the node and its relationships",
-     "ms": 0.622,
+     "ms": 0.61,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9423,7 +9445,7 @@
      "group": "awkward",
      "title": "DELETE of a connected node raises",
      "error": "RuntimeError: Runtime exception: Node(nodeOffset: 3) has connected edges in table KNOWS in the fwd direction, which cannot be deleted. Please delete the edges first or try DETACH DELETE.",
-     "ms": 0.581,
+     "ms": 0.825,
      "adapted": {
       "outcome": "same-error",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9438,7 +9460,7 @@
      "group": "awkward",
      "title": "a node whose only relationship is its own foreign key is connected",
      "error": "RuntimeError: Runtime exception: Node(nodeOffset: 1) has connected edges in table LIVES_IN in the fwd direction, which cannot be deleted. Please delete the edges first or try DETACH DELETE.",
-     "ms": 0.585,
+     "ms": 0.653,
      "adapted": {
       "outcome": "same-error",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9452,7 +9474,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE of the target of a foreign key",
-     "ms": 0.724,
+     "ms": 1.019,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9465,14 +9487,14 @@
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 1.863
+     "ms": 1.69
     },
     "own.s13": {
      "outcome": "refused",
      "group": "own",
      "title": "a read of the application's own tables",
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 0.538,
+     "ms": 0.735,
      "adapted": {
       "outcome": "same",
       "note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result",
@@ -9485,16 +9507,16 @@
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 1.754
+     "ms": 1.972
     },
     "own.used": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.737
+     "ms": 0.927
     }
    },
-   "median_ms_of_same": 1.739
+   "median_ms_of_same": 1.734
   },
   "sql": {
    "meta": {
@@ -9525,7 +9547,7 @@
      "group": "memory",
      "title": "MERGE a node that exists, set a new property",
      "error": "SQLError: no such column: last_seen",
-     "ms": 0.063,
+     "ms": 0.059,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 1 statements, 0 mapping entries",
@@ -9539,7 +9561,7 @@
      "group": "memory",
      "title": "MERGE a node with a new label",
      "error": "SQLError: no such table: allergen",
-     "ms": 0.029,
+     "ms": 0.03,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 1 statements, 1 mapping entries",
@@ -9552,14 +9574,14 @@
      "outcome": "same",
      "group": "memory",
      "title": "CREATE a node and two relationships",
-     "ms": 0.065
+     "ms": 0.043
     },
     "s04": {
      "outcome": "refused",
      "group": "memory",
      "title": "CREATE a node with a new property",
      "error": "SQLError: table fact has no column named confidence",
-     "ms": 0.048,
+     "ms": 0.04,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 1 statements, 0 mapping entries",
@@ -9573,7 +9595,7 @@
      "group": "memory",
      "title": "Supersede a fact",
      "error": "SQLError: no such column: valid_to",
-     "ms": 0.097,
+     "ms": 0.094,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 1 statements, 0 mapping entries",
@@ -9587,7 +9609,7 @@
      "group": "memory",
      "title": "A relationship type the model invented, with a boolean and a list",
      "error": "SQLError: no such table: allergic_to",
-     "ms": 0.058,
+     "ms": 0.044,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 3 statements, 1 mapping entries",
@@ -9601,7 +9623,7 @@
      "group": "memory",
      "title": "One relationship type between three label pairs",
      "error": "SQLError: no such table: mentions_person",
-     "ms": 0.062,
+     "ms": 0.054,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 9 statements, 3 mapping entries",
@@ -9615,7 +9637,7 @@
      "group": "memory",
      "title": "MERGE a relationship (run twice)",
      "error": "SQLError: no such table: prefers",
-     "ms": 0.029,
+     "ms": 0.034,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 2 statements, 1 mapping entries",
@@ -9630,7 +9652,7 @@
      "group": "memory",
      "title": "Two labels: create a node with both, add one to another node",
      "error": "SQLError: no such table: agent",
-     "ms": 0.04,
+     "ms": 0.048,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 2 statements, 2 mapping entries",
@@ -9644,14 +9666,14 @@
      "outcome": "same",
      "group": "memory",
      "title": "Read by label",
-     "ms": 0.076
+     "ms": 0.088
     },
     "s11": {
      "outcome": "refused",
      "group": "memory",
      "title": "SET += a map that holds a null",
      "error": "SQLError: no such column: pronouns",
-     "ms": 0.043,
+     "ms": 0.047,
      "adapted": {
       "outcome": "same",
       "note": "after a person's schema change: 1 statements, 0 mapping entries",
@@ -9664,140 +9686,140 @@
      "outcome": "same",
      "group": "memory",
      "title": "Current facts (a pattern predicate)",
-     "ms": 0.055
+     "ms": 0.044
     },
     "s13": {
      "outcome": "same",
      "group": "memory",
      "title": "Untyped pattern, both directions",
-     "ms": 0.119
+     "ms": 0.136
     },
     "s14": {
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, one type",
-     "ms": 0.079
+     "ms": 0.083
     },
     "s15": {
      "outcome": "same",
      "group": "memory",
      "title": "Variable length, untyped",
-     "ms": 0.489
+     "ms": 0.507
     },
     "s16": {
      "outcome": "same",
      "group": "memory",
      "title": "The same property, now with text",
-     "ms": 0.035
+     "ms": 0.037
     },
     "s17": {
      "outcome": "same",
      "group": "memory",
      "title": "A numeric filter over that property",
-     "ms": 0.032
+     "ms": 0.031
     },
     "s18": {
      "outcome": "same",
      "group": "memory",
      "title": "DELETE a relationship",
-     "ms": 0.057
+     "ms": 0.063
     },
     "s19": {
      "outcome": "same",
      "group": "memory",
      "title": "DETACH DELETE a node",
-     "ms": 0.12
+     "ms": 0.112
     },
     "s20": {
      "outcome": "same-error",
      "group": "memory",
      "title": "DELETE a connected node (Cypher requires an error)",
      "error": "CypherError: node still has relationships",
-     "ms": 0.055
+     "ms": 0.062
     },
     "var.cycle": {
      "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, directed *1..3",
-     "ms": 0.094
+     "ms": 0.093
     },
     "var.undirected": {
      "outcome": "same",
      "group": "awkward",
      "title": "variable length over cycles, undirected *1..2",
-     "ms": 0.122
+     "ms": 0.102
     },
     "var.unbounded": {
      "outcome": "same",
      "group": "awkward",
      "title": "unbounded * over cycles ends and counts trails",
-     "ms": 0.084
+     "ms": 0.077
     },
     "var.zero": {
      "outcome": "same",
      "group": "awkward",
      "title": "*0..1 includes the start node",
-     "ms": 0.018
+     "ms": 0.016
     },
     "var.rel_list": {
      "outcome": "same",
      "group": "awkward",
      "title": "the relationships of a variable-length match",
-     "ms": 0.055
+     "ms": 0.049
     },
     "var.long_chain": {
      "outcome": "same",
      "group": "awkward",
      "title": "unbounded * on a chain of 39 relationships",
-     "ms": 0.063
+     "ms": 0.056
     },
     "uniq.one_pattern": {
      "outcome": "same",
      "group": "awkward",
      "title": "a relationship is used once per pattern",
-     "ms": 0.033
+     "ms": 0.036
     },
     "uniq.comma": {
      "outcome": "same",
      "group": "awkward",
      "title": "uniqueness across comma-separated patterns",
-     "ms": 0.021
+     "ms": 0.022
     },
     "uniq.two_clauses": {
      "outcome": "same",
      "group": "awkward",
      "title": "two MATCH clauses may reuse a relationship",
-     "ms": 0.018
+     "ms": 0.017
     },
     "uniq.nodes_repeat": {
      "outcome": "same",
      "group": "awkward",
      "title": "nodes may repeat inside a pattern",
-     "ms": 0.036
+     "ms": 0.034
     },
     "dir.selfloop": {
      "outcome": "same",
      "group": "awkward",
      "title": "an undirected pattern matches a self loop once",
-     "ms": 0.025
+     "ms": 0.033
     },
     "dir.two_hop": {
      "outcome": "same",
      "group": "awkward",
      "title": "two undirected hops never reuse a relationship",
-     "ms": 0.085
+     "ms": 0.088
     },
     "opt.whole": {
      "outcome": "same",
      "group": "awkward",
      "title": "OPTIONAL MATCH binds the whole pattern or nothing",
-     "ms": 0.065
+     "ms": 0.06
     },
     "opt.where": {
      "outcome": "same",
      "group": "awkward",
      "title": "WHERE of an OPTIONAL MATCH filters the optional part",
-     "ms": 0.028
+     "ms": 0.03
     },
     "opt.count": {
      "outcome": "same",
@@ -9815,19 +9837,19 @@
      "outcome": "same",
      "group": "awkward",
      "title": "IN over a list with null is unknown",
-     "ms": 0.021
+     "ms": 0.024
     },
     "null.order": {
      "outcome": "same",
      "group": "awkward",
      "title": "descending order puts null first",
-     "ms": 0.027
+     "ms": 0.019
     },
     "null.literals": {
      "outcome": "same",
      "group": "awkward",
      "title": "comparisons with null are null",
-     "ms": 0.013
+     "ms": 0.014
     },
     "type.int_string": {
      "outcome": "same",
@@ -9839,13 +9861,13 @@
      "outcome": "same",
      "group": "awkward",
      "title": "ordering across types is null, equality is false",
-     "ms": 0.014
+     "ms": 0.015
     },
     "num.arithmetic": {
      "outcome": "same",
      "group": "awkward",
      "title": "integer division, remainder sign, float power",
-     "ms": 0.03
+     "ms": 0.04
     },
     "num.div_zero": {
      "outcome": "different",
@@ -9861,26 +9883,26 @@
       ]
      ],
      "flag": "F1",
-     "ms": 0.015
+     "ms": 0.013
     },
     "str.contains": {
      "outcome": "same",
      "group": "awkward",
      "title": "CONTAINS takes % and _ literally",
-     "ms": 0.016
+     "ms": 0.015
     },
     "agg.empty": {
      "outcome": "same",
      "group": "awkward",
      "title": "aggregates over no rows",
-     "ms": 0.035
+     "ms": 0.038
     },
     "unknown.label": {
      "outcome": "refused",
      "group": "awkward",
      "title": "a label that does not exist",
      "error": "SQLError: no such table: persn",
-     "ms": 0.047
+     "ms": 0.037
     },
     "unknown.type": {
      "outcome": "refused",
@@ -9894,50 +9916,50 @@
      "group": "awkward",
      "title": "a property that does not exist",
      "error": "SQLError: no such column: agee",
-     "ms": 0.015
+     "ms": 0.016
     },
     "param.list": {
      "outcome": "same",
      "group": "awkward",
      "title": "a list parameter",
-     "ms": 0.07
+     "ms": 0.093
     },
     "param.quote": {
      "outcome": "same",
      "group": "awkward",
      "title": "a parameter that holds quotes stays a value",
-     "ms": 0.015
+     "ms": 0.016
     },
     "param.missing": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "a missing parameter raises",
      "error": "KeyError: 'missing'",
-     "ms": 0.017
+     "ms": 0.018
     },
     "merge.match": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that matches",
-     "ms": 0.02
+     "ms": 0.022
     },
     "merge.create": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE that creates",
-     "ms": 0.017
+     "ms": 0.018
     },
     "merge.rows": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE over several input rows creates once",
-     "ms": 0.047
+     "ms": 0.051
     },
     "merge.rel": {
      "outcome": "same",
      "group": "awkward",
      "title": "MERGE a relationship between bound nodes",
-     "ms": 0.036
+     "ms": 0.038
     },
     "merge.whole": {
      "outcome": "no-sql",
@@ -9949,52 +9971,52 @@
      "group": "awkward",
      "title": "MERGE on a null property raises",
      "error": "ConstraintError: NOT NULL constraint failed: city.name",
-     "ms": 0.035
+     "ms": 0.03
     },
     "set.null": {
      "outcome": "same",
      "group": "awkward",
      "title": "SET to null removes the property",
-     "ms": 0.014
+     "ms": 0.013
     },
     "set.order": {
      "outcome": "same",
      "group": "awkward",
      "title": "SET items apply from left to right",
-     "ms": 0.024
+     "ms": 0.022
     },
     "create.rel": {
      "outcome": "same",
      "group": "awkward",
      "title": "CREATE one relationship per matched row",
-     "ms": 0.029
+     "ms": 0.026
     },
     "create.new_label": {
      "outcome": "refused",
      "group": "awkward",
      "title": "CREATE with a label that does not exist yet",
      "error": "SQLError: no such table: allergen",
-     "ms": 0.024
+     "ms": 0.018
     },
     "write.error_midway": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "a statement that fails on its third row writes nothing",
      "error": "ConstraintError: NOT NULL constraint failed: city.name",
-     "ms": 0.065
+     "ms": 0.048
     },
     "delete.detach": {
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE removes the node and its relationships",
-     "ms": 0.046
+     "ms": 0.043
     },
     "delete.connected": {
      "outcome": "same-error",
      "group": "awkward",
      "title": "DELETE of a connected node raises",
      "error": "CypherError: node still has relationships",
-     "ms": 0.037
+     "ms": 0.034
     },
     "delete.fk_only": {
      "outcome": "same-error",
@@ -10007,7 +10029,7 @@
      "outcome": "same",
      "group": "awkward",
      "title": "DETACH DELETE of the target of a foreign key",
-     "ms": 0.038
+     "ms": 0.03
     },
     "own.s12": {
      "outcome": "same",
@@ -10019,13 +10041,13 @@
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.063
+     "ms": 0.068
     },
     "own.s14": {
      "outcome": "same",
      "group": "own",
      "title": "a read of the application's own tables",
-     "ms": 0.095
+     "ms": 0.079
     },
     "own.used": {
      "outcome": "same",
@@ -10034,7 +10056,7 @@
      "ms": 0.024
     }
    },
-   "median_ms_of_same": 0.035
+   "median_ms_of_same": 0.037
   }
  }
 }

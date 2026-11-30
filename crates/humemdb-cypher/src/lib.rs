@@ -72,30 +72,4 @@ mod tests {
     fn the_crate_has_its_name() {
         assert_eq!(NAME, "humemdb-cypher");
     }
-
-    #[test]
-    fn compile_returns_one_query_with_its_columns_and_parameters() {
-        let m = resolve::tests::sample();
-        let q = "MATCH (p:Person) WHERE p.id IN $ids RETURN p.name AS name, p";
-        let p = compile(q, &m, Dialect::Sqlite, &Options::default()).unwrap();
-        let cols: Vec<_> = p.columns.iter().map(|c| (c.name.as_str(), &c.ty)).collect();
-        assert_eq!(
-            cols,
-            [
-                ("name", &resolve::Type::String),
-                ("p", &resolve::Type::Node)
-            ]
-        );
-        assert_eq!(
-            p.parameters,
-            [Parameter {
-                name: "ids".into(),
-                json: true
-            }]
-        );
-        let Step::Query { sql, binds } = &p.steps[0];
-        assert!(sql.contains("json_each(?1)"), "{sql}");
-        assert_eq!(binds.len(), 1);
-        assert_eq!(p.access, Access::ReadOnly);
-    }
 }

@@ -1290,6 +1290,7 @@ expressions/literals/Literals3.feature::[11] Return a mixed case hexadecimal int
 expressions/literals/Literals3.feature::[12] Fail on an incomplete hexadecimal integer	passed	SyntaxError
 expressions/literals/Literals3.feature::[13] Fail on an hexadecimal literal containing a lower case invalid alphanumeric character	passed	SyntaxError
 expressions/literals/Literals3.feature::[14] Fail on an hexadecimal literal containing a upper case invalid alphanumeric character	passed	SyntaxError
+expressions/literals/Literals3.feature::[16] Fail on a too large hexadecimal integer	passed	SyntaxError
 expressions/literals/Literals3.feature::[17] Fail on a too small hexadecimal integer	passed	SyntaxError
 expressions/literals/Literals4.feature::[1] Return a short positive octal integer	passed	1 rows
 expressions/literals/Literals4.feature::[2] Return a long positive octal integer	passed	1 rows
@@ -1355,6 +1356,7 @@ expressions/literals/Literals7.feature::[11] Return 20-deep nested empty lists	p
 expressions/literals/Literals7.feature::[12] Return 40-deep nested empty lists	passed	1 rows
 expressions/literals/Literals7.feature::[13] Return a list containing an empty map	passed	1 rows
 expressions/literals/Literals7.feature::[14] Return a list containing multiple integer	passed	1 rows
+expressions/literals/Literals7.feature::[16] Return a list containing multiple mixed values	passed	1 rows
 expressions/literals/Literals7.feature::[17] Return a list containing real and fake nested lists	passed	1 rows
 expressions/literals/Literals7.feature::[18] Return a complex list containing multiple mixed and nested values	passed	1 rows
 expressions/literals/Literals7.feature::[19] Fail on a list containing only a comma	passed	SyntaxError

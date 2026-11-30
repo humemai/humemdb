@@ -149,11 +149,11 @@ Subject: `humemdb-cypher`. Cases: 303.
 | **schema** | all | 84 | 52 | 8 | 24 | 0 |
 | **search** | all | 26 | 22 | 3 | 1 | 0 |
 
-openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
+openCypher at `677cbafabb8c`: 1689 of 3880 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
 
 | group | scenarios | with a graph | passed | failed | unsupported | not representable |
 |---|---:|---:|---:|---:|---:|---:|
-| **all** | 1687 | 611 | 812 | 0 | 570 | 305 |
+| **all** | 1689 | 611 | 814 | 0 | 570 | 305 |
 <!-- counts:end -->
 
 ## Recording again

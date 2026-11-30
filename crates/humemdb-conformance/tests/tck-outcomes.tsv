@@ -385,8 +385,8 @@ clauses/return/Return6.feature::[16] Aggregation on complex expressions	not repr
 clauses/return/Return6.feature::[17] Handle constants and parameters inside an expression which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return/Return6.feature::[18] Handle returned variables inside an expression which contains an aggregation expression	passed	0 rows
 clauses/return/Return6.feature::[19] Handle returned property accesses inside an expression which contains an aggregation expression	passed	0 rows
-clauses/return/Return6.feature::[20] Fail if not returned variables are used inside an expression which contains an aggregation expression	passed	SyntaxError
-clauses/return/Return6.feature::[21] Fail if more complex expressions, even if returned, are used inside expression which contains an aggregation expression	passed	SyntaxError
+clauses/return/Return6.feature::[20] Fail if not returned variables are used inside an expression which contains an aggregation expression	passed	AmbiguousAggregationExpression
+clauses/return/Return6.feature::[21] Fail if more complex expressions, even if returned, are used inside expression which contains an aggregation expression	passed	AmbiguousAggregationExpression
 clauses/return/Return7.feature::[1] Return all variables	not representable	a node without a label in the setup
 clauses/return/Return7.feature::[2] Fail when using RETURN * without variables in scope	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return/Return8.feature::[1] Return aggregation after With filtering	not representable	a node without a label in the setup
@@ -422,16 +422,16 @@ clauses/return-orderby/ReturnOrderBy5.feature::[1] Renaming columns before ORDER
 clauses/return-orderby/ReturnOrderBy6.feature::[1] Handle constants and parameters inside an order by item which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-orderby/ReturnOrderBy6.feature::[2] Handle returned aliases inside an order by item which contains an aggregation expression	passed	0 rows
 clauses/return-orderby/ReturnOrderBy6.feature::[3] Handle returned property accesses inside an order by item which contains an aggregation expression	passed	0 rows
-clauses/return-orderby/ReturnOrderBy6.feature::[4] Fail if not returned variables are used inside an order by item which contains an aggregation expression	passed	SyntaxError
+clauses/return-orderby/ReturnOrderBy6.feature::[4] Fail if not returned variables are used inside an order by item which contains an aggregation expression	passed	UndefinedVariable
 clauses/return-orderby/ReturnOrderBy6.feature::[5] Fail if more complex expressions, even if returned, are used inside an order by item which contains an aggregation expression	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[1] Start the result from the second row	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[2] Start the result from the second row by param	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[3] SKIP with an expression that does not depend on variables	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[4] Accept skip zero	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[5] SKIP with an expression that depends on variables should fail	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[6] Negative parameter for SKIP should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[6] Negative parameter for SKIP should fail	passed	NegativeIntegerArgument
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[7] Negative SKIP should fail	passed	SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[8] Floating point parameter for SKIP should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[8] Floating point parameter for SKIP should fail	passed	InvalidArgumentType
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[9] Floating point SKIP should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[10] Fail when using non-constants in SKIP	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[11] Fail when using negative value in SKIP	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -444,12 +444,12 @@ clauses/return-skip-limit/ReturnSkipLimit2.feature::[6] LIMIT with an expression
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[7] Limit to more rows than actual results 1	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[8] Limit to more rows than actual results 2	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[9] Fail when using non-constants in LIMIT	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[10] Negative parameter for LIMIT should fail	passed	SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[11] Negative parameter for LIMIT with ORDER BY should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[10] Negative parameter for LIMIT should fail	passed	NegativeIntegerArgument
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[11] Negative parameter for LIMIT with ORDER BY should fail	passed	NegativeIntegerArgument
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[12] Fail when using negative value in LIMIT 1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[13] Fail when using negative value in LIMIT 2	passed	SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[14] Floating point parameter for LIMIT should fail	passed	SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[15] Floating point parameter for LIMIT with ORDER BY should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[14] Floating point parameter for LIMIT should fail	passed	InvalidArgumentType
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[15] Floating point parameter for LIMIT with ORDER BY should fail	passed	InvalidArgumentType
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[16] Fail when using floating point in LIMIT 1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[17] Fail when using floating point in LIMIT 2	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit3.feature::[1] Get rows in the middle	not representable	a node without a label in the setup
@@ -490,8 +490,8 @@ clauses/with/With6.feature::[3] Implicit grouping with multiple node and relatio
 clauses/with/With6.feature::[5] Handle constants and parameters inside an expression which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/with/With6.feature::[6] Handle projected variables inside an expression which contains an aggregation expression	passed	0 rows
 clauses/with/With6.feature::[7] Handle projected property accesses inside an expression which contains an aggregation expression	passed	0 rows
-clauses/with/With6.feature::[8] Fail if not projected variables are used inside an expression which contains an aggregation expression	passed	SyntaxError
-clauses/with/With6.feature::[9] Fail if more complex expression, even if projected, are used inside expression which contains an aggregation expression	passed	SyntaxError
+clauses/with/With6.feature::[8] Fail if not projected variables are used inside an expression which contains an aggregation expression	passed	AmbiguousAggregationExpression
+clauses/with/With6.feature::[9] Fail if more complex expression, even if projected, are used inside expression which contains an aggregation expression	passed	AmbiguousAggregationExpression
 clauses/with/With7.feature::[1] A simple pattern with one bound endpoint	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/with/With7.feature::[2] Multiple WITHs using a predicate and aggregation	not representable	a node without a label in the setup
 clauses/with-orderBy/WithOrderBy1.feature::[1] Sort booleans in ascending order	passed	1 rows
@@ -733,13 +733,13 @@ clauses/with-orderBy/WithOrderBy4.feature::[9] Sort by an alias of a projected e
 clauses/with-orderBy/WithOrderBy4.feature::[10] Sort by a non-projected expression containing an alias of a projected expression containing the variable shadowed by the alias	passed	3 rows
 clauses/with-orderBy/WithOrderBy4.feature::[11] Sort by an aggregate projection	passed	2 rows
 clauses/with-orderBy/WithOrderBy4.feature::[12] Sort by an aliased aggregate projection	passed	2 rows
-clauses/with-orderBy/WithOrderBy4.feature::[13] Fail on sorting by a non-projected aggregation on a variable	passed	SyntaxError
-clauses/with-orderBy/WithOrderBy4.feature::[14] Fail on sorting by a non-projected aggregation on an expression	passed	SyntaxError
+clauses/with-orderBy/WithOrderBy4.feature::[13] Fail on sorting by a non-projected aggregation on a variable	passed	UndefinedVariable
+clauses/with-orderBy/WithOrderBy4.feature::[14] Fail on sorting by a non-projected aggregation on an expression	passed	UndefinedVariable
 clauses/with-orderBy/WithOrderBy4.feature::[15] Sort by an aliased aggregate projection does allow subsequent matching	not representable	a node without a label in the setup
 clauses/with-orderBy/WithOrderBy4.feature::[16] Handle constants and parameters inside an order by item which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/with-orderBy/WithOrderBy4.feature::[17] Handle projected variables inside an order by item which contains an aggregation expression	passed	0 rows
 clauses/with-orderBy/WithOrderBy4.feature::[18]  Handle projected property accesses inside an order by item which contains an aggregation expression	passed	0 rows
-clauses/with-orderBy/WithOrderBy4.feature::[19] Fail if not projected variables are used inside an order by item which contains an aggregation expression	passed	SyntaxError
+clauses/with-orderBy/WithOrderBy4.feature::[19] Fail if not projected variables are used inside an order by item which contains an aggregation expression	passed	UndefinedVariable
 clauses/with-orderBy/WithOrderBy4.feature::[20] Fail if more complex expressions, even if projected, are used inside an order by item which contains an aggregation expression	passed	SyntaxError
 clauses/with-skip-limit/WithSkipLimit1.feature::[1] Handle dependencies across WITH with SKIP	not representable	a node without a label in the setup
 clauses/with-skip-limit/WithSkipLimit1.feature::[2] Ordering and skipping on aggregate	not representable	a node without a label in the setup
@@ -809,29 +809,29 @@ expressions/boolean/Boolean1.feature::[4] Conjunction is commutative on non-null
 expressions/boolean/Boolean1.feature::[5] Conjunction is commutative on null	passed	5 rows
 expressions/boolean/Boolean1.feature::[6] Conjunction is associative on non-null	passed	8 rows
 expressions/boolean/Boolean1.feature::[7] Conjunction is associative on null	passed	19 rows
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#1	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#2	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#3	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#4	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#5	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#6	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#7	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#8	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#9	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#10	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#11	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#12	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#13	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#14	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#15	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#16	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#17	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#18	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#19	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#20	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#21	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#22	passed	SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#23	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#1	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#2	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#3	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#4	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#5	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#6	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#7	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#8	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#9	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#10	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#11	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#12	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#13	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#14	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#15	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#16	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#17	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#18	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#19	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#20	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#21	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#22	passed	InvalidArgumentType
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#23	passed	InvalidArgumentType
 expressions/boolean/Boolean2.feature::[1] Disjunction of two truth values	passed	1 rows
 expressions/boolean/Boolean2.feature::[2] Disjunction of three truth values	passed	1 rows
 expressions/boolean/Boolean2.feature::[3] Disjunction of many truth values	passed	1 rows
@@ -839,29 +839,29 @@ expressions/boolean/Boolean2.feature::[4] Disjunction is commutative on non-null
 expressions/boolean/Boolean2.feature::[5] Disjunction is commutative on null	passed	5 rows
 expressions/boolean/Boolean2.feature::[6] Disjunction is associative on non-null	passed	8 rows
 expressions/boolean/Boolean2.feature::[7] Disjunction is associative on null	passed	19 rows
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#1	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#2	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#3	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#4	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#5	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#6	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#7	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#8	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#9	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#10	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#11	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#12	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#13	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#14	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#15	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#16	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#17	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#18	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#19	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#20	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#21	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#22	passed	SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#23	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#1	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#2	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#3	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#4	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#5	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#6	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#7	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#8	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#9	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#10	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#11	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#12	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#13	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#14	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#15	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#16	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#17	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#18	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#19	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#20	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#21	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#22	passed	InvalidArgumentType
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#23	passed	InvalidArgumentType
 expressions/boolean/Boolean3.feature::[1] Exclusive disjunction of two truth values	passed	1 rows
 expressions/boolean/Boolean3.feature::[2] Exclusive disjunction of three truth values	passed	1 rows
 expressions/boolean/Boolean3.feature::[3] Exclusive disjunction of many truth values	passed	1 rows
@@ -869,81 +869,81 @@ expressions/boolean/Boolean3.feature::[4] Exclusive disjunction is commutative o
 expressions/boolean/Boolean3.feature::[5] Exclusive disjunction is commutative on null	passed	5 rows
 expressions/boolean/Boolean3.feature::[6] Exclusive disjunction is associative on non-null	passed	8 rows
 expressions/boolean/Boolean3.feature::[7] Exclusive disjunction is associative on null	passed	19 rows
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#1	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#2	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#3	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#4	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#5	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#6	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#7	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#8	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#9	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#10	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#11	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#12	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#13	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#14	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#15	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#16	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#17	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#18	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#19	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#20	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#21	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#22	passed	SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#23	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#1	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#2	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#3	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#4	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#5	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#6	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#7	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#8	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#9	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#10	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#11	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#12	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#13	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#14	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#15	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#16	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#17	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#18	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#19	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#20	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#21	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#22	passed	InvalidArgumentType
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#23	passed	InvalidArgumentType
 expressions/boolean/Boolean4.feature::[1] Logical negation of truth values	passed	1 rows
 expressions/boolean/Boolean4.feature::[2] Double logical negation of truth values	passed	1 rows
 expressions/boolean/Boolean4.feature::[3] NOT and false	not representable	a node without a label in the setup
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#1	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#2	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#3	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#4	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#5	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#6	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#7	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#8	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#9	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#10	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#11	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#12	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#13	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#14	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#15	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#16	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#17	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#18	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#19	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#20	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#21	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#22	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#23	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#24	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#25	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#26	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#27	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#28	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#29	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#30	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#31	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#32	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#33	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#34	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#35	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#36	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#37	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#38	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#39	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#40	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#41	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#42	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#43	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#44	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#45	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#46	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#47	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#48	passed	SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#49	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#1	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#2	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#3	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#4	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#5	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#6	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#7	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#8	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#9	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#10	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#11	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#12	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#13	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#14	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#15	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#16	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#17	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#18	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#19	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#20	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#21	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#22	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#23	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#24	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#25	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#26	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#27	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#28	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#29	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#30	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#31	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#32	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#33	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#34	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#35	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#36	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#37	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#38	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#39	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#40	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#41	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#42	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#43	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#44	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#45	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#46	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#47	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#48	passed	InvalidArgumentType
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#49	passed	InvalidArgumentType
 expressions/boolean/Boolean5.feature::[1] Disjunction is distributive over conjunction on non-null	passed	8 rows
 expressions/boolean/Boolean5.feature::[2] Disjunction is distributive over conjunction on null	passed	19 rows
 expressions/boolean/Boolean5.feature::[3] Conjunction is distributive over disjunction on non-null	passed	8 rows
@@ -1065,12 +1065,12 @@ expressions/graph/Graph6.feature::[5] Statically access a property of a non-null
 expressions/graph/Graph6.feature::[6] Statically access a property of a optional non-null relationship	not representable	a node without a label in the setup
 expressions/graph/Graph6.feature::[7] Statically access a property of a null relationship	passed	1 rows
 expressions/graph/Graph6.feature::[8] Statically access a property of a relationship resulting from an expression	not representable	a node without a label in the setup
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#1	passed	TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#2	passed	TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#3	passed	TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#4	passed	TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#5	passed	TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#6	passed	TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#1	passed	InvalidArgumentType
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#2	passed	InvalidArgumentType
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#3	passed	InvalidArgumentType
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#4	passed	InvalidArgumentType
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#5	passed	InvalidArgumentType
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#6	passed	InvalidArgumentType
 expressions/graph/Graph7.feature::[1] Execute n['name'] in read queries	not representable	a node without a label in the setup
 expressions/graph/Graph8.feature::[1] Using `keys()` on a single node, non-empty result	not representable	a node without a label in the setup
 expressions/graph/Graph8.feature::[2] Using `keys()` on multiple nodes, non-empty result	not representable	a node without a label in the setup
@@ -1241,11 +1241,11 @@ expressions/list/List5.feature::[38] IN should work with an empty list in the pr
 expressions/list/List5.feature::[39] IN should work with an empty list when comparing nested lists	passed	1 rows
 expressions/list/List5.feature::[40] IN should return null if comparison with null is required for empty list	passed	1 rows
 expressions/list/List5.feature::[41] IN should return true when LHS and RHS contain nested list with multiple empty lists	passed	1 rows
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#1	passed	SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#2	passed	SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#3	passed	SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#4	passed	SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#5	passed	SyntaxError
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#1	passed	InvalidArgumentType
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#2	passed	InvalidArgumentType
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#3	passed	InvalidArgumentType
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#4	passed	InvalidArgumentType
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#5	passed	InvalidArgumentType
 expressions/list/List6.feature::[1] Return list size	passed	1 rows
 expressions/list/List6.feature::[3] Concatenating and returning the size of literal lists	unsupported	read.map_list: build the list in the host, or collect() the values
 expressions/list/List6.feature::[4] `size()` on null list	passed	1 rows
@@ -1400,12 +1400,12 @@ expressions/map/Map1.feature::[5] Statically access a field with a delimited ide
 expressions/map/Map1.feature::[5] Statically access a field with a delimited identifier#4	passed	1 rows
 expressions/map/Map1.feature::[5] Statically access a field with a delimited identifier#5	passed	1 rows
 expressions/map/Map1.feature::[5] Statically access a field with a delimited identifier#6	passed	1 rows
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#1	passed	TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#2	passed	TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#3	passed	TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#4	passed	TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#5	passed	TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#6	passed	TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#1	passed	InvalidArgumentType
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#2	passed	InvalidArgumentType
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#3	passed	InvalidArgumentType
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#4	passed	InvalidArgumentType
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#5	passed	InvalidArgumentType
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#6	passed	InvalidArgumentType
 expressions/map/Map2.feature::[1] Dynamically access a field based on parameters when there is no type information	unsupported	read.map_list: index with a literal integer or string, as in list[0]
 expressions/map/Map2.feature::[2] Dynamically access a field based on parameters when there is rhs type information	unsupported	read.map_list: index with a literal integer or string, as in list[0]
 expressions/map/Map2.feature::[3] Dynamically access a field on null results in null	unsupported	read.map_list: index with a literal integer or string, as in list[0]

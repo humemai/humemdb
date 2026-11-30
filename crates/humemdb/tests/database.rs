@@ -285,7 +285,7 @@ fn errors_name_the_fix() {
         &[("n", (-1).into())],
     ) {
         Err(Error::Statement { code, message }) => {
-            assert_eq!(code, "Neo.ClientError.Statement.SyntaxError");
+            assert_eq!(code, "Neo.ClientError.Statement.ArgumentError");
             assert!(message.contains("negative"), "{message}");
         }
         other => panic!("{other:?}"),

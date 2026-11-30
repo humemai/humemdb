@@ -7,6 +7,7 @@ table (`JUDGED`) are mine and are written below; change them here, not in the no
 """
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -79,7 +80,7 @@ def matrix(names):
     ids = [cid for cid in arms["sql"]["cases"] if arms["sql"]["cases"][cid]["group"] != "own"]
     lines = ["| case | " + " | ".join(NAMES[a] for a in names) + " |", "|---|" + "---|" * len(names)]
     for cid in ids:
-        lines.append(f"| `{cid}` | " + " | ".join(cell(arms[a]["cases"][cid]) if cid in arms[a]["cases"] else "" for a in names) + " |")
+        lines.append(f"| `{cid}` | " + " | ".join(cell(arms[a]["cases"][cid]) if a in arms and cid in arms[a]["cases"] else "" for a in names) + " |")
     return "\n".join(lines)
 
 
@@ -133,9 +134,47 @@ def probe_json(arm, section):
     return probes.get(arm, {}).get(section, {})
 
 
+PROBE_ARMS = ["sql", "neo4j", "ladybug", "graphqlite", "c2s"]
+
+
+def probe_cell(entry):
+    if entry is None:
+        return ""
+    if entry.get("ok"):
+        return "ok: " + re.sub(r"\s+", " ", str(entry.get("result", "")))[:100].replace("|", "/")
+    return "error: " + re.sub(r"\s+", " ", str(entry.get("error", "")))[:150].replace("|", "/")
+
+
+def probe_table(section):
+    names = sorted({k for a in PROBE_ARMS for k in probe_json(a, section)})
+    lines = ["| probe | " + " | ".join(PROBE_ARMS) + " |", "|---|" + "---|" * len(PROBE_ARMS)]
+    for name in names:
+        cells = []
+        for a in PROBE_ARMS:
+            v = probe_json(a, section).get(name)
+            cells.append(probe_cell(v) if isinstance(v, dict) and ("ok" in v) else (re.sub(r"\s+", " ", json.dumps(v))[:100] if v is not None else ""))
+        lines.append(f"| `{name[:60]}` | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def prose():
+    out, key = {}, None
+    for line in (here / "prose.md").read_text().splitlines():
+        if line.startswith("@@ "):
+            key = line[3:].strip()
+            out[key] = []
+        elif key:
+            out[key].append(line)
+    return {k: "\n".join(v).strip() for k, v in out.items()}
+
+
 def main():
     text = (here / "note.md.template").read_text()
     fill = {
+        **(prose() if (here / "prose.md").exists() else {}),
+        "PROBE_MISTAKES": probe_table("mistakes"), "PROBE_SCHEMA": probe_table("schema"),
+        "PROBE_READONLY": probe_table("read_only"), "PROBE_LIMITS": probe_table("limits"),
+        "PROBE_PARAMS": probe_table("parameter_types"), "PROBE_TX": probe_table("transactions"),
         "VERSIONS": versions_table(),
         "COUNTS": counts_table(ORDER),
         "OWN_COUNTS": counts_table(OWN, ("own", "awkward")),
@@ -153,7 +192,9 @@ def main():
     for key, value in fill.items():
         text = text.replace("{{" + key + "}}", value)
     for key in re.findall(r"\{\{(\w+)\}\}", text):
-        raise SystemExit(f"unfilled {key}")
+        if not os.environ.get("DRY"):
+            raise SystemExit(f"unfilled {key}")
+        text = text.replace("{{" + key + "}}", "TODO " + key)
     note.write_text(text)
     print("wrote", note, len(text))
 

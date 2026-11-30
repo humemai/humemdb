@@ -106,9 +106,45 @@ These ran without an error and answered otherwise than Neo4j.
 
 {{TRANSACTIONS}}
 
+<details><summary>What each tool did, word for word</summary>
+
+{{PROBE_TX}}
+
+</details>
+
 ## Agent use
 
 {{AGENT_USE}}
+
+<details><summary>Mistakes an agent makes, and the message it gets back</summary>
+
+{{PROBE_MISTAKES}}
+
+</details>
+
+<details><summary>Reading the schema</summary>
+
+{{PROBE_SCHEMA}}
+
+</details>
+
+<details><summary>Read-only mode</summary>
+
+{{PROBE_READONLY}}
+
+</details>
+
+<details><summary>Limits (200 nodes: 40,000 rows, a three-way product, a one second timeout)</summary>
+
+{{PROBE_LIMITS}}
+
+</details>
+
+<details><summary>Parameter types (`RETURN $x`)</summary>
+
+{{PROBE_PARAMS}}
+
+</details>
 
 ## What to borrow, and what to test next
 

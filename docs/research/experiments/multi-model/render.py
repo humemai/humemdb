@@ -28,6 +28,11 @@ probe_default = (RES / "rusqlite-probe-default.txt").read_text().splitlines() if
 probe_flags = (RES / "rusqlite-probe-flags.txt").read_text().splitlines() if (RES / "rusqlite-probe-flags.txt").exists() else []
 
 
+def code_plans(line):
+    line = re.sub(r"(plans?: )(.*)$", r"\1`\2`", line)
+    return re.sub(r"(bytes by object: )(.*)$", r"\1`\2`", line)
+
+
 def md(headers, rows):
     out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
     out += ["| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |" for row in rows]
@@ -281,8 +286,8 @@ def render():
     values["ftscjk"] = table + "\n\n" + "\n".join(f"- `{line.split(' hits=')[0].split('LIKE ')[1]}` on the trigram table: {line.split(' hits=')[1].split()[0]} rows, plan `{line.split('plan: ')[1]}`" for line in like)
     table, loads = ftsscale_rows()
     values["ftsscale"] = table + "\n\n" + "\n".join(f"- {line.strip()}" for line in loads)
-    values["jsonkv"] = "\n".join(f"- {line}" for line in json_kv_rows())
-    values["geo"] = "\n".join(f"- {line}" for line in geo_rows())
+    values["jsonkv"] = "\n".join(f"- {code_plans(line)}" for line in json_kv_rows())
+    values["geo"] = "\n".join(f"- {code_plans(line)}" for line in geo_rows())
     for name, body in values.items():
         start, end = f"<!-- table:{name} -->", f"<!-- /table:{name} -->"
         if start not in text:

@@ -123,7 +123,7 @@ Full-text search is written about seven times as often as R\*Tree, and R\*Tree a
 
 ### 1.2 What users say
 
-I searched the issues of two groups of repositories, and Hacker News through [its public search](https://hn.algolia.com/api). A count of issues that mention a word is not a count of requests: I read the top five of each query, and most were about something else. The counts show where a topic never appears. The 11 memory projects are Mem0, Graphiti, Cognee, Letta, LangMem, Hindsight, MemPalace, claude-mem, Engram, qmd, and Memvid. OpenClaw and Hermes Agent are left out because they are products with 66,568 and 42,586 issues that would swamp the rest.
+I searched the issues of two groups of repositories, and Hacker News through [its public search](https://hn.algolia.com/api). A count of issues that mention a word is not a count of requests: I read the top few results of each query, and most were about something else. The counts show where a topic never appears. The 11 memory projects are Mem0, Graphiti, Cognee, Letta, LangMem, Hindsight, MemPalace, claude-mem, Engram, qmd, and Memvid. OpenClaw and Hermes Agent are left out because they are products with 66,568 and 42,586 issues that would swamp the rest.
 
 <!-- table:issuecounts -->
 | issues that mention | 14 database repositories, 42,045 issues (per 1,000) | 11 memory projects, 13,942 issues (per 1,000) |
@@ -218,8 +218,8 @@ JSON functions and JSONB are built in. A table of 500,000 small documents (measu
 
 <!-- table:jsonkv -->
 - no index, json_extract: 135.99 ms; ->> operator: 135.19 ms
-- expression index on json_extract: json_extract query 0.01 ms; plan: SEARCH d USING COVERING INDEX d_user (<expr>=?)
-- same index, ->> query 134.46 ms; plan: SCAN d
+- expression index on json_extract: json_extract query 0.01 ms; plan: `SEARCH d USING COVERING INDEX d_user (<expr>=?)`
+- same index, ->> query 134.46 ms; plan: `SCAN d`
 - scan for one key: text JSON 141.99 ms; JSONB 41.97 ms
 - bytes of table d: 48578560
 - bytes of table b: 36089856
@@ -312,8 +312,8 @@ Checks on one million points in 200 clusters (measured; this SQLite has math fun
 
 <!-- table:geo -->
 - load 1,000,000 points: table+index 3.3 s, rtree 9.5 s; file 108.7 MB
-- bytes by object: {'pts': 26144768, 'pts_lat_lon': 28766208, 'rt_node': 40960000, 'rt_parent': 364544, 'rt_rowid': 12435456}
-- plans: SCAN rt VIRTUAL TABLE INDEX 2:D2B3D0B1 || SEARCH pts USING COVERING INDEX pts_lat_lon (lat>? AND lat<?)
+- bytes by object: `{'pts': 26144768, 'pts_lat_lon': 28766208, 'rt_node': 40960000, 'rt_parent': 364544, 'rt_rowid': 12435456}`
+- plans: `SCAN rt VIRTUAL TABLE INDEX 2:D2B3D0B1 || SEARCH pts USING COVERING INDEX pts_lat_lon (lat>? AND lat<?)`
 - box of +-0.05 degrees around 100 city centres, rtree: 16 microseconds per query, 45 points per box on average
 - box of +-0.05 degrees around 100 city centres, b-tree on (lat, lon): 63 microseconds per query, 45 points per box on average
 - box of +-0.5 degrees around 100 city centres, rtree: 224 microseconds per query, 2,893 points per box on average
@@ -325,7 +325,7 @@ Checks on one million points in 200 clusters (measured; this SQLite has math fun
 - 10 km radius via bounding box and haversine in SQL: 101 matches, 0.12 ms (needs SQLite math functions)
 - rtree stores 4.895168123456 as (4.895167350769043, 4.895168304443359) and 52.370216123456 as (52.370208740234375, 52.370216369628906)
 - geopoly: 100,000 squares, overlap query matches 241, 0.2 ms
-- geopoly plan: SCAN gp VIRTUAL TABLE INDEX 2:rtree
+- geopoly plan: `SCAN gp VIRTUAL TABLE INDEX 2:rtree`
 <!-- /table:geo -->
 
 ### 2.7 Time series

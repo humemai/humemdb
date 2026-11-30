@@ -1,6 +1,6 @@
 # State of the research
 
-As of 2026-11-30. `humemdb-cypher` compiles the version 0 reads to SQLite (milestone M1): parser, binding stage, plan, and renderer behind `compile`, checked on the conformance cases with no wrong answer. HumemDB, the database whose first release is M2, has none yet. A recommendation comes from a note in [`research`](research/) and waits for a yes or no in its issue, unless it is listed under Decided below. [#58](https://github.com/humemai/humemdb/issues/58) lists the places where notes disagree. [#67](https://github.com/humemai/humemdb/issues/67) asks how far the sources behind the newest notes can be trusted, so read their figures with that open.
+As of 2026-11-30. `humemdb-cypher` compiles the version 0 reads to SQLite (milestone M1): parser, binding stage, plan, and renderer behind `compile`, checked on the conformance cases with no wrong answer. HumemDB, the database whose first release is M2, has none yet. A recommendation comes from a note in [`research`](research/) and waits for a yes or no in its issue, unless it is listed under Decided below. [#58](https://github.com/humemai/humemdb/issues/58) listed the places where notes disagreed, and is closed. [#67](https://github.com/humemai/humemdb/issues/67) checked how far the sources behind the newest notes can be trusted: the [credibility check](research/credibility.md) lists the conclusions that rest on a weak source, so read those figures with it.
 
 ## Decided on 2026-11-30
 

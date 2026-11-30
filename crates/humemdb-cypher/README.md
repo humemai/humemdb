@@ -1,6 +1,6 @@
 # humemdb-cypher
 
-Status: pre-alpha, restarted from scratch on 2026-11-15. The first code is the `syntax` module: limits, then the parser (`decypher`, behind a trait so it can be replaced), lowered into the crate's own tree of the version 0 reads. A construct outside it is refused with its row of the support matrix, and a test checks that every such id is in the matrix. The crate was called CypherGlot until 2026-11-30.
+Status: pre-alpha, restarted from scratch on 2026-11-15. `compile(query, &mapping, Dialect::Sqlite, &options)` turns a version 0 read into a program of SQLite steps, through four stages: `syntax` (limits, then the parser `decypher` behind a trait, lowered into the crate's own tree), `resolve` (names bound against the mapping, scope per clause, types from the mapping), `plan` (scan, expand, join, filter, project, aggregate, sort, limit, union), and `render` (SQL with one quoting function). A construct outside version 0 is refused with its row of the support matrix and a fix. On the conformance cases of `crates/humemdb-conformance` it gives no wrong answer; the counts are in that crate's README. The crate was called CypherGlot until 2026-11-30.
 
 `humemdb-cypher` is meant to be a Rust library that compiles Cypher, reads and writes, to SQL for SQLite, DuckDB and PostgreSQL over ordinary tables. Existing tables and rows can then be queried and changed as a property graph, without special vertex, edge or property tables.
 

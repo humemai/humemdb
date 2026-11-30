@@ -9,5 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+humemdb-cypher = { path = "../humemdb-cypher" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde_json = "1.0.154"

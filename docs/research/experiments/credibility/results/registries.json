@@ -1,0 +1,1473 @@
+{
+ "a-poor/open-cypher": {
+  "crates:open-cypher": {
+   "dependents": 3,
+   "downloads_90d": 6221,
+   "downloads_all": 9519,
+   "first": "2022-07-23",
+   "last": "2026-10-17",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/a-poor/open-cypher",
+   "status": 200,
+   "summary": "An unofficial Rust parser for the openCypher query language.",
+   "version": "0.5.0"
+  }
+ },
+ "anaslimem/cortexadb": {
+  "pypi:cortexadb": {
+   "downloads_month": 296,
+   "downloads_status": 200,
+   "first": "2026-02-25",
+   "last": "2026-04-16",
+   "licence": "MIT OR Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Bug Tracker": "https://github.com/anaslimem/CortexaDB/issues",
+    "Homepage": "https://github.com/anaslimem/CortexaDB",
+    "Repository": "https://github.com/anaslimem/CortexaDB"
+   },
+   "status": 200,
+   "summary": "Fast, embedded vector + graph memory for AI agents",
+   "version": "1.0.1"
+  }
+ },
+ "anthropics/claude-code": {
+  "npm:@anthropic-ai/claude-code": {
+   "dependents": 283,
+   "downloads_month": 69488734,
+   "downloads_status": 200,
+   "first": "2025-02-24",
+   "last": "2026-11-24",
+   "licence": "SEE LICENSE IN README.md",
+   "link_verified": true,
+   "repository": null,
+   "status": 200,
+   "summary": "Use Claude, Anthropic's AI assistant, right from your terminal. Claude can understand your codebase, edit files, run terminal commands, and handle entire workfl",
+   "version": "2.1.332"
+  }
+ },
+ "asg017/sqlite-vec": {
+  "crates:sqlite-vec": {
+   "dependents": 152,
+   "downloads_90d": 1800756,
+   "downloads_all": 4437577,
+   "first": "2024-05-11",
+   "last": "2026-05-18",
+   "licence": "MIT/Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/asg017/sqlite-vec",
+   "status": 200,
+   "summary": "FFI bindings to the sqlite-vec SQLite extension",
+   "version": "0.1.9"
+  },
+  "npm:sqlite-vec": {
+   "dependents": 1144,
+   "downloads_month": 7586567,
+   "downloads_status": 200,
+   "first": "2024-04-27",
+   "last": "2026-05-18",
+   "licence": "MIT OR Apache",
+   "link_verified": true,
+   "repository": {
+    "directory": null,
+    "type": "git",
+    "url": "git+https://github.com/asg017/sqlite-vec.git"
+   },
+   "status": 200,
+   "summary": "A vector search SQLite extension.",
+   "version": "0.1.9"
+  },
+  "pypi:sqlite-vec": {
+   "downloads_month": 7403928,
+   "downloads_status": 200,
+   "first": "2024-04-27",
+   "last": "2026-05-18",
+   "licence": "MIT License, Apache License, Version 2.0",
+   "link_verified": false,
+   "links": {
+    "Homepage": "https://TODO.com"
+   },
+   "readme_names_package": true,
+   "status": 200,
+   "summary": "",
+   "version": "0.1.9"
+  }
+ },
+ "chroma-core/chroma": {
+  "npm:chromadb": {
+   "dependents": 212,
+   "downloads_month": 1220236,
+   "downloads_status": 200,
+   "first": "2023-02-14",
+   "last": "2026-06-30",
+   "licence": "Apache-2.0",
+   "link_verified": false,
+   "readme_names_package": true,
+   "repository": null,
+   "status": 200,
+   "summary": "A JavaScript interface for chroma",
+   "version": "3.5.0"
+  },
+  "pypi:chromadb": {
+   "downloads_month": 7840147,
+   "downloads_status": 200,
+   "first": "2023-02-09",
+   "last": "2026-05-05",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "Bug Tracker": "https://github.com/chroma-core/chroma/issues",
+    "Homepage": "https://github.com/chroma-core/chroma"
+   },
+   "status": 200,
+   "summary": "Chroma.",
+   "version": "1.5.9"
+  }
+ },
+ "colliery-io/graphqlite": {
+  "crates:graphqlite": {
+   "dependents": 3,
+   "downloads_90d": 2257,
+   "downloads_all": 4700,
+   "first": "2025-12-24",
+   "last": "2026-11-10",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/colliery-io/graphqlite",
+   "status": 200,
+   "summary": "SQLite extension for graph queries using Cypher",
+   "version": "1.0.0"
+  },
+  "npm:graphqlite": {
+   "dependents": 1,
+   "downloads_month": 55,
+   "downloads_status": 200,
+   "first": "2015-03-14",
+   "last": "2015-05-18",
+   "licence": "MIT",
+   "link_verified": false,
+   "readme_names_package": false,
+   "repository": {
+    "type": "git",
+    "url": "git://github.com/madjam002/graphqlite.git"
+   },
+   "status": 200,
+   "summary": "An experimental implementation of Facebook's GraphQL",
+   "version": "1.3.0"
+  },
+  "pypi:graphqlite": {
+   "downloads_month": 7231,
+   "downloads_status": 200,
+   "first": "2025-12-28",
+   "last": "2026-11-10",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Homepage": "https://github.com/colliery-io/graphqlite",
+    "Repository": "https://github.com/colliery-io/graphqlite"
+   },
+   "status": 200,
+   "summary": "SQLite extension for graph queries using Cypher",
+   "version": "1.0.0"
+  }
+ },
+ "cozodb/cozo": {
+  "crates:cozo": {
+   "dependents": 8,
+   "downloads_90d": 28982,
+   "downloads_all": 137791,
+   "first": "2022-10-31",
+   "last": "2023-12-11",
+   "licence": "MPL-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/cozodb/cozo",
+   "status": 200,
+   "summary": "A general-purpose, transactional, relational database that uses Datalog and focuses on graph data and algorithms",
+   "version": "0.7.6"
+  },
+  "npm:cozo-node": {
+   "dependents": 5,
+   "downloads_month": 2276,
+   "downloads_status": 200,
+   "first": "2022-11-06",
+   "last": "2023-12-11",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cozodb/cozo-lib-nodejs.git"
+   },
+   "status": 200,
+   "summary": "Cozo database for NodeJS",
+   "version": "0.7.6"
+  },
+  "pypi:pycozo": {
+   "downloads_month": 7570,
+   "downloads_status": 200,
+   "first": "2022-09-18",
+   "last": "2023-12-11",
+   "licence": "MPL-2.0",
+   "link_verified": false,
+   "links": {},
+   "readme_names_package": false,
+   "status": 200,
+   "summary": "Python client for the Cozo database",
+   "version": "0.7.6"
+  }
+ },
+ "crate:opencypher": {
+  "crates:opencypher": {
+   "dependents": 0,
+   "downloads_90d": 3939,
+   "downloads_all": 4404,
+   "first": "2026-07-11",
+   "last": "2026-07-13",
+   "licence": "MIT OR Apache-2.0",
+   "link_verified": false,
+   "repository": "https://github.com/rockstar/opencypher",
+   "status": 200,
+   "summary": "A hand-written openCypher parser producing a typed AST for downstream tools",
+   "version": "0.1.4"
+  }
+ },
+ "diesel-rs/diesel": {
+  "crates:diesel": {
+   "dependents": 695,
+   "downloads_90d": 13593778,
+   "downloads_all": 48282855,
+   "first": "2015-11-29",
+   "last": "2026-11-13",
+   "licence": "MIT OR Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/diesel-rs/diesel",
+   "status": 200,
+   "summary": "A safe, extensible ORM and Query Builder for PostgreSQL, SQLite, and MySQL",
+   "version": "2.4.0"
+  }
+ },
+ "dpapathanasiou/simple-graph": {
+  "pypi:simple-graph-sqlite": {
+   "downloads_month": 338,
+   "downloads_status": 200,
+   "first": "2021-06-06",
+   "last": "2022-12-30",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "Bug Reports": "https://github.com/dpapathanasiou/simple-graph-pypi/issues",
+    "Homepage": "https://github.com/dpapathanasiou/simple-graph-pypi",
+    "Source": "https://github.com/dpapathanasiou/simple-graph-pypi/tree/main/src/simple_graph_sqlite"
+   },
+   "status": 200,
+   "summary": "A simple graph database in SQLite",
+   "version": "2.1.0"
+  }
+ },
+ "drasi-project/drasi-core": {
+  "crates:drasi-query-gql": {
+   "dependents": 1,
+   "downloads_90d": 9847,
+   "downloads_all": 19341,
+   "first": "2026-01-14",
+   "last": "2026-11-11",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/drasi-project/drasi-core",
+   "status": 200,
+   "summary": "Drasi Core GQL Parser",
+   "version": "0.3.7"
+  }
+ },
+ "duckdb/duckdb": {
+  "npm:@duckdb/node-api": {
+   "dependents": 348,
+   "downloads_month": 15959653,
+   "downloads_status": 200,
+   "first": "2024-10-23",
+   "last": "2026-11-20",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/duckdb/duckdb-node-neo.git"
+   },
+   "status": 200,
+   "summary": "An API for using [DuckDB](https://duckdb.org/) in [Node](https://nodejs.org/).",
+   "version": "2.0.1-r.1"
+  },
+  "pypi:duckdb": {
+   "downloads_month": 89895675,
+   "downloads_status": 200,
+   "first": "2019-05-08",
+   "last": "2026-11-24",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "Changelog": "https://github.com/duckdb/duckdb-python/releases",
+    "Documentation": "https://duckdb.org/docs/stable/clients/python/overview",
+    "Issues": "https://github.com/duckdb/duckdb-python/issues",
+    "Source": "https://github.com/duckdb/duckdb-python"
+   },
+   "status": 200,
+   "summary": "DuckDB in-process database",
+   "version": "2.0.1"
+  }
+ },
+ "duckdb/duckdb-rs": {
+  "crates:duckdb": {
+   "dependents": 297,
+   "downloads_90d": 3019516,
+   "downloads_all": 6681321,
+   "first": "2021-06-30",
+   "last": "2026-11-20",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/duckdb/duckdb-rs",
+   "status": 200,
+   "summary": "Ergonomic wrapper for DuckDB",
+   "version": "1.20001.0"
+  }
+ },
+ "falkordb/falkordb": {
+  "pypi:falkordb": {
+   "downloads_month": 1156886,
+   "downloads_status": 200,
+   "first": "2023-11-29",
+   "last": "2026-11-11",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "Homepage": "http://falkordb-py.readthedocs.io",
+    "Repository": "http://github.com/falkorDB/falkordb-py"
+   },
+   "status": 200,
+   "summary": "Python client for interacting with FalkorDB database",
+   "version": "1.8.2"
+  }
+ },
+ "falkordb/falkordblite": {
+  "npm:falkordblite": {
+   "dependents": 4,
+   "downloads_month": 8410,
+   "downloads_status": 200,
+   "first": "2026-02-07",
+   "last": "2026-05-02",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FalkorDB/falkordblite-ts.git"
+   },
+   "status": 200,
+   "summary": "Embedded FalkorDB for Node.js/TypeScript — zero-config graph database",
+   "version": "0.3.0"
+  },
+  "pypi:falkordblite": {
+   "downloads_month": 182645,
+   "downloads_status": 200,
+   "first": "2025-10-14",
+   "last": "2026-11-29",
+   "licence": "BSD-3-Clause AND (SSPL-1.0 OR AGPL-3.0-only) AND (LicenseRef-RSALv2 OR SSPL-1.0 OR AGPL-3.0-only) AND Apache-2.0 AND GPL",
+   "link_verified": true,
+   "links": {
+    "Documentation": "https://docs.falkordb.com/",
+    "Homepage": "https://www.falkordb.com/",
+    "Source": "https://github.com/FalkorDB/falkordblite"
+   },
+   "status": 200,
+   "summary": "FalkorDB embedded in a Python package",
+   "version": "0.13.0"
+  }
+ },
+ "gastownhall/beads": {
+  "npm:@beads/bd": {
+   "dependents": 1,
+   "downloads_month": 49478,
+   "downloads_status": 200,
+   "first": "2025-11-03",
+   "last": "2026-11-04",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "directory": "npm-package",
+    "type": "git",
+    "url": "git+https://github.com/gastownhall/beads.git"
+   },
+   "status": 200,
+   "summary": "Beads issue tracker - lightweight memory system for coding agents with native binary support",
+   "version": "1.3.4"
+  }
+ },
+ "geldata/gel": {
+  "npm:gel": {
+   "dependents": 8,
+   "downloads_month": 12363956,
+   "downloads_status": 200,
+   "first": "2012-04-10",
+   "last": "2026-09-13",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "directory": "packages/gel",
+    "type": "git",
+    "url": "git+https://github.com/geldata/gel-js.git"
+   },
+   "status": 200,
+   "summary": "The official Node.js client library for Gel",
+   "version": "2.2.1"
+  },
+  "pypi:gel": {
+   "downloads_month": 13560,
+   "downloads_status": 200,
+   "first": "2024-01-27",
+   "last": "2025-07-16",
+   "licence": "Apache License, Version 2.0",
+   "link_verified": true,
+   "links": {
+    "documentation": "https://docs.geldata.com/reference/clients/python",
+    "homepage": "https://www.geldata.com",
+    "issues": "https://github.com/geldata/gel-python/issues",
+    "source": "https://github.com/geldata/gel-python"
+   },
+   "status": 200,
+   "summary": "Official Gel Python Driver",
+   "version": "3.1.0"
+  }
+ },
+ "genezhang/clickgraph": {
+  "crates:clickgraph": {
+   "status": 404
+  },
+  "pypi:clickgraph": {
+   "status": 404
+  }
+ },
+ "getzep/graphiti": {
+  "pypi:graphiti-core": {
+   "downloads_month": 889478,
+   "downloads_status": 200,
+   "first": "2024-08-27",
+   "last": "2026-11-24",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Homepage": "https://help.getzep.com/graphiti/graphiti/overview",
+    "Repository": "https://github.com/getzep/graphiti"
+   },
+   "status": 200,
+   "summary": "A temporal graph building library",
+   "version": "0.32.1"
+  }
+ },
+ "grafeodb/grafeo": {
+  "crates:grafeo": {
+   "dependents": 5,
+   "downloads_90d": 19445,
+   "downloads_all": 38324,
+   "first": "2026-01-29",
+   "last": "2026-11-15",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/GrafeoDB/grafeo",
+   "status": 200,
+   "summary": "A high-performance, embeddable graph database with a Rust core and no required C dependencies",
+   "version": "0.6.3"
+  },
+  "npm:@grafeo-db/js": {
+   "dependents": 1,
+   "downloads_month": 2238,
+   "downloads_status": 200,
+   "first": "2026-01-31",
+   "last": "2026-11-15",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "directory": "crates/bindings/node",
+    "type": "git",
+    "url": "git+https://github.com/GrafeoDB/grafeo.git"
+   },
+   "status": 200,
+   "summary": "Node.js/TypeScript bindings for Grafeo - a high-performance embeddable graph database",
+   "version": "0.6.3"
+  },
+  "pypi:grafeo": {
+   "downloads_month": 15893,
+   "downloads_status": 200,
+   "first": "2026-01-29",
+   "last": "2026-11-15",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Documentation": "https://grafeo.dev/user-guide/",
+    "Homepage": "https://grafeo.dev",
+    "Issues": "https://github.com/GrafeoDB/grafeo/issues",
+    "Repository": "https://github.com/GrafeoDB/grafeo"
+   },
+   "status": 200,
+   "summary": "A high-performance, embeddable graph database with Python bindings",
+   "version": "0.6.3"
+  }
+ },
+ "graphlite-ai/graphlite": {
+  "crates:graphlite": {
+   "dependents": 2,
+   "downloads_90d": 85,
+   "downloads_all": 722,
+   "first": "2025-11-21",
+   "last": "2025-11-21",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/GraphLite-AI/GraphLite",
+   "status": 200,
+   "summary": "GraphLite - A lightweight ISO GQL Graph Database",
+   "version": "0.0.1"
+  }
+ },
+ "helixdb/helix-db": {
+  "crates:helix-db": {
+   "dependents": 2,
+   "downloads_90d": 8247,
+   "downloads_all": 15482,
+   "first": "2025-05-20",
+   "last": "2026-08-04",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/helixdb/helix-db/tree/main/sdks/rust",
+   "status": 200,
+   "summary": "Library for working with HelixDB",
+   "version": "3.0.0"
+  }
+ },
+ "hkuds/lightrag": {
+  "pypi:lightrag-hku": {
+   "downloads_month": 166521,
+   "downloads_status": 200,
+   "first": "2024-10-10",
+   "last": "2026-11-23",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Bug Tracker": "https://github.com/HKUDS/LightRAG/issues",
+    "Documentation": "https://github.com/HKUDS/LightRAG",
+    "Homepage": "https://github.com/HKUDS/LightRAG",
+    "Repository": "https://github.com/HKUDS/LightRAG"
+   },
+   "status": 200,
+   "summary": "LightRAG: Simple and Fast Retrieval-Augmented Generation",
+   "version": "1.5.8"
+  }
+ },
+ "joeferner/cypher-to-sql": {
+  "crates:cypher-to-sql": {
+   "status": 404
+  },
+  "npm:cypher-to-sql": {
+   "dependents": 0,
+   "downloads_month": 1090,
+   "downloads_status": 200,
+   "first": "2026-11-16",
+   "last": "2026-11-16",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joeferner/cypher-to-sql.git"
+   },
+   "status": 200,
+   "summary": "Runs openCypher queries on a property graph stored in PostgreSQL, SQLite, or MySQL tables",
+   "version": "1.2.0"
+  }
+ },
+ "jscott3201/selene-db": {
+  "crates:selene-db-gql": {
+   "dependents": 1,
+   "downloads_90d": 294,
+   "downloads_all": 1120,
+   "first": "2026-06-13",
+   "last": "2026-09-13",
+   "licence": "MIT OR Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/jscott3201/selene-db",
+   "status": 200,
+   "summary": "ISO/IEC 39075:2024 GQL parser, planner, optimizer, and executor for selene-db.",
+   "version": "1.4.0"
+  }
+ },
+ "kuzudb/kuzu": {
+  "crates:kuzu": {
+   "dependents": 4,
+   "downloads_90d": 80211,
+   "downloads_all": 347686,
+   "first": "2023-07-06",
+   "last": "2025-10-10",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/kuzudb/kuzu",
+   "status": 200,
+   "summary": "An in-process property graph database management system built for query speed and scalability",
+   "version": "0.11.3"
+  },
+  "npm:kuzu": {
+   "downloads_month": 19347,
+   "downloads_status": 200,
+   "first": "2023-06-05",
+   "last": "2025-10-10",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuzudb/kuzu.git"
+   },
+   "status": 200,
+   "summary": "An in-process property graph database management system built for query speed and scalability.",
+   "version": "0.11.3"
+  },
+  "pypi:kuzu": {
+   "downloads_month": 482964,
+   "downloads_status": 200,
+   "first": "2022-11-15",
+   "last": "2025-10-10",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Changelog": "https://github.com/kuzudb/kuzu/releases",
+    "Documentation": "https://docs.kuzudb.com/",
+    "Homepage": "https://kuzudb.com/",
+    "Repository": "https://github.com/kuzudb/kuzu"
+   },
+   "status": 200,
+   "summary": "Highly scalable, extremely fast, easy-to-use embeddable graph database",
+   "version": "0.11.3"
+  }
+ },
+ "ladybugdb/ladybug": {
+  "crates:lbug": {
+   "dependents": 19,
+   "downloads_90d": 811302,
+   "downloads_all": 1278376,
+   "first": "2025-11-01",
+   "last": "2026-11-29",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/LadybugDB/ladybug-rust",
+   "status": 200,
+   "summary": "An in-process property graph database management system built for query speed and scalability",
+   "version": "0.23.1"
+  },
+  "npm:@ladybugdb/core": {
+   "dependents": 30,
+   "downloads_month": 282077,
+   "downloads_status": 200,
+   "first": "2026-03-01",
+   "last": "2026-11-29",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LadybugDB/ladybug.git"
+   },
+   "status": 200,
+   "summary": "An in-process property graph database management system built for query speed and scalability.",
+   "version": "0.23.1"
+  },
+  "pypi:ladybug": {
+   "downloads_month": 479433,
+   "downloads_status": 200,
+   "first": "2014-05-24",
+   "last": "2026-11-29",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Changelog": "https://github.com/LadybugDB/ladybug/releases",
+    "Documentation": "https://docs.ladybugdb.com/",
+    "Homepage": "https://ladybugdb.com/",
+    "Repository": "https://github.com/LadybugDB/ladybug-python"
+   },
+   "status": 200,
+   "summary": "Highly scalable, extremely fast, easy-to-use embeddable graph database",
+   "version": "0.23.1"
+  }
+ },
+ "lancedb/lancedb": {
+  "crates:lancedb": {
+   "dependents": 107,
+   "downloads_90d": 1636436,
+   "downloads_all": 2696778,
+   "first": "2023-03-18",
+   "last": "2026-10-29",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/lancedb/lancedb",
+   "status": 200,
+   "summary": "LanceDB: A serverless, low-latency vector database for AI applications",
+   "version": "0.41.0"
+  },
+  "npm:@lancedb/lancedb": {
+   "dependents": 464,
+   "downloads_month": 2165088,
+   "downloads_status": 200,
+   "first": "2024-03-24",
+   "last": "2026-11-27",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lancedb/lancedb.git"
+   },
+   "status": 200,
+   "summary": "LanceDB: A serverless, low-latency vector database for AI applications",
+   "version": "0.41.0"
+  },
+  "pypi:lancedb": {
+   "downloads_month": 5961119,
+   "downloads_status": 200,
+   "first": "2024-10-09",
+   "last": "2026-10-29",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "repository": "https://github.com/lancedb/lancedb"
+   },
+   "status": 200,
+   "summary": "lancedb",
+   "version": "0.41.0"
+  }
+ },
+ "langchain-ai/langgraph": {
+  "pypi:langgraph": {
+   "downloads_month": 59226554,
+   "downloads_status": 200,
+   "first": "2024-01-08",
+   "last": "2026-11-20",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Changelog": "https://github.com/langchain-ai/langgraph/releases",
+    "Documentation": "https://reference.langchain.com/python/langgraph/",
+    "Homepage": "https://docs.langchain.com/oss/python/langgraph/overview",
+    "Reddit": "https://www.reddit.com/r/LangChain/",
+    "Slack": "https://www.langchain.com/join-community",
+    "Source": "https://github.com/langchain-ai/langgraph/tree/main/libs/langgraph",
+    "Twitter": "https://x.com/langchain_oss"
+   },
+   "status": 200,
+   "summary": "Building stateful, multi-actor applications with LLMs",
+   "version": "1.2.24"
+  },
+  "pypi:langgraph-checkpoint-sqlite": {
+   "downloads_month": 4292420,
+   "downloads_status": 200,
+   "first": "2024-08-07",
+   "last": "2026-10-30",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Reddit": "https://www.reddit.com/r/LangChain/",
+    "Slack": "https://www.langchain.com/join-community",
+    "Source": "https://github.com/langchain-ai/langgraph/tree/main/libs/checkpoint-sqlite",
+    "Twitter": "https://x.com/langchain_oss"
+   },
+   "status": 200,
+   "summary": "Library with a SQLite implementation of LangGraph checkpoint saver.",
+   "version": "3.1.3"
+  }
+ },
+ "langchain-ai/langmem": {
+  "pypi:langmem": {
+   "downloads_month": 844611,
+   "downloads_status": 200,
+   "first": "2024-02-21",
+   "last": "2025-10-27",
+   "licence": "MIT License  Copyright (c) 2025 LangChain  Permission is hereby granted, free of charge, to any person obtaining a copy ",
+   "link_verified": false,
+   "links": {},
+   "readme_names_package": true,
+   "status": 200,
+   "summary": "Prebuilt utilities for memory management and retrieval.",
+   "version": "0.0.30"
+  }
+ },
+ "letta-ai/letta": {
+  "pypi:letta": {
+   "downloads_month": 8524,
+   "downloads_status": 200,
+   "first": "2024-08-07",
+   "last": "2026-10-12",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Documentation": "https://docs.letta.com/letta-code",
+    "Source": "https://github.com/letta-ai/letta-code"
+   },
+   "status": 200,
+   "summary": "Letta Code: stateful agents in your terminal",
+   "version": "0.34.12"
+  }
+ },
+ "letta-ai/letta-code": {
+  "npm:@letta-ai/letta-code": {
+   "dependents": 3,
+   "downloads_month": 276906,
+   "downloads_status": 200,
+   "first": "2025-10-24",
+   "last": "2026-11-29",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/letta-ai/letta-code.git"
+   },
+   "status": 200,
+   "summary": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
+   "version": "0.34.73"
+  }
+ },
+ "mem0ai/mem0": {
+  "npm:mem0ai": {
+   "dependents": 69,
+   "downloads_month": 1000742,
+   "downloads_status": 200,
+   "first": "2024-07-22",
+   "last": "2026-09-25",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "directory": "mem0-ts",
+    "type": "git",
+    "url": "git+https://github.com/mem0ai/mem0.git"
+   },
+   "status": 200,
+   "summary": "The Memory Layer For Your AI Apps",
+   "version": "3.3.1"
+  },
+  "pypi:mem0ai": {
+   "downloads_month": 2224176,
+   "downloads_status": 200,
+   "first": "2024-05-18",
+   "last": "2026-09-25",
+   "licence": "Apache-2.0",
+   "link_verified": false,
+   "links": {},
+   "readme_names_package": true,
+   "status": 200,
+   "summary": "Long-term memory for AI Agents",
+   "version": "2.2.1"
+  }
+ },
+ "mempalace/mempalace": {
+  "pypi:mempalace": {
+   "downloads_month": 70464,
+   "downloads_status": 200,
+   "first": "2026-03-28",
+   "last": "2026-11-12",
+   "licence": "MIT",
+   "link_verified": true,
+   "links": {
+    "Bug Tracker": "https://github.com/MemPalace/mempalace/issues",
+    "Homepage": "https://github.com/MemPalace/mempalace",
+    "Repository": "https://github.com/MemPalace/mempalace"
+   },
+   "status": 200,
+   "summary": "Give your AI a memory — mine projects and conversations into a searchable palace. No API key required.",
+   "version": "3.12.0"
+  }
+ },
+ "memvid/memvid": {
+  "crates:memvid-core": {
+   "dependents": 4,
+   "downloads_90d": 21134,
+   "downloads_all": 31255,
+   "first": "2025-11-18",
+   "last": "2026-05-27",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/memvid/memvid",
+   "status": 200,
+   "summary": "Core library for Memvid v2, a crash-safe, deterministic, single-file AI memory.",
+   "version": "2.0.140"
+  },
+  "npm:@memvid/sdk": {
+   "dependents": 16,
+   "downloads_month": 34577,
+   "downloads_status": 200,
+   "first": "2025-12-07",
+   "last": "2026-05-27",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/memvid/memvid.git"
+   },
+   "status": 200,
+   "summary": "Single-file AI memory system for Node.js. Store, search, and query documents with built-in RAG.",
+   "version": "2.0.160"
+  },
+  "pypi:memvid-sdk": {
+   "downloads_month": 1473,
+   "downloads_status": 200,
+   "first": "2025-12-17",
+   "last": "2026-05-27",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Documentation": "https://docs.memvid.com",
+    "Homepage": "https://memvid.com",
+    "Repository": "https://github.com/memvid/memvid"
+   },
+   "status": 200,
+   "summary": "Single-file AI memory system for Python. Store, search, and query documents with built-in RAG.",
+   "version": "2.0.160"
+  }
+ },
+ "neo4j/neo4j": {
+  "pypi:neo4j": {
+   "downloads_month": 14940990,
+   "downloads_status": 200,
+   "first": "2018-08-10",
+   "last": "2026-10-15",
+   "licence": "Apache-2.0 AND Python-2.0",
+   "link_verified": true,
+   "links": {
+    "Changelog": "https://github.com/neo4j/neo4j-python-driver/wiki",
+    "Discord": "https://discord.com/invite/neo4j",
+    "Docs (API Reference)": "https://neo4j.com/docs/api/python-driver/current/",
+    "Docs (Manual)": "https://neo4j.com/docs/python-manual/current/",
+    "Forum": "https://community.neo4j.com/c/drivers-stacks/python/",
+    "Homepage": "https://neo4j.com/",
+    "Issue Tracker": "https://github.com/neo4j/neo4j-python-driver/issues",
+    "Repository": "https://github.com/neo4j/neo4j-python-driver"
+   },
+   "status": 200,
+   "summary": "Neo4j Bolt driver for Python",
+   "version": "6.4.1"
+  }
+ },
+ "openai/codex": {
+  "npm:@openai/codex": {
+   "dependents": 308,
+   "downloads_month": 113616882,
+   "downloads_status": 200,
+   "first": "2025-04-16",
+   "last": "2026-11-27",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "directory": "codex-cli",
+    "type": "git",
+    "url": "git+https://github.com/openai/codex.git"
+   },
+   "status": 200,
+   "summary": "Codex CLI is a coding agent from OpenAI that runs locally on your computer.",
+   "version": "0.172.0"
+  }
+ },
+ "openclaw/openclaw": {
+  "npm:openclaw": {
+   "dependents": 133,
+   "downloads_month": 12708456,
+   "downloads_status": 200,
+   "first": "2026-01-29",
+   "last": "2026-11-29",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/openclaw/openclaw.git"
+   },
+   "status": 200,
+   "summary": "Multi-channel AI gateway with extensible messaging integrations",
+   "version": "2026.11.12"
+  }
+ },
+ "pleiad/frogql": {
+  "crates:frogql": {
+   "dependents": 0,
+   "downloads_90d": 266,
+   "downloads_all": 402,
+   "first": "2026-06-16",
+   "last": "2026-10-25",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/pleiad/frogql",
+   "status": 200,
+   "summary": "Embedded GQL graph database and query engine",
+   "version": "0.6.0"
+  }
+ },
+ "project-minigraf/minigraf": {
+  "crates:minigraf": {
+   "dependents": 0,
+   "downloads_90d": 2219,
+   "downloads_all": 3305,
+   "first": "2026-04-08",
+   "last": "2026-11-18",
+   "licence": "MIT OR Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/project-minigraf/minigraf",
+   "status": 200,
+   "summary": "Zero-config, single-file, embedded graph database with bi-temporal Datalog queries",
+   "version": "2.0.12"
+  }
+ },
+ "relatedb/relate": {
+  "pypi:relate-db": {
+   "downloads_month": 18224,
+   "downloads_status": 200,
+   "first": "2026-11-11",
+   "last": "2026-11-27",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "Repository": "https://github.com/relatedb/relate"
+   },
+   "status": 200,
+   "summary": "A lightweight, embeddable graph database with Cypher queries",
+   "version": "1.4.0"
+  }
+ },
+ "rogerbinns/apsw": {
+  "pypi:apsw": {
+   "downloads_month": 2615951,
+   "downloads_status": 200,
+   "first": "2014-07-08",
+   "last": "2026-10-19",
+   "licence": "any-OSI",
+   "link_verified": true,
+   "links": {
+    "Changelog": "https://rogerbinns.github.io/apsw/changes.html",
+    "Code": "https://github.com/rogerbinns/apsw",
+    "Documentation": "https://rogerbinns.github.io/apsw/",
+    "Example": "https://rogerbinns.github.io/apsw/example.html",
+    "Homepage": "https://github.com/rogerbinns/apsw",
+    "Issue Tracker": "https://github.com/rogerbinns/apsw/issues"
+   },
+   "status": 200,
+   "summary": "Another Python SQLite Wrapper",
+   "version": "3.54.1.0"
+  }
+ },
+ "rusqlite/rusqlite": {
+  "crates:rusqlite": {
+   "dependents": 6485,
+   "downloads_90d": 70854016,
+   "downloads_all": 171166247,
+   "first": "2014-11-21",
+   "last": "2026-11-15",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/rusqlite/rusqlite",
+   "status": 200,
+   "summary": "Ergonomic wrapper for SQLite",
+   "version": "0.43.0"
+  }
+ },
+ "rustic-ai/uni-db": {
+  "crates:uni-cypher": {
+   "dependents": 6,
+   "downloads_90d": 1537,
+   "downloads_all": 3381,
+   "first": "2026-03-05",
+   "last": "2026-11-24",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/rustic-ai/uni-db",
+   "status": 200,
+   "summary": "OpenCypher query parser and AST for Uni graph database",
+   "version": "6.0.0"
+  },
+  "pypi:uni-db": {
+   "downloads_month": 1409,
+   "downloads_status": 200,
+   "first": "2026-06-24",
+   "last": "2026-11-24",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Documentation": "https://rustic-ai.github.io/uni-db",
+    "Homepage": "https://www.rustic.ai",
+    "Issues": "https://github.com/rustic-ai/uni-db/issues",
+    "Repository": "https://github.com/rustic-ai/uni-db"
+   },
+   "status": 200,
+   "summary": "Python bindings for Uni Graph Database (default — all 11 providers, CPU)",
+   "version": "6.0.0"
+  }
+ },
+ "shuruheel/mnestic": {
+  "crates:mnestic": {
+   "dependents": 0,
+   "downloads_90d": 1397,
+   "downloads_all": 2380,
+   "first": "2026-05-30",
+   "last": "2026-11-22",
+   "licence": "MPL-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/shuruheel/mnestic",
+   "status": 200,
+   "summary": "A transactional relational-graph-vector database using Datalog — a maintained fork of CozoDB, tuned as a substrate for agentic memory",
+   "version": "0.20.0"
+  }
+ },
+ "simonw/sqlite-chronicle": {
+  "pypi:sqlite-chronicle": {
+   "downloads_month": 140,
+   "downloads_status": 200,
+   "first": "2023-09-11",
+   "last": "2026-02-15",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "CI": "https://github.com/simonw/sqlite-chronicle/actions",
+    "Changelog": "https://github.com/simonw/sqlite-chronicle/releases",
+    "Homepage": "https://github.com/simonw/sqlite-chronicle",
+    "Issues": "https://github.com/simonw/sqlite-chronicle/issues"
+   },
+   "status": 200,
+   "summary": "Use triggers to maintain a chronicle table of updated/deleted timestamps in SQLite",
+   "version": "0.6.1"
+  }
+ },
+ "sochdb/sochdb": {
+  "pypi:sochdb": {
+   "downloads_month": 206,
+   "downloads_status": 200,
+   "first": "2026-01-12",
+   "last": "2026-06-30",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Bug Tracker": "https://github.com/sochdb/sochdb-python-sdk/issues",
+    "Documentation": "https://sochdb.dev",
+    "Homepage": "https://sochdb.dev",
+    "Repository": "https://github.com/sochdb/sochdb-python-sdk"
+   },
+   "status": 200,
+   "summary": "SochDB is an AI-native database with token-optimized output, O(|path|) lookups, built-in vector search, and durable transactions.",
+   "version": "0.8.3"
+  }
+ },
+ "sqliteai/sqlite-vector": {
+  "npm:@sqliteai/sqlite-vector": {
+   "dependents": 5,
+   "downloads_month": 10368,
+   "downloads_status": 200,
+   "first": "2025-10-16",
+   "last": "2026-11-01",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "directory": "packages/node",
+    "type": "git",
+    "url": "git+https://github.com/sqliteai/sqlite-vector.git"
+   },
+   "status": 200,
+   "summary": "SQLite vector search extension for Node.js - Cross-platform vector embeddings and similarity search",
+   "version": "1.2.0"
+  },
+  "pypi:sqliteai-vector": {
+   "downloads_month": 14164,
+   "downloads_status": 200,
+   "first": "2025-08-28",
+   "last": "2026-11-01",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Documentation": "https://github.com/sqliteai/sqlite-vector/blob/main/API.md",
+    "Homepage": "https://sqlite.ai",
+    "Issues": "https://github.com/sqliteai/sqlite-vector/issues",
+    "Repository": "https://github.com/sqliteai/sqlite-vector"
+   },
+   "status": 200,
+   "summary": "Python prebuilt binaries for SQLite Vector extension for all supported platforms and architectures.",
+   "version": "1.2.0"
+  }
+ },
+ "sunsided/decypher": {
+  "crates:decypher": {
+   "dependents": 2,
+   "downloads_90d": 5769,
+   "downloads_all": 13949,
+   "first": "2026-05-08",
+   "last": "2026-11-27",
+   "licence": "EUPL-1.2 OR MIT OR Apache-2.0",
+   "link_verified": true,
+   "repository": "https://github.com/sunsided/decypher",
+   "status": 200,
+   "summary": "A rust library for parsing openCypher queries.",
+   "version": "0.4.1"
+  }
+ },
+ "surrealdb/surrealdb": {
+  "crates:surrealdb": {
+   "dependents": 184,
+   "downloads_90d": 620837,
+   "downloads_all": 1997754,
+   "first": "2022-07-19",
+   "last": "2026-11-09",
+   "licence": "non-standard",
+   "link_verified": true,
+   "repository": "https://github.com/surrealdb/surrealdb",
+   "status": 200,
+   "summary": "A scalable, distributed, collaborative, document-graph database, for the realtime web",
+   "version": "4.0.1"
+  },
+  "npm:surrealdb": {
+   "dependents": 93,
+   "downloads_month": 274030,
+   "downloads_status": 200,
+   "first": "2022-09-17",
+   "last": "2026-11-04",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/surrealdb/surrealdb.js.git"
+   },
+   "status": 200,
+   "summary": "The official SurrealDB SDK for JavaScript.",
+   "version": "2.2.2"
+  },
+  "pypi:surrealdb": {
+   "downloads_month": 154638,
+   "downloads_status": 200,
+   "first": "2022-09-17",
+   "last": "2026-11-04",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "documentation": "https://surrealdb.com/docs/sdk/python",
+    "homepage": "https://github.com/surrealdb/surrealdb.py",
+    "repository": "https://github.com/surrealdb/surrealdb.py"
+   },
+   "status": 200,
+   "summary": "SurrealDB python client",
+   "version": "3.0.0"
+  }
+ },
+ "thedotmack/claude-mem": {
+  "npm:claude-mem": {
+   "dependents": 3,
+   "downloads_month": 508095,
+   "downloads_status": 200,
+   "first": "2025-08-31",
+   "last": "2026-11-30",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thedotmack/claude-mem.git"
+   },
+   "status": 200,
+   "summary": "Persistent memory for AI coding agents: the next session starts where the last one left off. Works with Claude Code, Codex, Cursor, OpenCode and more.",
+   "version": "17.1.1"
+  }
+ },
+ "tobi/qmd": {
+  "npm:@tobilu/qmd": {
+   "dependents": 31,
+   "downloads_month": 309883,
+   "downloads_status": 200,
+   "first": "2026-02-15",
+   "last": "2026-11-18",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tobi/qmd.git"
+   },
+   "status": 200,
+   "summary": "Query Markup Documents - On-device hybrid search for markdown files with BM25, vector search, and LLM reranking",
+   "version": "2.9.0"
+  }
+ },
+ "topoteretes/cognee": {
+  "pypi:cognee": {
+   "downloads_month": 210304,
+   "downloads_status": 200,
+   "first": "2024-03-13",
+   "last": "2026-11-26",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Homepage": "https://www.cognee.ai",
+    "Repository": "https://github.com/topoteretes/cognee"
+   },
+   "status": 200,
+   "summary": "Cognee - is a library for enriching LLM context with a semantic layer for better understanding and reasoning.",
+   "version": "1.6.11"
+  }
+ },
+ "transact-rs/sqlx": {
+  "crates:sqlx": {
+   "dependents": 4494,
+   "downloads_90d": 63229034,
+   "downloads_all": 202458518,
+   "first": "2019-06-06",
+   "last": "2026-11-18",
+   "licence": "MIT OR Apache-2.0",
+   "link_verified": false,
+   "readme_names_package": true,
+   "repository": "https://github.com/launchbadge/sqlx",
+   "status": 200,
+   "summary": "🧰 The Rust SQL Toolkit. An async, pure Rust SQL crate featuring compile-time checked queries without a DSL. Supports PostgreSQL, MySQL, and SQLite.",
+   "version": "0.9.1"
+  }
+ },
+ "tursodatabase/libsql": {
+  "crates:libsql": {
+   "dependents": 155,
+   "downloads_90d": 844365,
+   "downloads_all": 2794865,
+   "first": "2022-11-26",
+   "last": "2026-10-13",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/tursodatabase/libsql",
+   "status": 200,
+   "summary": "The libSQL database library",
+   "version": "0.10.0"
+  },
+  "npm:@libsql/client": {
+   "dependents": 809,
+   "downloads_month": 24454631,
+   "downloads_status": 200,
+   "first": "2023-01-12",
+   "last": "2026-09-02",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "directory": "packages/libsql-client",
+    "type": "git",
+    "url": "git+https://github.com/tursodatabase/libsql-client-ts.git"
+   },
+   "status": 200,
+   "summary": "libSQL driver for TypeScript and JavaScript",
+   "version": "0.18.0"
+  },
+  "pypi:libsql": {
+   "downloads_month": 197898,
+   "downloads_status": 200,
+   "first": "2025-06-10",
+   "last": "2025-09-02",
+   "licence": "",
+   "link_verified": false,
+   "links": {},
+   "readme_names_package": false,
+   "status": 200,
+   "summary": "",
+   "version": "0.1.11"
+  }
+ },
+ "tursodatabase/turso": {
+  "crates:turso": {
+   "dependents": 113,
+   "downloads_90d": 1012139,
+   "downloads_all": 1838463,
+   "first": "2025-07-01",
+   "last": "2026-11-20",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": "https://github.com/tursodatabase/turso",
+   "status": 200,
+   "summary": "Turso Rust API",
+   "version": "0.8.4"
+  },
+  "npm:@tursodatabase/database": {
+   "dependents": 48,
+   "downloads_month": 496665,
+   "downloads_status": 200,
+   "first": "2025-08-08",
+   "last": "2026-11-20",
+   "licence": "MIT",
+   "link_verified": true,
+   "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tursodatabase/turso.git"
+   },
+   "status": 200,
+   "summary": "<p align=\"center\">   <h1 align=\"center\">Turso Database for JavaScript in Node</h1> </p>",
+   "version": "0.8.4"
+  },
+  "pypi:pyturso": {
+   "downloads_month": 37380,
+   "downloads_status": 200,
+   "first": "2025-06-30",
+   "last": "2026-11-20",
+   "licence": "",
+   "link_verified": true,
+   "links": {
+    "Homepage": "https://github.com/tursodatabase/turso",
+    "Source": "https://github.com/tursodatabase/turso"
+   },
+   "status": 200,
+   "summary": "Turso is an in-process SQL database written in Rust, compatible with SQLite.",
+   "version": "0.8.4"
+  }
+ },
+ "typedb/typedb": {
+  "pypi:typedb-driver": {
+   "downloads_month": 42910,
+   "downloads_status": 200,
+   "first": "2023-09-28",
+   "last": "2026-11-27",
+   "licence": "Apache-2.0",
+   "link_verified": true,
+   "links": {
+    "Homepage": "https://github.com/typedb/typedb-driver"
+   },
+   "status": 200,
+   "summary": "TypeDB Driver for Python",
+   "version": "3.15.0"
+  }
+ },
+ "vectorize-io/hindsight": {
+  "pypi:hindsight-api": {
+   "downloads_month": 52370,
+   "downloads_status": 200,
+   "first": "2025-12-03",
+   "last": "2026-11-24",
+   "licence": "MIT",
+   "link_verified": false,
+   "links": {},
+   "readme_names_package": true,
+   "status": 200,
+   "summary": "Hindsight: Agent Memory That Learns",
+   "version": "1.3.0"
+  }
+ },
+ "velr-ai/velr": {
+  "crates:velr": {
+   "dependents": 1,
+   "downloads_90d": 443,
+   "downloads_all": 1498,
+   "first": "2026-01-30",
+   "last": "2026-11-26",
+   "licence": "non-standard",
+   "link_verified": true,
+   "repository": "https://github.com/velr-ai/velr-rust-driver",
+   "status": 200,
+   "summary": "Velr embedded property-graph database (Rust driver)",
+   "version": "0.2.67"
+  },
+  "pypi:velr": {
+   "downloads_month": 5764,
+   "downloads_status": 200,
+   "first": "2025-12-01",
+   "last": "2026-11-26",
+   "licence": "MIT AND LicenseRef-Velr-Runtime-Binary-Redistribution-License",
+   "link_verified": true,
+   "links": {
+    "Discussions": "https://github.com/velr-ai/velr/discussions",
+    "Documentation": "https://velr-ai.github.io/velr-python-driver/velr/driver.html",
+    "Examples": "https://github.com/velr-ai/velr-python-examples",
+    "Homepage": "https://velr.ai",
+    "Issues": "https://github.com/velr-ai/velr/issues",
+    "Source": "https://github.com/velr-ai/velr-python-driver"
+   },
+   "status": 200,
+   "summary": "Python bindings for Velr, an embedded openCypher graph database built on SQLite",
+   "version": "0.2.67"
+  }
+ }
+}

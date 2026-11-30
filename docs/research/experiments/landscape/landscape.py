@@ -33,7 +33,8 @@ PROJECTS = {
     "databases": [
         ("sqlite-vec", "asg017/sqlite-vec", "sqlite-vec", "sqlite-vec", "sqlite-vec"),
         ("sqlite-vector", "sqliteai/sqlite-vector", "sqliteai-vector", "@sqliteai/sqlite-vector", None),
-        ("GraphQLite", "colliery-io/graphqlite", "graphqlite", "graphqlite", "graphqlite"),
+        # the npm package named graphqlite belongs to an unrelated GraphQL project (credibility check, 2026-11-30)
+        ("GraphQLite", "colliery-io/graphqlite", "graphqlite", None, "graphqlite"),
         ("Velr", "velr-ai/velr", "velr", None, "velr"),
         ("LadybugDB", "LadybugDB/ladybug", "ladybug", "@ladybugdb/core", "lbug"),
         ("Turso", "tursodatabase/turso", "pyturso", "@tursodatabase/database", "turso"),

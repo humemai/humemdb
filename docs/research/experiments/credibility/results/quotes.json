@@ -1,0 +1,888 @@
+[
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-02-18",
+   "thread": "getzep/graphiti#1240",
+   "where": "opening post or title"
+  },
+  "line": 98,
+  "line_urls": [],
+  "quote": "A personal agent running on a laptop shouldn't need Docker or a database server",
+  "thread_info": [
+   {
+    "created": "2026-02-18",
+    "opener": "NONE",
+    "people_in_thread": 4,
+    "reactions": 3,
+    "state": "open",
+    "state_reason": null,
+    "thread": "getzep/graphiti#1240"
+   }
+  ],
+  "threads": [
+   "getzep/graphiti#1240"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-11-16",
+   "thread": "getzep/graphiti#2158",
+   "where": "opening post or title"
+  },
+  "line": 99,
+  "line_urls": [],
+  "quote": "Embedded, local-first Graphiti applications currently need a separate graph service",
+  "thread_info": [
+   {
+    "created": "2026-11-16",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 4,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "getzep/graphiti#2158"
+   }
+  ],
+  "threads": [
+   "getzep/graphiti#2158"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-07-08",
+   "thread": "MemPalace/mempalace#1963",
+   "where": "opening post or title"
+  },
+  "line": 100,
+  "line_urls": [],
+  "quote": "ChromaDB's local PersistentClient is fundamentally single-process",
+  "thread_info": [
+   {
+    "created": "2026-07-08",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 9,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "MemPalace/mempalace#1963"
+   }
+  ],
+  "threads": [
+   "MemPalace/mempalace#1963"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "OWNER",
+   "bot": false,
+   "date": "2026-08-16",
+   "thread": "thedotmack/claude-mem#3610",
+   "where": "opening post or title"
+  },
+  "line": 101,
+  "line_urls": [],
+  "quote": "a semantic search that is silently degraded",
+  "thread_info": [
+   {
+    "created": "2026-08-16",
+    "opener": "OWNER",
+    "people_in_thread": 6,
+    "reactions": 2,
+    "state": "open",
+    "state_reason": null,
+    "thread": "thedotmack/claude-mem#3610"
+   }
+  ],
+  "threads": [
+   "thedotmack/claude-mem#3610"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-06-30",
+   "thread": "topoteretes/cognee#3708",
+   "where": "opening post or title"
+  },
+  "line": 102,
+  "line_urls": [],
+  "quote": "Kuzu worker crash leaves orphaned database lock",
+  "thread_info": [
+   {
+    "created": "2026-06-30",
+    "opener": "NONE",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "topoteretes/cognee#3708"
+   }
+  ],
+  "threads": [
+   "topoteretes/cognee#3708"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-08-30",
+   "thread": "langchain-ai/langgraph#8757",
+   "where": "opening post or title"
+  },
+  "line": 103,
+  "line_urls": [],
+  "quote": "The embeddings of deleted items persist in the database indefinitely.",
+  "thread_info": [
+   {
+    "created": "2026-08-30",
+    "opener": "NONE",
+    "people_in_thread": 7,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "langchain-ai/langgraph#8757"
+   }
+  ],
+  "threads": [
+   "langchain-ai/langgraph#8757"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-08-11",
+   "thread": "langchain-ai/langgraph#8590",
+   "where": "opening post or title"
+  },
+  "line": 104,
+  "line_urls": [],
+  "quote": "can partially persist changes when a later operation in the same batch raises",
+  "thread_info": [
+   {
+    "created": "2026-08-11",
+    "opener": "NONE",
+    "people_in_thread": 7,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "langchain-ai/langgraph#8590"
+   }
+  ],
+  "threads": [
+   "langchain-ai/langgraph#8590"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "COLLABORATOR",
+   "bot": false,
+   "date": "2026-03-04",
+   "thread": "NousResearch/hermes-agent#346",
+   "where": "opening post or title"
+  },
+  "line": 105,
+  "line_urls": [],
+  "quote": "it cannot express relationships between memories",
+  "thread_info": [
+   {
+    "created": "2026-03-04",
+    "opener": "COLLABORATOR",
+    "people_in_thread": 5,
+    "reactions": 3,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "NousResearch/hermes-agent#346"
+   }
+  ],
+  "threads": [
+   "NousResearch/hermes-agent#346"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-04-24",
+   "thread": "mem0ai/mem0#4956",
+   "where": "opening post or title"
+  },
+  "line": 106,
+  "line_urls": [],
+  "quote": "contradictory memories accumulate over time instead of the newer fact superseding the older",
+  "thread_info": [
+   {
+    "created": "2026-04-24",
+    "opener": "NONE",
+    "people_in_thread": 11,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "mem0ai/mem0#4956"
+   }
+  ],
+  "threads": [
+   "mem0ai/mem0#4956"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2025-05-10",
+   "thread": "getzep/graphiti#467",
+   "where": "opening post or title"
+  },
+  "line": 107,
+  "line_urls": [],
+  "quote": "LLM inference expenses are pretty high",
+  "thread_info": [
+   {
+    "created": "2025-05-10",
+    "opener": "NONE",
+    "people_in_thread": 3,
+    "reactions": 1,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "getzep/graphiti#467"
+   }
+  ],
+  "threads": [
+   "getzep/graphiti#467"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-06-05",
+   "thread": "thedotmack/claude-mem#2793",
+   "where": "opening post or title"
+  },
+  "line": 108,
+  "line_urls": [],
+  "quote": "Database grows unbounded",
+  "thread_info": [
+   {
+    "created": "2026-06-05",
+    "opener": "NONE",
+    "people_in_thread": 5,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "not_planned",
+    "thread": "thedotmack/claude-mem#2793"
+   }
+  ],
+  "threads": [
+   "thedotmack/claude-mem#2793"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-07-27",
+   "thread": "openclaw/openclaw#114612",
+   "where": "opening post or title"
+  },
+  "line": 109,
+  "line_urls": [],
+  "quote": "tables have no retention policy",
+  "thread_info": [
+   {
+    "created": "2026-07-27",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 14,
+    "reactions": 1,
+    "state": "closed",
+    "state_reason": "not_planned",
+    "thread": "openclaw/openclaw#114612"
+   }
+  ],
+  "threads": [
+   "openclaw/openclaw#114612"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-10-04",
+   "thread": "anthropics/claude-code#99403",
+   "where": "opening post or title"
+  },
+  "line": 110,
+  "line_urls": [],
+  "quote": "MEMORY.md silently truncated when over size limit",
+  "thread_info": [
+   {
+    "created": "2026-10-04",
+    "opener": "NONE",
+    "people_in_thread": 5,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "anthropics/claude-code#99403"
+   }
+  ],
+  "threads": [
+   "anthropics/claude-code#99403"
+  ]
+ },
+ {
+  "document": "docs/research/landscape.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2025-12-04",
+   "thread": "cozodb/cozo#301",
+   "where": "opening post or title"
+  },
+  "line": 223,
+  "line_urls": [
+   "https://github.com/shuruheel/mnestic"
+  ],
+  "quote": "Is cozo still being maintained?",
+  "thread_info": [
+   {
+    "created": "2025-12-04",
+    "opener": "NONE",
+    "people_in_thread": 12,
+    "reactions": 10,
+    "state": "open",
+    "state_reason": null,
+    "thread": "cozodb/cozo#301"
+   }
+  ],
+  "threads": [
+   "cozodb/cozo#301"
+  ]
+ },
+ {
+  "document": "docs/research/engine-prior-work.md",
+  "forum": [],
+  "found": {
+   "date": "",
+   "thread": "https://github.com/apache/age/blob/master/src/backend/utils/adt/age_vle.c",
+   "where": "linked page, not the thread"
+  },
+  "line": 82,
+  "line_urls": [
+   "https://github.com/apache/age/blob/master/src/backend/utils/adt/age_vle.c"
+  ],
+  "quote": "is therefore incorrect, not merely faster",
+  "thread_info": [
+   {
+    "created": "2022-03-09",
+    "opener": "NONE",
+    "people_in_thread": 5,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "apache/age#195"
+   }
+  ],
+  "threads": [
+   "apache/age#195"
+  ]
+ },
+ {
+  "document": "docs/research/engine-prior-work.md",
+  "forum": [
+   "45753863"
+  ],
+  "found": {
+   "date": "",
+   "thread": "https://github.com/kuzudb/kuzu",
+   "where": "linked page, not the thread"
+  },
+  "line": 94,
+  "line_urls": [
+   "https://github.com/kuzudb/kuzu",
+   "https://news.ycombinator.com/item?id=45753863"
+  ],
+  "quote": "Kuzu is working on something new!",
+  "threads": []
+ },
+ {
+  "document": "docs/research/engine-prior-work.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-03-04",
+   "thread": "SpecterOps/BloodHound#2415",
+   "where": "comment"
+  },
+  "line": 191,
+  "line_urls": [],
+  "quote": "we use some more complex Cypher-Queries, which do not (yet) work with postgres",
+  "thread_info": [
+   {
+    "created": "2026-02-25",
+    "opener": "NONE",
+    "people_in_thread": 3,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "SpecterOps/BloodHound#2415"
+   }
+  ],
+  "threads": [
+   "SpecterOps/BloodHound#2415"
+  ]
+ },
+ {
+  "document": "docs/research/engine-prior-work.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2022-03-09",
+   "thread": "apache/age#195",
+   "where": "opening post or title"
+  },
+  "line": 192,
+  "line_urls": [],
+  "quote": "It works very slowly. Do you have any idea how to debug this?",
+  "thread_info": [
+   {
+    "created": "2022-03-09",
+    "opener": "NONE",
+    "people_in_thread": 5,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "apache/age#195"
+   }
+  ],
+  "threads": [
+   "apache/age#195"
+  ]
+ },
+ {
+  "document": "docs/research/engine-prior-work.md",
+  "forum": [
+   "45756024"
+  ],
+  "found": {
+   "date": "2025-10-30",
+   "thread": "hn:45756024",
+   "where": "forum post"
+  },
+  "line": 193,
+  "line_urls": [
+   "https://news.ycombinator.com/item?id=45756024"
+  ],
+  "quote": "Could I put a unique constraint on property",
+  "threads": []
+ },
+ {
+  "document": "docs/research/engine-prior-work.md",
+  "forum": [
+   "46167399"
+  ],
+  "found": {
+   "date": "2025-12-05",
+   "thread": "hn:46167399",
+   "where": "forum post"
+  },
+  "line": 194,
+  "line_urls": [
+   "https://news.ycombinator.com/item?id=46167399"
+  ],
+  "quote": "unconvinced that an embedded graph database is solving the right problem for most",
+  "threads": []
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "date": "",
+   "thread": "https://age.apache.org/age-manual/master/intro/graphs.html",
+   "where": "linked page, not the thread"
+  },
+  "line": 92,
+  "line_urls": [
+   "https://age.apache.org/age-manual/master/intro/graphs.html"
+  ],
+  "quote": "Creating vertices and edges with Cypher will automatically make these tables",
+  "thread_info": [
+   {
+    "created": "2026-07-06",
+    "opener": "NONE",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "apache/age#2465"
+   },
+   {
+    "created": "2026-07-01",
+    "opener": "NONE",
+    "people_in_thread": 4,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "apache/age#2450"
+   }
+  ],
+  "threads": [
+   "apache/age#2465",
+   "apache/age#2450"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "date": "",
+   "thread": "https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/data-definition/create-graph.md",
+   "where": "linked page, not the thread"
+  },
+  "line": 96,
+  "line_urls": [
+   "https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/data-definition/create-graph.md"
+  ],
+  "quote": "users migrating from GQL or Neo4j",
+  "thread_info": [
+   {
+    "created": "2026-06-16",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "LadybugDB/ladybug#593"
+   },
+   {
+    "created": "2026-07-21",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "LadybugDB/ladybug#712"
+   }
+  ],
+  "threads": [
+   "LadybugDB/ladybug#593",
+   "LadybugDB/ladybug#712"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2022-06-20",
+   "thread": "apache/age#234",
+   "where": "opening post or title"
+  },
+  "line": 118,
+  "line_urls": [],
+  "quote": "CREATE (:Label1:Label2) not working",
+  "thread_info": [
+   {
+    "created": "2022-06-20",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "apache/age#234"
+   }
+  ],
+  "threads": [
+   "apache/age#234"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2022-07-11",
+   "thread": "apache/age#234",
+   "where": "comment"
+  },
+  "line": 119,
+  "line_urls": [],
+  "quote": "an early design decision to not explicitly allow multiple labels",
+  "thread_info": [
+   {
+    "created": "2022-06-20",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "apache/age#234"
+   }
+  ],
+  "threads": [
+   "apache/age#234"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-07-06",
+   "thread": "apache/age#2465",
+   "where": "opening post or title"
+  },
+  "line": 120,
+  "line_urls": [],
+  "quote": "We hit this in production",
+  "thread_info": [
+   {
+    "created": "2026-07-06",
+    "opener": "NONE",
+    "people_in_thread": 1,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "apache/age#2465"
+   }
+  ],
+  "threads": [
+   "apache/age#2465"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-07-03",
+   "thread": "apache/age#2450",
+   "where": "comment"
+  },
+  "line": 121,
+  "line_urls": [],
+  "quote": "We're currently blocked by the segfault on GENERATED ALWAYS columns",
+  "thread_info": [
+   {
+    "created": "2026-07-01",
+    "opener": "NONE",
+    "people_in_thread": 4,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "apache/age#2450"
+   }
+  ],
+  "threads": [
+   "apache/age#2450"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2024-05-14",
+   "thread": "kuzudb/kuzu#3488",
+   "where": "comment"
+  },
+  "line": 123,
+  "line_urls": [],
+  "quote": "With graph databases, though, the concept of schema is not as relevant.",
+  "thread_info": [
+   {
+    "created": "2024-05-14",
+    "opener": "NONE",
+    "people_in_thread": 4,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "kuzudb/kuzu#3488"
+   }
+  ],
+  "threads": [
+   "kuzudb/kuzu#3488"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2024-05-14",
+   "thread": "kuzudb/kuzu#3488",
+   "where": "comment"
+  },
+  "line": 124,
+  "line_urls": [],
+  "quote": "we are very explicit that graphs in Kuzu have schema",
+  "thread_info": [
+   {
+    "created": "2024-05-14",
+    "opener": "NONE",
+    "people_in_thread": 4,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "kuzudb/kuzu#3488"
+   }
+  ],
+  "threads": [
+   "kuzudb/kuzu#3488"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2024-04-05",
+   "thread": "kuzudb/kuzu#3117",
+   "where": "comment"
+  },
+  "line": 125,
+  "line_urls": [],
+  "quote": "I found it a very elegant way of modelling data",
+  "thread_info": [
+   {
+    "created": "2024-03-22",
+    "opener": "NONE",
+    "people_in_thread": 6,
+    "reactions": 14,
+    "state": "open",
+    "state_reason": null,
+    "thread": "kuzudb/kuzu#3117"
+   }
+  ],
+  "threads": [
+   "kuzudb/kuzu#3117"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-06-16",
+   "thread": "LadybugDB/ladybug#593",
+   "where": "opening post or title"
+  },
+  "line": 126,
+  "line_urls": [],
+  "quote": "Users coming from Neo4j may assume standard Cypher semantics",
+  "thread_info": [
+   {
+    "created": "2026-06-16",
+    "opener": "NONE",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "closed",
+    "state_reason": "completed",
+    "thread": "LadybugDB/ladybug#593"
+   }
+  ],
+  "threads": [
+   "LadybugDB/ladybug#593"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "CONTRIBUTOR",
+   "bot": false,
+   "date": "2026-07-22",
+   "thread": "LadybugDB/ladybug#712",
+   "where": "comment"
+  },
+  "line": 127,
+  "line_urls": [],
+  "quote": "an ANY graph's schema is runtime-only",
+  "thread_info": [
+   {
+    "created": "2026-07-21",
+    "opener": "CONTRIBUTOR",
+    "people_in_thread": 2,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "LadybugDB/ladybug#712"
+   }
+  ],
+  "threads": [
+   "LadybugDB/ladybug#712"
+  ]
+ },
+ {
+  "document": "docs/research/graph-first-use.md",
+  "forum": [],
+  "found": {
+   "author": "NONE",
+   "bot": false,
+   "date": "2026-01-28",
+   "thread": "getzep/graphiti#1181",
+   "where": "opening post or title"
+  },
+  "line": 128,
+  "line_urls": [],
+  "quote": "This causes all other signatures to be silently discarded",
+  "thread_info": [
+   {
+    "created": "2026-01-28",
+    "opener": "NONE",
+    "people_in_thread": 3,
+    "reactions": 0,
+    "state": "open",
+    "state_reason": null,
+    "thread": "getzep/graphiti#1181"
+   }
+  ],
+  "threads": [
+   "getzep/graphiti#1181"
+  ]
+ }
+]

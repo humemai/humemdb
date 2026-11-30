@@ -65,7 +65,7 @@ For the vendors' SQL property graphs (Oracle takes no DML on them, Spanner write
 - [source] Writes run one clause for all rows before the next clause starts. Reads and writes of one query share one transaction.
 - [source] A library that cannot register functions on the caller's connection raises Cypher errors by making the SQL fail on purpose with a marker. `humemdb-cypher` does no I/O, so it has the same constraint.
 
-**ClickGraph** is Rust, Apache-2.0, maps existing tables, and is very active.
+**ClickGraph** is Rust, Apache-2.0, maps existing tables, and is very active, but one person wrote almost all of its commits (changed 2026-11-30, credibility check).
 
 - [claim] It reports 402 of 402 TCK read scenarios passing.
 - [source] A [differential run](https://github.com/genezhang/clickgraph/issues/1316) of 2026-10-06 against Neo4j 5.26 over its own query corpus scored 353 correct and 94 wrong or failing.

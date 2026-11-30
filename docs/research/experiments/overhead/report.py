@@ -4,14 +4,21 @@ One run:   uv run --no-project python report.py results/<run> --note ../../cyphe
            [--comment comment.md]
 A study:   uv run --no-project python report.py --study results/<study>/rep-*
 A change:  uv run --no-project python report.py results/<after> --before results/<before>
+Timed:     uv run --no-project python report.py --timed results/<study> --note ../../cypher-overhead.md
+           [--comment comment.md]
 
 The first form writes the generated tables between the result markers of the note (and the
 summary for the issue comment). The second form reads repeated runs of the same parts and
 gives, per pair, the median ratio over the repetitions, a bootstrap 95% interval, and the
-Mann-Whitney U p-value of the per-repetition medians. Every figure in the note comes from here.
+Mann-Whitney U p-value of the per-repetition medians. The timed form reads a whole study
+directory (rep-*, aa-*, host.txt, and the lane's lane-evidence.json when present) and writes
+the study section of the note: host conditions and the validity rule, end to end, its parts,
+execution alone with R3's verdicts, the A/A check, peak RSS, load time, and file size.
+Every figure in the note comes from here.
 """
 
 import argparse
+import datetime
 import glob
 import json
 import math
@@ -21,6 +28,7 @@ import re
 import sys
 
 BEGIN, END = "<!-- results:begin -->", "<!-- results:end -->"
+STUDY_BEGIN, STUDY_END = "<!-- study:begin -->", "<!-- study:end -->"
 
 # The rule, as written in the note before the first run.
 COMPILE_NS, COMPILE_BYTES = 1_000_000, 1 << 20
@@ -337,9 +345,10 @@ def med(xs):
     return sorted(xs)[len(xs) // 2]
 
 
-def ratio_rows(by, key, rng):
-    """Per pair: ratio of the medians over the repetitions, bootstrap 95%, Mann-Whitney p."""
-    rows = []
+def ratios(by, key, rng):
+    """Per pair: the median over the repetitions of each run's median, per side, their ratio,
+    a bootstrap 95% interval of that ratio, and the Mann-Whitney p of the two sides."""
+    out = []
     for (w, pid), rs in sorted(by.items()):
         rs = [r for r in rs if r["compiled"].get(key) and r["hand"].get(key)]
         if not rs:
@@ -347,9 +356,15 @@ def ratio_rows(by, key, rng):
         c = [r["compiled"][key]["median"] for r in rs]
         h = [r["hand"][key]["median"] for r in rs]
         boot = sorted(med([rng.choice(c) for _ in c]) / max(med([rng.choice(h) for _ in h]), 1) for _ in range(2000))
-        rows.append([w, pid, len(rs), us(med(c)), us(med(h)), f"{med(c) / max(med(h), 1):.3f}",
-                     f"{boot[50]:.3f} to {boot[1949]:.3f}", f"{mwu_p(c, h):.3g}"])
-    return rows
+        out.append({"w": w, "pid": pid, "n": len(rs), "c": med(c), "h": med(h), "r": med(c) / max(med(h), 1),
+                    "lo": boot[50], "hi": boot[1949], "p": mwu_p(c, h), "cs": c, "hs": h})
+    return out
+
+
+def ratio_rows(by, key, rng):
+    """Per pair: ratio of the medians over the repetitions, bootstrap 95%, Mann-Whitney p."""
+    return [[x["w"], x["pid"], x["n"], us(x["c"]), us(x["h"]), f"{x['r']:.3f}",
+             f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['p']:.3g}"] for x in ratios(by, key, rng)]
 
 
 def part_rows(by):
@@ -414,14 +429,186 @@ def study(dirs):
     return "\n".join(out)
 
 
+def r3_limit(h_ns):
+    """R3 for one pair as a ratio: 1.25, or the hand-written median plus 20 µs when it is under 50 µs."""
+    return (h_ns + SMALL_DIFF_NS) / h_ns if h_ns < SMALL_NS else RATIO
+
+
+def call(lo, hi, limit):
+    """The reading written before the study: over only when the whole interval is above the limit,
+    gray when it contains the limit."""
+    return "over" if lo > limit else "within" if hi < limit else "gray"
+
+
+def geomean_boot(xs, rng):
+    """Geometric mean of the ratios of medians, with a bootstrap 95% over each pair's repetitions."""
+    def one(x):
+        return med([rng.choice(x["cs"]) for _ in x["cs"]]) / max(med([rng.choice(x["hs"]) for _ in x["hs"]]), 1)
+    boot = sorted(gm([one(x) for x in xs]) for _ in range(2000))
+    return gm([x["r"] for x in xs]), boot[50], boot[1949]
+
+
+def host_facts(d):
+    """The host conditions and the validity rule of the note: the lane's cores against
+    Cpus_allowed_list, and the throttle counters at the start and the end (host.txt)."""
+    lines = open(os.path.join(d, "host.txt"), encoding="utf-8").read().splitlines()
+    i = next(n for n, x in enumerate(lines) if x.startswith("start "))
+    head, tail = lines[:i], lines[i + 1:]
+
+    def kv(x):
+        w = x.split()
+        return dict(zip(w[::2], w[1::2]))
+
+    def throttle(ls):
+        return {x.split()[1]: {k: int(v) for k, v in kv(" ".join(x.split()[2:])).items() if v.isdigit()}
+                for x in ls if x.startswith("throttle ")}
+    allowed = next(x.split()[1] for x in head if x.startswith("Cpus_allowed_list"))
+    lane = kv(next(x for x in head if x.startswith("lane ")))
+    tg = kv(next(x for x in head if x.startswith("no_turbo ")))
+    t0, t1 = throttle(head), throttle(tail)
+    start, end = lines[i].split()[1], next(x.split()[1] for x in tail if x.startswith("end "))
+    wall = (datetime.datetime.fromisoformat(end) - datetime.datetime.fromisoformat(start)).total_seconds()
+    grew = any(t1[c].get(k) != v for c in t0 for k, v in t0[c].items())
+    deltas = "; ".join(
+        f"{c}: core +{t1[c]['core'] - t0[c]['core']:,} events (+{(t1[c]['core_ms'] - t0[c]['core_ms']) / 1000:.1f} s), "
+        f"package +{t1[c]['package'] - t0[c]['package']:,} events (+{(t1[c]['package_ms'] - t0[c]['package_ms']) / 1000:.1f} s)"
+        for c in sorted(t0))
+    text = (f"Host: lane `{lane['lane']}`, cores {lane['cpus']} (`Cpus_allowed_list` {allowed}), governor "
+            f"`{tg['governor']}`, turbo {'on' if tg['no_turbo'] == '0' else 'off'}, {start} to {end} ({wall / 60:.0f} min).")
+    ev = os.path.join(d, "lane-evidence.json")
+    if os.path.exists(ev):
+        e = json.load(open(ev, encoding="utf-8"))
+        text += f" Package temperature {e['pkg_c_start']:.0f} °C at the start and {e['pkg_c_end']:.0f} °C at the end."
+        beside = [f"`{x['job']}` on lane `{x['host_lane']}` for {x['overlap_s']:.0f} s" for x in e.get("host_co_runners", [])]
+        text += f" Beside it on the host: {', '.join(beside) if beside else 'nothing'}."
+    text += f" Throttle counters of the lane's cores during the run: {deltas}."
+    own, flat = allowed == lane["cpus"], not grew
+    valid = (f"Validity by the rule written before the run: the cores are the lane's own, {'yes' if own else 'no'}; "
+             f"the throttle counters did not grow, {'yes' if flat else 'no'}. "
+             + ("The run is valid." if own and flat else
+                "The run is not valid by that rule: its figures are reported, and its verdicts decide nothing."))
+    return text, valid, own and flat
+
+
+def timed(d):
+    """The study section of the note and the summary for the issue comment, from one study directory."""
+    reps = sorted(glob.glob(os.path.join(d, "rep-*")))
+    aas = sorted(glob.glob(os.path.join(d, "aa-*")))
+    runs, recs = load(reps)
+    by = {}
+    for r in paired(recs):
+        by.setdefault((r["workload"], r["id"]), []).append(r)
+    _, aa_recs = load(aas)
+    aa_by = {}
+    for r in paired(aa_recs):
+        aa_by.setdefault((r["workload"], r["id"]), []).append(r)
+    head = ["workload", "pair", "reps", "compiled µs", "hand µs", "ratio of medians", "bootstrap 95%", "Mann-Whitney p"]
+    e2e, ex = ratios(by, "e2e_ns", random.Random(96)), ratios(by, "exec_ns", random.Random(96))
+    for x in ex:
+        x["lim"] = r3_limit(x["h"])
+        x["call"] = call(x["lo"], x["hi"], x["lim"])
+    big = [x for x in ex if family(x["w"]) in ("tpch", "ldbc") and size(x["w"]) == "large"]
+    g, glo, ghi = geomean_boot(big, random.Random(96))
+    gcall = call(glo, ghi, GEOMEAN)
+
+    def which(xs, c):
+        return ", ".join(f"`{x['pid']}` ({x['w']}, {x['r']:.3f})" for x in xs if x["call"] == c) or "none"
+    verdict = table(["rule", "limit", "checked", "within", "gray", "over", "which gray", "which over"], [
+        ["R3 time, per pair", "≤ 1.25× (≤ +20 µs when the hand-written median is under 50 µs), whole 95% interval",
+         len(ex), sum(x["call"] == "within" for x in ex), sum(x["call"] == "gray" for x in ex),
+         sum(x["call"] == "over" for x in ex), which(ex, "gray"), which(ex, "over")],
+        ["R3 geometric mean", f"{len(big)} large TPC-H and LDBC pairs ≤ {GEOMEAN:.2f}×, whole 95% interval", 1,
+         int(gcall == "within"), int(gcall == "gray"), int(gcall == "over"),
+         f"{g:.3f} ({glo:.3f} to {ghi:.3f})" if gcall == "gray" else "", f"{g:.3f}" if gcall == "over" else ""],
+    ])
+    comp = {k: med([r["compiled"]["e2e_compile_ns"]["median"] for r in rs if r["compiled"].get("e2e_compile_ns")] or [0])
+            for k, rs in by.items()}
+    small = [x for x in e2e if x["h"] < SMALL_NS]
+    cs = [comp[(x["w"], x["pid"])] for x in small]
+    over125 = [x for x in big if x["r"] > RATIO]
+    aa = ratios(aa_by, "e2e_ns", random.Random(96)) + ratios(aa_by, "exec_ns", random.Random(96))
+    aa_in = sum(x["lo"] <= 1 <= x["hi"] for x in aa)
+    hosttext, valid, _ = host_facts(d)
+    rss, loads = process_rows(reps)
+    header_line = (f"Generated by `report.py --timed {os.path.relpath(d)}`: {len(reps)} repetitions of "
+                   f"{len(runs) // max(len(reps), 1)} parts and {len(aas)} A/A repetitions, commit "
+                   f"{', '.join(sorted({r['commit'][:10] for r in runs}))}, SQLite "
+                   f"{', '.join(sorted({r['sqlite_version'] for r in runs}))}, {runs[0]['profile']} build, budget "
+                   f"{runs[0]['budget_ms']} ms per pair, on {'; '.join(sorted({r['cpu'] for r in runs}))}.")
+    summary = [
+        f"End to end and cold (every call compiles; this path has no cache of compiled programs): for the {len(small)} "
+        f"pairs whose hand-written end-to-end median is under 50 µs, the compiled side takes {min(x['r'] for x in small):.1f} "
+        f"to {max(x['r'] for x in small):.1f} times as long (median {med([x['r'] for x in small]):.1f}), and compile alone "
+        f"is {us(min(cs))} to {us(max(cs))} µs of it (median per pair).",
+        f"Execution alone (R3): the geometric mean over the {len(big)} large TPC-H and LDBC pairs is {g:.3f} (bootstrap 95% "
+        f"{glo:.3f} to {ghi:.3f}, limit {GEOMEAN:.2f}), {gcall}. Large pairs whose ratio of medians is over {RATIO:.2f}: "
+        + (", ".join(f"`{x['pid']}` {x['r']:.3f} (95% {x['lo']:.3f} to {x['hi']:.3f}, limit {x['lim']:.3f}, {x['call']})"
+                     for x in over125) or "none") + ".",
+        f"A/A arm (hand-written SQL on both sides, large TPC-H and LDBC, end to end and execution): {aa_in} of {len(aa)} "
+        f"intervals contain 1.",
+    ]
+    block = "\n".join([
+        header_line, "", hosttext, "", valid, "", *[f"- {s}" for s in summary], "",
+        "End to end, query in and results out, cold (compile, prepare and bind, step, rows to owned values):", "",
+        table(head, [[x["w"], x["pid"], x["n"], us(x["c"]), us(x["h"]), f"{x['r']:.3f}",
+                      f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['p']:.3g}"] for x in e2e]), "",
+        "Its parts, µs, median over the repetitions (results = end-to-end step and results minus step alone; "
+        "routing and the DuckDB copy are not on this path); pages = warm page reads:", "",
+        table(["workload", "pair", "c compile", "c prepare", "c execute", "c results", "h prepare", "h execute",
+               "h results", "c pages", "h pages"], part_rows(by)), "",
+        "Execution alone, the figure R3 decides on (step every row, prepared statement), with R3's limit as a ratio "
+        "for the pair and the reading of its interval:", "",
+        table(head + ["R3 limit", "R3"], [[x["w"], x["pid"], x["n"], us(x["c"]), us(x["h"]), f"{x['r']:.3f}",
+                                           f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['p']:.3g}", f"{x['lim']:.3f}",
+                                           x["call"]] for x in ex]), "",
+        "R3's verdicts:", "", verdict, "",
+        f"A/A check: {aa_in} of {len(aa)} intervals contain 1.", "",
+        "<details><summary>The A/A arm, end to end and execution alone</summary>", "",
+        table(head, ratio_rows(aa_by, "e2e_ns", random.Random(96))), "",
+        table(head, ratio_rows(aa_by, "exec_ns", random.Random(96))), "", "</details>", "",
+        "Peak RSS of each part's process, MiB (largest over the repetitions):", "",
+        table(["part", "peak RSS MiB"], rss), "",
+        "Load time and file size of each workload (median over the repetitions):", "",
+        table(["workload", "loads", "load ms", "file bytes"], loads),
+    ])
+    e2e_by = {(x["w"], x["pid"]): x for x in e2e}
+    comment = "\n".join([
+        header_line, "", hosttext, "", valid, "", *[f"- {s}" for s in summary], "", verdict, "",
+        "The large TPC-H and LDBC pairs (c/h = compiled/hand; end to end is cold):", "",
+        table(["pair", "end to end c/h", "execution c/h", "bootstrap 95%", "R3 limit", "R3"],
+              [[f"`{x['pid']}`", f"{e2e_by[(x['w'], x['pid'])]['r']:.2f}" if (x["w"], x["pid"]) in e2e_by else "",
+                f"{x['r']:.3f}", f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['lim']:.3f}", x["call"]] for x in big]),
+    ]) + "\n"
+    return block, comment
+
+
+def splice(path, begin, end, block):
+    text = open(path, encoding="utf-8").read()
+    head, rest = text.split(begin, 1)
+    _, tail = rest.split(end, 1)
+    open(path, "w", encoding="utf-8").write(f"{head}{begin}\n{block}\n{end}{tail}")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("dirs", nargs="+")
+    ap.add_argument("dirs", nargs="*")
     ap.add_argument("--note")
     ap.add_argument("--comment")
     ap.add_argument("--study", action="store_true")
+    ap.add_argument("--timed", help="a timed study's directory: writes the study section of the note")
     ap.add_argument("--before", help="results of the same parts before a change")
     a = ap.parse_args()
+    if a.timed:
+        block, comment = timed(a.timed)
+        if a.note:
+            splice(a.note, STUDY_BEGIN, STUDY_END, block)
+        if a.comment:
+            open(a.comment, "w", encoding="utf-8").write(comment)
+        if not a.note and not a.comment:
+            print(block)
+        return
+    if not a.dirs:
+        ap.error("give result directories, or --timed")
     if a.study:
         print(study(a.dirs))
         return
@@ -434,10 +621,7 @@ def main():
         print(f"Before: {header(before_runs, [a.before])}\n\nAfter: {header(runs, a.dirs)}\n\n{compare(before, recs)}")
         return
     if a.note:
-        text = open(a.note, encoding="utf-8").read()
-        head, rest = text.split(BEGIN, 1)
-        _, tail = rest.split(END, 1)
-        open(a.note, "w", encoding="utf-8").write(f"{head}{BEGIN}\n{block}\n{END}{tail}")
+        splice(a.note, BEGIN, END, block)
     if a.comment:
         open(a.comment, "w", encoding="utf-8").write("\n\n".join([
             header(runs, a.dirs), pair_summary(recs), detail_table(recs), label_table(recs, "large"), verdicts(recs)]) + "\n")

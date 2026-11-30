@@ -1,0 +1,10 @@
+[project]
+name = "graph-ab-arms"
+version = "0"
+requires-python = "==3.14.*"
+
+[dependency-groups]
+neo4j = ["neo4j==6.4.1", "apsw==3.54.1.0"]
+ladybug = ["ladybug==0.23.1", "apsw==3.54.1.0"]
+graphqlite = ["graphqlite==1.0.0", "apsw==3.54.1.0"]
+sql = ["apsw==3.54.1.0"]

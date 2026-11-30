@@ -1,0 +1,12 @@
+# One image per arm: docker build --build-arg GROUP=<arm> -f Dockerfile.python .
+# The network is used only here, to fetch the locked packages (uv.lock holds their sha256).
+FROM ghcr.io/astral-sh/uv@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1
+LABEL graph-ab=1
+ARG GROUP
+ENV HOME=/opt/home UV_LINK_MODE=copy
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-cache --no-install-project --only-group "$GROUP"
+COPY extension.py ./
+RUN mkdir -p /opt/home && if [ "$GROUP" = ladybug ]; then /app/.venv/bin/python extension.py; fi && chmod -R a+rX /opt/home
+ENV PATH=/app/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1

@@ -169,6 +169,17 @@ pub enum SqlFn {
     JsonLength,
     /// An object without its null members.
     JsonDropNulls,
+    /// Cypher's `floor()`: a float, exact for any finite double.
+    Floor,
+    /// Cypher's `round()`: a float, halves rounded up (`-2.5` to `-2.0`), as Neo4j does.
+    Round,
+    /// `substr`, with the start already made 1-based.
+    Substr,
+    Replace,
+    /// Cypher's `split()` by a delimiter that is not empty: every part kept, empty ones too.
+    Split,
+    /// The keys of a JSON object, sorted, as a JSON array.
+    Keys,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,8 +506,31 @@ impl Planner<'_> {
 
     /// A key read from a map that may hold a tagged date or datetime would come back as the
     /// tag, or, untagged, as text: refuse it.
-    fn no_tagged_read(&self, base: &Expr) -> Result<(), Error> {
-        if self.tagged_inside(base) {
+    ///
+    /// Where the query gives the keys of the map (`properties(v)`, a map projection, a map
+    /// literal), only a key that is or holds a date or datetime is refused, so
+    /// `properties(n).name` reads as usual when `n` has a date property too.
+    fn no_tagged_read(&self, base: &Expr, key: &str) -> Result<(), Error> {
+        let temporal = |x: &Expr| matches!(self.b.type_of(self.m, x), Type::Date | Type::DateTime);
+        let entry = |es: &[(String, Expr)]| {
+            es.iter()
+                .any(|(k, x)| k == key && (temporal(x) || self.tagged_inside(x)))
+        };
+        let prop = |v: VarId| {
+            self.source_properties(v).iter().any(|p| {
+                p.name == key && matches!(p.value_type, ValueType::Date | ValueType::DateTime)
+            })
+        };
+        let tagged = match base {
+            Expr::Call(Func::Properties, args) => match args.as_slice() {
+                [Expr::Var(v)] => prop(*v),
+                _ => self.tagged_inside(base),
+            },
+            Expr::Map(es) => entry(es),
+            Expr::MapProjection(v, all, es) => entry(es) || (*all && prop(*v)),
+            _ => self.tagged_inside(base),
+        };
+        if tagged {
             return Err(self.refuse(
                 "read.map_list",
                 "read the property from the node or relationship itself, as n.created_at; a map with a date or datetime in it holds them tagged with their type",
@@ -1349,7 +1383,7 @@ impl Planner<'_> {
                     .map_or(SExpr::Null, |(_, e)| e.clone())
             }
             Expr::Field(base, key) => {
-                self.no_tagged_read(base)?;
+                self.no_tagged_read(base, key)?;
                 let b = self.list(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(key_path(key))])
             }
@@ -1358,7 +1392,7 @@ impl Planner<'_> {
                     Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
                     Expr::Int(i) => format!("$[#{i}]"),
                     Expr::Str(k) => {
-                        self.no_tagged_read(base)?;
+                        self.no_tagged_read(base, k)?;
                         key_path(k)
                     }
                     _ => {
@@ -1554,6 +1588,43 @@ impl Planner<'_> {
                 let (v, lay) = var(self)?;
                 self.canonical_id(v, &lay)
             }
+            Func::Floor => one(SqlFn::Floor, self)?,
+            Func::Round => one(SqlFn::Round, self)?,
+            Func::Substring => {
+                // the resolver admits literal integers of 0 or more only
+                let mut a = vec![self.value(&args[0])?];
+                for (i, x) in args[1..].iter().enumerate() {
+                    let Expr::Int(n) = x else {
+                        unreachable!("checked by the resolver")
+                    };
+                    a.push(SExpr::Int(if i == 0 { n + 1 } else { *n }));
+                }
+                SExpr::Call(SqlFn::Substr, a)
+            }
+            Func::Replace => {
+                let a = vec![
+                    self.value(&args[0])?,
+                    self.value(&args[1])?,
+                    self.value(&args[2])?,
+                ];
+                SExpr::Call(SqlFn::Replace, a)
+            }
+            Func::Split => {
+                let a = vec![self.value(&args[0])?, self.value(&args[1])?];
+                SExpr::Call(SqlFn::Split, a)
+            }
+            Func::Keys => match &args[0] {
+                Expr::Null => SExpr::Null,
+                Expr::Var(v) if !matches!(self.b.vars[*v].kind, VarKind::Value(_)) => {
+                    let (v, lay) = var(self)?;
+                    self.no_point(v, None)?;
+                    null_if_absent(
+                        &lay.id,
+                        SExpr::Call(SqlFn::Keys, vec![self.properties_json(v, &lay, false)]),
+                    )
+                }
+                x => SExpr::Call(SqlFn::Keys, vec![self.list(x)?]),
+            },
             Func::Properties => {
                 let (v, lay) = var(self)?;
                 self.no_point(v, None)?;

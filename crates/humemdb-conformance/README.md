@@ -73,6 +73,8 @@ Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's ma
 
 `tests/hand_sql.rs` shows a subject that runs SQL: the hand-written SQLite of the graph A/B, on the same fixtures.
 
+`tests/compiler.rs` fails on any wrong answer, whatever `compiler-outcomes.tsv` says. Beside the recorded cases, `tests/var_length_property.rs` checks bounded paths on a graph with a cycle, a self loop, and parallel relationships: the rows of `*m..n` equal the sum of the rows of `*k..k`, and directed rows equal the trails a search in Rust counts. `tests/scalar_functions.rs` holds what Neo4j answered for `floor`, `round`, `substring`, `replace`, `split`, and `keys` at their edges.
+
 ## Today
 
 <!-- counts:start -->

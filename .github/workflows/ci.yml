@@ -26,7 +26,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
-      - name: Conformance cases (stub compiler, so every case is refused)
+      - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer)
         run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"
       - name: humemdb-cypher packages on its own
         run: cargo package -p humemdb-cypher

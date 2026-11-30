@@ -110,17 +110,24 @@ fn the_tag_survives_with_collect_and_a_label_over_two_tables() {
 fn a_key_read_from_a_tagged_map_is_refused() {
     for q in [
         "MATCH (e:Event) RETURN properties(e).at AS a",
-        "MATCH (e:Event) RETURN properties(e)['name'] AS a",
+        "MATCH (e:Event) RETURN properties(e)['day'] AS a",
+        "MATCH (e:Event) RETURN {d: e.day, n: e.name}.d AS a",
         "MATCH (e:Event) WITH e {.*} AS m RETURN m.name AS a",
         "MATCH (e:Event) WITH collect({at: e.at}) AS ms UNWIND ms AS m RETURN m.at AS a",
         "MATCH (e:Event) RETURN {ds: collect(e.day)} AS m",
     ] {
         assert_eq!(refused(q, "datetime"), "read.map_list", "{q}");
     }
-    // maps without a date read as before
+    // maps without a date read as before, and so does a key that is not a date
     assert_eq!(
         rows("MATCH (e:Event {name: 'launch'}) RETURN {n: e.name}.n AS a"),
         [[json!("launch")]]
+    );
+    assert_eq!(
+        rows(
+            "MATCH (e:Event {name: 'launch'}) RETURN properties(e).name AS a, properties(e)['name'] AS b, {at: e.at, n: e.name}.n AS c"
+        ),
+        [["launch", "launch", "launch"].map(|s| json!(s)).to_vec()]
     );
 }
 

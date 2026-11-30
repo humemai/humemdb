@@ -1,0 +1,59 @@
+{
+  "measured": "2026-11-30",
+  "repos": {
+    "getzep/graphiti": {
+      "stars": 33183,
+      "contributors": 66,
+      "commits_30d": 67,
+      "pinned_commit_date": "2026-11-24"
+    },
+    "topoteretes/cognee": {
+      "stars": 33722,
+      "contributors": 339,
+      "commits_30d": 100,
+      "pinned_commit_date": "2026-11-26"
+    },
+    "langchain-ai/langchain-neo4j": {
+      "stars": 40,
+      "contributors": 20,
+      "commits_30d": 2,
+      "pinned_commit_date": "2026-10-09"
+    },
+    "run-llama/llama_index": {
+      "stars": 53075,
+      "contributors": 2012,
+      "commits_30d": 23,
+      "pinned_commit_date": "2026-11-13"
+    },
+    "mem0ai/mem0": {
+      "stars": 69638,
+      "contributors": 412,
+      "commits_30d": 9,
+      "pinned_commit_date": "2026-04-06"
+    },
+    "microsoft/graphrag": {
+      "stars": 36781,
+      "contributors": 51,
+      "commits_30d": 2,
+      "pinned_commit_date": "2025-10-09"
+    },
+    "neo4j-contrib/mcp-neo4j": {
+      "stars": 994,
+      "contributors": 24,
+      "commits_30d": 0,
+      "pinned_commit_date": "2026-02-23"
+    },
+    "neo4j/neo4j-graphrag-python": {
+      "stars": 1344,
+      "contributors": 43,
+      "commits_30d": 41,
+      "pinned_commit_date": "2026-11-10"
+    },
+    "neo4j-labs/agent-memory": {
+      "stars": 618,
+      "contributors": 18,
+      "commits_30d": 0,
+      "pinned_commit_date": "2026-10-07"
+    }
+  }
+}

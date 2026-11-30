@@ -1,0 +1,188 @@
+{
+  "statements": 468,
+  "by_kind_verdict": {
+    "framework": {
+      "later": 156,
+      "v0": 131,
+      "never": 130
+    },
+    "prompt-example": {
+      "never": 1,
+      "v0": 8,
+      "later": 1
+    },
+    "agent-written": {
+      "v0": 19,
+      "later": 19,
+      "never": 3
+    }
+  },
+  "by_kind_verdict_v0_writes": {
+    "framework": {
+      "v0": 173,
+      "later": 114,
+      "never": 130
+    },
+    "prompt-example": {
+      "never": 1,
+      "v0": 8,
+      "later": 1
+    },
+    "agent-written": {
+      "v0": 24,
+      "later": 14,
+      "never": 3
+    }
+  },
+  "by_repo_verdict": {
+    "getzep/graphiti": {
+      "later": 22,
+      "v0": 47,
+      "never": 49
+    },
+    "humemai/humemdb": {
+      "v0": 19,
+      "later": 19,
+      "never": 3
+    },
+    "langchain-ai/langchain": {
+      "never": 1,
+      "v0": 8,
+      "later": 1
+    },
+    "langchain-ai/langchain-neo4j": {
+      "later": 1,
+      "never": 9
+    },
+    "mem0ai/mem0": {
+      "never": 9,
+      "later": 3,
+      "v0": 1
+    },
+    "microsoft/graphrag": {
+      "later": 5,
+      "never": 2
+    },
+    "neo4j-contrib/mcp-neo4j": {
+      "never": 2,
+      "later": 6,
+      "v0": 2
+    },
+    "neo4j-labs/agent-memory": {
+      "later": 71,
+      "v0": 49,
+      "never": 22
+    },
+    "neo4j/neo4j-graphrag-python": {
+      "later": 4,
+      "never": 11
+    },
+    "run-llama/llama_index": {
+      "never": 19,
+      "v0": 1,
+      "later": 9
+    },
+    "topoteretes/cognee": {
+      "never": 7,
+      "v0": 31,
+      "later": 35
+    }
+  },
+  "neo4j": {
+    "ran": 468,
+    "ok": 441,
+    "ok_with_rows": 248,
+    "errors": {
+      "Neo.ClientError.Statement.SyntaxError": 19,
+      "Neo.ClientError.Procedure.ProcedureCallFailed": 2,
+      "Neo.ClientError.Statement.TypeError": 3,
+      "Neo.ClientError.Statement.SemanticError": 1,
+      "Neo.ClientError.Procedure.ProcedureNotFound": 2
+    }
+  },
+  "procedures": {
+    "db.index.vector.queryNodes": 14,
+    "db.create.setNodeVectorProperty": 12,
+    "db.create.setRelationshipVectorProperty": 7,
+    "db.index.fulltext.queryNodes": 6,
+    "apoc.meta.data": 6,
+    "apoc.merge.relationship": 5,
+    "apoc.create.addLabels": 4,
+    "db.indexes": 1,
+    "db.index.fulltext.queryRelationships": 1,
+    "apoc.merge.node": 1,
+    "db.index.vector.queryRelationships": 1,
+    "apoc.schema.nodes": 1,
+    "apoc.meta.subGraph": 1,
+    "apoc.schema.properties.distinct": 1,
+    "gds.graph.list": 1,
+    "db.relationshipTypes": 1,
+    "gds.graph.project": 1,
+    "db.labels": 1
+  },
+  "fixes": {
+    "create indexes and constraints in SQL on the mapped tables": 58,
+    "use id(), which is the same opaque id": 21,
+    "SET n.embedding = $vector (a write, later)": 19,
+    "use CALL db.index.vector.queryNodes, the search procedure": 13,
+    "read the mapping through the HumemDB schema API": 12,
+    "send the batches from the host, one transaction each": 11,
+    "the label is the table: write to the other table": 11,
+    "write the expression in Cypher or in the host": 11,
+    "write the MERGE or CREATE with the label and type in the text": 9,
+    "graph algorithms are out of scope; run them in the host": 2,
+    "the label is the table: name it in the query text": 1,
+    "read the file in the host and send UNWIND $rows": 1
+  },
+  "greedy_build_order": [
+    {
+      "add": "write.delete",
+      "statements_now_expressible": 176
+    },
+    {
+      "add": "call.search",
+      "statements_now_expressible": 193
+    },
+    {
+      "add": "read.match.unlabeled_free",
+      "statements_now_expressible": 207
+    },
+    {
+      "add": "write.detach_delete",
+      "statements_now_expressible": 221
+    },
+    {
+      "add": "write.set.property",
+      "statements_now_expressible": 235
+    },
+    {
+      "add": "write.merge.rel",
+      "statements_now_expressible": 246
+    },
+    {
+      "add": "read.list_comprehension",
+      "statements_now_expressible": 253
+    },
+    {
+      "add": "write.merge.node",
+      "statements_now_expressible": 260
+    },
+    {
+      "add": "read.temporal",
+      "statements_now_expressible": 268
+    },
+    {
+      "add": "write.create.node",
+      "statements_now_expressible": 283
+    },
+    {
+      "add": "write.create.rel",
+      "statements_now_expressible": 291
+    },
+    {
+      "add": "ext.timestamp",
+      "statements_now_expressible": 295
+    }
+  ],
+  "write_share": 154
+}

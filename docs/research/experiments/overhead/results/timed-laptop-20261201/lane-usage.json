@@ -1,0 +1,19 @@
+{
+ "anon_mean_bytes": 4995788,
+ "anon_peak_bytes": 8503296,
+ "containers": 0,
+ "containers_without_io": 0,
+ "cores_busy": 0.947,
+ "covered_s": 1699.6,
+ "cpu_s": 1608.94,
+ "io_read_bytes": 315392,
+ "io_source": "proc",
+ "io_write_bytes": 2769092608,
+ "mem_mean_bytes": 18061079,
+ "mem_peak_bytes": 63598592,
+ "unit": "humem-job-timed-night1-hdb96-overhead-20261201_40main-80595516.service",
+ "unit_mem_peak_bytes": 64503808,
+ "usage_format": 1,
+ "wakes": 203,
+ "wall_s": 1736.5
+}

@@ -2,7 +2,7 @@
 
 Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.csv`, one row per feature. Nothing here is implemented yet.
 
-**Decided, 2026-11-30 (the current decision, open to change):** version 0 stays as listed, and unbounded paths, `shortestPath`, and the `Message` label alias come next. The grammar stays standard openCypher with no extensions of its own, and search is exposed as `CALL` procedures named as in Neo4j. The matrix lists search procedures as later, with the search scope, and keeps refusing other `CALL` procedures. See the [state of the research](../README.md#decided-on-2026-11-30).
+**Decided, 2026-11-30 (the current decision, open to change):** version 0 stays as listed, and unbounded paths, `shortestPath`, and the `Message` label alias come next. The grammar stays standard openCypher with no extensions of its own, and search is exposed as `CALL` procedures named as in Neo4j. The matrix lists search procedures as later, with the search scope, and keeps refusing other `CALL` procedures. From the [agent Cypher corpus](experiments/agent-cypher/README.md): `elementId()` is the same opaque id as `id()`; `CREATE INDEX ... IF NOT EXISTS` on a property of a mapped label creates the SQLite index, and `CREATE CONSTRAINT` for uniqueness creates a unique index, while the vector and full-text index forms wait for the search scope; `vector.similarity.cosine()` and the `SEARCH` clause are refused, and the refusal names `db.index.vector.queryNodes`. Writes wait until three schemas or users from outside the project want the Cypher path, so the write rows marked `v0` are the rules for when writes are built. See the [state of the research](../README.md#decided-on-2026-11-30).
 
 ## Recommendation
 
@@ -35,6 +35,7 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - CASE (`read.case`)
 - coalesce, toInteger, toFloat, toString, size, head, abs, floor, round, substring, toUpper, toLower, trim, replace, split (`read.functions.scalar`)
 - id, labels, type, keys, properties, startNode, endNode (`read.functions.graph`)
+- elementId (`read.functions.element_id`)
 - list and map literals, indexing, map projection in RETURN (`read.map_list`)
 - variable length with an upper bound *m..n (`read.var_length.bounded`)
 - CREATE of a node (`write.create.node`)
@@ -44,6 +45,8 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - DELETE (`write.delete`)
 - DETACH DELETE (`write.detach_delete`)
 - MERGE of one node on a unique key, ON CREATE, ON MATCH (`write.merge.node`)
+- CREATE INDEX ... IF NOT EXISTS on a property of a mapped label (`schema.index.create`)
+- CREATE CONSTRAINT for uniqueness on a property of a mapped label (`schema.constraint.unique`)
 
 ## Later
 
@@ -65,10 +68,13 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - SET n = map (`write.set.replace`)
 - MERGE of relationships and longer patterns (`write.merge.rel`)
 - several writing parts joined by WITH (`write.multipart`)
+- vector and full-text index forms of CREATE INDEX (`schema.index.vector_fulltext`)
 
 ## Refused
 
 - CALL procedures (`read.call`)
+- vector.similarity.cosine() (`read.functions.vector_similarity`)
+- the SEARCH clause (`read.search_clause`)
 - SET n:Label, REMOVE n:Label (`write.set.label`)
 - writes on DuckDB or PostgreSQL (`write.duckdb_postgres`)
 

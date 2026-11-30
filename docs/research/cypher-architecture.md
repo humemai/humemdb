@@ -1,4 +1,4 @@
-# CypherGlot architecture: parser, plan, renderers and API
+# humemdb-cypher architecture: parser, plan, renderers and API
 
 Research note, 2026-11-30, for issue #40. Nothing here is implemented yet.
 
@@ -13,7 +13,7 @@ Research note, 2026-11-30, for issue #40. Nothing here is implemented yet.
 - **Our own limits come first:** refuse a query over a length and token limit before the parser sees it.
 - **Intermediate form:** a small relational algebra over the mapping, not SQL text.
 - **Output:** a program of one or more steps, not one SQL string.
-- **No database dependency** in `cypherglot`. It takes a mapping and returns a program; `humemdb` runs it.
+- **No database dependency** in `humemdb-cypher`. It takes a mapping and returns a program; `humemdb` runs it.
 
 ## Parser candidates
 

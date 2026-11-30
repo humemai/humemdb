@@ -111,7 +111,7 @@ with humemdb.open("memory.db", durability="strict") as db:
 | Arrow C data interface for results | one stable structure, no copy into Python or analytical tools | a C caller needs an Arrow library to read a single row |
 | JSON text for results | very small interface | loses the difference between integers and reals, and blobs need encoding |
 
-Recommendation: prepare, bind, and step first (the draft header has 18 functions), with an Arrow result added later if the analytical path needs it. Handles are opaque, every call returns a status, error text comes back through an out parameter (not a shared per-handle slot, because the handle is shared between threads), and every exported function catches Rust panics. [#51](https://github.com/humemai/humemdb/issues/51) asks the same questions for CypherGlot and should follow the same shape.
+Recommendation: prepare, bind, and step first (the draft header has 18 functions), with an Arrow result added later if the analytical path needs it. Handles are opaque, every call returns a status, error text comes back through an out parameter (not a shared per-handle slot, because the handle is shared between threads), and every exported function catches Rust panics. [#51](https://github.com/humemai/humemdb/issues/51) asks the same questions for `humemdb-cypher` and should follow the same shape.
 
 ```c
 humemdb_status humemdb_open(const char *path, const char *options_json, humemdb **out, char **errmsg);

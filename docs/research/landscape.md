@@ -6,9 +6,9 @@ Research note, 2026-11-30, for [#8](https://github.com/humemai/humemdb/issues/8)
 
 The promise does not stand as written. "One embedded store with SQL, Cypher, and vectors for agent memory" is already offered, in whole or in part, by several projects, and "a graph over your own tables" is no longer open ground for reads: LadybugDB's SQLite extension has it in source and tests.
 
-I found nothing that a whole new database would do that users ask for and nobody else does. I found one narrow gap: a Cypher query over the application's own SQLite tables, run on the application's own connection and inside its transaction, next to vector and keyword search that see the same state. That is CypherGlot plus SQLite and its extensions. It does not need a database around it, and I found no user asking for it. The [engine prior work note](engine-prior-work.md), written the same day, reaches the same gap from the translator side and counts writes as part of it.
+I found nothing that a whole new database would do that users ask for and nobody else does. I found one narrow gap: a Cypher query over the application's own SQLite tables, run on the application's own connection and inside its transaction, next to vector and keyword search that see the same state. That is `humemdb-cypher` plus SQLite and its extensions. It does not need a database around it, and I found no user asking for it. The [engine prior work note](engine-prior-work.md), written the same day, reaches the same gap from the translator side and counts writes as part of it.
 
-My recommendation: make CypherGlot over plain SQLite the first release, treat the HumemDB database layer as unproven until someone outside the project needs it, add keyword search to the scope, and keep DuckDB out.
+My recommendation: make `humemdb-cypher` over plain SQLite the first release, treat the HumemDB database layer as unproven until someone outside the project needs it, add keyword search to the scope, and keep DuckDB out.
 
 ## Comparison
 
@@ -240,7 +240,7 @@ The strongest point on the other side: data that stays in ordinary SQLite tables
 | decision | recommendation |
 |---|---|
 | The promise ([#8](https://github.com/humemai/humemdb/issues/8)) | Replace "one file for agent memory" with something testable and not yet offered: "Query the SQLite tables you already have with Cypher, in your own transaction." |
-| Database or library ([#8](https://github.com/humemai/humemdb/issues/8), [#21](https://github.com/humemai/humemdb/issues/21)) | Library first: CypherGlot's read path on the user's connection. Start the database crate when a user needs what it adds. |
+| Database or library ([#8](https://github.com/humemai/humemdb/issues/8), [#21](https://github.com/humemai/humemdb/issues/21)) | Library first: the read path of `humemdb-cypher` on the user's connection. Start the database crate when a user needs what it adds. |
 | Stop conditions ([#8](https://github.com/humemai/humemdb/issues/8)) | Add a demand condition: three schemas or users from outside the project want the Cypher path before writes or glue are built. |
 | Open graph ([#62](https://github.com/humemai/humemdb/issues/62)) | The [graph first use note](graph-first-use.md) proposes generic tables for new labels. Put them behind the same demand condition. |
 | First user ([#8](https://github.com/humemai/humemdb/issues/8)) | Keep the single-machine developer, aimed at one who already has relational data. Do not target framework backends first. |

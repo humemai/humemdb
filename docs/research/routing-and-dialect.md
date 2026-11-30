@@ -39,7 +39,7 @@ These runs attached the file, which the [analytics note](analytics-path.md) reje
 
 Several of these are silent: integer division, division by zero, decimal arithmetic, `LIKE`, declared collations, `NULL` ordering, and `max` with two arguments all return an answer, and a different one. Type affinity is a second problem: SQLite accepts text in an `INTEGER` column, and one such value makes DuckDB refuse to scan the column.
 
-An automatic router is therefore only safe for a query that has been shown to mean the same in both engines. That needs a verified subset and a translator, which is a project of its own. The CypherGlot renderers ([#41](https://github.com/humemai/humemdb/issues/41), [#49](https://github.com/humemai/humemdb/issues/49)) produce SQL per dialect from a plan, so **Cypher** reads are a better first candidate for routing than hand-written SQL.
+An automatic router is therefore only safe for a query that has been shown to mean the same in both engines. That needs a verified subset and a translator, which is a project of its own. The `humemdb-cypher` renderers ([#41](https://github.com/humemai/humemdb/issues/41), [#49](https://github.com/humemai/humemdb/issues/49)) produce SQL per dialect from a plan, so **Cypher** reads are a better first candidate for routing than hand-written SQL.
 
 ## Speed says the same
 
@@ -54,8 +54,8 @@ From the [analytics note](analytics-path.md) (TPC-H scale factor 1 and one milli
 | read, no engine named | SQLite | error |
 | read, `engine = "sqlite"` | SQLite | error |
 | read, `engine = "analytics"` | DuckDB on the derived copy, after it has caught up | error, no fallback |
-| Cypher write | CypherGlot, SQLite output | error |
-| Cypher read | CypherGlot for the engine chosen by the rows above | error |
+| Cypher write | `humemdb-cypher`, SQLite output | error |
+| Cypher read | `humemdb-cypher` for the engine chosen by the rows above | error |
 | vector search | the vector path of [#14](https://github.com/humemai/humemdb/issues/14) | error |
 
 The hint is an argument of the call, not a comment inside the SQL text: it is typed, it cannot be lost by a query builder, and the SQL stays valid in other tools. The name `analytics` rather than `duckdb` leaves room to change what stands behind it.

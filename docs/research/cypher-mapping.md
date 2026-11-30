@@ -13,7 +13,7 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 - The mapping is **data**: a list of node sources and relationship sources over the user's tables. No special tables.
 - **Inference proposes, a declaration decides.** Inference reads the catalog once and returns a mapping in the same format a user writes. Queries never infer anything by themselves.
 - The declaration is a small format of our own. SQL/PGQ can be a second front end later.
-- `cypherglot` takes a mapping value and does no I/O. `humemdb` reads the SQLite catalog, stores the mapping in one metadata table, and checks it when the file is opened.
+- `humemdb-cypher` takes a mapping value and does no I/O. `humemdb` reads the SQLite catalog, stores the mapping in one metadata table, and checks it when the file is opened.
 
 ## The model
 
@@ -120,10 +120,10 @@ to = { node = "person", columns = ["b"] }
 | step | owner |
 |---|---|
 | read the catalog (tables, columns, types, keys, foreign keys) into a plain `Catalog` value | `humemdb`, from SQLite |
-| `Mapping::infer(&Catalog)`, overrides, validation against the catalog | `cypherglot` |
+| `Mapping::infer(&Catalog)`, overrides, validation against the catalog | `humemdb-cypher` |
 | store the mapping and a fingerprint of the columns it uses, in one table inside the SQLite file | `humemdb` |
 | refuse to run Cypher when the fingerprint no longer matches, and say which column changed | `humemdb` |
-| `compile(query, &mapping, dialect, &options) -> Program` | `cypherglot` |
+| `compile(query, &mapping, dialect, &options) -> Program` | `humemdb-cypher` |
 | run the program, bind parameters, decode values | `humemdb` |
 
 One metadata table keeps "one database file" true and travels with a copy of the file. It is not a graph table: dropping it loses the mapping and no data.

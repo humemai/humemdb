@@ -1,7 +1,7 @@
 [package]
 name = "humemdb"
 version = "0.0.0"
-description = "An embedded database for agent memory around SQLite, DuckDB, tiervec and CypherGlot (pre-alpha, placeholder)"
+description = "An embedded database for agent memory around SQLite, DuckDB, tiervec and humemdb-cypher (pre-alpha, placeholder)"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

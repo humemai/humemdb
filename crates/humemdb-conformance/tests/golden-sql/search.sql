@@ -91,3 +91,240 @@ SELECT CASE WHEN ("w10"."c3" IS NULL) THEN NULL ELSE json_set(json_patch('{}', j
 -- case vec.no_index (fixture memory)
 -- error: IndexNotFound
 
+-- case created.ft (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite''s bundled feature has it)' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'fts5'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_text" USING fts5("text", content='memory', content_rowid='id', tokenize='unicode61');
+-- execute
+INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text") SELECT 'rebuild' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_text' AND object = 'humemdb_fts_created_text');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES ('delete', old."id", old."text"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_update" AFTER UPDATE OF "id", "text" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES ('delete', old."id", old."text"); INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'table', 'humemdb_fts_created_text', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_text" USING fts5("text", content=''memory'', content_rowid=''id'', tokenize=''unicode61'')';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES (''delete'', old."id", old."text"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_update" AFTER UPDATE OF "id", "text" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES (''delete'', old."id", old."text"); INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END';
+-- error: ProcedureCallFailed
+
+-- case created.ft_filter (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite''s bundled feature has it)' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'fts5'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_text" USING fts5("text", content='memory', content_rowid='id', tokenize='unicode61');
+-- execute
+INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text") SELECT 'rebuild' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_text' AND object = 'humemdb_fts_created_text');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES ('delete', old."id", old."text"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_update" AFTER UPDATE OF "id", "text" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES ('delete', old."id", old."text"); INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'table', 'humemdb_fts_created_text', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_text" USING fts5("text", content=''memory'', content_rowid=''id'', tokenize=''unicode61'')';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES (''delete'', old."id", old."text"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_update" AFTER UPDATE OF "id", "text" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES (''delete'', old."id", old."text"); INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END';
+-- error: ProcedureCallFailed
+
+-- case created.cjk_zh3 (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite''s bundled feature has it)' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'fts5'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_cjk" USING fts5("text", "kind", content='memory', content_rowid='id', tokenize='trigram');
+-- execute
+INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk") SELECT 'rebuild' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_cjk' AND object = 'humemdb_fts_created_cjk');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES ('delete', old."id", old."text", old."kind"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_update" AFTER UPDATE OF "id", "text", "kind" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES ('delete', old."id", old."text", old."kind"); INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'table', 'humemdb_fts_created_cjk', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_cjk" USING fts5("text", "kind", content=''memory'', content_rowid=''id'', tokenize=''trigram'')';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'trigger', 'humemdb_fts_created_cjk_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'trigger', 'humemdb_fts_created_cjk_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES (''delete'', old."id", old."text", old."kind"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'trigger', 'humemdb_fts_created_cjk_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_update" AFTER UPDATE OF "id", "text", "kind" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES (''delete'', old."id", old."text", old."kind"); INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END';
+-- error: ProcedureCallFailed
+
+-- case created.cjk_ko2 (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite''s bundled feature has it)' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'fts5'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_cjk" USING fts5("text", "kind", content='memory', content_rowid='id', tokenize='trigram');
+-- execute
+INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk") SELECT 'rebuild' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_cjk' AND object = 'humemdb_fts_created_cjk');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES ('delete', old."id", old."text", old."kind"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_update" AFTER UPDATE OF "id", "text", "kind" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES ('delete', old."id", old."text", old."kind"); INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'table', 'humemdb_fts_created_cjk', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_cjk" USING fts5("text", "kind", content=''memory'', content_rowid=''id'', tokenize=''trigram'')';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'trigger', 'humemdb_fts_created_cjk_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'trigger', 'humemdb_fts_created_cjk_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES (''delete'', old."id", old."text", old."kind"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_cjk', 'FULLTEXT', 'Memory', 'memory', '["text","kind"]', NULL, NULL, 'trigram', 'trigger', 'humemdb_fts_created_cjk_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_cjk_update" AFTER UPDATE OF "id", "text", "kind" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_cjk"("humemdb_fts_created_cjk", rowid, "text", "kind") VALUES (''delete'', old."id", old."text", old."kind"); INSERT INTO "humemdb_fts_created_cjk"(rowid, "text", "kind") VALUES (new."id", new."text", new."kind"); END';
+-- error: ProcedureCallFailed
+
+-- case created.vec (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_embedding" USING vec1(vector);
+-- execute
+INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT "id", vec1_from_json("embedding") FROM "memory" WHERE CASE WHEN json_valid("embedding") THEN json_type("embedding") = 'array' AND json_array_length("embedding") = 4 ELSE 0 END AND NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_embedding' AND object = 'humemdb_vec_created_embedding');
+-- execute
+INSERT INTO "humemdb_vec_created_embedding"(cmd, arg) SELECT 'rebuild', '{index:"flat", distance:"cos"}' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_embedding' AND object = 'humemdb_vec_created_embedding');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'table', 'humemdb_vec_created_embedding', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_embedding" USING vec1(vector)';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- error: IndexNotFound
+
+-- case created.vec_match_after (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_embedding" USING vec1(vector);
+-- execute
+INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT "id", vec1_from_json("embedding") FROM "memory" WHERE CASE WHEN json_valid("embedding") THEN json_type("embedding") = 'array' AND json_array_length("embedding") = 4 ELSE 0 END AND NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_embedding' AND object = 'humemdb_vec_created_embedding');
+-- execute
+INSERT INTO "humemdb_vec_created_embedding"(cmd, arg) SELECT 'rebuild', '{index:"flat", distance:"cos"}' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_embedding' AND object = 'humemdb_vec_created_embedding');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'table', 'humemdb_vec_created_embedding', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_embedding" USING vec1(vector)';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- error: IndexNotFound
+
+-- case created.vec_euclidean (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_l2` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_l2" USING vec1(vector);
+-- execute
+INSERT INTO "humemdb_vec_created_l2"(rowid, vector) SELECT "id", vec1_from_json("embedding") FROM "memory" WHERE CASE WHEN json_valid("embedding") THEN json_type("embedding") = 'array' AND json_array_length("embedding") = 4 ELSE 0 END AND NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_l2' AND object = 'humemdb_vec_created_l2');
+-- execute
+INSERT INTO "humemdb_vec_created_l2"(cmd, arg) SELECT 'rebuild', '{index:"flat", distance:"l2"}' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_l2' AND object = 'humemdb_vec_created_l2');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_l2_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_l2"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_l2_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_l2" WHERE rowid = old."id"; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_l2_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_l2" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_l2"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_l2', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'euclidean', 4, NULL, 'table', 'humemdb_vec_created_l2', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_l2" USING vec1(vector)';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_l2', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'euclidean', 4, NULL, 'trigger', 'humemdb_vec_created_l2_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_l2_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_l2"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_l2', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'euclidean', 4, NULL, 'trigger', 'humemdb_vec_created_l2_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_l2_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_l2" WHERE rowid = old."id"; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_l2', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'euclidean', 4, NULL, 'trigger', 'humemdb_vec_created_l2_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_l2_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_l2" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_l2"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- error: IndexNotFound
+
+-- case created.dropped (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite''s bundled feature has it)' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'fts5'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_text" USING fts5("text", content='memory', content_rowid='id', tokenize='unicode61');
+-- execute
+INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text") SELECT 'rebuild' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_text' AND object = 'humemdb_fts_created_text');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES ('delete', old."id", old."text"); END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_update" AFTER UPDATE OF "id", "text" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES ('delete', old."id", old."text"); INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'table', 'humemdb_fts_created_text', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_fts_created_text" USING fts5("text", content=''memory'', content_rowid=''id'', tokenize=''unicode61'')';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_delete" AFTER DELETE ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES (''delete'', old."id", old."text"); END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_text', 'FULLTEXT', 'Memory', 'memory', '["text"]', NULL, NULL, 'unicode61', 'trigger', 'humemdb_fts_created_text_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_fts_created_text_update" AFTER UPDATE OF "id", "text" ON "memory" BEGIN INSERT INTO "humemdb_fts_created_text"("humemdb_fts_created_text", rowid, "text") VALUES (''delete'', old."id", old."text"); INSERT INTO "humemdb_fts_created_text"(rowid, "text") VALUES (new."id", new."text"); END';
+-- setup 2
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'created_text' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.IndexDropFailed' AS code, 'Unable to drop index called `created_text`. There is no such index.' AS message", binds: [] }
+-- error: ProcedureCallFailed
+
+-- case created.drop (fixture memory)
+-- setup 1
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- execute
+CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
+-- execute
+CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_embedding" USING vec1(vector);
+-- execute
+INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT "id", vec1_from_json("embedding") FROM "memory" WHERE CASE WHEN json_valid("embedding") THEN json_type("embedding") = 'array' AND json_array_length("embedding") = 4 ELSE 0 END AND NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_embedding' AND object = 'humemdb_vec_created_embedding');
+-- execute
+INSERT INTO "humemdb_vec_created_embedding"(cmd, arg) SELECT 'rebuild', '{index:"flat", distance:"cos"}' WHERE NOT EXISTS (SELECT 1 FROM humemdb_objects WHERE name = 'created_embedding' AND object = 'humemdb_vec_created_embedding');
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; END;
+-- execute
+CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = 'array' AND json_array_length(new."embedding") = 4 ELSE 0 END; END;
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'table', 'humemdb_vec_created_embedding', 'CREATE VIRTUAL TABLE IF NOT EXISTS "humemdb_vec_created_embedding" USING vec1(vector)';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_insert', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_insert" AFTER INSERT ON "memory" BEGIN INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_delete', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_delete" AFTER DELETE ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; END';
+-- execute
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_embedding', 'VECTOR', 'Memory', 'memory', '["embedding"]', 'cosine', 4, NULL, 'trigger', 'humemdb_vec_created_embedding_update', 'CREATE TRIGGER IF NOT EXISTS "humemdb_vec_created_embedding_update" AFTER UPDATE OF "id", "embedding" ON "memory" BEGIN DELETE FROM "humemdb_vec_created_embedding" WHERE rowid = old."id"; INSERT INTO "humemdb_vec_created_embedding"(rowid, vector) SELECT new."id", vec1_from_json(new."embedding") WHERE CASE WHEN json_valid(new."embedding") THEN json_type(new."embedding") = ''array'' AND json_array_length(new."embedding") = 4 ELSE 0 END; END';
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'created_embedding' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.IndexDropFailed' AS code, 'Unable to drop index called `created_embedding`. There is no such index.' AS message", binds: [] }
+

@@ -1,0 +1,139 @@
+## build
+python 3.15.0 sqlite 3.53.1
+ENABLE_FTS5 True
+ENABLE_RTREE True
+ENABLE_GEOPOLY True
+ENABLE_MATH_FUNCTIONS True
+ENABLE_PERCENTILE True
+ENABLE_STAT4 False
+ENABLE_DBSTAT_VTAB True
+json_extract -> (1,)
+jsonb -> ('blob',)
+timediff -> ('+0000-00-00 01:00:00.000',)
+unixepoch subsec -> (1796040000.25,)
+generate_series -> error: no such table: generate_series
+median -> (2.0,)
+sin -> (0.8414709848078965,)
+module fts5 present
+module rtree present
+module geopoly present
+load_extension: allowed by this Python
+## fts_cjk
+tokenizer=unicode61 query='北京'               hits=0 (substring in text: 2) # 2-character Chinese word inside a sentence
+tokenizer=unicode61 query='北京*'              hits=1 (substring in text: 2) # same, as a prefix query
+tokenizer=unicode61 query='数据库'              hits=0 (substring in text: 1) # 3-character Chinese word
+tokenizer=unicode61 query='서울'               hits=0 (substring in text: 2) # 2-syllable Korean noun with particles attached in the text
+tokenizer=unicode61 query='서울*'              hits=2 (substring in text: 2) # same, as a prefix query
+tokenizer=unicode61 query='데이터베이스'           hits=0 (substring in text: 1) # 6-syllable Korean noun
+tokenizer=unicode61 query='데이터'              hits=0 (substring in text: 1) # 3-syllable prefix of a longer word
+tokenizer=unicode61 query='東京'               hits=0 (substring in text: 1) # 2-character Japanese word
+tokenizer=unicode61 query='run'              hits=0 (substring in text: None) # English stem
+tokenizer=unicode61 query='data'             hits=1 (substring in text: None) # English word, twice in one document
+tokenizer=unicode61 query='"memory systems"' hits=1 (substring in text: None) # English phrase
+tokenizer=porter    query='北京'               hits=0 (substring in text: 2) # 2-character Chinese word inside a sentence
+tokenizer=porter    query='北京*'              hits=1 (substring in text: 2) # same, as a prefix query
+tokenizer=porter    query='数据库'              hits=0 (substring in text: 1) # 3-character Chinese word
+tokenizer=porter    query='서울'               hits=0 (substring in text: 2) # 2-syllable Korean noun with particles attached in the text
+tokenizer=porter    query='서울*'              hits=2 (substring in text: 2) # same, as a prefix query
+tokenizer=porter    query='데이터베이스'           hits=0 (substring in text: 1) # 6-syllable Korean noun
+tokenizer=porter    query='데이터'              hits=0 (substring in text: 1) # 3-syllable prefix of a longer word
+tokenizer=porter    query='東京'               hits=0 (substring in text: 1) # 2-character Japanese word
+tokenizer=porter    query='run'              hits=1 (substring in text: None) # English stem
+tokenizer=porter    query='data'             hits=1 (substring in text: None) # English word, twice in one document
+tokenizer=porter    query='"memory systems"' hits=1 (substring in text: None) # English phrase
+tokenizer=trigram   query='北京'               hits=0 (substring in text: 2) # 2-character Chinese word inside a sentence
+tokenizer=trigram   query='北京*'              hits=0 (substring in text: 2) # same, as a prefix query
+tokenizer=trigram   query='数据库'              hits=1 (substring in text: 1) # 3-character Chinese word
+tokenizer=trigram   query='서울'               hits=0 (substring in text: 2) # 2-syllable Korean noun with particles attached in the text
+tokenizer=trigram   query='서울*'              hits=0 (substring in text: 2) # same, as a prefix query
+tokenizer=trigram   query='데이터베이스'           hits=1 (substring in text: 1) # 6-syllable Korean noun
+tokenizer=trigram   query='데이터'              hits=1 (substring in text: 1) # 3-syllable prefix of a longer word
+tokenizer=trigram   query='東京'               hits=0 (substring in text: 1) # 2-character Japanese word
+tokenizer=trigram   query='run'              hits=1 (substring in text: None) # English stem
+tokenizer=trigram   query='data'             hits=1 (substring in text: None) # English word, twice in one document
+tokenizer=trigram   query='"memory systems"' hits=1 (substring in text: None) # English phrase
+tokenizer=trigram LIKE '%北京%' hits=2 plan: SCAN t VIRTUAL TABLE INDEX 0:L0
+tokenizer=trigram LIKE '%서울%' hits=2 plan: SCAN t VIRTUAL TABLE INDEX 0:L0
+tokenizer=ascii     query='北京'               hits=0 (substring in text: 2) # 2-character Chinese word inside a sentence
+tokenizer=ascii     query='北京*'              hits=1 (substring in text: 2) # same, as a prefix query
+tokenizer=ascii     query='数据库'              hits=0 (substring in text: 1) # 3-character Chinese word
+tokenizer=ascii     query='서울'               hits=0 (substring in text: 2) # 2-syllable Korean noun with particles attached in the text
+tokenizer=ascii     query='서울*'              hits=2 (substring in text: 2) # same, as a prefix query
+tokenizer=ascii     query='데이터베이스'           hits=0 (substring in text: 1) # 6-syllable Korean noun
+tokenizer=ascii     query='데이터'              hits=0 (substring in text: 1) # 3-syllable prefix of a longer word
+tokenizer=ascii     query='東京'               hits=0 (substring in text: 1) # 2-character Japanese word
+tokenizer=ascii     query='run'              hits=0 (substring in text: None) # English stem
+tokenizer=ascii     query='data'             hits=1 (substring in text: None) # English word, twice in one document
+tokenizer=ascii     query='"memory systems"' hits=1 (substring in text: None) # English phrase
+unicode61 tokens for zh and ko docs: ['北京大学位于北京市海淀区', '我喜欢在北京工作', '数据库是一种存储数据的系统', '개발자', '대한민국의', '데이터를', '데이터베이스는', '만들고', '메모리', '서울에서', '서울은', '수도입니다', '시스템을', '시스템입니다', '일하는', '있습니다', '저장하는']
+## fts_scale (synthetic Zipf text, 100000-word vocabulary, 40 words per document)
+load to 100,000 docs: 1.5 s; db 38.4 MB (WAL included after checkpoint below)
+  file after checkpoint: 38.4 MB
+unicode61 docs=  100,000 rare term (rank 90000)               matches=        2 top10 by rank:      0.03 ms
+unicode61 docs=  100,000 rank-5000 term                       matches=       70 top10 by rank:      0.06 ms
+unicode61 docs=  100,000 rank-100 term                        matches=    3,309 top10 by rank:       1.1 ms
+unicode61 docs=  100,000 rank-1 term (in most documents)      matches=   96,841 top10 by rank:     44.01 ms
+unicode61 docs=  100,000 AND of ranks 50 and 60               matches=      351 top10 by rank:      0.58 ms
+unicode61 docs=  100,000 phrase of ranks 3 and 4              matches=    2,166 top10 by rank:      7.03 ms
+unicode61 docs=  100,000 prefix w12*                          matches=   66,125 top10 by rank:     40.81 ms
+trigram index of the same 100,000 docs: 1.3 s, 70.7 MB (unicode61: see above)
+trigram docs=100,000 trigram substring 'w5000': 0.65 ms
+trigram docs=100,000 trigram substring 'w1 w2': 0.0 ms
+load to 1,000,000 docs: 15.7 s; db 359.2 MB (WAL included after checkpoint below)
+  file after checkpoint: 359.2 MB
+unicode61 docs=1,000,000 rare term (rank 90000)               matches=       34 top10 by rank:      0.05 ms
+unicode61 docs=1,000,000 rank-5000 term                       matches=      654 top10 by rank:      0.79 ms
+unicode61 docs=1,000,000 rank-100 term                        matches=   32,291 top10 by rank:     15.39 ms
+unicode61 docs=1,000,000 rank-1 term (in most documents)      matches=  968,496 top10 by rank:    507.09 ms
+unicode61 docs=1,000,000 AND of ranks 50 and 60               matches=    3,423 top10 by rank:      7.17 ms
+unicode61 docs=1,000,000 phrase of ranks 3 and 4              matches=   21,838 top10 by rank:     80.19 ms
+unicode61 docs=1,000,000 prefix w12*                          matches=  663,070 top10 by rank:    455.23 ms
+optimize at 1,000,000 docs: 1.0 s
+file after optimize: 364.2 MB
+unicode61+opt docs=1,000,000 rare term (rank 90000)               matches=       34 top10 by rank:      0.04 ms
+unicode61+opt docs=1,000,000 rank-5000 term                       matches=      654 top10 by rank:      0.73 ms
+unicode61+opt docs=1,000,000 rank-100 term                        matches=   32,291 top10 by rank:     15.29 ms
+unicode61+opt docs=1,000,000 rank-1 term (in most documents)      matches=  968,496 top10 by rank:    603.25 ms
+unicode61+opt docs=1,000,000 AND of ranks 50 and 60               matches=    3,423 top10 by rank:      6.88 ms
+unicode61+opt docs=1,000,000 phrase of ranks 3 and 4              matches=   21,838 top10 by rank:      79.5 ms
+unicode61+opt docs=1,000,000 prefix w12*                          matches=  663,070 top10 by rank:    454.48 ms
+## geo
+load 1,000,000 points: table+index 2.0 s, rtree 6.2 s; file 108.8 MB
+bytes by object: {'pts': 26144768, 'pts_lat_lon': 28770304, 'rt_node': 41074688, 'rt_parent': 356352, 'rt_rowid': 12431360}
+box query in the middle of a city, matches 45 (rtree) and 45 (b-tree on lat,lon)
+rtree box: 0.0 ms
+b-tree on (lat, lon) box: 0.03 ms
+sparse box rtree: 0.0 ms; b-tree: 0.0 ms
+10 km radius via bounding box and haversine in SQL: 83 matches, 0.07 ms (needs SQLite math functions)
+rtree stores 4.895168123456 as (4.895167350769043, 4.895168304443359) and 52.370216123456 as (52.370208740234375, 52.370216369628906)
+geopoly: 100,000 squares, overlap query matches 198, 0.14 ms
+geopoly plan: SCAN gp VIRTUAL TABLE INDEX 2:rtree
+## timeseries (1,000,000 points: 100 series x 10,000 points, one point per 10 s)
+rowid table + index(series, ts): load 0.5 s, file 40.2 MB, 40.2 bytes per point
+WITHOUT ROWID, primary key (series, ts): load 0.4 s, file 22.8 MB, 22.8 bytes per point
+STRICT WITHOUT ROWID: load 0.4 s, file 22.8 MB, 22.8 bytes per point
+hourly chunks, delta-coded int32 values then zlib: file 1.3 MB, 1.30 bytes per point (timestamps implied by position; 0.01 resolution), 0.4 s
+5-minute buckets of one series over 6 hours: 0.32 ms, 73 buckets
+5-minute buckets of all 1,000,000 points: 212.82 ms
+1-minute buckets with strftime: 502.05 ms; with integer division: 259.86 ms
+latest point of each of 100 series: 46.22 ms; plan: SCAN m
+as-of join, 100,000 events against 1,000,000 points, correlated subquery: 111.15 ms; plan: SCAN e | CORRELATED SCALAR SUBQUERY 1 | SEARCH m USING PRIMARY KEY (series=? AND ts<?)
+moving average over 300 s, window function over 1,000,000 rows: 788.18 ms
+median per series (percentile function in this build): 63.55 ms
+retention: DELETE the oldest 30% of rows: 0.04 s; file 24.3 MB -> 24.3 MB (freelist pages 1596)
+VACUUM afterwards: 0.1 s; file 15.5 MB
+retention by dropping a 300,000-row table: 0.002 s
+## json (500,000 documents)
+no index, json_extract: 135.99 ms; ->> operator: 135.19 ms
+expression index on json_extract: json_extract query 0.01 ms; plan: SEARCH d USING COVERING INDEX d_user (<expr>=?)
+  same index, ->> query 134.46 ms; plan: SCAN d
+tag lookup with json_each over 50,000 rows (no inverted index exists): 15.7 ms
+scan for one key: text JSON 141.99 ms; JSONB 41.97 ms
+bytes of table d: 48578560
+bytes of table b: 36089856
+## kv
+1,000,000 upserts in one transaction: 1,046,640 per second
+200,000 point reads: 374,191 per second
+20,000 upserts, one commit each (WAL, synchronous=NORMAL): 32,720 per second
+## hybrid (keyword and vector in one statement, reciprocal rank fusion; the vector arm is a stand-in function)
+RRF statement runs on this build; top rows: [(135, 0.02564102564102564), (114, 0.02277327935222672), (3, 0.01639344262295082)]

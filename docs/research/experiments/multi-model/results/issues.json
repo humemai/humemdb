@@ -1,0 +1,1611 @@
+{
+ "fetched": "2026-11-30",
+ "groups": {
+  "memory": [
+   "mem0ai/mem0",
+   "getzep/graphiti",
+   "topoteretes/cognee",
+   "letta-ai/letta",
+   "langchain-ai/langmem",
+   "vectorize-io/hindsight",
+   "MemPalace/mempalace",
+   "thedotmack/claude-mem",
+   "openclaw/openclaw",
+   "NousResearch/hermes-agent",
+   "Gentleman-Programming/engram",
+   "tobi/qmd",
+   "memvid/memvid"
+  ],
+  "databases": [
+   "surrealdb/surrealdb",
+   "arangodb/arangodb",
+   "orientechnologies/orientdb",
+   "ArcadeData/arcadedb",
+   "duckdb/duckdb",
+   "lancedb/lancedb",
+   "tursodatabase/turso",
+   "tursodatabase/libsql",
+   "asg017/sqlite-vec",
+   "LadybugDB/ladybug",
+   "kuzudb/kuzu",
+   "cozodb/cozo",
+   "GrafeoDB/grafeo",
+   "HelixDB/helix-db"
+  ]
+ },
+ "counts": {
+  "memory": {
+   "all issues": 123094,
+   "time series": {
+    "total": 103,
+    "top": [
+     {
+      "repo": "openclaw/openclaw",
+      "number": 75,
+      "title": "Linux/Windows Clawdbot Apps",
+      "url": "https://github.com/openclaw/openclaw/issues/75",
+      "state": "closed",
+      "comments": 116,
+      "reactions": 95,
+      "created": "2026-01-01",
+      "body": "We have apps for macOS, iOS and Android (simpler nodes)\n\nLinux and Windows are missing. Similar feature set to macOS ideally."
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 6872,
+      "title": "[Feature]: xai support for responses and native tools: x_search, web_search, code_exec",
+      "url": "https://github.com/openclaw/openclaw/issues/6872",
+      "state": "closed",
+      "comments": 15,
+      "reactions": 17,
+      "created": "2026-02-02",
+      "body": "## Summary\n\nI know this issues has been brought up multiple times before and PRs have been suggested but all have been shut down so far.\n\n\nGrok 4.1 Fast feels artificially handicapped as compared to the Grok app use. Quite possible because openclaw does not allow configuring the xAI API to use [responses API](https://docs.x.ai/docs/guides/chat#responses-api) and native server side tools:\n- web_sea"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 74728,
+      "title": "[Bug]: 2026.4.27 still consumes ~7-20% idle CPU with event loop blocking up to 35s (mitigated but not fixed from 4.26)",
+      "url": "https://github.com/openclaw/openclaw/issues/74728",
+      "state": "closed",
+      "comments": 1,
+      "reactions": 3,
+      "created": "2026-04-30",
+      "body": "## Bug type\n\nRegression (worked before, now fails)\n\n## Beta release blocker\n\nNo\n\n## Summary\n\n**2026.4.27 still consumes ~7-20% idle CPU with periodic event loop blocking up to 35s (mitigated but not fixed from 4.26)**\n\nv2026.4.26's 100% CPU spin bug (#73647, now duplicate of #73532) was partially mitigated in v2026.4.27. The infinite runtime-deps directory loop is gone, and CPU dropped from ~100% "
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 53542,
+      "title": "Plugin API version hardcoded to 1.2.0 in npm package + Control UI missing",
+      "url": "https://github.com/openclaw/openclaw/issues/53542",
+      "state": "closed",
+      "comments": 2,
+      "reactions": 3,
+      "created": "2026-03-24",
+      "body": "# Bug Report: Plugin API version hardcoded to 1.2.0 in npm package + Control UI missing\n\n## Summary\n\nTwo related issues in the npm-distributed OpenClaw package (tested on 2026.3.22 and 2026.3.23):\n\n1. **`OPENCLAW_PLUGIN_API_VERSION` is hardcoded to `\"1.2.0\"` instead of the release version**, preventing installation of any plugin that requires a recent plugin API (e.g. `@openclaw/matrix`).\n2. **The"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 107161,
+      "title": "AI safety taxonomy: UI/CLI observability surfaces",
+      "url": "https://github.com/openclaw/openclaw/issues/107161",
+      "state": "closed",
+      "comments": 4,
+      "reactions": 2,
+      "created": "2026-07-14",
+      "body": "## Child issue of #82548\n\n**Depends on:** #107158 (core event contracts), #107159 (exporter mappings)\n\n**Scope:** Query and visualisation surfaces for AI safety/quality taxonomy events.\n\n### What needs to be implemented\n\n**CLI:**\n- `openclaw safety events [--type <type>] [--session <id>] [--since <duration>]` \u2014 tail or query taxonomy events\n- Summary output: counts by event type, severity breakdow"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 120394,
+      "title": "Gateway memory leak causes event loop saturation and subagent orphaning",
+      "url": "https://github.com/openclaw/openclaw/issues/120394",
+      "state": "closed",
+      "comments": 2,
+      "reactions": 2,
+      "created": "2026-08-08",
+      "body": "## Summary\n\nThe gateway process leaks memory over extended uptime, eventually saturating the Node.js event loop and causing cascading failures including subagent orphaning and MCP tool timeouts.\n\n## Environment\n\n- **OpenClaw version:** 2026.7.1-2 (confirmed latest via npm)\n- **Platform:** WSL2 (Linux 6.6.x), Node.js v24.x\n- **Gateway runtime:** systemd user service, single instance\n\n## Observed be"
+     }
+    ]
+   },
+   "temporal": {
+    "total": 1065,
+    "top": [
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 27,
+      "title": "Multiple issues between README claims and codebase",
+      "url": "https://github.com/MemPalace/mempalace/issues/27",
+      "state": "open",
+      "comments": 40,
+      "reactions": 339,
+      "created": "2026-04-07",
+      "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 29,
+      "title": "Multiple issues with benchmark methodology and scoring",
+      "url": "https://github.com/MemPalace/mempalace/issues/29",
+      "state": "closed",
+      "comments": 8,
+      "reactions": 45,
+      "created": "2026-04-07",
+      "body": "_Disclosure: I'm working on a different AI Memory project and an author of a public LoCoMo ground-truth audit: https://github.com/dial481/locomo-audit_ \n\nThe 100% LoCoMo claim is what immediately brought my attention to this repository.\n\n### 1. 100% on LoCoMo should not be achievable. The ground truth is broken.\n\nOur audit documents ~99 wrong, hallucinated, misattributed, or ambiguous answers in t"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 125,
+      "title": "BEAM 100K benchmark results - first end-to-end answer quality evaluation",
+      "url": "https://github.com/MemPalace/mempalace/issues/125",
+      "state": "open",
+      "comments": 9,
+      "reactions": 30,
+      "created": "2026-04-07",
+      "body": "## Context\n\nI'm building [Karta](https://github.com/rohithzr/karta), an open-source memory system in Rust. As part of that work I run standardized benchmarks across memory systems. MemPalace's retrieval numbers on LongMemEval caught my attention, so I ran the BEAM 100K benchmark against it.\n\nBEAM (Tavakoli et al., 2024 - [github](https://github.com/mohammadtavakoli78/BEAM)) is a 400-question evalu"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 524,
+      "title": "Remove Baldfaced Lies Please",
+      "url": "https://github.com/MemPalace/mempalace/issues/524",
+      "state": "closed",
+      "comments": 23,
+      "reactions": 25,
+      "created": "2026-04-10",
+      "body": "Skilled engineers have gone through this code already piece by piece and pointed out the lies and absurd spin.\n\nIf this project is going to continue realistically the bullshit all through it should be stripped out.\n\nThe lies don't make it more appealing, they make it pathetic and embarrassing. It's an insult to the technical community.\n\nI want to hear a cohesive plan for backing down from spouting"
+     },
+     {
+      "repo": "mem0ai/mem0",
+      "number": 2800,
+      "title": "Unable to reproduce locomo eval scores locally",
+      "url": "https://github.com/mem0ai/mem0/issues/2800",
+      "state": "closed",
+      "comments": 25,
+      "reactions": 24,
+      "created": "2025-05-26",
+      "body": "Hi, I have been trying to reproduce locomo metric scores. I see that for evaluation you have used mem0 platform instead of  `mem0.memory.main.Memory`. To evaluate without using the mem0 platform, I replaced the all `mem0.client.main.MemoryClient`  methods like `add` and `search`  in `evaluation/src/memzero/add.py` and `evaluation/src/memzero/search.py` with  `mem0.memory.main.Memory`'s `add` and `"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 214,
+      "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+      "url": "https://github.com/MemPalace/mempalace/issues/214",
+      "state": "closed",
+      "comments": 3,
+      "reactions": 19,
+      "created": "2026-04-08",
+      "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+     }
+    ]
+   },
+   "as-of": {
+    "total": 257,
+    "top": [
+     {
+      "repo": "openclaw/openclaw",
+      "number": 3275,
+      "title": "[Security]: npm moltbot@latest still points to squatter's package - README instructs unsafe install",
+      "url": "https://github.com/openclaw/openclaw/issues/3275",
+      "state": "closed",
+      "comments": 8,
+      "reactions": 9,
+      "created": "2026-01-28",
+      "body": "Hi team,\n\nFirst of all, thank you for creating and maintaining this project. I've been experimenting with a self-hosted Docker setup with local Ollama, and I appreciate the work that's gone into this.\n\nHowever, I'm confused and concerned about the current npm package situation. I did some research and would like to share my findings and ask for clarification.\n\n## What I checked (step by step)\n\nI r"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 33453,
+      "title": "[Bug]: Telegram Duplicate Messages with Partial Streaming",
+      "url": "https://github.com/openclaw/openclaw/issues/33453",
+      "state": "closed",
+      "comments": 11,
+      "reactions": 4,
+      "created": "2026-03-03",
+      "body": "### Bug type\n\nBehavior bug (incorrect output/state without crash)\n\n### Summary\n\nWhen `channels.telegram.streaming` is set to `\"partial\"`, Telegram clients display duplicate messages that are automatically deleted after a short delay.\n\n### Steps to reproduce\n\n1. Configure OpenClaw with `channels.telegram.streaming: \"partial\"` (this is the default in some configurations)\n2. Send messages via Telegra"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 51245,
+      "title": "[Bug]: Telegram slash sessions still resolve to channel=(unknown), causing elevated allowFrom checks to fail on 2026.3.13",
+      "url": "https://github.com/openclaw/openclaw/issues/51245",
+      "state": "open",
+      "comments": 7,
+      "reactions": 3,
+      "created": "2026-03-20",
+      "body": "### Bug type\n\nBehavior bug (incorrect output/state without crash)\n\n### Summary\n\nTelegram slash sessions are still not being recognized correctly for elevated `allowFrom` checks on OpenClaw 2026.3.13.\nEven with `tools.elevated.enabled=true` and my Telegram sender ID explicitly allowlisted, `openclaw sandbox explain` shows:\n- `channel: (unknown)`\n- `allowedByConfig: false`\nThis blocks elevated host "
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 119720,
+      "title": "Synchronous agent persistence and transcript maintenance block the Gateway event loop at scale",
+      "url": "https://github.com/openclaw/openclaw/issues/119720",
+      "state": "open",
+      "comments": 29,
+      "reactions": 3,
+      "created": "2026-08-05",
+      "body": "## Current status after the landed partial repairs\n\nThe earlier source/candidate sections below are dated historical observations, not descriptions of the latest rewrite implementation. #140231 removed an unnecessary overflow-recovery full-history reload; #138984 subsequently fixed atomic rewrite publication and reset-crossing amplification. Those fixes remain valid. The additional evidence at the"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 51049,
+      "title": "WhatsApp inbound messages not received in k3s nested container (outbound works)",
+      "url": "https://github.com/openclaw/openclaw/issues/51049",
+      "state": "closed",
+      "comments": 7,
+      "reactions": 3,
+      "created": "2026-03-20",
+      "body": "## Description\nWhatsApp inbound messages are never received by the gateway when running inside a k3s cluster nested in a Docker container (`openshell-cluster` setup). Outbound messages work perfectly.\n\n## Environment\n- OpenClaw: v2026.3.13 (61d171a)\n- Node.js: 22.22.1\n- OS: Ubuntu 22.04 (inside k3s pod, inside Docker container)\n- Container setup: Docker \u2192 k3s (k3s v1.35.2+k3s1) \u2192 OpenShell pod (`n"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 50739,
+      "title": "feature: system event priority/bypass-queue mode for reliable in-session alerts",
+      "url": "https://github.com/openclaw/openclaw/issues/50739",
+      "state": "closed",
+      "comments": 10,
+      "reactions": 3,
+      "created": "2026-03-20",
+      "body": "## Problem\n\nWhen a session lane is congested with failing LLM requests (e.g., during a provider rate limit incident), `openclaw system event --mode now` queues behind those requests rather than injecting directly into the session message stream. This makes system events an unreliable alert surface during the exact scenario they are most needed.\n\n**Observed during a real incident (2026-03-18):**\n- "
+     }
+    ]
+   },
+   "geospatial": {
+    "total": 67,
+    "top": [
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 33036,
+      "title": "Feature Request: Locale-aware cron scheduling \u2014 jobs that follow the user's timezone",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/33036",
+      "state": "open",
+      "comments": 0,
+      "reactions": 2,
+      "created": "2026-05-27",
+      "body": "## Description\n\nCurrently, cron jobs are scheduled in UTC (or the server's system timezone). When a user travels to a different timezone, their cron jobs fire at the wrong local time. For example, a job scheduled for 5pm PT fires at 5pm PT (midnight UTC) whether the user is in Los Angeles or New York \u2014 but the user wants it to fire at 5pm *local* time wherever they are.\n\nThis feature request propo"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 152961,
+      "title": "[Bug]: 2026.9.5 WorkerThread consumes one CPU core and grows native RSS on a single-agent Gateway",
+      "url": "https://github.com/openclaw/openclaw/issues/152961",
+      "state": "closed",
+      "comments": 8,
+      "reactions": 2,
+      "created": "2026-09-19",
+      "body": "## Bug type\n\nPerformance / resource leak: one WorkerThread continuously consumes a CPU core while native RSS grows.\n\n## Summary\n\nOn the official npm release `OpenClaw 2026.9.5 (ec9c1a1)`, a single-agent Gateway develops a long-running WorkerThread that consumes approximately one full CPU core and steadily raises process RSS while V8 heap remains comparatively small.\n\nRestarting the Gateway only re"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 157842,
+      "title": "2026.9.6: prepared-model-catalog worker retains ~77 MB per agent turn (heap never released, exceeds its 512 MB limit)",
+      "url": "https://github.com/openclaw/openclaw/issues/157842",
+      "state": "closed",
+      "comments": 19,
+      "reactions": 2,
+      "created": "2026-09-25",
+      "body": "## Summary\n\nAfter upgrading from 2026.9.5 to 2026.9.6, gateway RSS grows steadily until an external watchdog restarts it. The growth comes from `agents/prepared-model-catalog.worker.js`, the worker introduced in 9.6. Its `heapUsed` rises by about 70\u201380 MB with each non-heartbeat agent turn (cron `agentTurn` jobs) and never goes back down. Heartbeat runs do not grow it.\n\nOn 2026.9.5, the same confi"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 200131,
+      "title": "[Bug]: Geolocation cache expiry is postponed when reopening a cached database",
+      "url": "https://github.com/openclaw/openclaw/issues/200131",
+      "state": "open",
+      "comments": 1,
+      "reactions": 1,
+      "created": "2026-11-16",
+      "body": "### Bug type\n\nBehavior bug (incorrect output/state without crash)\n\n### Beta release blocker\n\nNo\n\n### Summary\n\nThe geolocation plugin can continue using an expired city database after reopening its disk cache because the first lookup grants the existing file a new full `refreshDays` interval.\n\n### Steps to reproduce\n\n1. Enable the bundled geolocation plugin with a valid `databaseUrl` and `refreshDa"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 156953,
+      "title": "Gateway logs \"MaxListenersExceededWarning: 11 exit listeners added to [process]\" once per lifetime",
+      "url": "https://github.com/openclaw/openclaw/issues/156953",
+      "state": "open",
+      "comments": 8,
+      "reactions": 1,
+      "created": "2026-09-24",
+      "body": "## Summary\n\nEvery Gateway lifetime logs a Node `MaxListenersExceededWarning` for the `process` emitter, within roughly a minute of start:\n\n```\n(node:98384) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 exit listeners added to [process]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit\n(Use `node --trace-warnings ...` to show where the warning was cr"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 198953,
+      "title": "[Bug]: Geolocation cannot load gzip database URLs with query parameters or fragments",
+      "url": "https://github.com/openclaw/openclaw/issues/198953",
+      "state": "closed",
+      "comments": 1,
+      "reactions": 1,
+      "created": "2026-11-14",
+      "body": "### Bug type\nBehavior bug (incorrect output/state without crash)\n\n### Beta release blocker\nNo\n\n### Summary\nGeolocation treats a compressed MMDB as uncompressed when its configured URL ends in a query string or fragment instead of `.gz`, so a successful database download fails to load.\n\n### Steps to reproduce\n1. Serve a valid gzip-compressed MMDB at `/city.mmdb.gz` from a disposable HTTP server.\n2."
+     }
+    ]
+   },
+   "spatial index": {
+    "total": 86,
+    "top": [
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 705,
+      "title": "[Warning] Don't Be Fooled by 42K Stars \u2014 Bot-Farm Timestamps Exposed, Code is Just pip install chromadb",
+      "url": "https://github.com/MemPalace/mempalace/issues/705",
+      "state": "closed",
+      "comments": 6,
+      "reactions": 28,
+      "created": "2026-04-12",
+      "body": "## Independent Technical Audit \u2014 Summary\n\nWe conducted a deep technical audit of every source file, every test, every benchmark, and every MCP tool in this repository. We also analyzed GitHub stargazer timestamps and compared MemPalace against the 3 most grounded AI memory systems (Mem0, Zep/Graphiti, Letta/MemGPT).\n\n**Full audit with code samples, proof, and 50-line replacement script:**\n\ud83d\udc49 **http"
+     },
+     {
+      "repo": "thedotmack/claude-mem",
+      "number": 3602,
+      "title": "[plan-14] Child Process Ownership \u2014 every process the worker spawns dies with the worker",
+      "url": "https://github.com/thedotmack/claude-mem/issues/3602",
+      "state": "open",
+      "comments": 18,
+      "reactions": 5,
+      "created": "2026-08-16",
+      "body": "# [plan-14] Child Process Ownership \u2014 every process the worker spawns dies with the worker\n\n> **Tracker:** #3602 \u00b7 **Design doc:** `plans/14-child-process-ownership.md` \u00b7 **Series:** plan-14 #3602 \u00b7 plan-15 #3603 \u00b7 plan-16 #3604 \u00b7 plan-17 #3605 \u00b7 plan-18 #3606 \u00b7 plan-19 #3607 \u00b7 plan-20 #3608 \u00b7 plan-21 #3609 \u00b7 plan-22 #3610 \u00b7 plan-23 #3611\n\n## Defect\n\nThe worker daemon spawns long-lived children \u2014 "
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 70480,
+      "title": "Docker image ships WAL-reset-vulnerable SQLite (Debian trixie libsqlite3 3.46.1) \u2014 no fixed-SQLite path for image installs (parity with #70200/#70186)",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/70480",
+      "state": "closed",
+      "comments": 3,
+      "reactions": 3,
+      "created": "2026-07-24",
+      "body": "The official image (`FROM debian:13.4`, apt `python3`, venv via `uv sync` on the system interpreter) dynamically links `libsqlite3-0 3.46.1-7+deb13u1`, which `hermes doctor` itself flags as vulnerable to the WAL-reset corruption bug (https://sqlite.org/wal.html#walresetbug, fixed 3.51.3+, backports 3.50.7 / 3.44.6). Debian trixie carries no backport (its latest changelog entry, 2026-01-22, only ad"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 69242,
+      "title": "exec tool on Linux intermittently SIGKILLs broad find/grep discovery commands without OOM evidence",
+      "url": "https://github.com/openclaw/openclaw/issues/69242",
+      "state": "closed",
+      "comments": 10,
+      "reactions": 2,
+      "created": "2026-04-20",
+      "body": "## Summary\nOn Linux, broad file-system search commands run via the OpenClaw `exec` tool are repeatedly terminated with `SIGKILL` / `terminated`, even though normal narrow commands and file `read`/`edit` flows continue to work.\n\nThis does **not** currently look like a kernel OOM kill on the host. `journalctl -k` did not show matching OOM / killed-process evidence during the failures.\n\n## Impact\nThi"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 88168,
+      "title": "Bug: case-collision files under contributors/emails break Windows checkouts (git status permanently dirty)",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/88168",
+      "state": "closed",
+      "comments": 14,
+      "reactions": 2,
+      "created": "2026-08-17",
+      "body": "## Bug Description\n\nOn Windows, `git status --porcelain` is permanently dirty after checking out `main` because two files under `contributors/emails/` differ only by letter case:\n\n- `contributors/emails/agent@Agents-Mac-mini.local` (content: `skip-agent`)\n- `contributors/emails/agent@agents-Mac-mini.local` (content: `momomojo`)\n\nNTFS is case-insensitive, so git cannot materialize both paths: the s"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 145399,
+      "title": "[Bug]: ascii-video encoder workers and frame reader leave ffmpeg unreaped on errors; v2 render_batch still uses the v1 call",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/145399",
+      "state": "open",
+      "comments": 1,
+      "reactions": 1,
+      "created": "2026-10-27",
+      "body": "# [Bug]: ascii-video encoder workers and frame reader leave ffmpeg unreaped on errors; v2 render_batch still uses the v1 call\n\n## Bug Description\n\nThree subprocess examples in `skills/creative/ascii-video/references/` borrow an ffmpeg process but release it only on the success path:\n\n- `architecture.md` \u2192 Parallel Encoding \u2192 `render_batch`: still calls the scene with three arguments and unpacks `("
+     }
+    ]
+   },
+   "full-text": {
+    "total": 1258,
+    "top": [
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 27,
+      "title": "Multiple issues between README claims and codebase",
+      "url": "https://github.com/MemPalace/mempalace/issues/27",
+      "state": "open",
+      "comments": 40,
+      "reactions": 339,
+      "created": "2026-04-07",
+      "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 75,
+      "title": "Linux/Windows Clawdbot Apps",
+      "url": "https://github.com/openclaw/openclaw/issues/75",
+      "state": "closed",
+      "comments": 116,
+      "reactions": 95,
+      "created": "2026-01-01",
+      "body": "We have apps for macOS, iOS and Android (simpler nodes)\n\nLinux and Windows are missing. Similar feature set to macOS ideally."
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 125,
+      "title": "BEAM 100K benchmark results - first end-to-end answer quality evaluation",
+      "url": "https://github.com/MemPalace/mempalace/issues/125",
+      "state": "open",
+      "comments": 9,
+      "reactions": 30,
+      "created": "2026-04-07",
+      "body": "## Context\n\nI'm building [Karta](https://github.com/rohithzr/karta), an open-source memory system in Rust. As part of that work I run standardized benchmarks across memory systems. MemPalace's retrieval numbers on LongMemEval caught my attention, so I ran the BEAM 100K benchmark against it.\n\nBEAM (Tavakoli et al., 2024 - [github](https://github.com/mohammadtavakoli78/BEAM)) is a 400-question evalu"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 6839,
+      "title": "Feature: Lazy Tool Schema Loading \u2014 Two-Pass Tool Injection to Reduce Token Overhead",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/6839",
+      "state": "closed",
+      "comments": 32,
+      "reactions": 22,
+      "created": "2026-04-09",
+      "body": "## Problem\n\nEvery API call injects full tool schemas for ALL enabled toolsets. With 50+ tools across terminal, file, web, browser, delegate, vision, memory, and more, this consumes ~3,500-5,000 tokens per call \u2014 regardless of whether the conversation needs those tools.\n\nOn local models, tool-formatted prompts are 10x slower to process than plain text (benchmarked: 1,230 tok/s vs 134 tok/s with 8 t"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 23717,
+      "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+      "state": "open",
+      "comments": 26,
+      "reactions": 21,
+      "created": "2026-05-11",
+      "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 214,
+      "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+      "url": "https://github.com/MemPalace/mempalace/issues/214",
+      "state": "closed",
+      "comments": 3,
+      "reactions": 19,
+      "created": "2026-04-08",
+      "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+     }
+    ]
+   },
+   "hybrid search": {
+    "total": 889,
+    "top": [
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 27,
+      "title": "Multiple issues between README claims and codebase",
+      "url": "https://github.com/MemPalace/mempalace/issues/27",
+      "state": "open",
+      "comments": 40,
+      "reactions": 339,
+      "created": "2026-04-07",
+      "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 125,
+      "title": "BEAM 100K benchmark results - first end-to-end answer quality evaluation",
+      "url": "https://github.com/MemPalace/mempalace/issues/125",
+      "state": "open",
+      "comments": 9,
+      "reactions": 30,
+      "created": "2026-04-07",
+      "body": "## Context\n\nI'm building [Karta](https://github.com/rohithzr/karta), an open-source memory system in Rust. As part of that work I run standardized benchmarks across memory systems. MemPalace's retrieval numbers on LongMemEval caught my attention, so I ran the BEAM 100K benchmark against it.\n\nBEAM (Tavakoli et al., 2024 - [github](https://github.com/mohammadtavakoli78/BEAM)) is a 400-question evalu"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 524,
+      "title": "Remove Baldfaced Lies Please",
+      "url": "https://github.com/MemPalace/mempalace/issues/524",
+      "state": "closed",
+      "comments": 23,
+      "reactions": 25,
+      "created": "2026-04-10",
+      "body": "Skilled engineers have gone through this code already piece by piece and pointed out the lies and absurd spin.\n\nIf this project is going to continue realistically the bullshit all through it should be stripped out.\n\nThe lies don't make it more appealing, they make it pathetic and embarrassing. It's an insult to the technical community.\n\nI want to hear a cohesive plan for backing down from spouting"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 6839,
+      "title": "Feature: Lazy Tool Schema Loading \u2014 Two-Pass Tool Injection to Reduce Token Overhead",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/6839",
+      "state": "closed",
+      "comments": 32,
+      "reactions": 22,
+      "created": "2026-04-09",
+      "body": "## Problem\n\nEvery API call injects full tool schemas for ALL enabled toolsets. With 50+ tools across terminal, file, web, browser, delegate, vision, memory, and more, this consumes ~3,500-5,000 tokens per call \u2014 regardless of whether the conversation needs those tools.\n\nOn local models, tool-formatted prompts are 10x slower to process than plain text (benchmarked: 1,230 tok/s vs 134 tok/s with 8 t"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 23717,
+      "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+      "state": "open",
+      "comments": 26,
+      "reactions": 21,
+      "created": "2026-05-11",
+      "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 214,
+      "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+      "url": "https://github.com/MemPalace/mempalace/issues/214",
+      "state": "closed",
+      "comments": 3,
+      "reactions": 19,
+      "created": "2026-04-08",
+      "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+     }
+    ]
+   },
+   "FTS5 + CJK": {
+    "total": 689,
+    "top": [
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 23717,
+      "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+      "state": "open",
+      "comments": 26,
+      "reactions": 21,
+      "created": "2026-05-11",
+      "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 501,
+      "title": "Feature: Web UI Gateway \u2014 Local Browser-Based Interface with Streaming, Artifacts & Rich Rendering",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/501",
+      "state": "closed",
+      "comments": 15,
+      "reactions": 10,
+      "created": "2026-03-06",
+      "body": "## Overview\n\nHermes Agent currently supports CLI, Telegram, Discord, WhatsApp, Slack, and Home Assistant as interaction modes. The one glaring gap is a **local web-based UI** \u2014 a browser interface that users can run alongside or instead of the CLI. Every major competitor has one: Claude has Artifacts and the web app, ChatGPT has Canvas and Projects, Open WebUI provides a self-hosted chat interface"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 844,
+      "title": "Feature: Knowledgebase RAG System \u2014 User-Configured Document Directory with Local Embedding, Hybrid Search & Auto-Retrieval",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/844",
+      "state": "open",
+      "comments": 10,
+      "reactions": 8,
+      "created": "2026-03-10",
+      "body": "## Overview\n\nHermes Agent needs a knowledgebase RAG system that lets users point to a directory (or multiple directories) of documents and have the agent automatically index, embed, and retrieve relevant content during conversations. This is the **retrieval pipeline** that powers the workspace concept described in #531 and complements the semantic code search in #489.\n\nThe core UX: set a directory"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 6715,
+      "title": "Integration: agentmemory as a memory provider plugin for Hermes",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/6715",
+      "state": "open",
+      "comments": 7,
+      "reactions": 8,
+      "created": "2026-04-09",
+      "body": "We built a memory provider plugin that connects agentmemory to Hermes Agent. Sharing the approach here in case it's useful for other memory providers too.\n\n## The gap this fills\n\nHermes has MEMORY.md + USER.md + SQLite FTS5 for session search. That covers single-agent recall well. What it doesn't cover:\n\n1. **Cross-agent memory.** If a developer uses Hermes for some tasks and Claude Code or Cursor"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 553,
+      "title": "Feature: Subconscious Observer Agent \u2014 Background Memory Processing, Cross-Session Pattern Detection & Proactive Guidance (inspired by Letta claude-subconscious)",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/553",
+      "state": "open",
+      "comments": 1,
+      "reactions": 8,
+      "created": "2026-03-06",
+      "body": "## Overview\n\n[Letta AI's claude-subconscious](https://github.com/letta-ai/claude-subconscious) (MIT, TypeScript, v1.5.1) introduces a fundamentally different approach to persistent memory: instead of the main agent managing its own memory (our current approach), a **separate \"subconscious\" agent** observes session transcripts asynchronously, extracts patterns, and injects guidance \u2014 without the co"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 34271,
+      "title": "Proposal: Add Mnemosyne to official memory provider documentation",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/34271",
+      "state": "closed",
+      "comments": 7,
+      "reactions": 8,
+      "created": "2026-05-29",
+      "body": "## Summary\n\nMnemosyne is currently excluded from the 8 bundled memory providers documented at /docs/user-guide/features/memory-providers.md and the provider comparison table, despite being the most feature-rich local-first option available and having an active Hermes plugin since v2.6.0.\n\n## Technical Comparison\n\n| Metric | Mnemosyne | Best among 8 bundled |\n|--------|-----------|-----------------"
+     }
+    ]
+   },
+   "CJK": {
+    "total": 2109,
+    "top": [
+     {
+      "repo": "openclaw/openclaw",
+      "number": 8650,
+      "title": "[Feature]: Request: Switch Built-in Feishu Plugin to @m1heng/clawdbot-feishu/\u8acb\u6c42\uff1a\u5c07\u5167\u7f6e\u98db\u66f8\u63d2\u4ef6\u5207\u63db\u70ba @m1heng/clawdbot-feishu",
+      "url": "https://github.com/openclaw/openclaw/issues/8650",
+      "state": "closed",
+      "comments": 69,
+      "reactions": 75,
+      "created": "2026-02-04",
+      "body": "### Summary\n\nI'm thrilled to see that OpenClaw now officially supports Feishu integration! However, the current built-in plugin uses `@jiulingyun/openclaw-cn`, which has significantly fewer features compared to the community-preferred `@m1heng/clawdbot-feishu` plugin. I'd like to request switching the default Feishu plugin to the more feature-rich version.\n\n## Current Situation\n\n- **Built-in plugi"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 26534,
+      "title": "Add DingTalk as a first-install channel option",
+      "url": "https://github.com/openclaw/openclaw/issues/26534",
+      "state": "closed",
+      "comments": 78,
+      "reactions": 59,
+      "created": "2026-02-25",
+      "body": "## Feature Request\n\nDingTalk should be available as a channel option during the first-time setup/onboarding flow.\n\nCurrently, DingTalk channel support has been implemented (see #10347), but it is not presented as an option when users run the initial setup wizard. Users who want to use DingTalk must manually configure it after installation, which is inconsistent with how other channels (Telegram, D"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 3460,
+      "title": "Internationalization (i18n) & Localization Support",
+      "url": "https://github.com/openclaw/openclaw/issues/3460",
+      "state": "closed",
+      "comments": 120,
+      "reactions": 31,
+      "created": "2026-01-28",
+      "body": "## Summary\n\nWe've received multiple requests and PRs for internationalization (i18n) and localization support. We appreciate the community's interest in making OpenClaw accessible to more users worldwide!\n\n**However, we don't currently have the bandwidth to properly support multiple languages.**\n\n## Why we're consolidating this\n\n- Maintaining translations requires ongoing effort as the product evo"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 2170,
+      "title": "[Feature]: Please add Feishu and WeChat support",
+      "url": "https://github.com/openclaw/openclaw/issues/2170",
+      "state": "closed",
+      "comments": 12,
+      "reactions": 28,
+      "created": "2026-01-26",
+      "body": "## Summary\nPlease add Feishu\uff08\u98de\u4e66\uff09 & WeChat\uff08\u5fae\u4fe1\uff09support, as Chinese companies typically use them.\n\n## Proposed solution\nWhat would you like Clawdbot to do?\n\n## Alternatives considered\nAny other approaches you have considered?\n\n## Additional context\nLinks, screenshots, or related issues.\n"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 34352,
+      "title": "Solving the Multi-Tenant Hermes Problem",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/34352",
+      "state": "open",
+      "comments": 25,
+      "reactions": 24,
+      "created": "2026-05-29",
+      "body": "**Multiplayer agentic AI is the future. Hermes can and should lead.**\n\n_TL;DR: Memory operations bypass the hook system entirely, making tenant isolation impossible without forking core \u2014 we've been running a fix in production for months with numerous multi-tenant agents in different contexts and we're ready to upstream it and released a Hermes centric product that brings it all together._\n\nWe rec"
+     },
+     {
+      "repo": "MemPalace/mempalace",
+      "number": 37,
+      "title": "\u7b80\u4f53\u4e2d\u6587\u7528\u6237\u770b\u8fc7\u6765",
+      "url": "https://github.com/MemPalace/mempalace/issues/37",
+      "state": "closed",
+      "comments": 7,
+      "reactions": 23,
+      "created": "2026-04-07",
+      "body": "# MemPalace\u6df1\u5ea6\u5206\u6790\uff1a\u7a81\u7834\u6027AI\u8bb0\u5fc6\u7cfb\u7edf\u8fd8\u662f\u5938\u5927\u5ba3\u4f20\uff1f\n\n## \ud83d\udcca \u6838\u5fc3\u53d1\u73b0\u603b\u89c8\n\nMemPalace\u662f\u7531GitHub\u7528\u6237milla-jovovich\uff08\u81ea\u79f0\u6f14\u5458Milla Jovovich\uff09\u4e8e2026\u5e744\u6708\u521d\u5f00\u6e90\u7684AI\u8bb0\u5fc6\u7cfb\u7edf\uff0c\u5ba3\u79f0\u5728LongMemEval\u57fa\u51c6\u6d4b\u8bd5\u4e2d\u83b7\u5f9796.6%\uff08\u96f6API\uff09\u548c100%\uff08\u5e26\u91cd\u6392\uff09\u7684\u9ad8\u5206\uff0c\u91c7\u7528\u521b\u65b0\u7684\"\u5bab\u6bbf\"\u7a7a\u95f4\u67b6\u6784\u548cAAAK\u65e0\u635f\u538b\u7f29\u683c\u5f0f[[101]](https://github.com/milla-jovovich/mempalace)[[104]](https://github.com/milla-jovovich/mempalace/blob/main/benchmarks/BENCHMARKS.md)\u3002\u7136\u800c\uff0c\u72ec\u7acb\u5ba1\u8ba1\u53d1\u73b0\u5176\u57fa\u51c6\u6d4b\u8bd5\u65b9\u6cd5\u5b58\u5728\u4e25\u91cd\u95ee\u9898\uff0cREADME\u5ba3\u4f20\u4e0e\u4ee3\u7801\u5b9e\u9645\u529f\u80fd\u5b58\u5728\u591a\u9879\u4e0d\u7b26[[193]](https://github.com/"
+     }
+    ]
+   },
+   "key-value": {
+    "total": 3136,
+    "top": [
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 514,
+      "title": "Feature: A2A (Agent-to-Agent) Protocol Support \u2014 Remote Agent Discovery, Communication & Interoperability",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/514",
+      "state": "closed",
+      "comments": 25,
+      "reactions": 53,
+      "created": "2026-03-06",
+      "body": "## Overview\n\nGoogle's [A2A (Agent-to-Agent) protocol](https://a2a-protocol.org) is an open standard (Apache 2.0, under the Linux Foundation) for inter-agent communication \u2014 complementary to MCP. While MCP answers \"what tools can I use?\", A2A answers \"who can help me?\" It enables agents built on different frameworks to discover each other, negotiate capabilities, and collaborate on tasks over stand"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 344,
+      "title": "Feature: Multi-Agent Architecture \u2014 Orchestration, Cooperation, Specialized Roles & Resilient Workflows",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/344",
+      "state": "closed",
+      "comments": 26,
+      "reactions": 38,
+      "created": "2026-03-04",
+      "body": "## Overview\n\nThis is the umbrella issue for evolving Hermes Agent from a single-agent system with isolated sub-agent delegation into a true multi-agent architecture with orchestration, cooperation, specialized roles, and resilient workflows.\n\n**What \"multi-agent Hermes\" means:** Today, Hermes is one agent that can spawn throwaway child agents via `delegate_task`. Those children work alone, can't t"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 23717,
+      "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+      "state": "open",
+      "comments": 26,
+      "reactions": 21,
+      "created": "2026-05-11",
+      "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 6475,
+      "title": "Anthropic Claude subscription auth returns 'You're out of extra usage' in Hermes even after restart/re-login",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/6475",
+      "state": "closed",
+      "comments": 30,
+      "reactions": 19,
+      "created": "2026-04-09",
+      "body": "## Summary\n\nUsing Hermes with Anthropic/Claude subscription auth initially worked after installation and setup, but after some time it stopped working consistently with:\n\n`HTTP 400: You're out of extra usage. Add more at claude.ai/settings/usage and keep going.`\n\nThis persists after restarting Hermes and re-logging into Claude auth.\n\n## Important clarification\n\nThis was **not broken from the begin"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 8366,
+      "title": "Feature: Cross-Platform Session Handoff (CLI \u2194 Telegram \u2194 iMessage)",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/8366",
+      "state": "closed",
+      "comments": 7,
+      "reactions": 18,
+      "created": "2026-04-12",
+      "body": "## Problem\n\nWhen using Hermes across multiple platforms (CLI at desk, Telegram on the go, iMessage), each platform has its own isolated session with no continuity. \n\n**Common scenario:**\n1. Working on something in the CLI at home\n2. Need to leave \u2014 commute, errands, etc.\n3. Want to continue the same work via Telegram on the phone\n4. Later, back at desk, want to resume on CLI\n\nCurrently this is imp"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 14049,
+      "title": "[Feature]: Qdrant-based Persistent Memory for OpenClaw Agents",
+      "url": "https://github.com/openclaw/openclaw/issues/14049",
+      "state": "closed",
+      "comments": 1,
+      "reactions": 16,
+      "created": "2026-02-11",
+      "body": "\n**Status:** \ud83d\udcdd Draft for submission\n**Author:** @gamersalpha\n**Date:** 2026-02-11\n\n---\n\n## \ud83c\udfaf Title\n**Integrate Qdrant as Native Memory Layer for OpenClaw Agents**\n\n## \ud83d\udccb Problem Statement\n\nOpenClaw agents currently rely on flat text files (MD, JSON) for memory storage:\n\n- `MEMORY.md` - Long-term curated memories (main session only)\n- `memory/YYYY-MM-DD.md` - Daily logs and notes\n- Session transcrip"
+     }
+    ]
+   },
+   "JSON": {
+    "total": 467,
+    "top": [
+     {
+      "repo": "mem0ai/mem0",
+      "number": 4573,
+      "title": "What we found after auditing 10,134 mem0 entries: 97.8% were junk",
+      "url": "https://github.com/mem0ai/mem0/issues/4573",
+      "state": "closed",
+      "comments": 27,
+      "reactions": 7,
+      "created": "2026-03-27",
+      "body": "# What we found after auditing 10,134 mem0 entries: 97.8% were junk\n\nWe've been running mem0 in production for 32 days. One AI agent, one human, daily conversations, Qdrant backend. Two extraction models over that period: gemma2:2b (local, via Ollama) for the first 20 days, then Claude Sonnet 4.6 for the last 12. After noticing the agent kept \"remembering\" things it had never been told, we decided"
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 509,
+      "title": "Feature: Cognitive Memory Operations \u2014 LLM-Driven Encoding, Consolidation, Adaptive Recall & Extraction (inspired by CrewAI)",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/509",
+      "state": "open",
+      "comments": 7,
+      "reactions": 6,
+      "created": "2026-03-06",
+      "body": "## Overview\n\nHermes Agent's current memory system stores flat text entries (MEMORY.md and USER.md) with manual add/replace/remove operations. Every memory operation is a passive read or write \u2014 the agent decides what to save and where, there's no contradiction detection, no confidence-aware retrieval, no automatic extraction, and no forgetting mechanism. This means the agent can store \"We use Post"
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 8625,
+      "title": "[Bug]: Chrome extension is missing",
+      "url": "https://github.com/openclaw/openclaw/issues/8625",
+      "state": "closed",
+      "comments": 6,
+      "reactions": 5,
+      "created": "2026-02-04",
+      "body": "openclaw browser extension install\n\n\ud83e\udd9e OpenClaw 2026.2.2-3 (9c5941b)\n   Your .env is showing; don't worry, I'll pretend I didn't see it.\n\nError: Bundled Chrome extension is missing. Reinstall OpenClaw and try again."
+     },
+     {
+      "repo": "NousResearch/hermes-agent",
+      "number": 8650,
+      "title": "feat: hermes sessions import command",
+      "url": "https://github.com/NousResearch/hermes-agent/issues/8650",
+      "state": "open",
+      "comments": 1,
+      "reactions": 4,
+      "created": "2026-04-12",
+      "body": "## Problem\n\n`hermes sessions export` can export sessions to JSONL, but there is no corresponding `import` command. The exported JSONL is effectively one-way (backup/analysis only).\n\n## Proposed Solution\n\n### 1. `SessionDB.import_session()` in `hermes_state.py`\n- Insert session dict + messages into SQLite\n- Collision: skip by default, `--force` overwrites\n- Dangling `parent_session_id`: set to NULL"
+     },
+     {
+      "repo": "vectorize-io/hindsight",
+      "number": 1553,
+      "title": "Migration chain stuck on m3rg3h3ad5f6 \u2014 alembic reports success but doesn't move head; create_mental_model 500s on missing subtype column",
+      "url": "https://github.com/vectorize-io/hindsight/issues/1553",
+      "state": "closed",
+      "comments": 2,
+      "reactions": 4,
+      "created": "2026-05-09",
+      "body": "## Summary\n\nAfter upgrading 0.6.0 \u2192 0.6.1, our container reports `Database migrations completed successfully` but `alembic_version` does not advance and 16+ migration files in `versions/` remain unapplied. The API code in 0.6.1 references `mental_models.subtype` which one of those unapplied migrations would create, so `create_mental_model` returns 500.\n\nThis looks like a divergent-heads situation "
+     },
+     {
+      "repo": "openclaw/openclaw",
+      "number": 119720,
+      "title": "Synchronous agent persistence and transcript maintenance block the Gateway event loop at scale",
+      "url": "https://github.com/openclaw/openclaw/issues/119720",
+      "state": "open",
+      "comments": 29,
+      "reactions": 3,
+      "created": "2026-08-05",
+      "body": "## Current status after the landed partial repairs\n\nThe earlier source/candidate sections below are dated historical observations, not descriptions of the latest rewrite implementation. #140231 removed an unnecessary overflow-recovery full-history reload; #138984 subsequently fixed atomic rewrite publication and reset-crossing amplification. Those fixes remain valid. The additional evidence at the"
+     }
+    ]
+   }
+  },
+  "databases": {
+   "all issues": 42045,
+   "time series": {
+    "total": 459,
+    "top": [
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 192,
+      "title": "Feature: Cronjob support",
+      "url": "https://github.com/surrealdb/surrealdb/issues/192",
+      "state": "open",
+      "comments": 14,
+      "reactions": 39,
+      "created": "2022-09-17",
+      "body": "### Is your feature request related to a problem?\r\n\r\nAuto deletion of \"expired\" data could be done with cronjobs, such as password invalidation after some time, or deletion of \"archived\" data\r\n\r\n### Describe the solution\r\n\r\nCronjobs is an \"industry-standard\" job scheduler, implemented in other DB solutions and used in the industry, with cronjobs we could automatically update, create and delete dat"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 103,
+      "title": "SurrealDB is not a database",
+      "url": "https://github.com/surrealdb/surrealdb/issues/103",
+      "state": "closed",
+      "comments": 20,
+      "reactions": 35,
+      "created": "2022-09-04",
+      "body": "### Is your feature request related to a problem?\n\nI just came across _SurrealDB_ and was curious about the underlying system in place. However, very soon I realized that calling Surreal a database is extremely misleading, especially from an academic point of view (and since I research database systems this is very incorrect).\r\n\r\nWhat you're building is essentially a \"query engine\" or \"data API\" o"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 1652,
+      "title": "Feature: Support for storing large binary data / files",
+      "url": "https://github.com/surrealdb/surrealdb/issues/1652",
+      "state": "closed",
+      "comments": 19,
+      "reactions": 28,
+      "created": "2023-02-11",
+      "body": "### Is your feature request related to a problem?\r\n\r\nIn an application I am currently planning, I have a need to store files and in some cases whole directories with a wide variety of sizes (approx 1kB-1GB) together with structured data. It is essential, that these files and directories never go out of sync with the structured metadata stored in the primary database (SurrealDB), With S3 or another"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 2548,
+      "title": "SORTED Constraint",
+      "url": "https://github.com/duckdb/duckdb/issues/2548",
+      "state": "closed",
+      "comments": 10,
+      "reactions": 15,
+      "created": "2021-11-05",
+      "body": "We had the idea of allowing a `SORTED` constraint to be specified on a column, e.g.:\r\n\r\n```sql\r\nCREATE TABLE sensor_data(\r\n   ts TIMESTAMP,\r\n   measurement INTEGER,\r\n   ...,\r\n   SORTED(ts)\r\n);\r\n```\r\n\r\nThe sorted constraint enforces that the data is inserted in sorted order w.r.t. any columns that have a sorted constraint on them (i.e. inserting data in unsorted order throws an error), updating the"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 4860,
+      "title": "Proposal: Temporal Querying",
+      "url": "https://github.com/surrealdb/surrealdb/issues/4860",
+      "state": "open",
+      "comments": 12,
+      "reactions": 13,
+      "created": "2024-09-23",
+      "body": "## Temporal Querying Proposal\r\n> [!NOTE]\r\n> I'm building a tool where it'd be nice to give the user a way to time travel to earlier versions of a record, but in order to do this I need an ability to view/find all the versions for a given record.\r\n\r\n### Usecases\r\n\r\nThe potential use cases for this are limitless, and would make SurrealDB a truly revolutionary database.\r\n\r\n- [x] **Built-in change log"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 1236,
+      "title": "Feature: Downsampling algorithms such as LTTB",
+      "url": "https://github.com/surrealdb/surrealdb/issues/1236",
+      "state": "closed",
+      "comments": 2,
+      "reactions": 2,
+      "created": "2022-09-27",
+      "body": "### Is your feature request related to a problem?\n\nSupport for downsampling algorithms such as [Largest Triangle Three Buckets](https://github.com/jeromefroe/lttb-rs).\r\n\r\nCurrent problem: Having tens of thousands of data points with no way to efficiently downsample within the database.\r\n\r\nDownsampling is essential for displaying charts and is also widely used in machine learning.\r\n\r\n![image](https"
+     }
+    ]
+   },
+   "temporal": {
+    "total": 520,
+    "top": [
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 103,
+      "title": "SurrealDB is not a database",
+      "url": "https://github.com/surrealdb/surrealdb/issues/103",
+      "state": "closed",
+      "comments": 20,
+      "reactions": 35,
+      "created": "2022-09-04",
+      "body": "### Is your feature request related to a problem?\n\nI just came across _SurrealDB_ and was curious about the underlying system in place. However, very soon I realized that calling Surreal a database is extremely misleading, especially from an academic point of view (and since I research database systems this is very incorrect).\r\n\r\nWhat you're building is essentially a \"query engine\" or \"data API\" o"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 1722,
+      "title": "Feature: Allow changing the default behaviour for record IDs",
+      "url": "https://github.com/surrealdb/surrealdb/issues/1722",
+      "state": "closed",
+      "comments": 17,
+      "reactions": 31,
+      "created": "2023-03-20",
+      "body": "### Is your feature request related to a problem?\r\n\r\nIt is not a problem, though currently you would need manually define an ID for a record everywhere you create a record if you'd want them to be custom.\r\n\r\n### Describe the solution\r\n\r\n**Heads up!** Read the comment down below for more accurate and up-to-date example of the future implementation of this issue.\r\n\r\nWhat if we can change the default"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 471,
+      "title": "UDF support in API",
+      "url": "https://github.com/duckdb/duckdb/issues/471",
+      "state": "closed",
+      "comments": 37,
+      "reactions": 19,
+      "created": "2020-03-26",
+      "body": "We should support a simple interface to create DuckDB UDFs in the C/C++, Python and R APIs. Now that we have orrified vectors, we can offer two alternatives, one scalar one vectorized. This should also be exposed in the R/Python APIs so we can create UDFs directly from native R/Python functions (like SQLite supports). We may also implement UDF support in the SQLite3 API Wrapper, which should be st"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 4860,
+      "title": "Proposal: Temporal Querying",
+      "url": "https://github.com/surrealdb/surrealdb/issues/4860",
+      "state": "open",
+      "comments": 12,
+      "reactions": 13,
+      "created": "2024-09-23",
+      "body": "## Temporal Querying Proposal\r\n> [!NOTE]\r\n> I'm building a tool where it'd be nice to give the user a way to time travel to earlier versions of a record, but in order to do this I need an ability to view/find all the versions for a given record.\r\n\r\n### Usecases\r\n\r\nThe potential use cases for this are limitless, and would make SurrealDB a truly revolutionary database.\r\n\r\n- [x] **Built-in change log"
+     },
+     {
+      "repo": "arangodb/arangodb",
+      "number": 106,
+      "title": "list and retrieve document revisions?",
+      "url": "https://github.com/arangodb/arangodb/issues/106",
+      "state": "open",
+      "comments": 35,
+      "reactions": 6,
+      "created": "2012-06-16",
+      "body": "Is it possible to get a list of document revisions and then retrieve data from them?\n"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 4422,
+      "title": "Feature: Temporal tables implementation",
+      "url": "https://github.com/surrealdb/surrealdb/issues/4422",
+      "state": "closed",
+      "comments": 2,
+      "reactions": 6,
+      "created": "2024-07-25",
+      "body": "### Is your feature request related to a problem?\n\nExtending on from the discussion from: https://discord.com/channels/902568124350599239/1018618253695795261/1265932136599523369\n\n### Describe the solution\n\n<img width=\"504\" alt=\"image\" src=\"https://github.com/user-attachments/assets/48c45b96-d7de-4a8c-8f8d-4f19d729adfc\">\r\n\r\nImplementation of Surreal's versioned temporal tables, as described. Since "
+     }
+    ]
+   },
+   "as-of": {
+    "total": 205,
+    "top": [
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 4860,
+      "title": "Proposal: Temporal Querying",
+      "url": "https://github.com/surrealdb/surrealdb/issues/4860",
+      "state": "open",
+      "comments": 12,
+      "reactions": 13,
+      "created": "2024-09-23",
+      "body": "## Temporal Querying Proposal\r\n> [!NOTE]\r\n> I'm building a tool where it'd be nice to give the user a way to time travel to earlier versions of a record, but in order to do this I need an ability to view/find all the versions for a given record.\r\n\r\n### Usecases\r\n\r\nThe potential use cases for this are limitless, and would make SurrealDB a truly revolutionary database.\r\n\r\n- [x] **Built-in change log"
+     },
+     {
+      "repo": "kuzudb/kuzu",
+      "number": 1474,
+      "title": "Node-group based Storage",
+      "url": "https://github.com/kuzudb/kuzu/issues/1474",
+      "state": "closed",
+      "comments": 1,
+      "reactions": 9,
+      "created": "2023-04-19",
+      "body": "In contrast to previous major design documents we have, I want to write up this one publicly. If we can keep this relatively up to date, it can help others who are interested in our designs to understand it more easily than reading the code.\r\n\r\n## Overview\r\nThe general goal of the 2nd version of storage is to implement efficient compression techniques in the storage and zone maps by moving towards"
+     },
+     {
+      "repo": "arangodb/arangodb",
+      "number": 106,
+      "title": "list and retrieve document revisions?",
+      "url": "https://github.com/arangodb/arangodb/issues/106",
+      "state": "open",
+      "comments": 35,
+      "reactions": 6,
+      "created": "2012-06-16",
+      "body": "Is it possible to get a list of document revisions and then retrieve data from them?\n"
+     },
+     {
+      "repo": "kuzudb/kuzu",
+      "number": 5053,
+      "title": "Feature: Support for Atomic Backup API (Similar to SQLite Backup API)",
+      "url": "https://github.com/kuzudb/kuzu/issues/5053",
+      "state": "open",
+      "comments": 0,
+      "reactions": 4,
+      "created": "2025-03-13",
+      "body": "### API\n\nNode.js\n\n### Description\n\nKuzu currently lacks an atomic export operation to create a full database backup while allowing writes to continue. This feature would be useful for use cases such as event-sourced architectures, where backups need to be taken at a specific event index to enable point-in-time recovery.\n\n### Use Case:\n\n- In an event-sourced system, all writes to Kuzu are synchroni"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 8135,
+      "title": " Out of Memory Error: Failed to allocate block of 262144 bytes",
+      "url": "https://github.com/duckdb/duckdb/issues/8135",
+      "state": "closed",
+      "comments": 16,
+      "reactions": 3,
+      "created": "2023-07-04",
+      "body": "### What happens?\r\n\r\nI am running dbt-duckdb on a m6id.32xlarge ec2 instances (512GB memory 128 vCPU) and will randomly get OOM errors even though the system says its only using <100Gb of memory. The same pipeline runs fine on my 64gb m1 max macbook pro. Is there any settings I should be setting when running on linux?\r\n\r\n### To Reproduce\r\n\r\nI cant give detailed instructions to reproduce since the "
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 561,
+      "title": "timestamptz?",
+      "url": "https://github.com/duckdb/duckdb/issues/561",
+      "state": "closed",
+      "comments": 40,
+      "reactions": 3,
+      "created": "2020-04-15",
+      "body": "Is there a specific reason that TZ support is not provided?\r\n\r\nI might be missing something, but in my experience, (1) it can be informative to have the TZ information, regardless of the ability to compensate for time zone differences; (2) too many programmers either don't know how to correct for TZ correct -- especially with DST -- or they don't even try due to ignorance or laziness. Many of the "
+     }
+    ]
+   },
+   "geospatial": {
+    "total": 109,
+    "top": [
+     {
+      "repo": "duckdb/duckdb",
+      "number": 2836,
+      "title": "Add basic support for GeoSpatial type",
+      "url": "https://github.com/duckdb/duckdb/issues/2836",
+      "state": "closed",
+      "comments": 42,
+      "reactions": 35,
+      "created": "2021-12-23",
+      "body": "Hi DuckDB team,\r\n\r\nI would like to implement the GeoSpatial data type in DuckDB. This will require quite a bit of work, so I propose breaking it up into two parts. The first part will be implementing the following, which will not be a \u2018complete feature\u2019 but I think would be good to get some feedback on making sure I am along the right path with the implementation. Here is how I would break it down"
+     },
+     {
+      "repo": "tursodatabase/turso",
+      "number": 2066,
+      "title": "Geospatial data support",
+      "url": "https://github.com/tursodatabase/turso/issues/2066",
+      "state": "open",
+      "comments": 9,
+      "reactions": 27,
+      "created": "2025-07-12",
+      "body": "This is a often requested feature to have support for storing, indexing, and querying geospatial data. Would make a great extension."
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 8035,
+      "title": "Failed to download extension \"httpfs\" at \u2026/linux_arm64_gcc4/\u2026",
+      "url": "https://github.com/duckdb/duckdb/issues/8035",
+      "state": "closed",
+      "comments": 72,
+      "reactions": 19,
+      "created": "2023-06-21",
+      "body": "### What happens?\r\n\r\npython-duckdb fails to download extensions \r\n\r\n> HTTP Error: Failed to download extension \"httpfs\" at URL \"http://extensions.duckdb.org/v0.8.1/linux_arm64_gcc4/httpfs.duckdb_extension.gz\"\r\n\r\n\r\n\r\n### To Reproduce\r\n\r\nInside a docker container (I'm using python:3.11-slim) for arm64.\r\n\r\n- `docker run -it --rm python:3.11-slim /bin/bash`\r\n- `pip install duckdb`\r\n- `python`\r\n- `impo"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 1149,
+      "title": "Spatial support",
+      "url": "https://github.com/duckdb/duckdb/issues/1149",
+      "state": "closed",
+      "comments": 6,
+      "reactions": 10,
+      "created": "2020-11-25",
+      "body": "I was wondering if DuckDB could be extended with support for spatial SQL capabilities through integration with [GEOS](https://trac.osgeo.org/geos)?\r\n\r\nGEOS is used in more or less any database aiming to include spatial queries:\r\n- [PostGIS](https://postgis.net) for PosgreSQL\r\n- [SpatiaLite](https://www.gaia-gis.it/fossil/libspatialite/index) for SQLLite\r\n- [MonetDB](https://www.monetdb.org/Documen"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 17091,
+      "title": "DuckDB have no option to install on Linux safely",
+      "url": "https://github.com/duckdb/duckdb/issues/17091",
+      "state": "closed",
+      "comments": 13,
+      "reactions": 5,
+      "created": "2025-04-12",
+      "body": "### What happens?\n\nI decided to try DuckDB on my local machine for analytical purposes.\n\nI've visited official site https://duckdb.org/docs/installation/?version=stable&environment=cli&platform=macos&download_method=direct\n\nAnd i noticed there are only insecure ways to install software that are no suitable for me:\n\n![Image](https://github.com/user-attachments/assets/f412d9c1-bb25-4f4f-96b1-9f037fd"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 5567,
+      "title": "Feature: Support for Geospatial Indexing & Advanced Geospatial Queries ($geoIntersects, $geoNear, 2dsphere Index)",
+      "url": "https://github.com/surrealdb/surrealdb/issues/5567",
+      "state": "open",
+      "comments": 4,
+      "reactions": 4,
+      "created": "2025-02-18",
+      "body": "### Is your feature request related to a problem?\n\nSurrealDB currently provides basic geospatial functions like geo::intersects() and geo::distance(), but it lacks geospatial indexing and advanced spatial queries. This makes it inefficient for large-scale geospatial workloads where real-time querying is needed.\n\nOur application handles millions of geospatial records and needs split-second response"
+     }
+    ]
+   },
+   "spatial index": {
+    "total": 124,
+    "top": [
+     {
+      "repo": "duckdb/duckdb",
+      "number": 2836,
+      "title": "Add basic support for GeoSpatial type",
+      "url": "https://github.com/duckdb/duckdb/issues/2836",
+      "state": "closed",
+      "comments": 42,
+      "reactions": 35,
+      "created": "2021-12-23",
+      "body": "Hi DuckDB team,\r\n\r\nI would like to implement the GeoSpatial data type in DuckDB. This will require quite a bit of work, so I propose breaking it up into two parts. The first part will be implementing the following, which will not be a \u2018complete feature\u2019 but I think would be good to get some feedback on making sure I am along the right path with the implementation. Here is how I would break it down"
+     },
+     {
+      "repo": "tursodatabase/turso",
+      "number": 2066,
+      "title": "Geospatial data support",
+      "url": "https://github.com/tursodatabase/turso/issues/2066",
+      "state": "open",
+      "comments": 9,
+      "reactions": 27,
+      "created": "2025-07-12",
+      "body": "This is a often requested feature to have support for storing, indexing, and querying geospatial data. Would make a great extension."
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 1149,
+      "title": "Spatial support",
+      "url": "https://github.com/duckdb/duckdb/issues/1149",
+      "state": "closed",
+      "comments": 6,
+      "reactions": 10,
+      "created": "2020-11-25",
+      "body": "I was wondering if DuckDB could be extended with support for spatial SQL capabilities through integration with [GEOS](https://trac.osgeo.org/geos)?\r\n\r\nGEOS is used in more or less any database aiming to include spatial queries:\r\n- [PostGIS](https://postgis.net) for PosgreSQL\r\n- [SpatiaLite](https://www.gaia-gis.it/fossil/libspatialite/index) for SQLLite\r\n- [MonetDB](https://www.monetdb.org/Documen"
+     },
+     {
+      "repo": "asg017/sqlite-vec",
+      "number": 193,
+      "title": ".NET install support",
+      "url": "https://github.com/asg017/sqlite-vec/issues/193",
+      "state": "open",
+      "comments": 13,
+      "reactions": 4,
+      "created": "2025-01-30",
+      "body": "I want to use this with the .NET Sqlite library but there's no .NET/NuGet package that it's provided via which causes a bit of a workaround to use (manually copying the file).\n\nNuGet packages support [multiple architectures](https://learn.microsoft.com/en-us/nuget/create-packages/supporting-multiple-target-frameworks#architecture-specific-folders) so it should be possible to bundle and ship a pack"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 5567,
+      "title": "Feature: Support for Geospatial Indexing & Advanced Geospatial Queries ($geoIntersects, $geoNear, 2dsphere Index)",
+      "url": "https://github.com/surrealdb/surrealdb/issues/5567",
+      "state": "open",
+      "comments": 4,
+      "reactions": 4,
+      "created": "2025-02-18",
+      "body": "### Is your feature request related to a problem?\n\nSurrealDB currently provides basic geospatial functions like geo::intersects() and geo::distance(), but it lacks geospatial indexing and advanced spatial queries. This makes it inefficient for large-scale geospatial workloads where real-time querying is needed.\n\nOur application handles millions of geospatial records and needs split-second response"
+     },
+     {
+      "repo": "tursodatabase/libsql",
+      "number": 147,
+      "title": "integrate cr-sqlite",
+      "url": "https://github.com/tursodatabase/libsql/issues/147",
+      "state": "closed",
+      "comments": 10,
+      "reactions": 3,
+      "created": "2023-03-18",
+      "body": "## integrate [cr-sqlite](https://github.com/vlcn-io/cr-sqlite)\r\n\r\nLmk if you'd like to track this some other way but --\r\n\r\nOpening a high level task to track and discuss the integration.\r\n\r\nI'm assuming we'd want to drop the extension in under the `ext` folder. If so I can start moving in that direction.\r\n\r\nA few issues were raised on the doc, however:\r\n1. Coming up with a custom syntax to define "
+     }
+    ]
+   },
+   "full-text": {
+    "total": 417,
+    "top": [
+     {
+      "repo": "asg017/sqlite-vec",
+      "number": 25,
+      "title": "Tracking issue: ANN (Approximate Nearest Neighbors) Index",
+      "url": "https://github.com/asg017/sqlite-vec/issues/25",
+      "state": "open",
+      "comments": 18,
+      "reactions": 24,
+      "created": "2024-06-21",
+      "body": "`sqlite-vec` as of `v0.1.0` will be brute-force search only, which slows down on large datasets (>1M w/ large dimensions). I want to include some form of approximate nearest neighbors search before `v1`, which trades accuracy/resource usage for speed.\r\n\r\nThis issue is a general \"tracking issue\" for how ANN will be implemented in `sqlite-vec`. The open questions I have:\r\n\r\n## Which ANN index should"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 8035,
+      "title": "Failed to download extension \"httpfs\" at \u2026/linux_arm64_gcc4/\u2026",
+      "url": "https://github.com/duckdb/duckdb/issues/8035",
+      "state": "closed",
+      "comments": 72,
+      "reactions": 19,
+      "created": "2023-06-21",
+      "body": "### What happens?\r\n\r\npython-duckdb fails to download extensions \r\n\r\n> HTTP Error: Failed to download extension \"httpfs\" at URL \"http://extensions.duckdb.org/v0.8.1/linux_arm64_gcc4/httpfs.duckdb_extension.gz\"\r\n\r\n\r\n\r\n### To Reproduce\r\n\r\nInside a docker container (I'm using python:3.11-slim) for arm64.\r\n\r\n- `docker run -it --rm python:3.11-slim /bin/bash`\r\n- `pip install duckdb`\r\n- `python`\r\n- `impo"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 3836,
+      "title": "http_proxy and https_proxy env vars are ignored when installing extensions. ",
+      "url": "https://github.com/duckdb/duckdb/issues/3836",
+      "state": "closed",
+      "comments": 41,
+      "reactions": 12,
+      "created": "2022-06-13",
+      "body": "#### What happens?\r\nI am trying to install the httpfs extension executing `INSTALL 'httpfs';` using a proxy, but setting the environment variables do not work.\r\n\r\nNote: Using python request library to download the extension works for me:\r\n```\r\n r=requests.get(\"http://extensions.duckdb.org/662041e2b/linux_amd64/httpfs.duckdb_extension.gz\",\r\n     headers={\"User-Agent\":\"DuckDB 0.3.4 662041e2b linux_a"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 2054,
+      "title": "Feature: Indexing & Query Planner",
+      "url": "https://github.com/surrealdb/surrealdb/issues/2054",
+      "state": "closed",
+      "comments": 0,
+      "reactions": 12,
+      "created": "2023-05-25",
+      "body": "### Is your feature request related to a problem?\r\n\r\nSurrealDB is a database. Together, indexes and query planners are the typical techniques used to speed up the execution of queries.\r\n\r\nThis feature has two connected folds:\r\n- Indexes: a data structure that improves the speed of data retrieval operations. The initial feature will include unique indexes, non-unique indexes, and full-text indexes."
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 6005,
+      "title": "Add Server-Side Facet Generation to Full-Text Search",
+      "url": "https://github.com/surrealdb/surrealdb/issues/6005",
+      "state": "open",
+      "comments": 3,
+      "reactions": 9,
+      "created": "2025-05-27",
+      "body": "### What component does this affect?\n\nSurrealDB Server\n\n### Is this improvement related to a problem?\n\n# Add Server-Side Facet Generation to Full-Text Search\n\n## Problem Statement\n\nSurrealDB\u2019s full-text search (`MATCHES`/`@@`) already supports combining text matching with structured `WHERE`-clause filters and composite indexes on multiple fields. However, there is **no** built-in way to compute an"
+     },
+     {
+      "repo": "lancedb/lancedb",
+      "number": 2168,
+      "title": "Feature: Support Chinese Language in FTS",
+      "url": "https://github.com/lancedb/lancedb/issues/2168",
+      "state": "closed",
+      "comments": 15,
+      "reactions": 9,
+      "created": "2025-03-01",
+      "body": "### SDK\n\nPython\n\n### Description\n\nThank you for this excellent vector database! \n\nI would like to request support for the Chinese language in Full-text search (Native FTS) or Full-text search (Tantivy-based FTS). \n\nAs per https://github.com/quickwit-oss/tantivy, it appears that tantivy has third-party support for Chinese (tantivy-jieba and cang-jie), Japanese (lindera, Vaporetto, and tantivy-token"
+     }
+    ]
+   },
+   "hybrid search": {
+    "total": 182,
+    "top": [
+     {
+      "repo": "tursodatabase/turso",
+      "number": 832,
+      "title": "Vector search with DiskANN",
+      "url": "https://github.com/tursodatabase/turso/issues/832",
+      "state": "open",
+      "comments": 4,
+      "reactions": 13,
+      "created": "2025-01-30",
+      "body": "Port the libSQL native vector search DiskANN C code to Rust and use it. Let's improve the extensions mechanism in Limbo to allow extension-provided indexes, allowing us to get to the pgvector level integration."
+     },
+     {
+      "repo": "tursodatabase/turso",
+      "number": 997,
+      "title": "Full text search extension",
+      "url": "https://github.com/tursodatabase/turso/issues/997",
+      "state": "closed",
+      "comments": 8,
+      "reactions": 7,
+      "created": "2025-02-13",
+      "body": "Let's look into, for example, providing a Limbo extension for https://github.com/quickwit-oss/tantivy. Would be interesting to see if we can combine its BM25 with #832 to provide hybrid search also."
+     },
+     {
+      "repo": "lancedb/lancedb",
+      "number": 1121,
+      "title": "Roadmap (2024)",
+      "url": "https://github.com/lancedb/lancedb/issues/1121",
+      "state": "open",
+      "comments": 0,
+      "reactions": 6,
+      "created": "2024-03-15",
+      "body": "### SDK\r\n\r\nRust\r\n\r\n### Description\r\n\r\nThe following is a rough roadmap of things we would like to tackle this year.  There are no fixed dates and the roadmap is flexible, but it is a general indication of what people are working on.  The roadmap is in rough priority order (higher priority items at the top) but outside the top items (which are actively being worked on) this is pretty fluid.\r\n\r\n# Un"
+     },
+     {
+      "repo": "kuzudb/kuzu",
+      "number": 5068,
+      "title": "Feature: Add naive hybrid search (FTS + vector search)",
+      "url": "https://github.com/kuzudb/kuzu/issues/5068",
+      "state": "open",
+      "comments": 4,
+      "reactions": 4,
+      "created": "2025-03-18",
+      "body": "### API\n\nPython\n\n### Description\n\nWith the upcoming vector index, we should consider adding support for hybrid search, where the user may want to combine FTS (keyword-based) and vector search results to improve the relevance of results.\n\nA naive, simple implementation is shown in [this blog post](https://isaacflath.com/blog/blog_post?fpath=posts%2F2025-03-17-Retrieval101.ipynb) and would be a good"
+     },
+     {
+      "repo": "kuzudb/kuzu",
+      "number": 3778,
+      "title": "Feature: Inbuilt vector index",
+      "url": "https://github.com/kuzudb/kuzu/issues/3778",
+      "state": "closed",
+      "comments": 9,
+      "reactions": 4,
+      "created": "2024-07-07",
+      "body": "### API\n\nOther\n\n### Description\n\nA common use case for graph databases these days (especially in GraphRAG) is to combine vector search with graph traversal to provide more relevant results for a given query. This issue is to track the development of our own internal vector index that can help users build their own vector indices in K\u00f9zu that can help them scale up vector search for larger graphs."
+     },
+     {
+      "repo": "asg017/sqlite-vec",
+      "number": 157,
+      "title": "kNN Query Limit Error: \"k value in knn query too large, provided X and the limit is 4096\"",
+      "url": "https://github.com/asg017/sqlite-vec/issues/157",
+      "state": "open",
+      "comments": 6,
+      "reactions": 3,
+      "created": "2024-12-18",
+      "body": "When performing k-Nearest Neighbors (kNN) queries using the sqlite-vec extension, queries with a LIMIT or k value greater than the configured maximum (vec_max_k) result in an OperationalError. The default maximum k value is 4096, which can cause issues when trying to retrieve a larger number of results.\r\nIs there a possibility to extend the limit?"
+     }
+    ]
+   },
+   "FTS5 + CJK": {
+    "total": 38,
+    "top": [
+     {
+      "repo": "asg017/sqlite-vec",
+      "number": 25,
+      "title": "Tracking issue: ANN (Approximate Nearest Neighbors) Index",
+      "url": "https://github.com/asg017/sqlite-vec/issues/25",
+      "state": "open",
+      "comments": 18,
+      "reactions": 24,
+      "created": "2024-06-21",
+      "body": "`sqlite-vec` as of `v0.1.0` will be brute-force search only, which slows down on large datasets (>1M w/ large dimensions). I want to include some form of approximate nearest neighbors search before `v1`, which trades accuracy/resource usage for speed.\r\n\r\nThis issue is a general \"tracking issue\" for how ANN will be implemented in `sqlite-vec`. The open questions I have:\r\n\r\n## Which ANN index should"
+     },
+     {
+      "repo": "tursodatabase/turso",
+      "number": 997,
+      "title": "Full text search extension",
+      "url": "https://github.com/tursodatabase/turso/issues/997",
+      "state": "closed",
+      "comments": 8,
+      "reactions": 7,
+      "created": "2025-02-13",
+      "body": "Let's look into, for example, providing a Limbo extension for https://github.com/quickwit-oss/tantivy. Would be interesting to see if we can combine its BM25 with #832 to provide hybrid search also."
+     },
+     {
+      "repo": "tursodatabase/turso",
+      "number": 6255,
+      "title": "bindings/go: prebuilt tursogo runtime rejects CREATE INDEX ... USING fts despite experimental index_method",
+      "url": "https://github.com/tursodatabase/turso/issues/6255",
+      "state": "open",
+      "comments": 5,
+      "reactions": 5,
+      "created": "2026-04-05",
+      "body": "  The Go bindings accept `?experimental=index_method`, but the shipped prebuilt runtime still rejects Turso FTS index creation with:\n\n  `Parse error: Error: unknown module name 'fts'`\n\n  This makes embedded FTS unavailable from `turso.tech/database/tursogo`, even though the SQL syntax and docs suggest it should work when FTS is enabled.\n\n  ### Versions\n\n  - `turso.tech/database/tursogo v0.5.3`\n  -"
+     },
+     {
+      "repo": "tursodatabase/libsql",
+      "number": 147,
+      "title": "integrate cr-sqlite",
+      "url": "https://github.com/tursodatabase/libsql/issues/147",
+      "state": "closed",
+      "comments": 10,
+      "reactions": 3,
+      "created": "2023-03-18",
+      "body": "## integrate [cr-sqlite](https://github.com/vlcn-io/cr-sqlite)\r\n\r\nLmk if you'd like to track this some other way but --\r\n\r\nOpening a high level task to track and discuss the integration.\r\n\r\nI'm assuming we'd want to drop the extension in under the `ext` folder. If so I can start moving in that direction.\r\n\r\nA few issues were raised on the doc, however:\r\n1. Coming up with a custom syntax to define "
+     },
+     {
+      "repo": "asg017/sqlite-vec",
+      "number": 135,
+      "title": "Support for Pyodide",
+      "url": "https://github.com/asg017/sqlite-vec/issues/135",
+      "state": "open",
+      "comments": 3,
+      "reactions": 2,
+      "created": "2024-11-05",
+      "body": "I'm trying to run sqlite-vec with Pyodide (Python distribution for the browser and Node.js based on WebAssembly). \r\nAccording to Pyodide documentation it seems possible to build wheels:\r\nhttps://pyodide.org/en/stable/development/new-packages.html#building-python-wheels-out-of-tree\r\nAny python-wasm expert who could give a hand with this issue?"
+     },
+     {
+      "repo": "tursodatabase/libsql",
+      "number": 2212,
+      "title": "vector_top_k JOIN with regular table causes pathological query plan (3700x slower than subquery)",
+      "url": "https://github.com/tursodatabase/libsql/issues/2212",
+      "state": "open",
+      "comments": 1,
+      "reactions": 1,
+      "created": "2026-02-16",
+      "body": "## Summary\n\nWhen joining `vector_top_k()` with a regular table using `JOIN ... ON`, the SQLite query planner inverts the join order when the regular table has WHERE predicates. This causes the virtual table `xFilter` to be called once per row of the regular table instead of once total, resulting in catastrophic performance degradation.\n\n## Reproduction\n\nDatabase: ~12,000 entries with 512-dim float"
+     }
+    ]
+   },
+   "CJK": {
+    "total": 85,
+    "top": [
+     {
+      "repo": "kuzudb/kuzu",
+      "number": 3117,
+      "title": "Support for Multiple Labels for nodes and edges",
+      "url": "https://github.com/kuzudb/kuzu/issues/3117",
+      "state": "open",
+      "comments": 12,
+      "reactions": 14,
+      "created": "2024-03-22",
+      "body": "Support for Multiple Labels for nodes and edges\r\n\r\n### Discussed in https://github.com/kuzudb/kuzu/discussions/3114\r\n\r\nwith:\r\n@mnsRG \r\n@semihsalihoglu-uw\r\n@prrao87\r\n@hpvd\r\n"
+     },
+     {
+      "repo": "lancedb/lancedb",
+      "number": 2168,
+      "title": "Feature: Support Chinese Language in FTS",
+      "url": "https://github.com/lancedb/lancedb/issues/2168",
+      "state": "closed",
+      "comments": 15,
+      "reactions": 9,
+      "created": "2025-03-01",
+      "body": "### SDK\n\nPython\n\n### Description\n\nThank you for this excellent vector database! \n\nI would like to request support for the Chinese language in Full-text search (Native FTS) or Full-text search (Tantivy-based FTS). \n\nAs per https://github.com/quickwit-oss/tantivy, it appears that tantivy has third-party support for Chinese (tantivy-jieba and cang-jie), Japanese (lindera, Vaporetto, and tantivy-token"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 561,
+      "title": "timestamptz?",
+      "url": "https://github.com/duckdb/duckdb/issues/561",
+      "state": "closed",
+      "comments": 40,
+      "reactions": 3,
+      "created": "2020-04-15",
+      "body": "Is there a specific reason that TZ support is not provided?\r\n\r\nI might be missing something, but in my experience, (1) it can be informative to have the TZ information, regardless of the ability to compensate for time zone differences; (2) too many programmers either don't know how to correct for TZ correct -- especially with DST -- or they don't even try due to ignorance or laziness. Many of the "
+     },
+     {
+      "repo": "orientechnologies/orientdb",
+      "number": 7081,
+      "title": "Better support for time expression",
+      "url": "https://github.com/orientechnologies/orientdb/issues/7081",
+      "state": "closed",
+      "comments": 25,
+      "reactions": 3,
+      "created": "2017-01-14",
+      "body": "It would be cool having something like:\r\n\r\n```sql\r\nselect * from Log where date >= date() - 1h\r\n```\r\n\r\nIn this case `h` stands for hour. We could have `d` for days. This query extract all the logs of last 24h:\r\n\r\n```sql\r\nselect * from Log where date >= date() - 1d\r\n```\r\n"
+     },
+     {
+      "repo": "lancedb/lancedb",
+      "number": 2329,
+      "title": "Feature: Support Chinese/CJK text search in BM25 indexing",
+      "url": "https://github.com/lancedb/lancedb/issues/2329",
+      "state": "open",
+      "comments": 2,
+      "reactions": 1,
+      "created": "2025-04-12",
+      "body": "### SDK\n\nRust or Python\n\n### Description\n\nCurrently, BM25 fulltext search function does not support Chinese, Can Chinese support be added? There are some third-party plugins that can achieve this, such as tantivy-jieba or cang-jie"
+     },
+     {
+      "repo": "GrafeoDB/grafeo",
+      "number": 741,
+      "title": "Full-text search: stemming/morphology support for BM25 text indexes",
+      "url": "https://github.com/GrafeoDB/grafeo/issues/741",
+      "state": "open",
+      "comments": 0,
+      "reactions": 0,
+      "created": "2026-11-05",
+      "body": "## Summary\n\nGrafeo's built-in BM25 text search (0.6.1) ships tokenizers `simple`, `standard` and `cjk_bigram`, but no stemmer. For morphologically rich languages (Russian, in our case) recall is very low without stemming: a query for \"\u0441\u043e\u0433\u043b\u0430\u0441\u043e\u0432\u0430\u043d\u0438\u0435\" does not match documents containing \"\u0441\u043e\u0433\u043b\u0430\u0441\u043e\u0432\u0430\u0442\u044c\"/\"\u0441\u043e\u0433\u043b\u0430\u0441\u043e\u0432\u0430\u043d\u0438\u044f\".\n\nMeasured on a synthetic corpus (60 docs, 30 queries, single annotator): raw BM25 Rec"
+     }
+    ]
+   },
+   "key-value": {
+    "total": 2045,
+    "top": [
+     {
+      "repo": "arangodb/arangodb",
+      "number": 602,
+      "title": "Live queries / change feeds / server push / streaming / \"realtime\"",
+      "url": "https://github.com/arangodb/arangodb/issues/602",
+      "state": "open",
+      "comments": 96,
+      "reactions": 92,
+      "created": "2013-10-07",
+      "body": "Copied from an email:\n\nI'd suggest a feature for some next version of arangoDB. The introduced async execution seems a nice idea. Is there a plan to implement websockets too? It would be a good extension of async execution, and eliminate the continuous polling from the client side (simplify the code on client side, and means less server and network overhead).\n"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 103,
+      "title": "SurrealDB is not a database",
+      "url": "https://github.com/surrealdb/surrealdb/issues/103",
+      "state": "closed",
+      "comments": 20,
+      "reactions": 35,
+      "created": "2022-09-04",
+      "body": "### Is your feature request related to a problem?\n\nI just came across _SurrealDB_ and was curious about the underlying system in place. However, very soon I realized that calling Surreal a database is extremely misleading, especially from an academic point of view (and since I research database systems this is very incorrect).\r\n\r\nWhat you're building is essentially a \"query engine\" or \"data API\" o"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 1714,
+      "title": "Discussion: Support for iOS and Android",
+      "url": "https://github.com/surrealdb/surrealdb/issues/1714",
+      "state": "open",
+      "comments": 8,
+      "reactions": 34,
+      "created": "2023-03-16",
+      "body": "### Is your feature request related to a problem?\n\nNo, only a request\n\n### Describe the solution\n\nAdd support to run inside iOS and Android mobile applications\n\n### Alternative methods\n\nThe current alternative is use sqlite\n\n### SurrealDB version\n\nany\n\n### Contact Details\n\npaulocoutinhox@gmail.com\n\n### Is there an existing issue for this?\n\n- [X] I have searched the existing issues\n\n### Code of Con"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 1768,
+      "title": "Add support for SERIAL and BIGSERIAL type",
+      "url": "https://github.com/duckdb/duckdb/issues/1768",
+      "state": "open",
+      "comments": 18,
+      "reactions": 20,
+      "created": "2021-05-16",
+      "body": "See [here](https://www.postgresql.org/docs/9.1/datatype-numeric.html). This is essentially a shortcut for creating a sequence, and assigning that sequence as the default value for the column."
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 61,
+      "title": "Support for UPSERT statements",
+      "url": "https://github.com/duckdb/duckdb/issues/61",
+      "state": "closed",
+      "comments": 14,
+      "reactions": 19,
+      "created": "2018-12-06",
+      "body": "This is supported by both SQLite and PostgreSQL, so we probably should too\r\n\r\nhttps://www.sqlite.org/lang_UPSERT.html\r\n"
+     },
+     {
+      "repo": "arangodb/arangodb",
+      "number": 210,
+      "title": "Suggestion: TTL Collections (Very good for session management, amongst other things)",
+      "url": "https://github.com/arangodb/arangodb/issues/210",
+      "state": "closed",
+      "comments": 16,
+      "reactions": 19,
+      "created": "2012-09-29",
+      "body": "A nice addon for managing user-sessions without having the application do all the work, would be the existence of TTL -Collections.\n\nThis is much like a very nice feature that was added to MongoDB lately, but with a different approach => http://docs.mongodb.org/manual/tutorial/expire-data/\n\nIn MongoDB the expirationAfterSeconds must be set on the collection when the index is created.\nFor flexibili"
+     }
+    ]
+   },
+   "JSON": {
+    "total": 408,
+    "top": [
+     {
+      "repo": "duckdb/duckdb",
+      "number": 3774,
+      "title": "Allow DuckDB to query a JSON file the same way it can query a CSV.",
+      "url": "https://github.com/duckdb/duckdb/issues/3774",
+      "state": "closed",
+      "comments": 5,
+      "reactions": 28,
+      "created": "2022-06-06",
+      "body": "It would be really awesome if you could treat a file containing a JSON array or lines containing single JSON objects as a table and have DuckDB automatically determine the schema.\r\n\r\n"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 14919,
+      "title": "JSON/CSV auto detection of ISO 8601 Timestamp strings with time zone offset",
+      "url": "https://github.com/duckdb/duckdb/issues/14919",
+      "state": "closed",
+      "comments": 8,
+      "reactions": 12,
+      "created": "2024-11-20",
+      "body": "### What happens?\r\n\r\n## Overview\r\n\r\nHi duckDB team,\r\n\r\nIn the documentation, it appears that the `read_json_auto` function should handle properly parsing `ISO 8601` formatted timestamp strings: https://duckdb.org/docs/data/json/loading_json#json-read-functions\r\n\r\n> dateformat\tSpecifies the date format to use when parsing dates. See [Date Format]\tVARCHAR\t'iso'\r\n\r\nUnfortunately, it doesn't look like"
+     },
+     {
+      "repo": "surrealdb/surrealdb",
+      "number": 201,
+      "title": "Feature: Introspection queries (GraphQL-like)",
+      "url": "https://github.com/surrealdb/surrealdb/issues/201",
+      "state": "closed",
+      "comments": 2,
+      "reactions": 7,
+      "created": "2022-09-17",
+      "body": "### Is your feature request related to a problem?\r\n\r\nThe problem is that I wish I could use SurrealQL instead of GraphQL on the client (browser) but the really huge benefits of GraphQL is that it autogenerates API docs for you (screenshot from GraphiQL below), and more then that it auto-completes field names as you type and has experience similar to strong-typed languages, so it shows errors for e"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 19512,
+      "title": "`errors_as_json` always reports the same error position when running queries via json_execute_serialized_sql()",
+      "url": "https://github.com/duckdb/duckdb/issues/19512",
+      "state": "closed",
+      "comments": 3,
+      "reactions": 5,
+      "created": "2025-10-27",
+      "body": "### What happens?\n\nWhen executing a query through `json_execute_serialized_sql()`, the JSON error object returns a `position` field that does not correspond to the location of the error in the original SQL.\n\nInstead of pointing at the actual character offset of the failing identifier inside the user's SQL text, the `position` value is always the location of `json_execute_serialized_sql()` - even a"
+     },
+     {
+      "repo": "kuzudb/kuzu",
+      "number": 3609,
+      "title": "Feature: Json type support",
+      "url": "https://github.com/kuzudb/kuzu/issues/3609",
+      "state": "closed",
+      "comments": 3,
+      "reactions": 4,
+      "created": "2024-06-10",
+      "body": "# Design goal\r\n1. Support json in the kernel and use as if it is an internal type in the system.\r\ne.g. DDL: \r\n`CREATE NODE TABLE PERSON (ID INT64, DESCRIPTION JSON)`\r\n       Data Insertion: \r\n`CREATE (p:PERSON {ID: 5, DESCRIPTION: '{ \"family\": \"anatidae\", \"species\": [ \"duck\", \"goose\", \"swan\", null ] }'})`\r\n2. Json can be install and loaded as an official extension using cypher queries:\r\n`INSTALL J"
+     },
+     {
+      "repo": "duckdb/duckdb",
+      "number": 17129,
+      "title": "ALLOCATOR runs out of memory when upserting json objects",
+      "url": "https://github.com/duckdb/duckdb/issues/17129",
+      "state": "closed",
+      "comments": 6,
+      "reactions": 3,
+      "created": "2025-04-15",
+      "body": "### What happens?\n\nThere appears to be a memory leak or inefficient memory cleanup when repeatedly upserting (INSERT OR REPLACE) JSON data into a DuckDB table. When performing multiple upsert operations with the same primary key, memory usage continues to grow until it eventually exceeds the configured memory limit, resulting in an \"Out of Memory Error\".\n\n\n### To Reproduce\n\n1. Set a memory limit ("
+     }
+    ]
+   }
+  }
+ },
+ "probe": {
+  "topic": "geospatial OR geolocation OR geofence OR PostGIS",
+  "sum_of_single": 67,
+  "combined": 67
+ }
+}

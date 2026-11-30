@@ -1,0 +1,1800 @@
+{
+ "fetched": "2026-11-30",
+ "global": {
+  "FTS5 CJK": {
+   "total": 659,
+   "top": [
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 23717,
+     "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+     "state": "open",
+     "comments": 26,
+     "reactions": 21,
+     "created": "2026-05-11",
+     "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+    },
+    {
+     "repo": "tdlib/td",
+     "number": 1004,
+     "title": "Searching does not work properly for CJK ideographs",
+     "url": "https://github.com/tdlib/td/issues/1004",
+     "state": "open",
+     "comments": 12,
+     "reactions": 8,
+     "created": "2020-04-14",
+     "body": "Hello,\r\n\r\nTelegram's searching ability is poor when it comes to Chinese-Japanese-Korean ideographs, which leads to difficulty in promoting it around Taiwan.\r\n\r\nI tried to find out the cause. I took a look in [MessagesDb.cpp](td/telegram/MessagesDb.cpp) and find that Telegram uses SQLite to restore messages and **FTS5** module to make a search table.\r\n\r\nAnd that is the point. FTS5 splits string int"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 14829,
+     "title": "FTS5 unicode61 tokenizer silently drops CJK characters, LIKE fallback only triggers on zero results",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/14829",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 3,
+     "created": "2026-04-24",
+     "body": "## Bug: CJK full-text search returns incomplete results\n\n### Summary\n\nThe `search_messages()` method in `hermes_state.py` uses FTS5 with the default `unicode61` tokenizer for session search. This tokenizer **silently drops many CJK characters**, causing Chinese/Japanese/Korean queries to return **incomplete results**. The existing LIKE fallback only activates when FTS5 returns **zero matches**, so"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 37447,
+     "title": "Show & Tell: DIKW Memory System \u2014 4-layer self-healing loop for Holographic memory",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/37447",
+     "state": "open",
+     "comments": 2,
+     "reactions": 2,
+     "created": "2026-06-02",
+     "body": "I built a **4-layer self-healing memory closure** on top of Hermes Agent's Holographic memory plugin.\n\n**The four layers:**\n\n**1\ufe0f\u20e3 Auto-trigger** \u2014 SKILL.md triggers keywords are matched against user messages at runtime. Matching skills injected into context automatically.\n\n**2\ufe0f\u20e3 Capacity management** \u2014 MEMORY.md usage checked weekly. Above 85%, DIKW triage: details \u2192 vault, methodology \u2192 fact_sto"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 3610,
+     "title": "[plan-22] Chroma Sidecar Contract \u2014 host-safe spawn with pinned deps and a clean env, single-writer upsert sync, honest fallback (or retire the sidecar)",
+     "url": "https://github.com/thedotmack/claude-mem/issues/3610",
+     "state": "open",
+     "comments": 18,
+     "reactions": 2,
+     "created": "2026-08-16",
+     "body": "# [plan-22] Chroma Sidecar Contract \u2014 host-safe spawn with pinned deps and a clean env, single-writer upsert sync, honest fallback (or retire the sidecar)\n\n> **Tracker:** #3610 \u00b7 **Design doc:** `plans/22-chroma-sidecar-contract.md` \u00b7 **Series:** plan-14 #3602 \u00b7 plan-15 #3603 \u00b7 plan-16 #3604 \u00b7 plan-17 #3605 \u00b7 plan-18 #3606 \u00b7 plan-19 #3607 \u00b7 plan-20 #3608 \u00b7 plan-21 #3609 \u00b7 plan-22 #3610 \u00b7 plan-23 #"
+    }
+   ]
+  },
+  "FTS5 Chinese": {
+   "total": 449,
+   "top": [
+    {
+     "repo": "tdlib/td",
+     "number": 1004,
+     "title": "Searching does not work properly for CJK ideographs",
+     "url": "https://github.com/tdlib/td/issues/1004",
+     "state": "open",
+     "comments": 12,
+     "reactions": 8,
+     "created": "2020-04-14",
+     "body": "Hello,\r\n\r\nTelegram's searching ability is poor when it comes to Chinese-Japanese-Korean ideographs, which leads to difficulty in promoting it around Taiwan.\r\n\r\nI tried to find out the cause. I took a look in [MessagesDb.cpp](td/telegram/MessagesDb.cpp) and find that Telegram uses SQLite to restore messages and **FTS5** module to make a search table.\r\n\r\nAnd that is the point. FTS5 splits string int"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    },
+    {
+     "repo": "duanyytop/agents-radar",
+     "number": 134,
+     "title": "\ud83e\udd9e OpenClaw Ecosystem Digest 2026-03-11",
+     "url": "https://github.com/duanyytop/agents-radar/issues/134",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 4,
+     "created": "2026-03-11",
+     "body": "# OpenClaw Ecosystem Digest 2026-03-11\n\n> Issues: 500 | PRs: 500 | Projects covered: 12 | Generated: 2026-03-11 00:06 UTC\n\n- [OpenClaw](https://github\u200b.com/openclaw/openclaw)\n- [NanoBot](https://github\u200b.com/HKUDS/nanobot)\n- [Zeroclaw](https://github\u200b.com/zeroclaw-labs/zeroclaw)\n- [PicoClaw](https://github\u200b.com/sipeed/picoclaw)\n- [NanoClaw](https://github\u200b.com/qwibitai/nanoclaw)\n- [IronClaw](https:"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 14829,
+     "title": "FTS5 unicode61 tokenizer silently drops CJK characters, LIKE fallback only triggers on zero results",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/14829",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 3,
+     "created": "2026-04-24",
+     "body": "## Bug: CJK full-text search returns incomplete results\n\n### Summary\n\nThe `search_messages()` method in `hermes_state.py` uses FTS5 with the default `unicode61` tokenizer for session search. This tokenizer **silently drops many CJK characters**, causing Chinese/Japanese/Korean queries to return **incomplete results**. The existing LIKE fallback only activates when FTS5 returns **zero matches**, so"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 37447,
+     "title": "Show & Tell: DIKW Memory System \u2014 4-layer self-healing loop for Holographic memory",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/37447",
+     "state": "open",
+     "comments": 2,
+     "reactions": 2,
+     "created": "2026-06-02",
+     "body": "I built a **4-layer self-healing memory closure** on top of Hermes Agent's Holographic memory plugin.\n\n**The four layers:**\n\n**1\ufe0f\u20e3 Auto-trigger** \u2014 SKILL.md triggers keywords are matched against user messages at runtime. Matching skills injected into context automatically.\n\n**2\ufe0f\u20e3 Capacity management** \u2014 MEMORY.md usage checked weekly. Above 85%, DIKW triage: details \u2192 vault, methodology \u2192 fact_sto"
+    },
+    {
+     "repo": "openclaw/openclaw",
+     "number": 110500,
+     "title": "BM25 textScore always 0 for Chinese/CJK queries in hybrid search",
+     "url": "https://github.com/openclaw/openclaw/issues/110500",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 2,
+     "created": "2026-07-18",
+     "body": "## Bug Description\n\nBM25 keyword scoring (`textScore`) always returns **0** for queries containing Chinese (or other CJK) text in hybrid search mode. English queries work correctly.\n\n## Environment\n\n- OpenClaw version: 2026.7.1\n- FTS tokenizer: `trigram`\n- Hybrid search: enabled (vectorWeight=0.6, textWeight=0.4)\n- Index: 9740 chunks, rebuilt after tokenizer change\n\n## Root Cause\n\nIn `dist/manager"
+    }
+   ]
+  },
+  "FTS5 Korean": {
+   "total": 149,
+   "top": [
+    {
+     "repo": "tdlib/td",
+     "number": 1004,
+     "title": "Searching does not work properly for CJK ideographs",
+     "url": "https://github.com/tdlib/td/issues/1004",
+     "state": "open",
+     "comments": 12,
+     "reactions": 8,
+     "created": "2020-04-14",
+     "body": "Hello,\r\n\r\nTelegram's searching ability is poor when it comes to Chinese-Japanese-Korean ideographs, which leads to difficulty in promoting it around Taiwan.\r\n\r\nI tried to find out the cause. I took a look in [MessagesDb.cpp](td/telegram/MessagesDb.cpp) and find that Telegram uses SQLite to restore messages and **FTS5** module to make a search table.\r\n\r\nAnd that is the point. FTS5 splits string int"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 14829,
+     "title": "FTS5 unicode61 tokenizer silently drops CJK characters, LIKE fallback only triggers on zero results",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/14829",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 3,
+     "created": "2026-04-24",
+     "body": "## Bug: CJK full-text search returns incomplete results\n\n### Summary\n\nThe `search_messages()` method in `hermes_state.py` uses FTS5 with the default `unicode61` tokenizer for session search. This tokenizer **silently drops many CJK characters**, causing Chinese/Japanese/Korean queries to return **incomplete results**. The existing LIKE fallback only activates when FTS5 returns **zero matches**, so"
+    },
+    {
+     "repo": "openclaw/openclaw",
+     "number": 110500,
+     "title": "BM25 textScore always 0 for Chinese/CJK queries in hybrid search",
+     "url": "https://github.com/openclaw/openclaw/issues/110500",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 2,
+     "created": "2026-07-18",
+     "body": "## Bug Description\n\nBM25 keyword scoring (`textScore`) always returns **0** for queries containing Chinese (or other CJK) text in hybrid search mode. English queries work correctly.\n\n## Environment\n\n- OpenClaw version: 2026.7.1\n- FTS tokenizer: `trigram`\n- Hybrid search: enabled (vectorWeight=0.6, textWeight=0.4)\n- Index: 9740 chunks, rebuilt after tokenizer change\n\n## Root Cause\n\nIn `dist/manager"
+    },
+    {
+     "repo": "mksglu/context-mode",
+     "number": 61,
+     "title": "batch_execute silently drops content when combined output exceeds 100KB + BM25 unusable for non-English documents",
+     "url": "https://github.com/mksglu/context-mode/issues/61",
+     "state": "closed",
+     "comments": 2,
+     "reactions": 2,
+     "created": "2026-03-04",
+     "body": "## Description\n\nWhen using `batch_execute` to read multiple documentation files in a single call, I discovered several compounding issues that result in **silent data loss** \u2014 no errors are raised, but the content returned is incomplete or entirely wrong.\n\n---\n\n## Issue 1: Combined output truncation silently drops entire command outputs\n\nWhen multiple `cat` commands are batched together and their "
+    },
+    {
+     "repo": "tommy0103/obelisk",
+     "number": 9,
+     "title": "CJK session content is unsearchable via FTS5 (default unicode61 tokenizer) \u2014 consider trigram",
+     "url": "https://github.com/tommy0103/obelisk/issues/9",
+     "state": "open",
+     "comments": 1,
+     "reactions": 1,
+     "created": "2026-07-30",
+     "body": "## Problem\n\n`messages_fts` is created without a `tokenize` option (packages/core/src/schema.sql:37), so FTS5 defaults to `unicode61`. unicode61 treats consecutive CJK characters as a single token, which makes transcripts written in Chinese/Japanese/Korean effectively unsearchable through `search()`:\n\n1. **CJK phrases: zero hits.** A sentence is indexed as one giant glued token, so no sub-phrase ev"
+    }
+   ]
+  },
+  "FTS5 Japanese": {
+   "total": 235,
+   "top": [
+    {
+     "repo": "tdlib/td",
+     "number": 1004,
+     "title": "Searching does not work properly for CJK ideographs",
+     "url": "https://github.com/tdlib/td/issues/1004",
+     "state": "open",
+     "comments": 12,
+     "reactions": 8,
+     "created": "2020-04-14",
+     "body": "Hello,\r\n\r\nTelegram's searching ability is poor when it comes to Chinese-Japanese-Korean ideographs, which leads to difficulty in promoting it around Taiwan.\r\n\r\nI tried to find out the cause. I took a look in [MessagesDb.cpp](td/telegram/MessagesDb.cpp) and find that Telegram uses SQLite to restore messages and **FTS5** module to make a search table.\r\n\r\nAnd that is the point. FTS5 splits string int"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 14829,
+     "title": "FTS5 unicode61 tokenizer silently drops CJK characters, LIKE fallback only triggers on zero results",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/14829",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 3,
+     "created": "2026-04-24",
+     "body": "## Bug: CJK full-text search returns incomplete results\n\n### Summary\n\nThe `search_messages()` method in `hermes_state.py` uses FTS5 with the default `unicode61` tokenizer for session search. This tokenizer **silently drops many CJK characters**, causing Chinese/Japanese/Korean queries to return **incomplete results**. The existing LIKE fallback only activates when FTS5 returns **zero matches**, so"
+    },
+    {
+     "repo": "openclaw/openclaw",
+     "number": 110500,
+     "title": "BM25 textScore always 0 for Chinese/CJK queries in hybrid search",
+     "url": "https://github.com/openclaw/openclaw/issues/110500",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 2,
+     "created": "2026-07-18",
+     "body": "## Bug Description\n\nBM25 keyword scoring (`textScore`) always returns **0** for queries containing Chinese (or other CJK) text in hybrid search mode. English queries work correctly.\n\n## Environment\n\n- OpenClaw version: 2026.7.1\n- FTS tokenizer: `trigram`\n- Hybrid search: enabled (vectorWeight=0.6, textWeight=0.4)\n- Index: 9740 chunks, rebuilt after tokenizer change\n\n## Root Cause\n\nIn `dist/manager"
+    },
+    {
+     "repo": "mksglu/context-mode",
+     "number": 61,
+     "title": "batch_execute silently drops content when combined output exceeds 100KB + BM25 unusable for non-English documents",
+     "url": "https://github.com/mksglu/context-mode/issues/61",
+     "state": "closed",
+     "comments": 2,
+     "reactions": 2,
+     "created": "2026-03-04",
+     "body": "## Description\n\nWhen using `batch_execute` to read multiple documentation files in a single call, I discovered several compounding issues that result in **silent data loss** \u2014 no errors are raised, but the content returned is incomplete or entirely wrong.\n\n---\n\n## Issue 1: Combined output truncation silently drops entire command outputs\n\nWhen multiple `cat` commands are batched together and their "
+    },
+    {
+     "repo": "openclaw/openclaw",
+     "number": 205667,
+     "title": "[Bug]: knowledge_grep never matches CJK words inside a sentence (FTS5 unicode61 has no CJK segmentation)",
+     "url": "https://github.com/openclaw/openclaw/issues/205667",
+     "state": "open",
+     "comments": 1,
+     "reactions": 1,
+     "created": "2026-11-26",
+     "body": "**Bug type:** Behavior bug (incorrect output/state without crash)\n\n## Summary\n`knowledge_grep` returns 0 hits for a Chinese or Japanese word that sits inside a longer CJK sentence, and for Latin tokens glued to CJK text (e.g. `NAS` in `\u6309NAS\u65b9\u5f0f`), even though the record is indexed. The keyword corpus is created in `extensions/knowledge/src/retrieval.ts` with `tokenize='unicode61 remove_diacritics 2'"
+    }
+   ]
+  },
+  "FTS5 tokenizer": {
+   "total": 1909,
+   "top": [
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 23717,
+     "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+     "state": "open",
+     "comments": 26,
+     "reactions": 21,
+     "created": "2026-05-11",
+     "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+    },
+    {
+     "repo": "coveragepy/coveragepy",
+     "number": 1082,
+     "title": "ASGI app misses coverage lines after awaiting async sqlalchemy code ",
+     "url": "https://github.com/coveragepy/coveragepy/issues/1082",
+     "state": "closed",
+     "comments": 18,
+     "reactions": 14,
+     "created": "2020-12-28",
+     "body": "**Describe the bug**\r\n\r\nThis may be a very specialized problem, but since it concerns very widely used libraries I thought it would be helpful to report:\r\n\r\nWithin an ASGI app (the example uses starlette here), using the new async/await engine in sqlalchemy results in any lines AFTER usage of the database engine not being recognized in coverage.\r\n\r\n**To Reproduce**\r\n\r\nHow can we reproduce the prob"
+    },
+    {
+     "repo": "tdlib/td",
+     "number": 1004,
+     "title": "Searching does not work properly for CJK ideographs",
+     "url": "https://github.com/tdlib/td/issues/1004",
+     "state": "open",
+     "comments": 12,
+     "reactions": 8,
+     "created": "2020-04-14",
+     "body": "Hello,\r\n\r\nTelegram's searching ability is poor when it comes to Chinese-Japanese-Korean ideographs, which leads to difficulty in promoting it around Taiwan.\r\n\r\nI tried to find out the cause. I took a look in [MessagesDb.cpp](td/telegram/MessagesDb.cpp) and find that Telegram uses SQLite to restore messages and **FTS5** module to make a search table.\r\n\r\nAnd that is the point. FTS5 splits string int"
+    },
+    {
+     "repo": "coveragepy/coveragepy",
+     "number": 1653,
+     "title": "No source for code: '<path to project>/config-3.py' thrown when generating report",
+     "url": "https://github.com/coveragepy/coveragepy/issues/1653",
+     "state": "closed",
+     "comments": 12,
+     "reactions": 7,
+     "created": "2023-07-12",
+     "body": "**Describe the bug**\r\nAfter having run `coverage`, I try to generate a report using `coverage report -m --omit=\"tests/*\",\"*__init__.py\"`. No report is generated and I'm greeted with this error: \r\n\r\n`No source for code: '<path to project>/config-3.py'.`\r\n\r\nThis error is encountered in version: __7.2.7__\r\n\r\n**To Reproduce**\r\nPython: 3.9.16\r\nPipenv: 2023.3.20\r\nCoverage version: 7.2.7\r\nOutput of `cove"
+    },
+    {
+     "repo": "rusqlite/rusqlite",
+     "number": 689,
+     "title": "Custom FTS5 tokenizer support",
+     "url": "https://github.com/rusqlite/rusqlite/issues/689",
+     "state": "open",
+     "comments": 1,
+     "reactions": 6,
+     "created": "2020-04-07",
+     "body": "Have poked at adding this a few times, filing an issue for future reference, I don't think its a high priority feature. Eventually I'll get back to it.\r\n\r\nSQLite documentation: https://www.sqlite.org/fts5.html#custom_tokenizers\r\n\r\nSwift's GRDB has it and I've always been jealous of it: https://github.com/groue/GRDB.swift/blob/master/Documentation/FTS5Tokenizers.md"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    }
+   ]
+  },
+  "FTS5 trigram": {
+   "total": 1387,
+   "top": [
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 23717,
+     "title": "RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/23717",
+     "state": "open",
+     "comments": 26,
+     "reactions": 21,
+     "created": "2026-05-11",
+     "body": "# RFC: Pluggable SessionDB Provider \u2014 PostgreSQL, MySQL, and Beyond\n\n**Tracking Issue: (to be created)**\n\n---\n\n## 1. Problem Statement\n\n### 1.1 The Hot-Update Death Spiral\n\nWhen running Hermes and simultaneously updating it (`git pull`/`hermes update`), the shared `state.db` SQLite file inevitably suffers:\n\n1. **Process A (old version)** has an open SQLite connection with WAL mode, mid-write\n2. **"
+    },
+    {
+     "repo": "anomalyco/opencode",
+     "number": 54863,
+     "title": "[FEATURE]: Indexed cross-session transcript search in the V2 SDK (SQLite FTS5)",
+     "url": "https://github.com/anomalyco/opencode/issues/54863",
+     "state": "open",
+     "comments": 3,
+     "reactions": 3,
+     "created": "2026-10-12",
+     "body": "**Problem**\n\nThere is no fast way to find sessions by what was said in them. `session.list({ search })` only matches titles (`LIKE` on `session.title`). To find a session by content, Kimaki (Discord bot on the V2 SDK) lists every session, then pages `message.list` for each one and scans the text client side. With thousands of sessions this takes minutes.\n\nRelated: #45801 asks for search scoped to "
+    },
+    {
+     "repo": "cloudflare/developer-platform",
+     "number": 43,
+     "title": "\ud83d\udc1b BUG: Cannot back up D1 DB with virtual tables",
+     "url": "https://github.com/cloudflare/developer-platform/issues/43",
+     "state": "open",
+     "comments": 2,
+     "reactions": 2,
+     "created": "2024-07-22",
+     "body": "### Which Cloudflare product(s) does this pertain to?\r\n\r\nD1\r\n\r\n### What version(s) of the tool(s) are you using?\r\n\r\n3.65.1\r\n\r\n### What version of Node are you using?\r\n\r\nv20.14.0\r\n\r\n### What operating system and version are you using?\r\n\r\nLinux Mint 21.3 (Kernel 5.15.0-113-generic)\r\n\r\n### Describe the Bug\r\n\r\n### Observed behavior\r\nWrangler exits with an error message when backing up a database that "
+    },
+    {
+     "repo": "Martian-Engineering/lossless-claw",
+     "number": 29,
+     "title": "Feature Request: PostgreSQL backend support",
+     "url": "https://github.com/Martian-Engineering/lossless-claw/issues/29",
+     "state": "open",
+     "comments": 5,
+     "reactions": 2,
+     "created": "2026-03-10",
+     "body": "## Summary\n\nIt would be great to have PostgreSQL as an alternative backend to SQLite for LCM storage. This unlocks several capabilities that are difficult or impossible with SQLite:\n\n### Motivation\n\n- **Multi-agent shared memory** \u2014 Multiple OpenClaw instances (e.g., separate agents on different containers) can read/write the same conversation store concurrently without SQLite file locking issues\n"
+    },
+    {
+     "repo": "element-hq/synapse",
+     "number": 20092,
+     "title": "Message search only matches whole words \u2014 proposal for opt-in substring search",
+     "url": "https://github.com/element-hq/synapse/issues/20092",
+     "state": "open",
+     "comments": 0,
+     "reactions": 2,
+     "created": "2026-08-11",
+     "body": "**Description:**\n\n## The problem\n\nThe current message search functionality is not behaving the way many users would expect. \n\nSome examples:\n- #1426  *\"searching for 'foo' doesn't return 'foo.png'\"* \n- #3024  searching for a URL returns nothing. \n- #10559  queries containing stop words return nothing. \n- #12609  `C++20` gives unhelpful results. \n\nI've reproduced each of these on current `develop`."
+    },
+    {
+     "repo": "openclaw/openclaw",
+     "number": 110500,
+     "title": "BM25 textScore always 0 for Chinese/CJK queries in hybrid search",
+     "url": "https://github.com/openclaw/openclaw/issues/110500",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 2,
+     "created": "2026-07-18",
+     "body": "## Bug Description\n\nBM25 keyword scoring (`textScore`) always returns **0** for queries containing Chinese (or other CJK) text in hybrid search mode. English queries work correctly.\n\n## Environment\n\n- OpenClaw version: 2026.7.1\n- FTS tokenizer: `trigram`\n- Hybrid search: enabled (vectorWeight=0.6, textWeight=0.4)\n- Index: 9740 chunks, rebuilt after tokenizer change\n\n## Root Cause\n\nIn `dist/manager"
+    }
+   ]
+  },
+  "FTS5 bm25": {
+   "total": 3350,
+   "top": [
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 6715,
+     "title": "Integration: agentmemory as a memory provider plugin for Hermes",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/6715",
+     "state": "open",
+     "comments": 7,
+     "reactions": 8,
+     "created": "2026-04-09",
+     "body": "We built a memory provider plugin that connects agentmemory to Hermes Agent. Sharing the approach here in case it's useful for other memory providers too.\n\n## The gap this fills\n\nHermes has MEMORY.md + USER.md + SQLite FTS5 for session search. That covers single-agent recall well. What it doesn't cover:\n\n1. **Cross-agent memory.** If a developer uses Hermes for some tasks and Claude Code or Cursor"
+    },
+    {
+     "repo": "NousResearch/hermes-agent",
+     "number": 844,
+     "title": "Feature: Knowledgebase RAG System \u2014 User-Configured Document Directory with Local Embedding, Hybrid Search & Auto-Retrieval",
+     "url": "https://github.com/NousResearch/hermes-agent/issues/844",
+     "state": "open",
+     "comments": 10,
+     "reactions": 8,
+     "created": "2026-03-10",
+     "body": "## Overview\n\nHermes Agent needs a knowledgebase RAG system that lets users point to a directory (or multiple directories) of documents and have the agent automatically index, embed, and retrieve relevant content during conversations. This is the **retrieval pipeline** that powers the workspace concept described in #531 and complements the semantic code search in #489.\n\nThe core UX: set a directory"
+    },
+    {
+     "repo": "LDPrompt/lingque",
+     "number": 1,
+     "title": "\u5173\u4e8e LDPrompt/lingque \u9879\u76ee\u6284\u88ad\u7075\u96c0\uff08LingQue\uff09\u6846\u67b6\u7684\u58f0\u660e",
+     "url": "https://github.com/LDPrompt/lingque/issues/1",
+     "state": "open",
+     "comments": 25,
+     "reactions": 7,
+     "created": "2026-04-15",
+     "body": "## \u5199\u5728\u524d\u9762\n\n\u6211\u5bb6\u6709\u4e24\u53ea\u9e66\u9e49\u3002\n\n\u5b83\u4e0d\u662f\u4ec0\u4e48\u540d\u8d35\u54c1\u79cd\uff0c\u5c31\u662f\u4e00\u53ea\u666e\u901a\u7684\u864e\u76ae\u548c\u5c0f\u592a\u9633\u9e66\u9e49\u3002\u4f46\u5b83\u4eec\u806a\u660e\u5f97\u8ba9\u4eba\u5403\u60ca\u2014\u2014\u5b83\u4f1a\u89c2\u5bdf\u4f60\u7684\u4e60\u60ef\uff0c\u8bb0\u4f4f\u4f60\u6bcf\u5929\u51e0\u70b9\u8d77\u5e8a\uff0c\u77e5\u9053\u4f60\u6253\u5f00\u51b0\u7bb1\u610f\u5473\u7740\u6709\u6c34\u679c\u53ef\u4ee5\u8e6d\u3002\u5b83\u4f1a\u5728\u4f60\u60c5\u7eea\u4f4e\u843d\u7684\u65f6\u5019\u53cd\u5e38\u5730\u5b89\u9759\u4e0b\u6765\uff0c\u6b6a\u7740\u5934\u770b\u4f60\u3002\u5b83\u4e0d\u662f\u5728\u6267\u884c\u6307\u4ee4\uff0c\u5b83\u662f\u5728**\u7406\u89e3\u4f60**\u3002\n\n2026 \u5e74 1 \u6708\uff0c\u5f53\u6211\u51b3\u5b9a\u505a\u4e00\u4e2a\u771f\u6b63\u6709\u8bb0\u5fc6\u3001\u4f1a\u6210\u957f\u7684 AI \u4f34\u4fa3\u6846\u67b6\u65f6\uff0c\u6211\u4e00\u79d2\u949f\u5c31\u60f3\u5230\u4e86\u5b83\u4eec\u3002\u7075\u96c0\u2014\u2014\u4e00\u53ea\u7075\u6027\u7684\u9e1f\u3002\u4e0d\u662f\u4ec0\u4e48\u5927\u6a21\u578b\u672f\u8bed\u7684\u62fc\u51d1\uff0c\u4e0d\u662f\u6280\u672f\u5173\u952e\u8bcd\u7684\u7f29\u5199\uff0c\u800c\u662f\u6765\u81ea\u771f\u5b9e\u5b58\u5728\u7684\u3001\u8ba9\u6211\u76f8\u4fe1\"\u975e\u4eba\u7c7b\u667a\u80fd\u4e5f\u53ef\u4ee5\u6709\u7406\u89e3\u529b\"\u7684\u5c0f\u5bb6\u4f19\u3002\u81f3\u4e8e\u540e\u6765\u6709\u4eba\u628a\u5305\u540d\u6539\u6210\u4e86 `lobster`\uff08\u9f99\u867e\uff09\uff0c\u6211\u53ea\u60f3\u8bf4\u2014\u2014\u7075\u96c0\u548c\u867e\u7c7b\u6ca1\u6709\u4efb\u4f55\u5173\u7cfb\u3002\n\n\u7075\u96c0\u4ece\u7b2c\u4e00\u5929\u8d77\u5c31\u662f\u5b8c\u5168\u516c\u5f00\u7684\u3002\u51e0\u767e\u6b21\u63d0\u4ea4\uff0c\u6bcf\u4e00\u6b21\u8bbe\u8ba1\u51b3\u7b56\u3001\u6bcf\u4e00\u4e2a\u67b6\u6784\u6f14\u5316\u3001\u6bcf\u4e00\u7bc7\u601d\u8003\u6587\u7ae0\uff0c\u5168\u90e8\u4e0d\u52a0\u906e\u63a9\u5730\u653e\u5728 GitHub \u4e0a\u3002\u6211\u751a\u81f3\u628a Agent \u81ea\u6211\u8fdb\u5316\u8fc7\u7a0b\u4e2d\u81ea\u52a8\u4ea7\u51fa\u7684 \u7b14\u8bb0\u6587\u7ae0\u3001\u5ba3\u4f20\u6587"
+    },
+    {
+     "repo": "abhigyanpatwari/GitNexus",
+     "number": 1170,
+     "title": "MCP read-only mode prevents FTS index creation \u2014 query/context/impact all return empty",
+     "url": "https://github.com/abhigyanpatwari/GitNexus/issues/1170",
+     "state": "closed",
+     "comments": 4,
+     "reactions": 7,
+     "created": "2026-04-28",
+     "body": "## MCP read-only mode prevents FTS index creation \u2192 all `query`/`context`/`impact` return empty\n\n### Summary\n\nWhen running GitNexus via MCP server (`npx gitnexus mcp`), the `query`, `context`, and `impact` tools all return empty results. The root cause is that the LadybugDB adapter opens the database in **read-only** mode for MCP queries, but the FTS (full-text search) index \u2014 needed for symbol re"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 119,
+     "title": "\ud83d\udcda QMD \u5b89\u88c5\u4f7f\u7528\u6307\u5357\uff1a\u672c\u5730\u77e5\u8bc6\u5e93\u641c\u7d22\u5f15\u64ce\u52a9\u529b Claude \u65e5\u5e38\u4f7f\u7528",
+     "url": "https://github.com/tobi/qmd/issues/119",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 6,
+     "created": "2026-02-05",
+     "body": "# QMD\uff1a\u672c\u5730\u77e5\u8bc6\u5e93\u7684\u667a\u80fd\u641c\u7d22\u5f15\u64ce\n\n## \u6982\u8ff0\n\nQMD (Query Markup Documents) \u662f\u4e00\u4e2a\u5b8c\u5168\u672c\u5730\u8fd0\u884c\u7684\u6587\u6863\u641c\u7d22\u5f15\u64ce\uff0c\u4e13\u4e3a Markdown \u7b14\u8bb0\u3001\u4f1a\u8bae\u8bb0\u5f55\u3001\u6587\u6863\u548c\u77e5\u8bc6\u5e93\u8bbe\u8ba1\u3002\u5b83\u7ed3\u5408\u4e86 BM25 \u5168\u6587\u641c\u7d22\u3001\u5411\u91cf\u8bed\u4e49\u641c\u7d22\u548c LLM \u91cd\u6392\u5e8f\uff0c\u4e3a AI Agent \u5de5\u4f5c\u6d41\u63d0\u4f9b\u5f3a\u5927\u652f\u6301\u3002\n\n**\u6838\u5fc3\u7279\u6027\uff1a**\n- \ud83d\udd0d \u4e09\u79cd\u641c\u7d22\u6a21\u5f0f\uff1aBM25 \u5173\u952e\u8bcd\u3001\u5411\u91cf\u8bed\u4e49\u3001\u6df7\u5408\u641c\u7d22+\u91cd\u6392\u5e8f\n- \ud83c\udfe0 \u5b8c\u5168\u672c\u5730\u8fd0\u884c\uff1a\u4f7f\u7528 GGUF \u6a21\u578b\uff0c\u65e0\u9700\u5916\u90e8 API\n- \ud83e\udd16 MCP \u534f\u8bae\u652f\u6301\uff1a\u4e0e Claude Desktop \u548c Claude Code \u6df1\u5ea6\u96c6\u6210\n- \u26a1 \u9ad8\u6027\u80fd\uff1a\u57fa\u4e8e SQLite FTS5 \u548c sqlite-vec\n- \ud83d\udce6 \u8f7b\u91cf\u7ea7\uff1a\u4f7f\u7528 Bun \u8fd0\u884c\u65f6\uff0c\u6a21\u578b\u603b\u5927\u5c0f\u7ea6 2GB\n\n## \u5b89\u88c5\u6b65\u9aa4\n\n### 1. \u7cfb\u7edf\u8981\u6c42\n\n```bash\n# \u5b89\u88c5 Bun (\u5982\u679c\u5c1a\u672a\u5b89\u88c5)\ncurl "
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    }
+   ]
+  },
+  "sqlite spatialite": {
+   "total": 6272,
+   "top": [
+    {
+     "repo": "qgis/QGIS",
+     "number": 33079,
+     "title": "Unable to use the \"light\" UI theme when the system appearance is using dark theme",
+     "url": "https://github.com/qgis/QGIS/issues/33079",
+     "state": "open",
+     "comments": 26,
+     "reactions": 16,
+     "created": "2019-11-26",
+     "body": "I'm using macOs Mojave with the standalone install (6c816b4204).\r\n1. At the OS Settings level, set the appearance mode to Light\r\n1. Open QGIS and from the settings --> Options --> General dialog, switch the UI theme value, close and reload QGIS: you get the expected theme\r\n1. Back to the OS Settings level, choose the dark theme for appearance\r\n1. Back now to QGIS, switch again between the UI theme"
+    },
+    {
+     "repo": "qgis/QGIS",
+     "number": 38572,
+     "title": "Dropdowns should not respond to mouse wheel movement until they are open",
+     "url": "https://github.com/qgis/QGIS/issues/38572",
+     "state": "open",
+     "comments": 32,
+     "reactions": 11,
+     "created": "2020-09-03",
+     "body": "**Describe the bug**\r\n\r\n3 times today I have changed my Point layer's Symbol type from Categorized to something else when accidentally hitting my mouse's scroll wheel while passing over the Symbol type dropdown. This results in me losing all the customization I have made to my Categorized Symbols - super frustrating.\r\n\r\n**How to Reproduce**\r\n\r\n1. Create a map with a Point layer\r\n2. Set the Point l"
+    },
+    {
+     "repo": "doctrine/dbal",
+     "number": 7081,
+     "title": "Add support for spatial / geometry types in DBAL",
+     "url": "https://github.com/doctrine/dbal/issues/7081",
+     "state": "open",
+     "comments": 10,
+     "reactions": 10,
+     "created": "2025-08-07",
+     "body": "Hi Doctrine team,\n\nI\u2019d like to propose adding support for spatial / geometry column types in DBAL (e.g., geometry, point, linestring, polygon, etc.).\n\nThese types are supported in several database platforms (e.g., MySQL, PostgreSQL with PostGIS, SQLite with SpatiaLite), and having native support for them in DBAL would improve schema introspection, migrations, and type mapping consistency.\n\nI under"
+    },
+    {
+     "repo": "NixOS/nixpkgs",
+     "number": 35444,
+     "title": "Possible package updates 2018-02-23",
+     "url": "https://github.com/NixOS/nixpkgs/issues/35444",
+     "state": "closed",
+     "comments": 9,
+     "reactions": 10,
+     "created": "2018-02-24",
+     "body": "Using the repology.org's API, I've generated a list of possible updates that can be made to the nix packages. It lists the current nixpkgs_unstable version on the left of the arrow and the version that exists in some other package manager on the right of the arrow. It is based on what is on the nixpkgs_unstable channel, so some of these might have already been updated. If you work on packages from"
+    },
+    {
+     "repo": "qgis/QGIS",
+     "number": 33778,
+     "title": "QGIS on Windows freezes/slows to an unusable crawl when Browser Panel is open",
+     "url": "https://github.com/qgis/QGIS/issues/33778",
+     "state": "open",
+     "comments": 30,
+     "reactions": 7,
+     "created": "2020-01-14",
+     "body": "<!--\r\nBug fixing and feature development is a community responsibility, and not the responsibility of the QGIS project alone.\r\nIf this bug report or feature request is high-priority for you, we suggest engaging a QGIS developer or support organisation and financially sponsoring a fix\r\n\r\nChecklist before submitting\r\n\r\n- [ ] Search through existing issue reports and gis.stackexchange.com to check wh"
+    },
+    {
+     "repo": "dbeaver/dbeaver",
+     "number": 6830,
+     "title": "SQLite: extension management UI",
+     "url": "https://github.com/dbeaver/dbeaver/issues/6830",
+     "state": "closed",
+     "comments": 0,
+     "reactions": 7,
+     "created": "2019-09-25",
+     "body": "We need some UI where we can manager (list/install/uninstall) SQLite extensions.\r\nMost straight solution is to add extra connection settings page. Thus it will be available for all SQLite clones.\r\n\r\nSpatiaLite and other similar \"drivers\" will depend on this feature."
+    }
+   ]
+  },
+  "sqlite rtree": {
+   "total": 4719,
+   "top": [
+    {
+     "repo": "drizzle-team/drizzle-orm",
+     "number": 2046,
+     "title": "[FEATURE]: sqlite CREATE VIRTUAL TABLE and R*Tree extension",
+     "url": "https://github.com/drizzle-team/drizzle-orm/issues/2046",
+     "state": "open",
+     "comments": 13,
+     "reactions": 151,
+     "created": "2024-03-20",
+     "body": "### Describe what you want\n\nsqlite implements geospatial queries using the R*Tree extension ([https://www.sqlite.org/rtree.html](url)), and full text search using the FTS5 extension ([https://www.sqlite.org/fts5.html](url)). Both extensions are enabled by default on Turso. ([https://docs.turso.tech/extensions](url))\r\n\r\nUse of these modules requires the CREATE VIRTUAL TABLE statement. ([https://www"
+    },
+    {
+     "repo": "conda/conda",
+     "number": 10034,
+     "title": "Examining conflicts takes forever",
+     "url": "https://github.com/conda/conda/issues/10034",
+     "state": "closed",
+     "comments": 120,
+     "reactions": 74,
+     "created": "2020-06-25",
+     "body": "## Current Behavior\r\nConda package installation process seems to be screwed up. I just installed tensorflow-mkl, now trying to install a couple of conda-forge packages I get this 'Examining conflicts', which keeps going for hours and hours.\r\n\r\n<details>\r\n<summary>Examining conflicts</summary>\r\n\r\n```\r\n(ML) C:\\WINDOWS\\system32>conda install -c conda-forge pysindy cvxpy\r\nCollecting package metadata ("
+    },
+    {
+     "repo": "conda/conda",
+     "number": 11648,
+     "title": "conda init powershell slows shell startup immensely.",
+     "url": "https://github.com/conda/conda/issues/11648",
+     "state": "open",
+     "comments": 34,
+     "reactions": 50,
+     "created": "2022-07-22",
+     "body": "### Checklist\r\n\r\n- [X] I added a descriptive title\r\n- [X] I searched for other speed issues and didn't find a duplicate\r\n\r\n### What happened?\r\n\r\nThe command inside the profile.ps1 that is inserted by the conda init command slows powershell startup by over 4 seconds.\r\n\r\nThis needs to be fixed. I'm even going to uninstall anaconda just because of this slow down and just use plain python and venv.\r\n\r"
+    },
+    {
+     "repo": "conda/conda",
+     "number": 11919,
+     "title": "\"Solving Environment\" takes forever, as always, and it remains without result. ",
+     "url": "https://github.com/conda/conda/issues/11919",
+     "state": "closed",
+     "comments": 37,
+     "reactions": 18,
+     "created": "2022-10-03",
+     "body": "### Checklist\r\n\r\n- [X] I added a descriptive title\r\n- [X] I searched open reports and couldn't find a duplicate\r\n\r\n### What happened?\r\n\r\nBecause of the constraints in my workplace, I have to work with (Ana)Conda. After installing everything as required, I wanted to install Mamba via:\r\n```cmd\r\nconda install mamba -n base -c conda-forge\r\n```\r\nBut even this small task poses an insurmountable problem "
+    },
+    {
+     "repo": "coveragepy/coveragepy",
+     "number": 1082,
+     "title": "ASGI app misses coverage lines after awaiting async sqlalchemy code ",
+     "url": "https://github.com/coveragepy/coveragepy/issues/1082",
+     "state": "closed",
+     "comments": 18,
+     "reactions": 14,
+     "created": "2020-12-28",
+     "body": "**Describe the bug**\r\n\r\nThis may be a very specialized problem, but since it concerns very widely used libraries I thought it would be helpful to report:\r\n\r\nWithin an ASGI app (the example uses starlette here), using the new async/await engine in sqlalchemy results in any lines AFTER usage of the database engine not being recognized in coverage.\r\n\r\n**To Reproduce**\r\n\r\nHow can we reproduce the prob"
+    },
+    {
+     "repo": "ContinuumIO/anaconda-issues",
+     "number": 11662,
+     "title": "UnboundLocalError: local variable 'DISTRO_NAME' referenced before assignment",
+     "url": "https://github.com/ContinuumIO/anaconda-issues/issues/11662",
+     "state": "closed",
+     "comments": 40,
+     "reactions": 13,
+     "created": "2020-03-13",
+     "body": "<!--\r\nThanks for opening an issue! Please fill out the following template in full.\r\n\r\nA few things to keep in mind:\r\n\r\n- This issue tracker is for issues with installing Anaconda or Miniconda or\r\nwith packages built by Anaconda, Inc. like Anaconda Navigator. It is also a\r\nplace to request packages or other enhancements of the Anaconda Distribution.\r\n\r\n- For conda issues, you should open an issue a"
+    }
+   ]
+  },
+  "sqlite geopoly": {
+   "total": 323,
+   "top": [
+    {
+     "repo": "cloudflare/workers-sdk",
+     "number": 9324,
+     "title": "Add support for GeoSpatial queries in Cloudflare D1 (e.g. R*tree or Geopoly)",
+     "url": "https://github.com/cloudflare/workers-sdk/issues/9324",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 35,
+     "created": "2025-05-21",
+     "body": "### Describe the solution\n\nHaving a GeoSpatial plugin for Cloudflare D1 would fill a quite significant capability gap vs a cloud-hosted PostgreSQL or even SQLite database.\n\nIt would also allow customers using GeoSpatial features to migrate workflows from other providers to Cloudflare D1.\n\nRunning GeoSpatial queries \"on the edge\" using D1 will always be more efficient and offer less latency than tr"
+    },
+    {
+     "repo": "coveragepy/coveragepy",
+     "number": 1082,
+     "title": "ASGI app misses coverage lines after awaiting async sqlalchemy code ",
+     "url": "https://github.com/coveragepy/coveragepy/issues/1082",
+     "state": "closed",
+     "comments": 18,
+     "reactions": 14,
+     "created": "2020-12-28",
+     "body": "**Describe the bug**\r\n\r\nThis may be a very specialized problem, but since it concerns very widely used libraries I thought it would be helpful to report:\r\n\r\nWithin an ASGI app (the example uses starlette here), using the new async/await engine in sqlalchemy results in any lines AFTER usage of the database engine not being recognized in coverage.\r\n\r\n**To Reproduce**\r\n\r\nHow can we reproduce the prob"
+    },
+    {
+     "repo": "electron/rebuild",
+     "number": 1179,
+     "title": "unhandled error with rebuilding better-sqlite3 on electron 35.1.4",
+     "url": "https://github.com/electron/rebuild/issues/1179",
+     "state": "open",
+     "comments": 0,
+     "reactions": 4,
+     "created": "2025-04-06",
+     "body": "electron version 35.1.4\nelectron/rebuild version 3.7.1\nnode version v20.12.1\n\nI'm dealing with the classic problem of `better-sqlite3` being installed with a different node version from electron's, but when trying to rebuild the package, I get `\u2716 Rebuild Failed`, along with a monstrous node-gyp error log, printed (in part) below. Curious if anyone else has observed this and has guidance on how to "
+    },
+    {
+     "repo": "coveragepy/coveragepy",
+     "number": 1553,
+     "title": "IndexError: list index out of range on coverage lcov",
+     "url": "https://github.com/coveragepy/coveragepy/issues/1553",
+     "state": "closed",
+     "comments": 41,
+     "reactions": 3,
+     "created": "2023-02-08",
+     "body": "**Describe the bug**\r\nI'm running coverage lcov and getting the following error: `IndexError: list index out of range`\r\nThis error mostly match this old report: https://github.com/nedbat/coveragepy/issues/1362\r\n\r\n**To Reproduce**\r\nHow can we reproduce the problem?  Please *be specific*. Don't link to a failing CI job. Answer the questions below:\r\n1. What version of Python are you using?\r\n`3.10.8`\r"
+    },
+    {
+     "repo": "dbrgn/coverage-badge",
+     "number": 13,
+     "title": "Incompatible with coverage 6.0.0 ",
+     "url": "https://github.com/dbrgn/coverage-badge/issues/13",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 3,
+     "created": "2021-10-04",
+     "body": "**Describe the bug**\r\nA clear and concise description of the bug.\r\n\r\nThe coverage bade package is incompatible with coverage version 6.0.0. \r\nThe following attribute error `AttributeError: 'Precision' object has no attribute '_near0'` is observed if coverage 6.0.0 is used \r\n\r\n**To Reproduce**\r\nHow can we reproduce the problem?  Please *be specific*. Don't just link to a failing CI job. Answer the "
+    },
+    {
+     "repo": "crawshaw/sqlite",
+     "number": 42,
+     "title": "geopoly support",
+     "url": "https://github.com/crawshaw/sqlite/issues/42",
+     "state": "closed",
+     "comments": 4,
+     "reactions": 3,
+     "created": "2018-09-19",
+     "body": "Fun new extension: https://www.sqlite.org/geopoly.html\r\n\r\nShould it be compiled in by default?"
+    }
+   ]
+  },
+  "sqlite time series": {
+   "total": 2119,
+   "top": [
+    {
+     "repo": "prisma/prisma1",
+     "number": 1751,
+     "title": "Database Connectors",
+     "url": "https://github.com/prisma/prisma1/issues/1751",
+     "state": "closed",
+     "comments": 12,
+     "reactions": 52,
+     "created": "2018-01-27",
+     "body": "# Connector Types\r\n\r\nPrisma supports two kinds of database connectors:\r\n\r\n* Active connectors - manage and migrate the database schema\r\n* Passive connectors - read and write data only\r\n\r\nA connector supports at least one of the following GraphQL flavours:\r\n\r\n* Relational\r\n* Document\r\n* Graph\r\n* Key/Value\r\n* Search\r\n* Time series\r\n* Analytical\r\n* In Memory\r\n\r\n# Contributing\r\n\r\nThe best way to ensur"
+    },
+    {
+     "repo": "ClickHouse/ClickHouse",
+     "number": 15065,
+     "title": "Intern tasks 2020/2021",
+     "url": "https://github.com/ClickHouse/ClickHouse/issues/15065",
+     "state": "closed",
+     "comments": 54,
+     "reactions": 21,
+     "created": "2020-09-20",
+     "body": "This is the list of proposed tasks. It is to be extented. You can propose more tasks.\r\nYou can also find the previous list here: https://gist.github.com/alexey-milovidov/4251f71275f169d8fd0867e2051715e9\r\n\r\nThe tasks should be:\r\n- not too hard (doable within about a month) but usually not less than a week;\r\n- not alter some core components of the system;\r\n- mostly isolated, does not require full kn"
+    },
+    {
+     "repo": "prisma/orm",
+     "number": 16311,
+     "title": "Introspection: Warn about database construct that PSL can not express",
+     "url": "https://github.com/prisma/orm/issues/16311",
+     "state": "open",
+     "comments": 0,
+     "reactions": 20,
+     "created": "2022-11-16",
+     "body": "When introspecting, Prisma currently only looks at the things it understands and can express via Prisma Schema Language in a Prisma Schema. When migrating the database later, the user has to ensure manually that all [not understood features are added to migrations manually](https://www.prisma.io/docs/concepts/components/prisma-schema/features-without-psl-equivalent#unsupported-database-features).\r"
+    },
+    {
+     "repo": "ClickHouse/ClickHouse",
+     "number": 87836,
+     "title": "Intern Tasks 2025/2026",
+     "url": "https://github.com/ClickHouse/ClickHouse/issues/87836",
+     "state": "open",
+     "comments": 82,
+     "reactions": 7,
+     "created": "2025-09-29",
+     "body": "This is the list of proposed tasks. It is to be extended. You can propose more tasks.\nYou can also find the previous lists here:\n\n2024/2025: https://github.com/ClickHouse/ClickHouse/issues/71175\n2023/2024: https://github.com/ClickHouse/ClickHouse/issues/58394\n2022/2023: https://github.com/ClickHouse/ClickHouse/issues/42194\n2021/2022: https://github.com/ClickHouse/ClickHouse/issues/29601\n2020/2021:"
+    },
+    {
+     "repo": "ClickHouse/ClickHouse",
+     "number": 42194,
+     "title": "Intern Tasks 2022/2023",
+     "url": "https://github.com/ClickHouse/ClickHouse/issues/42194",
+     "state": "closed",
+     "comments": 91,
+     "reactions": 6,
+     "created": "2022-10-08",
+     "body": "This is the list of proposed tasks. It is to be extented. You can propose more tasks.\nYou can also find the previous lists here:\n\n2021/2022: https://github.com/ClickHouse/ClickHouse/issues/29601\n2020/2021: https://github.com/ClickHouse/ClickHouse/issues/15065\n2019/2020: https://gist.github.com/alexey-milovidov/4251f71275f169d8fd0867e2051715e9\n2018/2019: https://gist.github.com/alexey-milovidov/673"
+    },
+    {
+     "repo": "seerr-team/seerr",
+     "number": 3411,
+     "title": "(UX): Trending Page - Preserve State on navigation",
+     "url": "https://github.com/seerr-team/seerr/issues/3411",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 5,
+     "created": "2026-08-19",
+     "body": "### Description\n\nSo when using the trending page filters for Movies (Movies is the example, same for series) the state is not preserved on navigation.\n\nLet's say you filter to movies, and weekly.\nYou find a title, click into it, then navigate back. \n\nWhile the scroll positioning is the same. The filter state is reset, and so I see both movies and series for daily.\n\nThis state update should apply t"
+    }
+   ]
+  }
+ },
+ "core": {
+  "all issues": 13942,
+  "all issues openclaw/openclaw": 66568,
+  "all issues NousResearch/hermes-agent": 42586,
+  "temporal": {
+   "total": 406,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 27,
+     "title": "Multiple issues between README claims and codebase",
+     "url": "https://github.com/MemPalace/mempalace/issues/27",
+     "state": "open",
+     "comments": 40,
+     "reactions": 339,
+     "created": "2026-04-07",
+     "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 29,
+     "title": "Multiple issues with benchmark methodology and scoring",
+     "url": "https://github.com/MemPalace/mempalace/issues/29",
+     "state": "closed",
+     "comments": 8,
+     "reactions": 45,
+     "created": "2026-04-07",
+     "body": "_Disclosure: I'm working on a different AI Memory project and an author of a public LoCoMo ground-truth audit: https://github.com/dial481/locomo-audit_ \n\nThe 100% LoCoMo claim is what immediately brought my attention to this repository.\n\n### 1. 100% on LoCoMo should not be achievable. The ground truth is broken.\n\nOur audit documents ~99 wrong, hallucinated, misattributed, or ambiguous answers in t"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 125,
+     "title": "BEAM 100K benchmark results - first end-to-end answer quality evaluation",
+     "url": "https://github.com/MemPalace/mempalace/issues/125",
+     "state": "open",
+     "comments": 9,
+     "reactions": 30,
+     "created": "2026-04-07",
+     "body": "## Context\n\nI'm building [Karta](https://github.com/rohithzr/karta), an open-source memory system in Rust. As part of that work I run standardized benchmarks across memory systems. MemPalace's retrieval numbers on LongMemEval caught my attention, so I ran the BEAM 100K benchmark against it.\n\nBEAM (Tavakoli et al., 2024 - [github](https://github.com/mohammadtavakoli78/BEAM)) is a 400-question evalu"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 524,
+     "title": "Remove Baldfaced Lies Please",
+     "url": "https://github.com/MemPalace/mempalace/issues/524",
+     "state": "closed",
+     "comments": 23,
+     "reactions": 25,
+     "created": "2026-04-10",
+     "body": "Skilled engineers have gone through this code already piece by piece and pointed out the lies and absurd spin.\n\nIf this project is going to continue realistically the bullshit all through it should be stripped out.\n\nThe lies don't make it more appealing, they make it pathetic and embarrassing. It's an insult to the technical community.\n\nI want to hear a cohesive plan for backing down from spouting"
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 2800,
+     "title": "Unable to reproduce locomo eval scores locally",
+     "url": "https://github.com/mem0ai/mem0/issues/2800",
+     "state": "closed",
+     "comments": 25,
+     "reactions": 24,
+     "created": "2025-05-26",
+     "body": "Hi, I have been trying to reproduce locomo metric scores. I see that for evaluation you have used mem0 platform instead of  `mem0.memory.main.Memory`. To evaluate without using the mem0 platform, I replaced the all `mem0.client.main.MemoryClient`  methods like `add` and `search`  in `evaluation/src/memzero/add.py` and `evaluation/src/memzero/search.py` with  `mem0.memory.main.Memory`'s `add` and `"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 214,
+     "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+     "url": "https://github.com/MemPalace/mempalace/issues/214",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 19,
+     "created": "2026-04-08",
+     "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+    }
+   ]
+  },
+  "bi-temporal": {
+   "total": 97,
+   "top": [
+    {
+     "repo": "getzep/graphiti",
+     "number": 1509,
+     "title": "[DB] LadybugDB Driver Support for Graphiti",
+     "url": "https://github.com/getzep/graphiti/issues/1509",
+     "state": "open",
+     "comments": 0,
+     "reactions": 10,
+     "created": "2026-05-25",
+     "body": "## Summary\n\nAdd a `LadybugDriver` to `graphiti_core.driver` so Graphiti can run against [LadybugDB](https://ladybug.io) \u2014 the MIT-licensed embedded graph database positioned as the successor to KuzuDB. LadybugDB's Python API is intentionally compatible with `kuzu`'s at the surface `KuzuDriver` already uses, so the driver itself is small (~280 LOC, structurally identical to `KuzuDriver`).\n\nThis iss"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 289,
+     "title": "Received notification from DBMS server",
+     "url": "https://github.com/getzep/graphiti/issues/289",
+     "state": "closed",
+     "comments": 8,
+     "reactions": 6,
+     "created": "2025-03-10",
+     "body": "2025-03-10 22:25:59 Received notification from DBMS server: {severity: WARNING} {code: Neo.ClientNotification.Statement.UnknownPropertyKeyWarning} {category: UNRECOGNIZED} {title: The provided property key is not in the database} {description: One of the property names in your query is not available in the database, make sure you didn't misspell it or that the label is available when you run this "
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 337,
+     "title": "Req to add example for ollama",
+     "url": "https://github.com/getzep/graphiti/issues/337",
+     "state": "closed",
+     "comments": 11,
+     "reactions": 5,
+     "created": "2025-04-08",
+     "body": "Can you please add example with ollama, could not get it to work with OpenAI API, where to add the model name ?"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 868,
+     "title": "[BUG] Cannot get minimal example to work with Ollama",
+     "url": "https://github.com/getzep/graphiti/issues/868",
+     "state": "open",
+     "comments": 13,
+     "reactions": 4,
+     "created": "2025-08-27",
+     "body": "## Bug Description\nI tried setting up the quickstart example with the Ollama configuration from the README. I get a pydantic Field required error.\n\n## Steps to Reproduce\nProvide a minimal code example that reproduces the issue:\n\n```python\nimport asyncio\nimport json\nimport logging\nfrom datetime import datetime, timezone\nfrom logging import INFO\n\nfrom dotenv import load_dotenv\nfrom graphiti_core imp"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 450,
+     "title": "Title: graphiti-mcp-server Docker container hangs at 100% CPU when processing updates/corrections via add_episode",
+     "url": "https://github.com/getzep/graphiti/issues/450",
+     "state": "closed",
+     "comments": 13,
+     "reactions": 4,
+     "created": "2025-05-06",
+     "body": "**Description**\nThe graphiti-mcp-server, when run via the provided docker-compose.yml, consistently enters an unresponsive state with 100% CPU utilization after processing an add_episode call that updates or corrects information about a recently added entity. Adding completely new, unrelated information seems to work fine, but modifying existing facts reliably triggers the hang.\n\n**To Reproduce**\n"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 1240,
+     "title": "feat: Add FalkorDB Lite support for embedded, zero-config graph storage",
+     "url": "https://github.com/getzep/graphiti/issues/1240",
+     "state": "open",
+     "comments": 4,
+     "reactions": 3,
+     "created": "2026-02-18",
+     "body": "## Summary\n\nGraphiti currently requires an external graph database server (Neo4j, FalkorDB, etc.) to function. This adds a barrier for lightweight, local use cases \u2014 personal assistants, local-first AI agents, CLI tools, quick prototyping, and CI/CD pipelines \u2014 where spinning up a database server is excessive overhead.\n\n[FalkorDB Lite](https://github.com/FalkorDB/falkordblite) (`falkordblite`) is "
+    }
+   ]
+  },
+  "time decay or recency": {
+   "total": 171,
+   "top": [
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4573,
+     "title": "What we found after auditing 10,134 mem0 entries: 97.8% were junk",
+     "url": "https://github.com/mem0ai/mem0/issues/4573",
+     "state": "closed",
+     "comments": 27,
+     "reactions": 7,
+     "created": "2026-03-27",
+     "body": "# What we found after auditing 10,134 mem0 entries: 97.8% were junk\n\nWe've been running mem0 in production for 32 days. One AI agent, one human, daily conversations, Qdrant backend. Two extraction models over that period: gemma2:2b (local, via Ollama) for the first 20 days, then Claude Sonnet 4.6 for the last 12. After noticing the agent kept \"remembering\" things it had never been told, we decided"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 101,
+     "title": "Temporal / Recency Ranking Support",
+     "url": "https://github.com/tobi/qmd/issues/101",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 4,
+     "created": "2026-02-02",
+     "body": "I was wondering if there are any plans for temporal/recency based ranking? `qmd query \"What did I work on last week?\"` answers this pretty inaccurately with the highest ranking documents include one from 3 months ago and one from 5 years ago.\n\nWe could detect temopral queries and do score boosting based on date. The tricky problem here is figuring out the 'date' of a file. I've built a similar sys"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 2166,
+     "title": "Add stable/beta update channels for safer releases",
+     "url": "https://github.com/thedotmack/claude-mem/issues/2166",
+     "state": "closed",
+     "comments": 2,
+     "reactions": 3,
+     "created": "2026-04-27",
+     "body": "## Problem\n\nclaude-mem currently appears to ship one primary update stream to all users. Regressions in this plugin have a high blast radius because many users run it inside critical Claude Code workflows where hook failures, worker failures, or memory corruption/backlog issues can interrupt paid work.\n\nRecent examples include regressions or operational oversights around hook execution, worker res"
+    },
+    {
+     "repo": "Gentleman-Programming/engram",
+     "number": 168,
+     "title": "Proposal: Five-Layer Memory Enhancement (Semantic Search, Salience, Graph, Consolidation, Priming)",
+     "url": "https://github.com/Gentleman-Programming/engram/issues/168",
+     "state": "closed",
+     "comments": 7,
+     "reactions": 3,
+     "created": "2026-04-09",
+     "body": "### \ud83d\udccb Pre-flight Checks\n\n- [x] I have searched [existing issues](https://github.com/Gentleman-Programming/engram/issues) and this is not a duplicate\n- [x] I understand this issue needs `status:approved` before a PR can be opened\n\n### \ud83d\udd0d Problem Description\n\n## Executive Summary\n\nEngram solves the hardest problem in AI-assisted development: persistent context across sessions. Its local-first SQLite "
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 331,
+     "title": "feat: time-decay scoring for search results \u2014 prioritize recent memories",
+     "url": "https://github.com/MemPalace/mempalace/issues/331",
+     "state": "open",
+     "comments": 3,
+     "reactions": 2,
+     "created": "2026-04-09",
+     "body": "## Problem\n\n`mempalace_search` ranks results purely by ChromaDB vector similarity. A tech-stack decision from six months ago and a discussion from yesterday are treated with equal weight.\n\nIn practice, recent memories are almost always more relevant. The knowledge graph already has `valid_from` / `valid_to` on triples, but the drawer search layer has no concept of time at all.\n\nThis gap was partia"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 352,
+     "title": "Feature: Add \"Era\" metadata \u2014 temporal axis for the palace",
+     "url": "https://github.com/MemPalace/mempalace/issues/352",
+     "state": "open",
+     "comments": 5,
+     "reactions": 2,
+     "created": "2026-04-09",
+     "body": "## What problem does this solve?\n\nThe palace has three filter axes \u2014 **wing** (who/what), **room** (topic), and **hall** (memory type) \u2014 but **no concept of time**. The only temporal data on a drawer is the raw `filed_at` string, which isn't designed for efficient ChromaDB `where=` filtering.\n\nThis matters because:\n\n1. **Most queries are implicitly temporal** \u2014 \"what did we decide *last month*?\", "
+    }
+   ]
+  },
+  "time series": {
+   "total": 24,
+   "top": [
+    {
+     "repo": "vectorize-io/hindsight",
+     "number": 850,
+     "title": "Memory leak: bank_id as metric label causes unbounded OTel histogram growth (~3 GB after 15 days)",
+     "url": "https://github.com/vectorize-io/hindsight/issues/850",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 1,
+     "created": "2026-04-02",
+     "body": "### Bug Description\n\n`MetricsCollector.record_operation()` in `hindsight_api/metrics.py` (line ~333) includes `bank_id` as an attribute in OpenTelemetry histogram and counter recordings. Since `bank_id` is a per-user value (e.g., user-123), every unique user creates a permanent, never-evicted time series in the OTel SDK's in-memory aggregation buffers.\n\nOver time this causes unbounded memory growt"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5820,
+     "title": "Hackathon [Feature]: InfluxDB Data-Source Connector",
+     "url": "https://github.com/topoteretes/cognee/issues/5820",
+     "state": "open",
+     "comments": 2,
+     "reactions": 0,
+     "created": "2026-10-14",
+     "body": "### Problem Statement\n\nNo InfluxDB connector exists in cognee in any format: no adapter, no connector, no upstream issue. The `Prometheus` HAS an issue (#5424) but InfluxDB (the dominant open-source time-series DB: IoT sensors, Home Assistant history, server metrics, Traccar #5601 GPS tracks) does not. Sensor/metric history (\"when did the cold-room exceed 8\u00b0C last month?\") can't enter memory.\n\n###"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5810,
+     "title": "Hackathon [Feature]: Add k6 data-source connector (load-test runs, checks, and threshold history)",
+     "url": "https://github.com/topoteretes/cognee/issues/5810",
+     "state": "open",
+     "comments": 1,
+     "reactions": 0,
+     "created": "2026-10-14",
+     "body": "### Problem Statement\n\nTeams run load tests before releases, then lose the results in CI logs.\n\"Did checkout p99 regress since the sale event?\", \"which check started\nfailing after the caching change?\", \"which run first breached the 500ms\nthreshold?\" \u2014 unanswerable from memory today. cognee has Grafana (#4779,\ndashboards), Prometheus (#5424, alert rules) and GitHub Actions (#5742,\nCI runs), but not"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5947,
+     "title": "Hackathon [Feature]: Add Meta Ads (Facebook & Instagram) data-source connector",
+     "url": "https://github.com/topoteretes/cognee/issues/5947",
+     "state": "open",
+     "comments": 3,
+     "reactions": 0,
+     "created": "2026-10-16",
+     "body": "### Problem Statement\n\nMeta Ads holds a team's marketing history: campaigns, targeting, ad copy, and what changed when results moved. An agent can't remember any of it, so \"what did we run for the June launch and what worked?\" means digging through Ads Manager. cognee has no advertising-platform connector today.\n\n### Proposed Solution\n\nAdd `packages/connector/meta_ads/` in cognee-community.\n\n- **A"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5582,
+     "title": "Hackathon [Feature]: Add MLflow data-source connector",
+     "url": "https://github.com/topoteretes/cognee/issues/5582",
+     "state": "open",
+     "comments": 3,
+     "reactions": 0,
+     "created": "2026-10-09",
+     "body": "### Problem Statement\n\nMLflow holds the history of every model a team trains: experiments, runs, parameters, results and the model registry. That history is naturally a graph, since a model version points to the run that produced it and the data it used. cognee has no way to ingest it, so an agent can't answer questions about how a model came to be.\n\n### Proposed Solution\n\nAdd an `mlflow` connecto"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 6162,
+     "title": "Hackathon [Feature]: Add Google Cloud Monitoring data-source connector",
+     "url": "https://github.com/topoteretes/cognee/issues/6162",
+     "state": "open",
+     "comments": 2,
+     "reactions": 0,
+     "created": "2026-10-20",
+     "body": "### Problem Statement\n\ncognee-community has eight data-source connectors today (`apollo`, `confluence`, `gmail`, `google-calendar`, `google-drive`, `notion`, `onenote`, `slack`), and observability is on the roadmap with Datadog (#4549), Grafana (#4779), New Relic (#4780), Sentry (#4548) and PagerDuty (#5367). **Google Cloud Monitoring**, the alerting and monitoring service built into every Google "
+    }
+   ]
+  },
+  "geospatial": {
+   "total": 6,
+   "top": [
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5787,
+     "title": "[Feature]: Hackathon [Feature]: Add Strava data-source connector (Mergetober proposal)",
+     "url": "https://github.com/topoteretes/cognee/issues/5787",
+     "state": "open",
+     "comments": 1,
+     "reactions": 0,
+     "created": "2026-10-14",
+     "body": "### Problem Statement\n\n\nCognee has no fitness/activity connector. Training history lives in Strava, so agents (e.g. an AI running coach) can't recall past workouts, gear, or how training has changed over time.\n\n\n### Proposed Solution\n\n\nAdd `cognee-community-connector-strava` under `packages/connector/strava/`: a dlt source (Path B in the integration guide) handed to `cognee.remember()`.\n- **Auth:*"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5820,
+     "title": "Hackathon [Feature]: InfluxDB Data-Source Connector",
+     "url": "https://github.com/topoteretes/cognee/issues/5820",
+     "state": "open",
+     "comments": 2,
+     "reactions": 0,
+     "created": "2026-10-14",
+     "body": "### Problem Statement\n\nNo InfluxDB connector exists in cognee in any format: no adapter, no connector, no upstream issue. The `Prometheus` HAS an issue (#5424) but InfluxDB (the dominant open-source time-series DB: IoT sensors, Home Assistant history, server metrics, Traccar #5601 GPS tracks) does not. Sensor/metric history (\"when did the cold-room exceed 8\u00b0C last month?\") can't enter memory.\n\n###"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5601,
+     "title": "Hackathon [Feature]: Add Traccar data-source connector (Mergetober proposal)",
+     "url": "https://github.com/topoteretes/cognee/issues/5601",
+     "state": "open",
+     "comments": 3,
+     "reactions": 0,
+     "created": "2026-10-09",
+     "body": "### Problem Statement\n\nEvery fleet operator already knows where their vehicles were last week, but that answer lives in a time series behind a live tracking UI. An agent cannot answer \"when was van 14 at the Hamburg depot\", \"which vehicle was in Berlin on the 3rd\", or \"did anything move overnight at the Lyon site\", because the position history never leaves Traccar's database.\n\nA connector would le"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 5825,
+     "title": "Hackathon [Feature]: Jibble Time-Tracking Data-Source Connector",
+     "url": "https://github.com/topoteretes/cognee/issues/5825",
+     "state": "open",
+     "comments": 1,
+     "reactions": 0,
+     "created": "2026-10-14",
+     "body": "### Problem Statement\n\ncognee has a `Toggl Track` proposal for project-time, but no attendance-time connector. Jibble (free time clock: web/mobile/kiosk clock-ins, timesheets & approvals, schedules, time-off) is where shift and field-team hours actually live. Attendance knowledge (\"who worked the Diwali weekend, which site ran overtime, whose timesheet is still unapproved?\") cannot enter memory.\n\n"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 6868,
+     "title": "[Feature]: Allow pandas 3 (relax the `pandas<3.0.0` core pin added with dlt)",
+     "url": "https://github.com/topoteretes/cognee/issues/6868",
+     "state": "closed",
+     "comments": 0,
+     "reactions": 0,
+     "created": "2026-11-25",
+     "body": "### Problem Statement\n\nSince 1.6.1, cognee declares `pandas>=2.2.2,<3.0.0` as a core dependency (`pyproject.toml`, next to `dlt[sqlalchemy]>=1.9.0,<1.31`). The comment says it is there because dlt's filesystem `read_csv` reader needs pandas but does not declare it. That reason calls for a lower bound, not the `<3.0.0` cap.\n\nAs a result, no cognee release after 1.6.0 can be installed alongside pand"
+    },
+    {
+     "repo": "topoteretes/cognee",
+     "number": 3637,
+     "title": "Hackathon: Better image ingestion options in cognee (OCR, structured extraction, local VLM)",
+     "url": "https://github.com/topoteretes/cognee/issues/3637",
+     "state": "closed",
+     "comments": 9,
+     "reactions": 0,
+     "created": "2026-06-28",
+     "body": "## \ud83c\udfc6 Hackathon task: Better image ingestion options in cognee\n\n**Goal:** improve how cognee turns images into memory. Today image ingestion is minimal \u2014 it produces a single freeform caption \u2014 which loses text-in-images, structure, and entities. This ticket proposes **better options**; pick/propose the strongest (or a combination).\n\n### What exists today (the limitation)\n\n[`cognee/infrastructure/l"
+    }
+   ]
+  },
+  "location": {
+   "total": 735,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 214,
+     "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+     "url": "https://github.com/MemPalace/mempalace/issues/214",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 19,
+     "created": "2026-04-08",
+     "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 609,
+     "title": "why does this leave CLAUDE.md files literally all over?",
+     "url": "https://github.com/thedotmack/claude-mem/issues/609",
+     "state": "closed",
+     "comments": 17,
+     "reactions": 16,
+     "created": "2026-01-08",
+     "body": "<img width=\"662\" height=\"220\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/de86ca12-baa3-4fc9-a367-97be513676a1\" />\n\nafter using claude-mem, these files are in every directory it touches. they are all a template that says they are generated by claude-mem. How do i turn this off?"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 760,
+     "title": "Bug: CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED setting is not checked - folder CLAUDE.md files always generated",
+     "url": "https://github.com/thedotmack/claude-mem/issues/760",
+     "state": "closed",
+     "comments": 7,
+     "reactions": 13,
+     "created": "2026-01-19",
+     "body": "## Description\n\nThe setting `CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED` is documented in the configuration docs as defaulting to `false`, but the code never actually checks this setting. Folder `CLAUDE.md` files are always generated regardless of the setting value.\n\n## Expected Behavior\n\nWhen `CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED` is `false` (or not set), no `CLAUDE.md` files should be auto-generated in su"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 933,
+     "title": "Support RDF",
+     "url": "https://github.com/getzep/graphiti/issues/933",
+     "state": "closed",
+     "comments": 4,
+     "reactions": 11,
+     "created": "2025-09-25",
+     "body": "We should support integration with RDF knowledge graphs, not just labeled property graphs, such as Neo4j.\n\nRDF is required to enable semantic inference for building a rich context. \nFun fact about the context: Most of it is never written anywhere because it is inferred. \nFor example, just by examining the company's organizational chart, we can **infer** permissions, areas of expertise, geographic "
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 408,
+     "title": "Plugin assumes python3 -m mempalace \u2014 breaks on modern Linux (PEP 668) and with uv/pipx",
+     "url": "https://github.com/MemPalace/mempalace/issues/408",
+     "state": "open",
+     "comments": 12,
+     "reactions": 10,
+     "created": "2026-04-09",
+     "body": "## Plugin assumes `python3 -m mempalace` works \u2014 breaks on modern Linux (PEP 668) and with uv/pipx installs\n\n### Problem\n\nThe Claude Code plugin (`.claude-plugin/`) invokes mempalace via `python3 -m mempalace...` in three places:\n\n| Component | File | Invocation |\n|-----------|------|-----------|\n| MCP server | `.mcp.json`, `plugin.json` | `python3 -m mempalace.mcp_server` |\n| Stop hook | `hooks/m"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 758,
+     "title": "Claude-mem creates empty CLAUDE.md files in all folders",
+     "url": "https://github.com/thedotmack/claude-mem/issues/758",
+     "state": "closed",
+     "comments": 4,
+     "reactions": 10,
+     "created": "2026-01-19",
+     "body": "# Claude-mem creates empty CLAUDE.md files in all folders\n\n## Problem Statement\n\nClaude-mem is automatically generating empty `CLAUDE.md` files throughout the directory structure. These files contain only partial template content with the `<claude-mem-context>` tags and a \"Recent Activity\" heading, but lack any meaningful content. This creates clutter across the project folders.\n\n## Environment\n\n-"
+    }
+   ]
+  },
+  "full-text": {
+   "total": 242,
+   "top": [
+    {
+     "repo": "tobi/qmd",
+     "number": 521,
+     "title": "Feature Request: Support external API embedding providers (OpenAI/Ollama compatible)",
+     "url": "https://github.com/tobi/qmd/issues/521",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 12,
+     "created": "2026-04-07",
+     "body": "## Summary\n\nQMD currently only supports local GGUF models via node-llama-cpp for embeddings. It would be great to support external API-based embedding providers (OpenAI-compatible, Ollama, etc.) as an alternative.\n\n## Use Case\n\nMany users already have powerful embedding models running externally:\n- Ollama hosting bge-m3 (1024-dim) on a NAS/server\n- OpenAI text-embedding-3-small/large\n- Self-hosted"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 248,
+     "title": "Add support for other graph dbs",
+     "url": "https://github.com/getzep/graphiti/issues/248",
+     "state": "closed",
+     "comments": 9,
+     "reactions": 9,
+     "created": "2024-12-18",
+     "body": "Currently, the framework is tightly integrated with Neo4j, making it hard to implement other graph databases and test the performance.\r\nIt'd be interesting to:\r\n- [ ] add a generic interface for graph stores\r\n- [ ] implement other graph stores and check their performance"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 1240,
+     "title": "feat: Add FalkorDB Lite support for embedded, zero-config graph storage",
+     "url": "https://github.com/getzep/graphiti/issues/1240",
+     "state": "open",
+     "comments": 4,
+     "reactions": 3,
+     "created": "2026-02-18",
+     "body": "## Summary\n\nGraphiti currently requires an external graph database server (Neo4j, FalkorDB, etc.) to function. This adds a barrier for lightweight, local use cases \u2014 personal assistants, local-first AI agents, CLI tools, quick prototyping, and CI/CD pipelines \u2014 where spinning up a database server is excessive overhead.\n\n[FalkorDB Lite](https://github.com/FalkorDB/falkordblite) (`falkordblite`) is "
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 2212,
+     "title": "Support for LanceDB",
+     "url": "https://github.com/mem0ai/mem0/issues/2212",
+     "state": "closed",
+     "comments": 5,
+     "reactions": 3,
+     "created": "2025-02-14",
+     "body": "### \ud83d\ude80 Support for LanceDB\n\nMem0 has built-in support for Chroma, Qdrant etc. Would love if we can support [LanceDB](https://github.com/lancedb/lancedb) as well.\n\n### Motivation, pitch\n\nBig fan of LanceDB! \n\n- super-fast vector search and full-text search support (similar to if not faster than tantivy)\n- disk based vector db; can index and search from object-storage like s3! \n- embedded, and  easy "
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 30,
+     "title": "RFC: Reimplement in Zig for Single-Binary Cross-Platform Deployment",
+     "url": "https://github.com/MemPalace/mempalace/issues/30",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 2,
+     "created": "2026-04-07",
+     "body": "## Summary\n\nMemPalace MCP currently uses Python with ChromaDB, which creates deployment friction and potential concurrency issues when multiple OpenCode instances connect simultaneously.\n\n## Problem Statement\n\n1. **Multiple OpenCode instances spawn separate Python processes**, each with their own ChromaDB client\n2. All processes access the same SQLite database, causing **locking contention** and \""
+    }
+   ]
+  },
+  "FTS5": {
+   "total": 226,
+   "top": [
+    {
+     "repo": "tobi/qmd",
+     "number": 119,
+     "title": "\ud83d\udcda QMD \u5b89\u88c5\u4f7f\u7528\u6307\u5357\uff1a\u672c\u5730\u77e5\u8bc6\u5e93\u641c\u7d22\u5f15\u64ce\u52a9\u529b Claude \u65e5\u5e38\u4f7f\u7528",
+     "url": "https://github.com/tobi/qmd/issues/119",
+     "state": "closed",
+     "comments": 1,
+     "reactions": 6,
+     "created": "2026-02-05",
+     "body": "# QMD\uff1a\u672c\u5730\u77e5\u8bc6\u5e93\u7684\u667a\u80fd\u641c\u7d22\u5f15\u64ce\n\n## \u6982\u8ff0\n\nQMD (Query Markup Documents) \u662f\u4e00\u4e2a\u5b8c\u5168\u672c\u5730\u8fd0\u884c\u7684\u6587\u6863\u641c\u7d22\u5f15\u64ce\uff0c\u4e13\u4e3a Markdown \u7b14\u8bb0\u3001\u4f1a\u8bae\u8bb0\u5f55\u3001\u6587\u6863\u548c\u77e5\u8bc6\u5e93\u8bbe\u8ba1\u3002\u5b83\u7ed3\u5408\u4e86 BM25 \u5168\u6587\u641c\u7d22\u3001\u5411\u91cf\u8bed\u4e49\u641c\u7d22\u548c LLM \u91cd\u6392\u5e8f\uff0c\u4e3a AI Agent \u5de5\u4f5c\u6d41\u63d0\u4f9b\u5f3a\u5927\u652f\u6301\u3002\n\n**\u6838\u5fc3\u7279\u6027\uff1a**\n- \ud83d\udd0d \u4e09\u79cd\u641c\u7d22\u6a21\u5f0f\uff1aBM25 \u5173\u952e\u8bcd\u3001\u5411\u91cf\u8bed\u4e49\u3001\u6df7\u5408\u641c\u7d22+\u91cd\u6392\u5e8f\n- \ud83c\udfe0 \u5b8c\u5168\u672c\u5730\u8fd0\u884c\uff1a\u4f7f\u7528 GGUF \u6a21\u578b\uff0c\u65e0\u9700\u5916\u90e8 API\n- \ud83e\udd16 MCP \u534f\u8bae\u652f\u6301\uff1a\u4e0e Claude Desktop \u548c Claude Code \u6df1\u5ea6\u96c6\u6210\n- \u26a1 \u9ad8\u6027\u80fd\uff1a\u57fa\u4e8e SQLite FTS5 \u548c sqlite-vec\n- \ud83d\udce6 \u8f7b\u91cf\u7ea7\uff1a\u4f7f\u7528 Bun \u8fd0\u884c\u65f6\uff0c\u6a21\u578b\u603b\u5927\u5c0f\u7ea6 2GB\n\n## \u5b89\u88c5\u6b65\u9aa4\n\n### 1. \u7cfb\u7edf\u8981\u6c42\n\n```bash\n# \u5b89\u88c5 Bun (\u5982\u679c\u5c1a\u672a\u5b89\u88c5)\ncurl "
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 207,
+     "title": "Poor Asia Language Indexing Support Caused by SQLite Tokenizer (With Possible Solution)",
+     "url": "https://github.com/tobi/qmd/issues/207",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-17",
+     "body": "Hi there! First of all, thanks for the great project\ud83d\ude4f\n\nI noticed that the full-text search doesn't work well for Chinese (and likely Japanese/Korean) content. After digging into the source code, I found the root cause (in `store.ts`):\n\n```sql\nCREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(\n  filepath, title, body,\n  tokenize='porter unicode61'\n)\n```\n\nThe `unicode61` tokenizer splits C"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 761,
+     "title": "Feature Request: Option to disable Chroma (RAM usage / zombie processes)",
+     "url": "https://github.com/thedotmack/claude-mem/issues/761",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 4,
+     "created": "2026-01-19",
+     "body": "## Problem\n\nChroma-MCP spawns a new Python process for each MCP server instance. These processes are not properly cleaned up when sessions end, leading to:\n\n1. **Zombie process accumulation** - After a few hours of usage, dozens of `chroma-mcp` processes accumulate\n2. **Significant RAM consumption** - Each process uses ~100-200MB RAM\n3. **System instability** - Eventually causes swap thrashing and"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 906,
+     "title": "Worker daemon spawns subagents that never terminate (resource leak)",
+     "url": "https://github.com/thedotmack/claude-mem/issues/906",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 4,
+     "created": "2026-02-03",
+     "body": "## Bug Description\n\nThe `worker-service.cjs --daemon` process spawns Claude subagents that never terminate, leading to accumulated orphaned processes over time.\n\n## Environment\n\n- **Plugin version**: 9.0.10\n- **Platform**: Linux (Ubuntu)\n- **Claude Code version**: Latest\n\n## Reproduction\n\nAfter using claude-mem features for a few hours, orphaned subagent processes accumulate:\n\n```\n$ ps -eo pid,ppi"
+    },
+    {
+     "repo": "Gentleman-Programming/engram",
+     "number": 1937,
+     "title": "bug(store): Windows memory writes fail with SQLite error 14 while reads work; restart restores writes",
+     "url": "https://github.com/Gentleman-Programming/engram/issues/1937",
+     "state": "open",
+     "comments": 16,
+     "reactions": 3,
+     "created": "2026-10-17",
+     "body": "### Existing Issue Search\r\n\r\n- [x] I searched existing issues and will add evidence to a canonical tracker when applicable.\r\n\r\nSearch performed by the reporting coding agent across open and closed issues for `\"unable to open database\"`: no results. Related reports #477 (PR #902) and #1182 (PR #1243) were inspected; the observed error/platform differ, and a shared root cause is not established. Mai"
+    },
+    {
+     "repo": "Gentleman-Programming/engram",
+     "number": 168,
+     "title": "Proposal: Five-Layer Memory Enhancement (Semantic Search, Salience, Graph, Consolidation, Priming)",
+     "url": "https://github.com/Gentleman-Programming/engram/issues/168",
+     "state": "closed",
+     "comments": 7,
+     "reactions": 3,
+     "created": "2026-04-09",
+     "body": "### \ud83d\udccb Pre-flight Checks\n\n- [x] I have searched [existing issues](https://github.com/Gentleman-Programming/engram/issues) and this is not a duplicate\n- [x] I understand this issue needs `status:approved` before a PR can be opened\n\n### \ud83d\udd0d Problem Description\n\n## Executive Summary\n\nEngram solves the hardest problem in AI-assisted development: persistent context across sessions. Its local-first SQLite "
+    }
+   ]
+  },
+  "BM25": {
+   "total": 352,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 27,
+     "title": "Multiple issues between README claims and codebase",
+     "url": "https://github.com/MemPalace/mempalace/issues/27",
+     "state": "open",
+     "comments": 40,
+     "reactions": 339,
+     "created": "2026-04-07",
+     "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 125,
+     "title": "BEAM 100K benchmark results - first end-to-end answer quality evaluation",
+     "url": "https://github.com/MemPalace/mempalace/issues/125",
+     "state": "open",
+     "comments": 9,
+     "reactions": 30,
+     "created": "2026-04-07",
+     "body": "## Context\n\nI'm building [Karta](https://github.com/rohithzr/karta), an open-source memory system in Rust. As part of that work I run standardized benchmarks across memory systems. MemPalace's retrieval numbers on LongMemEval caught my attention, so I ran the BEAM 100K benchmark against it.\n\nBEAM (Tavakoli et al., 2024 - [github](https://github.com/mohammadtavakoli78/BEAM)) is a 400-question evalu"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 214,
+     "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+     "url": "https://github.com/MemPalace/mempalace/issues/214",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 19,
+     "created": "2026-04-08",
+     "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 39,
+     "title": "Independent benchmark reproduction on M2 Ultra \u2014 raw confirms 96.6%, aaak/rooms regress",
+     "url": "https://github.com/MemPalace/mempalace/issues/39",
+     "state": "closed",
+     "comments": 15,
+     "reactions": 14,
+     "created": "2026-04-07",
+     "body": "First, thank you for open-sourcing this and for shipping a reproducible benchmark runner. Being able to clone, install, point at the dataset and run the exact command from BENCHMARKS.md is rare and very appreciated.\n\nWe're evaluating MemPalace as a possible memory layer for our local AI stack and for our AI orchestrator [Sandcastle](https://github.com/gizmax/Sandcastle), and ran the canonical benc"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 521,
+     "title": "Feature Request: Support external API embedding providers (OpenAI/Ollama compatible)",
+     "url": "https://github.com/tobi/qmd/issues/521",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 12,
+     "created": "2026-04-07",
+     "body": "## Summary\n\nQMD currently only supports local GGUF models via node-llama-cpp for embeddings. It would be great to support external API-based embedding providers (OpenAI-compatible, Ollama, etc.) as an alternative.\n\n## Use Case\n\nMany users already have powerful embedding models running externally:\n- Ollama hosting bge-m3 (1024-dim) on a NAS/server\n- OpenAI text-embedding-3-small/large\n- Self-hosted"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 248,
+     "title": "Add support for other graph dbs",
+     "url": "https://github.com/getzep/graphiti/issues/248",
+     "state": "closed",
+     "comments": 9,
+     "reactions": 9,
+     "created": "2024-12-18",
+     "body": "Currently, the framework is tightly integrated with Neo4j, making it hard to implement other graph databases and test the performance.\r\nIt'd be interesting to:\r\n- [ ] add a generic interface for graph stores\r\n- [ ] implement other graph stores and check their performance"
+    }
+   ]
+  },
+  "hybrid": {
+   "total": 176,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 524,
+     "title": "Remove Baldfaced Lies Please",
+     "url": "https://github.com/MemPalace/mempalace/issues/524",
+     "state": "closed",
+     "comments": 23,
+     "reactions": 25,
+     "created": "2026-04-10",
+     "body": "Skilled engineers have gone through this code already piece by piece and pointed out the lies and absurd spin.\n\nIf this project is going to continue realistically the bullshit all through it should be stripped out.\n\nThe lies don't make it more appealing, they make it pathetic and embarrassing. It's an insult to the technical community.\n\nI want to hear a cohesive plan for backing down from spouting"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 521,
+     "title": "Feature Request: Support external API embedding providers (OpenAI/Ollama compatible)",
+     "url": "https://github.com/tobi/qmd/issues/521",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 12,
+     "created": "2026-04-07",
+     "body": "## Summary\n\nQMD currently only supports local GGUF models via node-llama-cpp for embeddings. It would be great to support external API-based embedding providers (OpenAI-compatible, Ollama, etc.) as an alternative.\n\n## Use Case\n\nMany users already have powerful embedding models running externally:\n- Ollama hosting bge-m3 (1024-dim) on a NAS/server\n- OpenAI text-embedding-3-small/large\n- Self-hosted"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 348,
+     "title": "Batch Insert doesn't work",
+     "url": "https://github.com/getzep/graphiti/issues/348",
+     "state": "closed",
+     "comments": 5,
+     "reactions": 6,
+     "created": "2025-04-11",
+     "body": "I have took official graphiti example and tried to insert batch data. The operation resulted in errors\n\n```\nConnection closed\nTraceback (most recent call last):\n  File \"/Users/wpc/Projects/my company/vc-twin-go/python/memory/graphiti/index_test.py\", line 247, in <module>\n    asyncio.run(main())\n  File \"/Users/wpc/.pyenv/versions/3.11.9/lib/python3.11/asyncio/runners.py\", line 190, in run\n    retur"
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4884,
+     "title": "BM25 keyword search and entity extraction are hardcoded to English",
+     "url": "https://github.com/mem0ai/mem0/issues/4884",
+     "state": "open",
+     "comments": 11,
+     "reactions": 5,
+     "created": "2026-04-18",
+     "body": "### Component\n\nCore / Python SDK\n\n### Use Case\n\nThe v3 hybrid search pipeline (merged via #4805, #4836, #4858) combines semantic similarity, BM25 keyword matching, and entity-based boosting. The BM25 and entity paths both depend on spaCy's English model `en_core_web_sm`, which is hardcoded in two places:\n\n- `mem0/utils/spacy_models.py:60` \u2014 `spacy.load(\"en_core_web_sm\")` for entity extraction\n- `m"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 337,
+     "title": "Req to add example for ollama",
+     "url": "https://github.com/getzep/graphiti/issues/337",
+     "state": "closed",
+     "comments": 11,
+     "reactions": 5,
+     "created": "2025-04-08",
+     "body": "Can you please add example with ollama, could not get it to work with OpenAI API, where to add the model name ?"
+    },
+    {
+     "repo": "getzep/graphiti",
+     "number": 868,
+     "title": "[BUG] Cannot get minimal example to work with Ollama",
+     "url": "https://github.com/getzep/graphiti/issues/868",
+     "state": "open",
+     "comments": 13,
+     "reactions": 4,
+     "created": "2025-08-27",
+     "body": "## Bug Description\nI tried setting up the quickstart example with the Ollama configuration from the README. I get a pydantic Field required error.\n\n## Steps to Reproduce\nProvide a minimal code example that reproduces the issue:\n\n```python\nimport asyncio\nimport json\nimport logging\nfrom datetime import datetime, timezone\nfrom logging import INFO\n\nfrom dotenv import load_dotenv\nfrom graphiti_core imp"
+    }
+   ]
+  },
+  "CJK or Chinese": {
+   "total": 215,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 37,
+     "title": "\u7b80\u4f53\u4e2d\u6587\u7528\u6237\u770b\u8fc7\u6765",
+     "url": "https://github.com/MemPalace/mempalace/issues/37",
+     "state": "closed",
+     "comments": 7,
+     "reactions": 23,
+     "created": "2026-04-07",
+     "body": "# MemPalace\u6df1\u5ea6\u5206\u6790\uff1a\u7a81\u7834\u6027AI\u8bb0\u5fc6\u7cfb\u7edf\u8fd8\u662f\u5938\u5927\u5ba3\u4f20\uff1f\n\n## \ud83d\udcca \u6838\u5fc3\u53d1\u73b0\u603b\u89c8\n\nMemPalace\u662f\u7531GitHub\u7528\u6237milla-jovovich\uff08\u81ea\u79f0\u6f14\u5458Milla Jovovich\uff09\u4e8e2026\u5e744\u6708\u521d\u5f00\u6e90\u7684AI\u8bb0\u5fc6\u7cfb\u7edf\uff0c\u5ba3\u79f0\u5728LongMemEval\u57fa\u51c6\u6d4b\u8bd5\u4e2d\u83b7\u5f9796.6%\uff08\u96f6API\uff09\u548c100%\uff08\u5e26\u91cd\u6392\uff09\u7684\u9ad8\u5206\uff0c\u91c7\u7528\u521b\u65b0\u7684\"\u5bab\u6bbf\"\u7a7a\u95f4\u67b6\u6784\u548cAAAK\u65e0\u635f\u538b\u7f29\u683c\u5f0f[[101]](https://github.com/milla-jovovich/mempalace)[[104]](https://github.com/milla-jovovich/mempalace/blob/main/benchmarks/BENCHMARKS.md)\u3002\u7136\u800c\uff0c\u72ec\u7acb\u5ba1\u8ba1\u53d1\u73b0\u5176\u57fa\u51c6\u6d4b\u8bd5\u65b9\u6cd5\u5b58\u5728\u4e25\u91cd\u95ee\u9898\uff0cREADME\u5ba3\u4f20\u4e0e\u4ee3\u7801\u5b9e\u9645\u529f\u80fd\u5b58\u5728\u591a\u9879\u4e0d\u7b26[[193]](https://github.com/"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 214,
+     "title": "Benchmarks do not exercise MemPalace \u2014 headline 96.6% is a ChromaDB score",
+     "url": "https://github.com/MemPalace/mempalace/issues/214",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 19,
+     "created": "2026-04-08",
+     "body": "Finding a needle in a haystack is easy if the haystack is small enough!\n\nThe published LongMemEval benchmark results are misleading in several ways. The headline 96.6% R@5 does not test any MemPalace-specific functionality, and the benchmark methodology inflates scores by design.\n\nThe April 7 correction note honestly addresses several issues (AAAK compression claims, the \"+34% palace boost\", contr"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 521,
+     "title": "Feature Request: Support external API embedding providers (OpenAI/Ollama compatible)",
+     "url": "https://github.com/tobi/qmd/issues/521",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 12,
+     "created": "2026-04-07",
+     "body": "## Summary\n\nQMD currently only supports local GGUF models via node-llama-cpp for embeddings. It would be great to support external API-based embedding providers (OpenAI-compatible, Ollama, etc.) as an alternative.\n\n## Use Case\n\nMany users already have powerful embedding models running externally:\n- Ollama hosting bge-m3 (1024-dim) on a NAS/server\n- OpenAI text-embedding-3-small/large\n- Self-hosted"
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4573,
+     "title": "What we found after auditing 10,134 mem0 entries: 97.8% were junk",
+     "url": "https://github.com/mem0ai/mem0/issues/4573",
+     "state": "closed",
+     "comments": 27,
+     "reactions": 7,
+     "created": "2026-03-27",
+     "body": "# What we found after auditing 10,134 mem0 entries: 97.8% were junk\n\nWe've been running mem0 in production for 32 days. One AI agent, one human, daily conversations, Qdrant backend. Two extraction models over that period: gemma2:2b (local, via Ollama) for the first 20 days, then Claude Sonnet 4.6 for the last 12. After noticing the agent kept \"remembering\" things it had never been told, we decided"
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4884,
+     "title": "BM25 keyword search and entity extraction are hardcoded to English",
+     "url": "https://github.com/mem0ai/mem0/issues/4884",
+     "state": "open",
+     "comments": 11,
+     "reactions": 5,
+     "created": "2026-04-18",
+     "body": "### Component\n\nCore / Python SDK\n\n### Use Case\n\nThe v3 hybrid search pipeline (merged via #4805, #4836, #4858) combines semantic similarity, BM25 keyword matching, and entity-based boosting. The BM25 and entity paths both depend on spaCy's English model `en_core_web_sm`, which is hardcoded in two places:\n\n- `mem0/utils/spacy_models.py:60` \u2014 `spacy.load(\"en_core_web_sm\")` for entity extraction\n- `m"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 45,
+     "title": "Use Classical Chinese as the compression dialect?",
+     "url": "https://github.com/MemPalace/mempalace/issues/45",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-04-07",
+     "body": "Incredible work on MemPalace. The palace structure (wings \u2192 rooms \u2192 closets \u2192 drawers) and the AAAK dialect idea genuinely changed how I think about agent memory. The 96.6% LongMemEval score with zero API calls is stunning.\n\nI built something on top of your architectural ideas that I wanted to share with the community here: [MemChinesePalace](https://github.com/Chandler-Sun/MemChinesePalace).\n\nThe"
+    }
+   ]
+  },
+  "multilingual": {
+   "total": 255,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 27,
+     "title": "Multiple issues between README claims and codebase",
+     "url": "https://github.com/MemPalace/mempalace/issues/27",
+     "state": "open",
+     "comments": 40,
+     "reactions": 339,
+     "created": "2026-04-07",
+     "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 37,
+     "title": "\u7b80\u4f53\u4e2d\u6587\u7528\u6237\u770b\u8fc7\u6765",
+     "url": "https://github.com/MemPalace/mempalace/issues/37",
+     "state": "closed",
+     "comments": 7,
+     "reactions": 23,
+     "created": "2026-04-07",
+     "body": "# MemPalace\u6df1\u5ea6\u5206\u6790\uff1a\u7a81\u7834\u6027AI\u8bb0\u5fc6\u7cfb\u7edf\u8fd8\u662f\u5938\u5927\u5ba3\u4f20\uff1f\n\n## \ud83d\udcca \u6838\u5fc3\u53d1\u73b0\u603b\u89c8\n\nMemPalace\u662f\u7531GitHub\u7528\u6237milla-jovovich\uff08\u81ea\u79f0\u6f14\u5458Milla Jovovich\uff09\u4e8e2026\u5e744\u6708\u521d\u5f00\u6e90\u7684AI\u8bb0\u5fc6\u7cfb\u7edf\uff0c\u5ba3\u79f0\u5728LongMemEval\u57fa\u51c6\u6d4b\u8bd5\u4e2d\u83b7\u5f9796.6%\uff08\u96f6API\uff09\u548c100%\uff08\u5e26\u91cd\u6392\uff09\u7684\u9ad8\u5206\uff0c\u91c7\u7528\u521b\u65b0\u7684\"\u5bab\u6bbf\"\u7a7a\u95f4\u67b6\u6784\u548cAAAK\u65e0\u635f\u538b\u7f29\u683c\u5f0f[[101]](https://github.com/milla-jovovich/mempalace)[[104]](https://github.com/milla-jovovich/mempalace/blob/main/benchmarks/BENCHMARKS.md)\u3002\u7136\u800c\uff0c\u72ec\u7acb\u5ba1\u8ba1\u53d1\u73b0\u5176\u57fa\u51c6\u6d4b\u8bd5\u65b9\u6cd5\u5b58\u5728\u4e25\u91cd\u95ee\u9898\uff0cREADME\u5ba3\u4f20\u4e0e\u4ee3\u7801\u5b9e\u9645\u529f\u80fd\u5b58\u5728\u591a\u9879\u4e0d\u7b26[[193]](https://github.com/"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 489,
+     "title": "Feature request: Support remote Ollama embeddings via HTTP (OLLAMA_EMBED_URL)",
+     "url": "https://github.com/tobi/qmd/issues/489",
+     "state": "closed",
+     "comments": 10,
+     "reactions": 8,
+     "created": "2026-04-01",
+     "body": "## Problem\n\nQMD 2.0 uses `node-llama-cpp` for all embedding and tokenization operations. This requires local compilation via CMake on every run, which **fails on platforms without GPU/Vulkan support** (e.g., ARM64 VPS, Docker containers, CI runners) and is unusable when the Ollama instance runs on a separate machine (common with Tailscale, Docker networks, or dedicated GPU boxes).\n\nThe `OLLAMA_EMB"
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4884,
+     "title": "BM25 keyword search and entity extraction are hardcoded to English",
+     "url": "https://github.com/mem0ai/mem0/issues/4884",
+     "state": "open",
+     "comments": 11,
+     "reactions": 5,
+     "created": "2026-04-18",
+     "body": "### Component\n\nCore / Python SDK\n\n### Use Case\n\nThe v3 hybrid search pipeline (merged via #4805, #4836, #4858) combines semantic similarity, BM25 keyword matching, and entity-based boosting. The BM25 and entity paths both depend on spaCy's English model `en_core_web_sm`, which is hardcoded in two places:\n\n- `mem0/utils/spacy_models.py:60` \u2014 `spacy.load(\"en_core_web_sm\")` for entity extraction\n- `m"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 1251,
+     "title": "Security Audit: Comprehensive Code Review of claude-mem",
+     "url": "https://github.com/thedotmack/claude-mem/issues/1251",
+     "state": "closed",
+     "comments": 3,
+     "reactions": 5,
+     "created": "2026-02-26",
+     "body": "I performed a full security audit of this repository (v10.5.2, main branch as of Feb 2026). The analysis covered all source files under `src/`, `plugin/`, `scripts/`, `openclaw/`, and configuration files. Pre-built binaries (`plugin/scripts/claude-mem`, 61 MB) and compiled `.cjs` bundles were excluded.\n\n**Overall Risk Rating: HIGH**\n\nClaude-mem captures and persists extensive data from coding sess"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 92,
+     "title": "Multilingual support: French (and 100+ languages) via Ollama BGE-M3",
+     "url": "https://github.com/MemPalace/mempalace/issues/92",
+     "state": "open",
+     "comments": 1,
+     "reactions": 3,
+     "created": "2026-04-07",
+     "body": "## Problem\n\nMemPalace v3.0.0 uses ChromaDB's default embedding model (all-MiniLM-L6-v2), which is primarily trained on English text. When used with French content (or other non-English languages), search results are irrelevant \u2014 negative similarity scores, wrong documents returned.\n\n## Solution\n\nWe created a patch that replaces the default embedding with **BGE-M3** via Ollama, supporting 100+ lang"
+    }
+   ]
+  },
+  "SQLite": {
+   "total": 1558,
+   "top": [
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 27,
+     "title": "Multiple issues between README claims and codebase",
+     "url": "https://github.com/MemPalace/mempalace/issues/27",
+     "state": "open",
+     "comments": 40,
+     "reactions": 339,
+     "created": "2026-04-07",
+     "body": "I've been doing reviews of agentic memory systems and figured I'd flag this since no other system in my survey has had this pattern before where the README claims do not match what's in the code to such a degree.\n\n| README claim | What the code actually does | Severity |\n|---|---|---|\n| **\"Contradiction detection\"** \u2014 automatically flags inconsistencies against the knowledge graph | `knowledge_gra"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 705,
+     "title": "[Warning] Don't Be Fooled by 42K Stars \u2014 Bot-Farm Timestamps Exposed, Code is Just pip install chromadb",
+     "url": "https://github.com/MemPalace/mempalace/issues/705",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 28,
+     "created": "2026-04-12",
+     "body": "## Independent Technical Audit \u2014 Summary\n\nWe conducted a deep technical audit of every source file, every test, every benchmark, and every MCP tool in this repository. We also analyzed GitHub stargazer timestamps and compared MemPalace against the 3 most grounded AI memory systems (Mem0, Zep/Graphiti, Letta/MemGPT).\n\n**Full audit with code samples, proof, and 50-line replacement script:**\n\ud83d\udc49 **http"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 104,
+     "title": "Architectural similarities to Sara Brain (prior art \u2014 public since March 16, 2026)",
+     "url": "https://github.com/MemPalace/mempalace/issues/104",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 24,
+     "created": "2026-04-07",
+     "body": "Hi there,\n\n  I'm Jennifer Pearl, the author of Sara Brain \u2014 a path-of-thought knowledge representation\n  system published as a Zenodo preprint (DOI: 10.5281/zenodo.19441821).\n\n  I'm reaching out because I've noticed significant architectural similarities between\n  MemPalace and Sara Brain's publicly documented design. I want to establish the timeline and\n   ask about attribution.\n\n  Sara Brain's p"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 37,
+     "title": "\u7b80\u4f53\u4e2d\u6587\u7528\u6237\u770b\u8fc7\u6765",
+     "url": "https://github.com/MemPalace/mempalace/issues/37",
+     "state": "closed",
+     "comments": 7,
+     "reactions": 23,
+     "created": "2026-04-07",
+     "body": "# MemPalace\u6df1\u5ea6\u5206\u6790\uff1a\u7a81\u7834\u6027AI\u8bb0\u5fc6\u7cfb\u7edf\u8fd8\u662f\u5938\u5927\u5ba3\u4f20\uff1f\n\n## \ud83d\udcca \u6838\u5fc3\u53d1\u73b0\u603b\u89c8\n\nMemPalace\u662f\u7531GitHub\u7528\u6237milla-jovovich\uff08\u81ea\u79f0\u6f14\u5458Milla Jovovich\uff09\u4e8e2026\u5e744\u6708\u521d\u5f00\u6e90\u7684AI\u8bb0\u5fc6\u7cfb\u7edf\uff0c\u5ba3\u79f0\u5728LongMemEval\u57fa\u51c6\u6d4b\u8bd5\u4e2d\u83b7\u5f9796.6%\uff08\u96f6API\uff09\u548c100%\uff08\u5e26\u91cd\u6392\uff09\u7684\u9ad8\u5206\uff0c\u91c7\u7528\u521b\u65b0\u7684\"\u5bab\u6bbf\"\u7a7a\u95f4\u67b6\u6784\u548cAAAK\u65e0\u635f\u538b\u7f29\u683c\u5f0f[[101]](https://github.com/milla-jovovich/mempalace)[[104]](https://github.com/milla-jovovich/mempalace/blob/main/benchmarks/BENCHMARKS.md)\u3002\u7136\u800c\uff0c\u72ec\u7acb\u5ba1\u8ba1\u53d1\u73b0\u5176\u57fa\u51c6\u6d4b\u8bd5\u65b9\u6cd5\u5b58\u5728\u4e25\u91cd\u95ee\u9898\uff0cREADME\u5ba3\u4f20\u4e0e\u4ee3\u7801\u5b9e\u9645\u529f\u80fd\u5b58\u5728\u591a\u9879\u4e0d\u7b26[[193]](https://github.com/"
+    },
+    {
+     "repo": "tobi/qmd",
+     "number": 31,
+     "title": "Windows Support: Multiple compatibility issues prevent usage on Windows",
+     "url": "https://github.com/tobi/qmd/issues/31",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 17,
+     "created": "2026-01-15",
+     "body": "## Summary\n\nQMD does not work on Windows due to multiple Unix-specific assumptions throughout the codebase. I attempted to install and run QMD on Windows 11 with Bun 1.3.6 and encountered multiple blocking issues.\n\n## Environment\n\n- **OS**: Windows 11 (x64)\n- **Bun**: 1.3.6\n- **Installation method**: `bun install -g https://github.com/tobi/qmd`\n\n## Installation Output\n\nInstallation succeeds with a"
+    },
+    {
+     "repo": "MemPalace/mempalace",
+     "number": 39,
+     "title": "Independent benchmark reproduction on M2 Ultra \u2014 raw confirms 96.6%, aaak/rooms regress",
+     "url": "https://github.com/MemPalace/mempalace/issues/39",
+     "state": "closed",
+     "comments": 15,
+     "reactions": 14,
+     "created": "2026-04-07",
+     "body": "First, thank you for open-sourcing this and for shipping a reproducible benchmark runner. Being able to clone, install, point at the dataset and run the exact command from BENCHMARKS.md is rare and very appreciated.\n\nWe're evaluating MemPalace as a possible memory layer for our local AI stack and for our AI orchestrator [Sandcastle](https://github.com/gizmax/Sandcastle), and ran the canonical benc"
+    }
+   ]
+  },
+  "Postgres": {
+   "total": 1240,
+   "top": [
+    {
+     "repo": "getzep/graphiti",
+     "number": 779,
+     "title": "Feature request: Support for Postgres (with pgvector) as storage engine",
+     "url": "https://github.com/getzep/graphiti/issues/779",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 9,
+     "created": "2025-07-28",
+     "body": "Hi Team,\n\nThanks for graphiti. Exciting. \n\nI see mention of Neo4J and FalkorDB as the storage engine. Wondering if support for Postgres is in the roadmap. Wanted to check in before we implement. Appreciate any pointers."
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4573,
+     "title": "What we found after auditing 10,134 mem0 entries: 97.8% were junk",
+     "url": "https://github.com/mem0ai/mem0/issues/4573",
+     "state": "closed",
+     "comments": 27,
+     "reactions": 7,
+     "created": "2026-03-27",
+     "body": "# What we found after auditing 10,134 mem0 entries: 97.8% were junk\n\nWe've been running mem0 in production for 32 days. One AI agent, one human, daily conversations, Qdrant backend. Two extraction models over that period: gemma2:2b (local, via Ollama) for the first 20 days, then Claude Sonnet 4.6 for the last 12. After noticing the agent kept \"remembering\" things it had never been told, we decided"
+    },
+    {
+     "repo": "thedotmack/claude-mem",
+     "number": 881,
+     "title": "This is a clone of my creative works. This is copyright infringement, and an IP violation. - (get rage baited)",
+     "url": "https://github.com/thedotmack/claude-mem/issues/881",
+     "state": "closed",
+     "comments": 6,
+     "reactions": 7,
+     "created": "2026-02-02",
+     "body": "Not to mention it's half assed and doesn't include the mini LLM or load balancing.\n\nYou just skidded my work and added SQLlite instead of using Postgres like a idiot\n\n(Impossible - don't fall for the rage bait challenge XD)"
+    },
+    {
+     "repo": "vectorize-io/hindsight",
+     "number": 1517,
+     "title": "[\u4e2d\u6587] Windows + \u4e2d\u56fd\u7f51\u7edc\uff1aHindsight \u672c\u5730\u90e8\u7f72\u5b8c\u6574\u6307\u5357\uff08\u8e29\u5751\u8bb0\u5f55\uff09",
+     "url": "https://github.com/vectorize-io/hindsight/issues/1517",
+     "state": "closed",
+     "comments": 10,
+     "reactions": 6,
+     "created": "2026-05-07",
+     "body": "# Hindsight Windows \u672c\u5730\u90e8\u7f72\u5b8c\u6574\u6307\u5357\n\n> Hindsight: Agent Memory That Works Like Human Memory\n> \u8ba9 AI Agent \u62e5\u6709\u50cf\u4eba\u7c7b\u4e00\u6837\u7684\u6301\u4e45\u8bb0\u5fc6\u7cfb\u7edf\n>\n> \u672c\u6587\u8bb0\u5f55\u5728 Windows \u4e0a\u672c\u5730\u90e8\u7f72 Hindsight v0.6.0 \u7684\u5b8c\u6574\u8fc7\u7a0b\uff0c\u5305\u542b\u5b98\u65b9\u6587\u6863\u6ca1\u63d0\u5230\u7684\u5751\u548c\u89e3\u51b3\u65b9\u6848\u3002\n>\n> **\u63a8\u8350\uff1a** \u5982\u679c\u6761\u4ef6\u5141\u8bb8\uff0c\u5efa\u8bae\u4f18\u5148\u4f7f\u7528 [Hindsight \u5b98\u65b9\u4e91\u670d\u52a1](https://hindsight.vectorize.io)\uff0c\u5f00\u7bb1\u5373\u7528\u3001\u65e0\u9700\u6298\u817e\u73af\u5883\uff0c\u4e5f\u662f\u5bf9\u5f00\u6e90\u9879\u76ee\u6700\u597d\u7684\u652f\u6301\u3002\u672c\u6587\u7684\u672c\u5730\u65b9\u6848\u9002\u5408\u7f51\u7edc\u53d7\u9650\u6216\u6709\u9690\u79c1\u9700\u6c42\u7684\u7528\u6237\u3002\n\n## \u4e3a\u4ec0\u4e48\u5199\u8fd9\u7bc7\n\n[Hindsight](https://github.com/vectorize-io/hindsight) \u662f\u4e00\u4e2a 12.5k star \u7684 AI Agent \u8bb0\u5fc6\u7cfb\u7edf"
+    },
+    {
+     "repo": "langchain-ai/langmem",
+     "number": 130,
+     "title": "Need to publish new release (0.0.30) for langgraph 1.0+ compatibility",
+     "url": "https://github.com/langchain-ai/langmem/issues/130",
+     "state": "open",
+     "comments": 2,
+     "reactions": 5,
+     "created": "2025-10-21",
+     "body": "langgraph compatibility is broken in uv.\n```python\nuv sync --group dev                \n\n  \u00d7 No solution found when resolving dependencies for split (python_full_version >= '3.13'):\n\n  \u2570\u2500\u25b6 Because only langmem<=0.0.29 is available and langmem==0.0.29 depends on langgraph>=0.6.0,<0.7.0, we can conclude that langmem>=0.0.29 depends on langgraph>=0.6.0,<0.7.0.\n\n      And because your project depends o"
+    },
+    {
+     "repo": "mem0ai/mem0",
+     "number": 4884,
+     "title": "BM25 keyword search and entity extraction are hardcoded to English",
+     "url": "https://github.com/mem0ai/mem0/issues/4884",
+     "state": "open",
+     "comments": 11,
+     "reactions": 5,
+     "created": "2026-04-18",
+     "body": "### Component\n\nCore / Python SDK\n\n### Use Case\n\nThe v3 hybrid search pipeline (merged via #4805, #4836, #4858) combines semantic similarity, BM25 keyword matching, and entity-based boosting. The BM25 and entity paths both depend on spaCy's English model `en_core_web_sm`, which is hardcoded in two places:\n\n- `mem0/utils/spacy_models.py:60` \u2014 `spacy.load(\"en_core_web_sm\")` for entity extraction\n- `m"
+    }
+   ]
+  }
+ },
+ "groups": {
+  "core memory": [
+   "mem0ai/mem0",
+   "getzep/graphiti",
+   "topoteretes/cognee",
+   "letta-ai/letta",
+   "langchain-ai/langmem",
+   "vectorize-io/hindsight",
+   "MemPalace/mempalace",
+   "thedotmack/claude-mem",
+   "Gentleman-Programming/engram",
+   "tobi/qmd",
+   "memvid/memvid"
+  ]
+ }
+}

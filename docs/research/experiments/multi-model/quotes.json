@@ -1,0 +1,62 @@
+[
+ {
+  "url": "https://github.com/tobi/qmd/issues/207",
+  "quote": "full-text search doesn't work well for Chinese (and likely Japanese/Korean)"
+ },
+ {
+  "url": "https://github.com/NousResearch/hermes-agent/issues/14829",
+  "quote": "FTS5 unicode61 tokenizer silently drops CJK characters"
+ },
+ {
+  "url": "https://github.com/openclaw/openclaw/issues/110500",
+  "quote": "BM25 textScore always 0 for Chinese/CJK queries in hybrid search"
+ },
+ {
+  "url": "https://github.com/lancedb/lancedb/issues/2168",
+  "quote": "Support Chinese Language in FTS"
+ },
+ {
+  "url": "https://github.com/cloudflare/workers-sdk/issues/9324",
+  "quote": "Add support for GeoSpatial queries in Cloudflare D1"
+ },
+ {
+  "url": "https://github.com/drizzle-team/drizzle-orm/issues/2046",
+  "quote": "sqlite CREATE VIRTUAL TABLE and R*Tree extension"
+ },
+ {
+  "url": "https://github.com/tursodatabase/turso/issues/2066",
+  "quote": "a often requested feature to have support for storing, indexing, and querying geospatial data"
+ },
+ {
+  "url": "https://github.com/tobi/qmd/issues/101",
+  "quote": "if there are any plans for temporal/recency based ranking"
+ },
+ {
+  "url": "https://github.com/surrealdb/surrealdb/issues/4860",
+  "quote": "Proposal: Temporal Querying"
+ },
+ {
+  "url": "https://news.ycombinator.com/item?id=47048732",
+  "quote": "I wanted the SQLite of RAG -- import a library, open a file, query."
+ },
+ {
+  "url": "https://news.ycombinator.com/item?id=49452336",
+  "quote": "Lattice's goals are simplicity, single file, super easy to start using."
+ },
+ {
+  "url": "https://news.ycombinator.com/item?id=44457839",
+  "quote": "essentially the Geopackage format, which can be considered the modern equivalent of a shapefile"
+ },
+ {
+  "url": "https://news.ycombinator.com/item?id=41200750",
+  "quote": "users have reported success with Chinese and Russian"
+ },
+ {
+  "url": "https://news.ycombinator.com/item?id=47862416",
+  "quote": "backed by SQLite with WAL, FTS5, optional sqlite-vec hybrid search"
+ },
+ {
+  "url": "https://github.com/surrealdb/surrealdb/issues/103",
+  "quote": "calling Surreal a database is extremely misleading"
+ }
+]

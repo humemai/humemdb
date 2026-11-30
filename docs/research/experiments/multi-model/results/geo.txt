@@ -1,0 +1,16 @@
+## geo
+load 1,000,000 points: table+index 3.3 s, rtree 9.5 s; file 108.7 MB
+bytes by object: {'pts': 26144768, 'pts_lat_lon': 28766208, 'rt_node': 40960000, 'rt_parent': 364544, 'rt_rowid': 12435456}
+plans: SCAN rt VIRTUAL TABLE INDEX 2:D2B3D0B1 || SEARCH pts USING COVERING INDEX pts_lat_lon (lat>? AND lat<?)
+box of +-0.05 degrees around 100 city centres, rtree: 16 microseconds per query, 45 points per box on average
+box of +-0.05 degrees around 100 city centres, b-tree on (lat, lon): 63 microseconds per query, 45 points per box on average
+box of +-0.5 degrees around 100 city centres, rtree: 224 microseconds per query, 2,893 points per box on average
+box of +-0.5 degrees around 100 city centres, b-tree on (lat, lon): 583 microseconds per query, 2,893 points per box on average
+box of +-2.0 degrees around 100 city centres, rtree: 401 microseconds per query, 5,829 points per box on average
+box of +-2.0 degrees around 100 city centres, b-tree on (lat, lon): 1,807 microseconds per query, 5,829 points per box on average
+empty boxes near the south pole, rtree: 3 microseconds per query
+empty boxes near the south pole, b-tree on (lat, lon): 2 microseconds per query
+10 km radius via bounding box and haversine in SQL: 101 matches, 0.12 ms (needs SQLite math functions)
+rtree stores 4.895168123456 as (4.895167350769043, 4.895168304443359) and 52.370216123456 as (52.370208740234375, 52.370216369628906)
+geopoly: 100,000 squares, overlap query matches 241, 0.2 ms
+geopoly plan: SCAN gp VIRTUAL TABLE INDEX 2:rtree

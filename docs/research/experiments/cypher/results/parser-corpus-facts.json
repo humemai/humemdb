@@ -1,0 +1,34 @@
+{
+ "decypher": {
+  "repo": "sunsided/decypher",
+  "crates": 9,
+  "created": "2026-05-04",
+  "top_author_commits": 174,
+  "human_commits": 193,
+  "stars": 2
+ },
+ "open-cypher": {
+  "repo": "a-poor/open-cypher",
+  "crates": 16,
+  "created": "2022-07-23",
+  "top_author_commits": 44,
+  "human_commits": 44,
+  "stars": 15
+ },
+ "opencypher": {
+  "repo": "rockstar/opencypher",
+  "crates": 14,
+  "created": null,
+  "top_author_commits": 0,
+  "human_commits": 0,
+  "stars": null
+ },
+ "relate-parser": {
+  "repo": "relatedb/relate",
+  "crates": 25,
+  "created": "2026-11-04",
+  "top_author_commits": 726,
+  "human_commits": 932,
+  "stars": 516
+ }
+}

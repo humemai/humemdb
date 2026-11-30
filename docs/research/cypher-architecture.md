@@ -2,12 +2,37 @@
 
 Research note, 2026-11-30, for issue #40. Nothing here is implemented yet.
 
-**Decided, 2026-11-30 (the current decision, open to change):** `decypher`, pinned, with `rust-version` raised to 1.94 and `open-cypher` as fallback, and `compile` returning a program of steps. The parser choice is provisional until the credibility audit ([#67](https://github.com/humemai/humemdb/issues/67)) and the A/B test are in. See the [state of the research](../README.md#decided-on-2026-11-30).
+**Decided, 2026-11-30 (the current decision, open to change):** `decypher`, pinned, with `rust-version` raised to 1.94 and `open-cypher` as fallback, and `compile` returning a program of steps. The parser choice is provisional until the credibility audit ([#67](https://github.com/humemai/humemdb/issues/67)) and the A/B test are in. See the [state of the research](../README.md#decided-on-2026-11-30). Both are in, and the parser was [checked on the agent corpus](#parser-checked-on-the-agent-corpus) on 2026-11-30: `decypher` stays, behind a trait, current and open to change.
 
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - [Engine prior work](engine-prior-work.md) recommends an explicit binding stage between parser and plan (each name resolved once against its clause, `OPTIONAL MATCH` as one operator, no pass that edits SQL after it is assembled), keeping `decypher`, and running the harness once on the `opencypher` crate, published in July 2026 and not in the table below.
 - "`humemdb` runs it" assumes the database layer exists. The [landscape note](landscape.md) recommends a library over plain SQLite first ([#58](https://github.com/humemai/humemdb/issues/58)).
+
+## Parser checked on the agent corpus
+
+Added 2026-11-30 for [#40](https://github.com/humemai/humemdb/issues/40) and [#46](https://github.com/humemai/humemdb/issues/46), after the [credibility check](credibility.md) flagged `decypher` as `one-person` and `young`. The four standalone candidates parsed the 468 classified statements of the [agent Cypher corpus](experiments/agent-cypher/README.md), 158 of them version 0, and three broken copies of each version 0 statement with a known fault position: the first `RETURN` spelled `RETRUN`, a `)` inserted after the first `MATCH`, and the first `]` deleted. `relate-parser` (the parser of the Relate database) came from a crates.io search for "cypher"; `opencypher` is the crate the engine note asked to run. The harness is `experiments/cypher/parser-corpus/` with `parser_corpus.py`, and the table is printed by `parser_corpus.py table` from `results/parser-corpus*.json` and `results/parser-corpus-limits.tsv`. Commits are counted from GitHub without bots and Copilot; for `relate-parser` they are the commits of the whole database repository.
+
+| crate | version 0 statements parsed | other statements parsed | broken copies rejected | fault position exact | `]` deleted: exact | 20,000 nested parentheses | `OR` chain of 500 / 5,000 | crates pulled in | top author's share of commits |
+|---|---|---|---|---|---|---|---|---|---|
+| `decypher` | 158 of 158 | 278 of 310 | 412 of 412 | 412 of 412 | 96 of 96 | reject | reject / reject | 9 | 174 of 193 |
+| `open-cypher` | 158 of 158 | 221 of 310 | 412 of 412 | 316 of 412 | 0 of 96 | accept | accept / accept | 16 | 44 of 44 |
+| `opencypher` | 158 of 158 | 220 of 310 | 412 of 412 | 411 of 412 | 95 of 96 | crash (exit 134) | accept / accept | 14 | ? |
+| `relate-parser` | 158 of 158 | 306 of 310 | 412 of 412 | 412 of 412 | 96 of 96 | reject | accept / accept | 25 | 726 of 932 |
+
+The rule is the one this note already used: the subset must parse, then the tree must carry spans and errors must point at the fault, then few dependencies and a nesting limit that does not crash. By that rule `decypher` stays:
+
+- **Coverage ties.** All four parse all 158 version 0 statements, so the corpus does not separate them.
+- **Errors.** `decypher` and `relate-parser` report the exact fault offset on all 412 broken copies. `open-cypher` misses on every deleted `]`.
+- **Spans.** `relate-parser` reports a line and a column on errors, but its syntax tree has no spans, so the resolver could not point at a name in the query. That ruled out `uni-cypher` above.
+- **Crashes.** `opencypher` ended the process on 20,000 nested parentheses (a stack overflow, which a library cannot catch). `decypher` rejects at 256 levels, and in this harness it rejected `OR` chains of 500 and 5,000 terms without a panic. The byte limit in `syntax::Limits` stays.
+- **Dependencies.** `decypher` pulls in 9 crates, the fewest.
+
+The risk the credibility check named stays: one author wrote 174 of the 193 commits by people. It is bounded in code: `humemdb-cypher` names `decypher` in one module, behind the `syntax::Frontend` trait, so a replacement is one more implementation of that trait, and the licence (MIT or Apache-2.0) allows a fork. The pin (`=0.4.1`) holds until this harness has run on a newer release.
+
+What `decypher` does not parse: 32 of the 310 statements outside version 0, 21 of which Neo4j ran. They use `CALL () { ... }` subqueries, `IN TRANSACTIONS`, `CREATE VECTOR INDEX`, or `SHOW VECTOR INDEXES`, all later or refused in the matrix. Such a statement gets a syntax error instead of the refusal that names the fix. `relate-parser` parsed 306 of the 310, and the 4 it rejects are 4 that Neo4j rejected too, so it is the one to watch, but its repository was created on 2026-11-04. `open-cypher` stays the fallback: it parses none of the 58 schema statements, which a fallback has to learn.
+
+Not built for this check: a hand-written parser for the version 0 subset. It would parse the subset, but a parser of the subset alone cannot tell a feature outside the subset from a typo, so it could not give the decided refusal that names the matrix id and the fix. This is an argument, not a measurement. The option of the openCypher grammar with a parser generator is `open-cypher`, which is built with `lalrpop` and `logos`.
 
 ## Recommendation
 

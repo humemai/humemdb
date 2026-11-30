@@ -1,0 +1,31 @@
+-- Design A after the twenty statements.
+
+CREATE TABLE agent (id INTEGER PRIMARY KEY REFERENCES person(id));
+CREATE TABLE allergen (name TEXT PRIMARY KEY);
+CREATE TABLE allergic_to (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL REFERENCES person(id), allergen_name TEXT NOT NULL REFERENCES allergen(name), severity TEXT, confirmed INTEGER CHECK (confirmed IN (0, 1)), tags TEXT CHECK (tags IS NULL OR json_valid(tags)));
+CREATE TABLE customer (id INTEGER PRIMARY KEY REFERENCES person(id));
+CREATE TABLE fact (id INTEGER PRIMARY KEY, predicate TEXT NOT NULL, object TEXT NOT NULL, subject_id INTEGER NOT NULL REFERENCES person(id), source_id INTEGER REFERENCES message(id), superseded_by INTEGER REFERENCES fact(id), confidence REAL, valid_to TEXT);
+CREATE TABLE mentions_allergen (id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES message(id), allergen_name TEXT NOT NULL REFERENCES allergen(name), span TEXT);
+CREATE TABLE mentions_person (id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES message(id), person_id INTEGER NOT NULL REFERENCES person(id));
+CREATE TABLE mentions_tool (id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES message(id), tool_id INTEGER NOT NULL REFERENCES tool(id));
+CREATE TABLE message (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL, session_id INTEGER NOT NULL REFERENCES session(id), author_id INTEGER REFERENCES person(id));
+CREATE TABLE message_tool (message_id INTEGER NOT NULL REFERENCES message(id), tool_id INTEGER NOT NULL REFERENCES tool(id), ok INTEGER, PRIMARY KEY (message_id, tool_id));
+CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, city TEXT, last_seen TEXT, pronouns TEXT);
+CREATE TABLE prefers (person_id INTEGER NOT NULL REFERENCES person(id), tool_id INTEGER NOT NULL REFERENCES tool(id), times INTEGER, PRIMARY KEY (person_id, tool_id));
+CREATE TABLE session (id INTEGER PRIMARY KEY, title TEXT NOT NULL, started_at TEXT NOT NULL);
+CREATE TABLE tool (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, version TEXT);
+CREATE INDEX allergic_to_allergen ON allergic_to(allergen_name);
+CREATE INDEX allergic_to_person ON allergic_to(person_id);
+CREATE INDEX fact_source ON fact(source_id);
+CREATE INDEX fact_subject ON fact(subject_id);
+CREATE INDEX fact_superseded ON fact(superseded_by);
+CREATE INDEX mentions_allergen_allergen_name ON mentions_allergen(allergen_name);
+CREATE INDEX mentions_allergen_message ON mentions_allergen(message_id);
+CREATE INDEX mentions_person_message ON mentions_person(message_id);
+CREATE INDEX mentions_person_person_id ON mentions_person(person_id);
+CREATE INDEX mentions_tool_message ON mentions_tool(message_id);
+CREATE INDEX mentions_tool_tool_id ON mentions_tool(tool_id);
+CREATE INDEX message_author ON message(author_id);
+CREATE INDEX message_session ON message(session_id);
+CREATE INDEX message_tool_tool ON message_tool(tool_id);
+CREATE INDEX prefers_tool ON prefers(tool_id);

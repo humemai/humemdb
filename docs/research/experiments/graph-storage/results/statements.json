@@ -1,0 +1,2284 @@
+{
+ "sqlite": "3.54.1",
+ "a_as_is": {
+  "s01": {
+   "needs": "property Person.last_seen",
+   "sqlite": "no such column: last_seen"
+  },
+  "s02": {
+   "needs": "label Allergen",
+   "sqlite": "no such table: allergen"
+  },
+  "s04": {
+   "needs": "property Fact.confidence",
+   "sqlite": "table fact has no column named confidence"
+  },
+  "s05": {
+   "needs": "property Fact.valid_to",
+   "sqlite": "no such column: valid_to"
+  },
+  "s06": {
+   "needs": "label Allergen; type ALLERGIC_TO (Person to Allergen)",
+   "sqlite": "no such table: allergen"
+  },
+  "s07": {
+   "needs": "label Allergen; type MENTIONS (Message to Person, Allergen, Tool)",
+   "sqlite": "no such table: allergen"
+  },
+  "s08": {
+   "needs": "type PREFERS (Person to Tool)",
+   "sqlite": "no such table: prefers"
+  },
+  "s09": {
+   "needs": "label Agent; label Customer; several labels on one node",
+   "sqlite": "no such table: agent"
+  },
+  "s10": {
+   "needs": "label Agent; label Customer; several labels on one node",
+   "sqlite": "no such table: customer"
+  },
+  "s11": {
+   "needs": "property Person.pronouns; property Person.last_seen",
+   "sqlite": "no such column: pronouns"
+  },
+  "s15": {
+   "needs": "label Allergen",
+   "sqlite": "no such table: prefers"
+  },
+  "s16": {
+   "needs": "property Fact.confidence",
+   "sqlite": "no such column: confidence"
+  },
+  "s17": {
+   "needs": "property Fact.confidence",
+   "sqlite": "no such column: confidence"
+  },
+  "s18": {
+   "needs": "label Allergen; type ALLERGIC_TO (Person to Allergen)",
+   "sqlite": "no such table: allergic_to"
+  }
+ },
+ "designs": {
+  "A": {
+   "setup": {
+    "statements": 0,
+    "ddl": 12,
+    "loops": 0,
+    "vm_steps": 365,
+    "changed": 0
+   },
+   "statements": {
+    "s01": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 29,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (p:Person {name: 'Ada'}) ON CREATE SET p.id = 9 ON MATCH SET p.last_seen = '2026-11-30'",
+     "title": "MERGE a node that exists, set a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 101,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s02": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 25,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (a:Allergen {name: 'peanut'})",
+     "title": "MERGE a node with a new label",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 40,
+      "changed": 0
+     },
+     "mapping_entries": 1,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s03": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 57,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (s:Session {id: 2}), (p:Person {name: 'Ada'})\nCREATE (m:Message {id: 10, seq: 2, text: 'I moved to Delft and I am allergic to peanuts'}),\n       (m)-[:IN_SESSION]->(s), (m)-[:AUTHOR]->(p)",
+     "title": "CREATE a node and two relationships",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s04": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 66,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'})\nCREATE (f:Fact {id: 3, predicate: 'lives_in', object: 'Delft', confidence: 0.9}),\n       (f)-[:ABOUT]->(p), (f)-[:SOURCE]->(m)",
+     "title": "CREATE a node with a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 109,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s05": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 153,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (old:Fact {predicate: 'lives_in'})-[:ABOUT]->(:Person {name: 'Ada'}), (new:Fact {id: 3})\nWHERE old.id <> 3 AND NOT (old)-[:SUPERSEDED_BY]->()\nCREATE (old)-[:SUPERSEDED_BY]->(new) SET old.valid_to = '2026-11-30'",
+     "title": "Supersede a fact",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 109,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s06": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 67,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (a:Allergen {name: 'peanut'})\nCREATE (p)-[:ALLERGIC_TO {severity: 'high', confirmed: true, tags: ['food', 'epipen']}]->(a)",
+     "title": "A relationship type the model invented, with a boolean and a list",
+     "user": {
+      "statements": 0,
+      "ddl": 3,
+      "loops": 0,
+      "vm_steps": 81,
+      "changed": 0
+     },
+     "mapping_entries": 1,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s07": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 135,
+     "changed": 3,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'}),\n      (a:Allergen {name: 'peanut'}), (t:Tool {name: 'calendar'})\nCREATE (m)-[:MENTIONS]->(p), (m)-[:MENTIONS {span: 'peanuts'}]->(a), (m)-[:MENTIONS]->(t)",
+     "title": "One relationship type between three label pairs",
+     "user": {
+      "statements": 0,
+      "ddl": 9,
+      "loops": 0,
+      "vm_steps": 243,
+      "changed": 0
+     },
+     "mapping_entries": 3,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s08": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 110,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (t:Tool {name: 'calendar'})\nMERGE (p)-[r:PREFERS]->(t) ON CREATE SET r.times = 1 ON MATCH SET r.times = r.times + 1",
+     "title": "MERGE a relationship (run twice)",
+     "user": {
+      "statements": 0,
+      "ddl": 2,
+      "loops": 0,
+      "vm_steps": 66,
+      "changed": 0
+     },
+     "mapping_entries": 1,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s09": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 70,
+     "changed": 3,
+     "write": true,
+     "cypher": "CREATE (:Person:Agent {id: 3, name: 'Botty'});\nMATCH (p:Person {name: 'Ada'}) SET p:Customer",
+     "title": "Two labels: create a node with both, add one to another node",
+     "user": {
+      "statements": 0,
+      "ddl": 2,
+      "loops": 0,
+      "vm_steps": 58,
+      "changed": 0
+     },
+     "mapping_entries": 2,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s10": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 68,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (x:Person:Customer) RETURN x.name, labels(x);\nMATCH (x:Agent) RETURN x.name",
+     "title": "Read by label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s11": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 28,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) SET p += {city: 'Delft', pronouns: 'she', last_seen: null}",
+     "title": "SET += a map that holds a null",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 174,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s12": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 3,
+     "vm_steps": 79,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})<-[:ABOUT]-(f:Fact) WHERE NOT (f)-[:SUPERSEDED_BY]->()\nRETURN f.predicate, f.object ORDER BY f.predicate, f.object",
+     "title": "Current facts (a pattern predicate)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s13": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 13,
+     "vm_steps": 114,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r]-(x)\nRETURN type(r), labels(x), coalesce(x.name, x.object, x.text)",
+     "title": "Untyped pattern, both directions",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 10
+    },
+    "s14": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 102,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Fact {id: 4})-[:SUPERSEDED_BY*1..5]->(g) RETURN g.id, g.object",
+     "title": "Variable length, one type",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s15": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 27,
+     "vm_steps": 8812,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Allergen {name: 'peanut'})-[*1..3]-(x)\nRETURN DISTINCT labels(x), coalesce(x.name, x.object, x.text, x.title)",
+     "title": "Variable length, untyped",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 13
+    },
+    "s16": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 44,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (a:Fact {id: 1}), (b:Fact {id: 2}) SET a.confidence = 'certain', b.confidence = '0.95'",
+     "title": "The same property, now with text",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [
+      "missing node: [[\"Fact\"], [[\"confidence\", [\"str\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "extra node: [[\"Fact\"], [[\"confidence\", [\"float\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "missing relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "missing relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]",
+      "extra relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "extra relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]"
+     ],
+     "rows": 0
+    },
+    "s17": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 43,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (f:Fact) WHERE f.confidence > 0.5 RETURN f.id",
+     "title": "A numeric filter over that property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [
+      "rows differ: expected ['[[\"int\", \"3\"]]'], got ['[[\"int\", \"2\"]]', '[[\"int\", \"3\"]]']",
+      "missing node: [[\"Fact\"], [[\"confidence\", [\"str\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "extra node: [[\"Fact\"], [[\"confidence\", [\"float\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "missing relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "missing relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]",
+      "extra relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "extra relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]"
+     ],
+     "rows": 2
+    },
+    "s18": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 47,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r:ALLERGIC_TO]->(:Allergen {name: 'peanut'}) DELETE r",
+     "title": "DELETE a relationship",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [
+      "missing node: [[\"Fact\"], [[\"confidence\", [\"str\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "extra node: [[\"Fact\"], [[\"confidence\", [\"float\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "missing relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "missing relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]",
+      "extra relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "extra relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]"
+     ],
+     "rows": 0
+    },
+    "s19": {
+     "statements": 7,
+     "ddl": 0,
+     "loops": 12,
+     "vm_steps": 228,
+     "changed": 5,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}) DETACH DELETE m",
+     "title": "DETACH DELETE a node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [
+      "missing node: [[\"Fact\"], [[\"confidence\", [\"str\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "extra node: [[\"Fact\"], [[\"confidence\", [\"float\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "missing relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "missing relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]",
+      "extra relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "extra relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]"
+     ],
+     "rows": 0
+    },
+    "s20": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 34,
+     "changed": 0,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) DELETE p",
+     "title": "DELETE a connected node (Cypher requires an error)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [
+      "missing node: [[\"Fact\"], [[\"confidence\", [\"str\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "extra node: [[\"Fact\"], [[\"confidence\", [\"float\", \"0.95\"]], [\"id\", [\"int\", \"2\"]], [\"object\", [\"str\", \"trains\"]], [\"predicate\", [\"str\", \"likes\"]]]]",
+      "missing relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "missing relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"str\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]",
+      "extra relationship: [\"ABOUT\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Customer\\\", \\\"Person\\\"], [[\\\"city\\\", [\\\"str\\\", \\\"Delft\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"1\\\"]], [\\\"name\\\", [\\\"str\\\", \\\"Ada\\\"]], [\\\"pronouns\\\", [\\\"str\\\", \\\"she\\\"]]]]\", []]",
+      "extra relationship: [\"SOURCE\", \"[[\\\"Fact\\\"], [[\\\"confidence\\\", [\\\"float\\\", \\\"0.95\\\"]], [\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"object\\\", [\\\"str\\\", \\\"trains\\\"]], [\\\"predicate\\\", [\\\"str\\\", \\\"likes\\\"]]]]\", \"[[\\\"Message\\\"], [[\\\"id\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"seq\\\", [\\\"int\\\", \\\"2\\\"]], [\\\"text\\\", [\\\"str\\\", \\\"Book a train\\\"]]]]\", []]"
+     ],
+     "rows": 0
+    }
+   },
+   "objects": {
+    "table": 14,
+    "index": 20,
+    "trigger": 0,
+    "view": 0
+   }
+  },
+  "A-untyped": {
+   "setup": {
+    "statements": 0,
+    "ddl": 12,
+    "loops": 0,
+    "vm_steps": 365,
+    "changed": 0
+   },
+   "statements": {
+    "s01": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 29,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (p:Person {name: 'Ada'}) ON CREATE SET p.id = 9 ON MATCH SET p.last_seen = '2026-11-30'",
+     "title": "MERGE a node that exists, set a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 101,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s02": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 25,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (a:Allergen {name: 'peanut'})",
+     "title": "MERGE a node with a new label",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 40,
+      "changed": 0
+     },
+     "mapping_entries": 1,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s03": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 57,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (s:Session {id: 2}), (p:Person {name: 'Ada'})\nCREATE (m:Message {id: 10, seq: 2, text: 'I moved to Delft and I am allergic to peanuts'}),\n       (m)-[:IN_SESSION]->(s), (m)-[:AUTHOR]->(p)",
+     "title": "CREATE a node and two relationships",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s04": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 66,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'})\nCREATE (f:Fact {id: 3, predicate: 'lives_in', object: 'Delft', confidence: 0.9}),\n       (f)-[:ABOUT]->(p), (f)-[:SOURCE]->(m)",
+     "title": "CREATE a node with a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 109,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s05": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 151,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (old:Fact {predicate: 'lives_in'})-[:ABOUT]->(:Person {name: 'Ada'}), (new:Fact {id: 3})\nWHERE old.id <> 3 AND NOT (old)-[:SUPERSEDED_BY]->()\nCREATE (old)-[:SUPERSEDED_BY]->(new) SET old.valid_to = '2026-11-30'",
+     "title": "Supersede a fact",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 109,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s06": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 67,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (a:Allergen {name: 'peanut'})\nCREATE (p)-[:ALLERGIC_TO {severity: 'high', confirmed: true, tags: ['food', 'epipen']}]->(a)",
+     "title": "A relationship type the model invented, with a boolean and a list",
+     "user": {
+      "statements": 0,
+      "ddl": 3,
+      "loops": 0,
+      "vm_steps": 81,
+      "changed": 0
+     },
+     "mapping_entries": 1,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s07": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 135,
+     "changed": 3,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'}),\n      (a:Allergen {name: 'peanut'}), (t:Tool {name: 'calendar'})\nCREATE (m)-[:MENTIONS]->(p), (m)-[:MENTIONS {span: 'peanuts'}]->(a), (m)-[:MENTIONS]->(t)",
+     "title": "One relationship type between three label pairs",
+     "user": {
+      "statements": 0,
+      "ddl": 9,
+      "loops": 0,
+      "vm_steps": 243,
+      "changed": 0
+     },
+     "mapping_entries": 3,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s08": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 110,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (t:Tool {name: 'calendar'})\nMERGE (p)-[r:PREFERS]->(t) ON CREATE SET r.times = 1 ON MATCH SET r.times = r.times + 1",
+     "title": "MERGE a relationship (run twice)",
+     "user": {
+      "statements": 0,
+      "ddl": 2,
+      "loops": 0,
+      "vm_steps": 66,
+      "changed": 0
+     },
+     "mapping_entries": 1,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s09": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 70,
+     "changed": 3,
+     "write": true,
+     "cypher": "CREATE (:Person:Agent {id: 3, name: 'Botty'});\nMATCH (p:Person {name: 'Ada'}) SET p:Customer",
+     "title": "Two labels: create a node with both, add one to another node",
+     "user": {
+      "statements": 0,
+      "ddl": 2,
+      "loops": 0,
+      "vm_steps": 58,
+      "changed": 0
+     },
+     "mapping_entries": 2,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s10": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 68,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (x:Person:Customer) RETURN x.name, labels(x);\nMATCH (x:Agent) RETURN x.name",
+     "title": "Read by label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s11": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 28,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) SET p += {city: 'Delft', pronouns: 'she', last_seen: null}",
+     "title": "SET += a map that holds a null",
+     "user": {
+      "statements": 0,
+      "ddl": 1,
+      "loops": 0,
+      "vm_steps": 174,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s12": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 3,
+     "vm_steps": 79,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})<-[:ABOUT]-(f:Fact) WHERE NOT (f)-[:SUPERSEDED_BY]->()\nRETURN f.predicate, f.object ORDER BY f.predicate, f.object",
+     "title": "Current facts (a pattern predicate)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s13": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 13,
+     "vm_steps": 114,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r]-(x)\nRETURN type(r), labels(x), coalesce(x.name, x.object, x.text)",
+     "title": "Untyped pattern, both directions",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 10
+    },
+    "s14": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 102,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Fact {id: 4})-[:SUPERSEDED_BY*1..5]->(g) RETURN g.id, g.object",
+     "title": "Variable length, one type",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s15": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 27,
+     "vm_steps": 8812,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Allergen {name: 'peanut'})-[*1..3]-(x)\nRETURN DISTINCT labels(x), coalesce(x.name, x.object, x.text, x.title)",
+     "title": "Variable length, untyped",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 13
+    },
+    "s16": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 44,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (a:Fact {id: 1}), (b:Fact {id: 2}) SET a.confidence = 'certain', b.confidence = '0.95'",
+     "title": "The same property, now with text",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s17": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 33,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (f:Fact) WHERE f.confidence > 0.5 RETURN f.id",
+     "title": "A numeric filter over that property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 1
+    },
+    "s18": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 47,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r:ALLERGIC_TO]->(:Allergen {name: 'peanut'}) DELETE r",
+     "title": "DELETE a relationship",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s19": {
+     "statements": 7,
+     "ddl": 0,
+     "loops": 12,
+     "vm_steps": 227,
+     "changed": 5,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}) DETACH DELETE m",
+     "title": "DETACH DELETE a node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s20": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 34,
+     "changed": 0,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) DELETE p",
+     "title": "DELETE a connected node (Cypher requires an error)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    }
+   },
+   "objects": {
+    "table": 14,
+    "index": 20,
+    "trigger": 0,
+    "view": 0
+   }
+  },
+  "B": {
+   "setup": {
+    "statements": 0,
+    "ddl": 12,
+    "loops": 0,
+    "vm_steps": 282,
+    "changed": 0
+   },
+   "statements": {
+    "s01": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 3,
+     "vm_steps": 77,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (p:Person {name: 'Ada'}) ON CREATE SET p.id = 9 ON MATCH SET p.last_seen = '2026-11-30'",
+     "title": "MERGE a node that exists, set a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s02": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 5,
+     "vm_steps": 85,
+     "changed": 2,
+     "write": true,
+     "cypher": "MERGE (a:Allergen {name: 'peanut'})",
+     "title": "MERGE a node with a new label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s03": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 8,
+     "vm_steps": 295,
+     "changed": 4,
+     "write": true,
+     "cypher": "MATCH (s:Session {id: 2}), (p:Person {name: 'Ada'})\nCREATE (m:Message {id: 10, seq: 2, text: 'I moved to Delft and I am allergic to peanuts'}),\n       (m)-[:IN_SESSION]->(s), (m)-[:AUTHOR]->(p)",
+     "title": "CREATE a node and two relationships",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s04": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 8,
+     "vm_steps": 307,
+     "changed": 4,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'})\nCREATE (f:Fact {id: 3, predicate: 'lives_in', object: 'Delft', confidence: 0.9}),\n       (f)-[:ABOUT]->(p), (f)-[:SOURCE]->(m)",
+     "title": "CREATE a node with a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s05": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 9,
+     "vm_steps": 260,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (old:Fact {predicate: 'lives_in'})-[:ABOUT]->(:Person {name: 'Ada'}), (new:Fact {id: 3})\nWHERE old.id <> 3 AND NOT (old)-[:SUPERSEDED_BY]->()\nCREATE (old)-[:SUPERSEDED_BY]->(new) SET old.valid_to = '2026-11-30'",
+     "title": "Supersede a fact",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s06": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 128,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (a:Allergen {name: 'peanut'})\nCREATE (p)-[:ALLERGIC_TO {severity: 'high', confirmed: true, tags: ['food', 'epipen']}]->(a)",
+     "title": "A relationship type the model invented, with a boolean and a list",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s07": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 9,
+     "vm_steps": 349,
+     "changed": 3,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'}),\n      (a:Allergen {name: 'peanut'}), (t:Tool {name: 'calendar'})\nCREATE (m)-[:MENTIONS]->(p), (m)-[:MENTIONS {span: 'peanuts'}]->(a), (m)-[:MENTIONS]->(t)",
+     "title": "One relationship type between three label pairs",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s08": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 11,
+     "vm_steps": 233,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (t:Tool {name: 'calendar'})\nMERGE (p)-[r:PREFERS]->(t) ON CREATE SET r.times = 1 ON MATCH SET r.times = r.times + 1",
+     "title": "MERGE a relationship (run twice)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s09": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 172,
+     "changed": 4,
+     "write": true,
+     "cypher": "CREATE (:Person:Agent {id: 3, name: 'Botty'});\nMATCH (p:Person {name: 'Ada'}) SET p:Customer",
+     "title": "Two labels: create a node with both, add one to another node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s10": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 76,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (x:Person:Customer) RETURN x.name, labels(x);\nMATCH (x:Agent) RETURN x.name",
+     "title": "Read by label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s11": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 3,
+     "vm_steps": 83,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) SET p += {city: 'Delft', pronouns: 'she', last_seen: null}",
+     "title": "SET += a map that holds a null",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s12": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 132,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})<-[:ABOUT]-(f:Fact) WHERE NOT (f)-[:SUPERSEDED_BY]->()\nRETURN f.predicate, f.object ORDER BY f.predicate, f.object",
+     "title": "Current facts (a pattern predicate)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s13": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 10,
+     "vm_steps": 412,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r]-(x)\nRETURN type(r), labels(x), coalesce(x.name, x.object, x.text)",
+     "title": "Untyped pattern, both directions",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 10
+    },
+    "s14": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 206,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Fact {id: 4})-[:SUPERSEDED_BY*1..5]->(g) RETURN g.id, g.object",
+     "title": "Variable length, one type",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s15": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 13,
+     "vm_steps": 4965,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Allergen {name: 'peanut'})-[*1..3]-(x)\nRETURN DISTINCT labels(x), coalesce(x.name, x.object, x.text, x.title)",
+     "title": "Variable length, untyped",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 13
+    },
+    "s16": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 170,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (a:Fact {id: 1}), (b:Fact {id: 2}) SET a.confidence = 'certain', b.confidence = '0.95'",
+     "title": "The same property, now with text",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s17": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 55,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (f:Fact) WHERE f.confidence > 0.5 RETURN f.id",
+     "title": "A numeric filter over that property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 1
+    },
+    "s18": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 73,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r:ALLERGIC_TO]->(:Allergen {name: 'peanut'}) DELETE r",
+     "title": "DELETE a relationship",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s19": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 377,
+     "changed": 8,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}) DETACH DELETE m",
+     "title": "DETACH DELETE a node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s20": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 58,
+     "changed": 0,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) DELETE p",
+     "title": "DELETE a connected node (Cypher requires an error)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    }
+   },
+   "objects": {
+    "table": 3,
+    "index": 5,
+    "trigger": 4,
+    "view": 0
+   }
+  },
+  "C": {
+   "setup": {
+    "statements": 5,
+    "ddl": 34,
+    "loops": 0,
+    "vm_steps": 962,
+    "changed": 5
+   },
+   "statements": {
+    "s01": {
+     "statements": 2,
+     "ddl": 1,
+     "loops": 2,
+     "vm_steps": 221,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (p:Person {name: 'Ada'}) ON CREATE SET p.id = 9 ON MATCH SET p.last_seen = '2026-11-30'",
+     "title": "MERGE a node that exists, set a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s02": {
+     "statements": 3,
+     "ddl": 5,
+     "loops": 1,
+     "vm_steps": 199,
+     "changed": 3,
+     "write": true,
+     "cypher": "MERGE (a:Allergen {name: 'peanut'})",
+     "title": "MERGE a node with a new label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s03": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 108,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (s:Session {id: 2}), (p:Person {name: 'Ada'})\nCREATE (m:Message {id: 10, seq: 2, text: 'I moved to Delft and I am allergic to peanuts'}),\n       (m)-[:IN_SESSION]->(s), (m)-[:AUTHOR]->(p)",
+     "title": "CREATE a node and two relationships",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s04": {
+     "statements": 2,
+     "ddl": 1,
+     "loops": 3,
+     "vm_steps": 325,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'})\nCREATE (f:Fact {id: 3, predicate: 'lives_in', object: 'Delft', confidence: 0.9}),\n       (f)-[:ABOUT]->(p), (f)-[:SOURCE]->(m)",
+     "title": "CREATE a node with a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s05": {
+     "statements": 3,
+     "ddl": 1,
+     "loops": 6,
+     "vm_steps": 360,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (old:Fact {predicate: 'lives_in'})-[:ABOUT]->(:Person {name: 'Ada'}), (new:Fact {id: 3})\nWHERE old.id <> 3 AND NOT (old)-[:SUPERSEDED_BY]->()\nCREATE (old)-[:SUPERSEDED_BY]->(new) SET old.valid_to = '2026-11-30'",
+     "title": "Supersede a fact",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s06": {
+     "statements": 5,
+     "ddl": 5,
+     "loops": 4,
+     "vm_steps": 261,
+     "changed": 4,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (a:Allergen {name: 'peanut'})\nCREATE (p)-[:ALLERGIC_TO {severity: 'high', confirmed: true, tags: ['food', 'epipen']}]->(a)",
+     "title": "A relationship type the model invented, with a boolean and a list",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s07": {
+     "statements": 5,
+     "ddl": 5,
+     "loops": 8,
+     "vm_steps": 329,
+     "changed": 4,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'}),\n      (a:Allergen {name: 'peanut'}), (t:Tool {name: 'calendar'})\nCREATE (m)-[:MENTIONS]->(p), (m)-[:MENTIONS {span: 'peanuts'}]->(a), (m)-[:MENTIONS]->(t)",
+     "title": "One relationship type between three label pairs",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s08": {
+     "statements": 5,
+     "ddl": 5,
+     "loops": 11,
+     "vm_steps": 269,
+     "changed": 3,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (t:Tool {name: 'calendar'})\nMERGE (p)-[r:PREFERS]->(t) ON CREATE SET r.times = 1 ON MATCH SET r.times = r.times + 1",
+     "title": "MERGE a relationship (run twice)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s09": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 5,
+     "vm_steps": 151,
+     "changed": 4,
+     "write": true,
+     "cypher": "CREATE (:Person:Agent {id: 3, name: 'Botty'});\nMATCH (p:Person {name: 'Ada'}) SET p:Customer",
+     "title": "Two labels: create a node with both, add one to another node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s10": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 10,
+     "vm_steps": 90,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (x:Person:Customer) RETURN x.name, labels(x);\nMATCH (x:Agent) RETURN x.name",
+     "title": "Read by label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s11": {
+     "statements": 2,
+     "ddl": 1,
+     "loops": 2,
+     "vm_steps": 288,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) SET p += {city: 'Delft', pronouns: 'she', last_seen: null}",
+     "title": "SET += a map that holds a null",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s12": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 3,
+     "vm_steps": 79,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})<-[:ABOUT]-(f:Fact) WHERE NOT (f)-[:SUPERSEDED_BY]->()\nRETURN f.predicate, f.object ORDER BY f.predicate, f.object",
+     "title": "Current facts (a pattern predicate)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s13": {
+     "statements": 6,
+     "ddl": 0,
+     "loops": 96,
+     "vm_steps": 1027,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r]-(x)\nRETURN type(r), labels(x), coalesce(x.name, x.object, x.text)",
+     "title": "Untyped pattern, both directions",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 10
+    },
+    "s14": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 102,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Fact {id: 4})-[:SUPERSEDED_BY*1..5]->(g) RETURN g.id, g.object",
+     "title": "Variable length, one type",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s15": {
+     "statements": 8,
+     "ddl": 0,
+     "loops": 130,
+     "vm_steps": 5538,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Allergen {name: 'peanut'})-[*1..3]-(x)\nRETURN DISTINCT labels(x), coalesce(x.name, x.object, x.text, x.title)",
+     "title": "Variable length, untyped",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 13
+    },
+    "s16": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 44,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (a:Fact {id: 1}), (b:Fact {id: 2}) SET a.confidence = 'certain', b.confidence = '0.95'",
+     "title": "The same property, now with text",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s17": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 33,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (f:Fact) WHERE f.confidence > 0.5 RETURN f.id",
+     "title": "A numeric filter over that property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 1
+    },
+    "s18": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 51,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r:ALLERGIC_TO]->(:Allergen {name: 'peanut'}) DELETE r",
+     "title": "DELETE a relationship",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s19": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 243,
+     "changed": 6,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}) DETACH DELETE m",
+     "title": "DETACH DELETE a node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s20": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 10,
+     "vm_steps": 51,
+     "changed": 0,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) DELETE p",
+     "title": "DELETE a connected node (Cypher requires an error)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    }
+   },
+   "objects": {
+    "table": 15,
+    "index": 22,
+    "trigger": 25,
+    "view": 0
+   }
+  },
+  "C2": {
+   "setup": {
+    "statements": 5,
+    "ddl": 39,
+    "loops": 0,
+    "vm_steps": 1098,
+    "changed": 5
+   },
+   "statements": {
+    "s01": {
+     "statements": 2,
+     "ddl": 1,
+     "loops": 2,
+     "vm_steps": 243,
+     "changed": 1,
+     "write": true,
+     "cypher": "MERGE (p:Person {name: 'Ada'}) ON CREATE SET p.id = 9 ON MATCH SET p.last_seen = '2026-11-30'",
+     "title": "MERGE a node that exists, set a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s02": {
+     "statements": 3,
+     "ddl": 5,
+     "loops": 1,
+     "vm_steps": 201,
+     "changed": 3,
+     "write": true,
+     "cypher": "MERGE (a:Allergen {name: 'peanut'})",
+     "title": "MERGE a node with a new label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s03": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 4,
+     "vm_steps": 110,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (s:Session {id: 2}), (p:Person {name: 'Ada'})\nCREATE (m:Message {id: 10, seq: 2, text: 'I moved to Delft and I am allergic to peanuts'}),\n       (m)-[:IN_SESSION]->(s), (m)-[:AUTHOR]->(p)",
+     "title": "CREATE a node and two relationships",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s04": {
+     "statements": 2,
+     "ddl": 1,
+     "loops": 3,
+     "vm_steps": 349,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'})\nCREATE (f:Fact {id: 3, predicate: 'lives_in', object: 'Delft', confidence: 0.9}),\n       (f)-[:ABOUT]->(p), (f)-[:SOURCE]->(m)",
+     "title": "CREATE a node with a new property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s05": {
+     "statements": 3,
+     "ddl": 1,
+     "loops": 6,
+     "vm_steps": 382,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (old:Fact {predicate: 'lives_in'})-[:ABOUT]->(:Person {name: 'Ada'}), (new:Fact {id: 3})\nWHERE old.id <> 3 AND NOT (old)-[:SUPERSEDED_BY]->()\nCREATE (old)-[:SUPERSEDED_BY]->(new) SET old.valid_to = '2026-11-30'",
+     "title": "Supersede a fact",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s06": {
+     "statements": 6,
+     "ddl": 1,
+     "loops": 4,
+     "vm_steps": 234,
+     "changed": 5,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (a:Allergen {name: 'peanut'})\nCREATE (p)-[:ALLERGIC_TO {severity: 'high', confirmed: true, tags: ['food', 'epipen']}]->(a)",
+     "title": "A relationship type the model invented, with a boolean and a list",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s07": {
+     "statements": 6,
+     "ddl": 1,
+     "loops": 8,
+     "vm_steps": 399,
+     "changed": 5,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}), (p:Person {name: 'Ada'}),\n      (a:Allergen {name: 'peanut'}), (t:Tool {name: 'calendar'})\nCREATE (m)-[:MENTIONS]->(p), (m)-[:MENTIONS {span: 'peanuts'}]->(a), (m)-[:MENTIONS]->(t)",
+     "title": "One relationship type between three label pairs",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s08": {
+     "statements": 6,
+     "ddl": 1,
+     "loops": 11,
+     "vm_steps": 248,
+     "changed": 4,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}), (t:Tool {name: 'calendar'})\nMERGE (p)-[r:PREFERS]->(t) ON CREATE SET r.times = 1 ON MATCH SET r.times = r.times + 1",
+     "title": "MERGE a relationship (run twice)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s09": {
+     "statements": 4,
+     "ddl": 0,
+     "loops": 5,
+     "vm_steps": 153,
+     "changed": 4,
+     "write": true,
+     "cypher": "CREATE (:Person:Agent {id: 3, name: 'Botty'});\nMATCH (p:Person {name: 'Ada'}) SET p:Customer",
+     "title": "Two labels: create a node with both, add one to another node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s10": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 10,
+     "vm_steps": 90,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (x:Person:Customer) RETURN x.name, labels(x);\nMATCH (x:Agent) RETURN x.name",
+     "title": "Read by label",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s11": {
+     "statements": 2,
+     "ddl": 1,
+     "loops": 2,
+     "vm_steps": 274,
+     "changed": 1,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) SET p += {city: 'Delft', pronouns: 'she', last_seen: null}",
+     "title": "SET += a map that holds a null",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s12": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 3,
+     "vm_steps": 79,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})<-[:ABOUT]-(f:Fact) WHERE NOT (f)-[:SUPERSEDED_BY]->()\nRETURN f.predicate, f.object ORDER BY f.predicate, f.object",
+     "title": "Current facts (a pattern predicate)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s13": {
+     "statements": 6,
+     "ddl": 0,
+     "loops": 43,
+     "vm_steps": 1717,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r]-(x)\nRETURN type(r), labels(x), coalesce(x.name, x.object, x.text)",
+     "title": "Untyped pattern, both directions",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 10
+    },
+    "s14": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 102,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Fact {id: 4})-[:SUPERSEDED_BY*1..5]->(g) RETURN g.id, g.object",
+     "title": "Variable length, one type",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 2
+    },
+    "s15": {
+     "statements": 8,
+     "ddl": 0,
+     "loops": 56,
+     "vm_steps": 5627,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (:Allergen {name: 'peanut'})-[*1..3]-(x)\nRETURN DISTINCT labels(x), coalesce(x.name, x.object, x.text, x.title)",
+     "title": "Variable length, untyped",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 13
+    },
+    "s16": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 2,
+     "vm_steps": 44,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (a:Fact {id: 1}), (b:Fact {id: 2}) SET a.confidence = 'certain', b.confidence = '0.95'",
+     "title": "The same property, now with text",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s17": {
+     "statements": 1,
+     "ddl": 0,
+     "loops": 1,
+     "vm_steps": 33,
+     "changed": 0,
+     "write": false,
+     "cypher": "MATCH (f:Fact) WHERE f.confidence > 0.5 RETURN f.id",
+     "title": "A numeric filter over that property",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 1
+    },
+    "s18": {
+     "statements": 3,
+     "ddl": 0,
+     "loops": 7,
+     "vm_steps": 71,
+     "changed": 2,
+     "write": true,
+     "cypher": "MATCH (:Person {name: 'Ada'})-[r:ALLERGIC_TO]->(:Allergen {name: 'peanut'}) DELETE r",
+     "title": "DELETE a relationship",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s19": {
+     "statements": 8,
+     "ddl": 0,
+     "loops": 12,
+     "vm_steps": 369,
+     "changed": 7,
+     "write": true,
+     "cypher": "MATCH (m:Message {id: 10}) DETACH DELETE m",
+     "title": "DETACH DELETE a node",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    },
+    "s20": {
+     "statements": 2,
+     "ddl": 0,
+     "loops": 6,
+     "vm_steps": 47,
+     "changed": 0,
+     "write": true,
+     "cypher": "MATCH (p:Person {name: 'Ada'}) DELETE p",
+     "title": "DELETE a connected node (Cypher requires an error)",
+     "user": {
+      "statements": 0,
+      "ddl": 0,
+      "loops": 0,
+      "vm_steps": 0,
+      "changed": 0
+     },
+     "mapping_entries": 0,
+     "refused": null,
+     "problems": [],
+     "rows": 0
+    }
+   },
+   "objects": {
+    "table": 17,
+    "index": 18,
+    "trigger": 21,
+    "view": 0
+   }
+  }
+ }
+}

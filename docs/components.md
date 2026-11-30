@@ -4,19 +4,21 @@
 
 Every library and binary the crates bundle, its exact version, its licence, and where the pin lives, so that a result, a bug report, or a benchmark row can name what ran ([#97](https://github.com/humemai/humemdb/issues/97)). The page is written by `uv run --no-project python scripts/components.py`, and CI fails when it differs from what Cargo.lock and `cargo metadata` say.
 
+Update rule: every component is pinned to an exact version so that a build can be reproduced, and Dependabot proposes each new release of a crate, a GitHub Action, or the Rust toolchain as a pull request. A bump merges only when CI passes the conformance cases, the openCypher TCK subset, and the golden SQL, and `rusqlite`, `libsqlite3-sys`, and `tools/vec1.sh` move in the same pull request, so the bundled SQLite and vec1 stay on one SQLite release.
+
 ## Components
 
 | component | version | licence | pin and update rule |
 |---|---|---|---|
 | `decypher` | 0.4.1 | EUPL-1.2 OR MIT OR Apache-2.0 | Cargo.lock: version and checksum `f67fafc43c41`. `=0.4.1` in `crates/humemdb-cypher/Cargo.toml` (normal; exact requirement; default features off). Update rule: The parser, used by the `syntax` module only. Pinned exactly: a new release is taken after the harness in docs/research/experiments/cypher has run on it (docs/README.md, parser row). |
-| `rusqlite` | 0.43.0 | MIT | Cargo.lock: version and checksum `f172c4812a19`. `^0.43.0` in `crates/humemdb-conformance/Cargo.toml` (normal; requirement allows newer compatible releases; Cargo.lock holds the version; features `bundled`). No update rule written.<br>`^0.43.0` in `bench/overhead/Cargo.toml` (normal; requirement allows newer compatible releases; Cargo.lock holds the version; features `bundled`). No update rule written. |
-| `libsqlite3-sys` | 0.40.0 | MIT | Cargo.lock: version and checksum `b06e69070b7e`. Pulled in by humemdb-conformance (cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-overhead (cfg(not(all(target_family = "wasm", target_os = "unknown")))). |
-| SQLite | 3.54.1 | public domain | the amalgamation inside `libsqlite3-sys` 0.40.0, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's version in Cargo.lock; compile options below |
-| `vec1` | not bundled |  | the search procedure checks that `vec1` is loaded on the caller's connection, since the library cannot build it into the caller's SQLite (decision of 2026-11-30, M2 search procedures, #85) |
+| `rusqlite` | 0.43.0 | MIT | Cargo.lock: version and checksum `f172c4812a19`. `=0.43.0` in `crates/humemdb-conformance/Cargo.toml` (normal; exact requirement; features `bundled`). Update rule: Pinned exactly, with libsqlite3-sys below. A bump is one Dependabot PR that moves rusqlite, libsqlite3-sys, and tools/vec1.sh together and passes conformance, the TCK, and golden SQL.<br>`=0.43.0` in `bench/overhead/Cargo.toml` (normal; exact requirement; features `bundled`). Update rule: Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it. |
+| `libsqlite3-sys` | 0.40.0 | MIT | Cargo.lock: version and checksum `b06e69070b7e`. `=0.40.0` in `crates/humemdb-conformance/Cargo.toml` (normal; exact requirement). Update rule: Pinned exactly: its bundled amalgamation is the SQLite that runs, and tools/vec1.sh builds vec1 from the same SQLite release. It moves only with rusqlite above.<br>`=0.40.0` in `bench/overhead/Cargo.toml` (normal; exact requirement). Update rule: Pinned exactly: its bundled amalgamation is the SQLite that runs. It moves only with rusqlite. |
+| SQLite | 3.54.1 | public domain | the amalgamation inside `libsqlite3-sys` 0.40.0, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's exact pin; compile options below |
+| `vec1` | not bundled |  | the search procedure checks that `vec1` is loaded on the caller's connection, since the library cannot build it into the caller's SQLite (decision of 2026-11-30, M2 search procedures, #85). The tests and CI load the one `crates/humemdb-conformance/tools/vec1.sh` builds from the SQLite 3.54.1 source release, checked by SHA-256; this page fails to generate when that release differs from the bundled SQLite |
 | DuckDB, through the `duckdb` crate behind a feature | not in the tree |  | first needed: M5, the database layer (#22) |
 | tiervec, through the vector contract | not in the tree |  | first needed: later (#24) |
 | the Python glue: the binding crate (`pyo3`) and its build tool | not in the tree |  | first needed: M2 bindings (#51) |
-| Rust toolchain | channel `stable`, minimum 1.94 |  | `rust-toolchain.toml` names a channel, not a version, so the compiler is whatever stable is on the day of the build; `rust-version` in the workspace `Cargo.toml` is the floor |
+| Rust toolchain | 1.100.1 |  | `rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` 1.94 in the workspace `Cargo.toml` is the floor for a build with another compiler |
 
 ## SQLite compile options
 

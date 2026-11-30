@@ -21,6 +21,16 @@ import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "docs", "components.md")
+VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
+
+# The update rule (#129). The script enforces its checkable parts: every component requirement is
+# exact, the toolchain is an exact release, and vec1 is built from the bundled SQLite release.
+UPDATE_RULE = (
+    "Update rule: every component is pinned to an exact version so that a build can be reproduced, "
+    "and Dependabot proposes each new release of a crate, a GitHub Action, or the Rust toolchain as a pull request. "
+    "A bump merges only when CI passes the conformance cases, the openCypher TCK subset, and the golden SQL, "
+    "and `rusqlite`, `libsqlite3-sys`, and `tools/vec1.sh` move in the same pull request, so the bundled SQLite and vec1 stay on one SQLite release."
+)
 
 # Components the plans name that are not in the tree yet: (what, first needed, issues).
 PLANNED = {
@@ -64,6 +74,12 @@ def sqlite_amalgamation(pkg):
     chain = build[start:build.index(";", start)]
     flags = re.findall(r'\.flag\("-D(SQLITE_[A-Z0-9_]+(?:=[^"]*)?)"\)', chain)
     return version, flags
+
+
+def vec1_sqlite():
+    """The SQLite release that tools/vec1.sh builds vec1 from, dotted (3540100 -> 3.54.1)."""
+    n = int(re.search(r"^version=(\d{7})\b", open(VEC1, encoding="utf-8").read(), re.M).group(1))
+    return f"{n // 1000000}.{n // 10000 % 100}.{n // 100 % 100}"
 
 
 def main():
@@ -124,9 +140,13 @@ def main():
                 m["name"], rel(m["manifest_path"]), d["req"], d["kind"] or "normal",
                 d["features"], d["uses_default_features"], comment_above(m["manifest_path"], d["name"])))
 
+    loose = []  # component requirements that are not exact
+
     def pin_text(name):
         out = []
         for member, manifest, req, kind, features, default, rule in reqs.get(name, []):
+            if not req.startswith("="):
+                loose.append(f"{name} {req} in {manifest}")
             how = "exact requirement" if req.startswith("=") else "requirement allows newer compatible releases; Cargo.lock holds the version"
             extra = []
             if features:
@@ -155,8 +175,14 @@ def main():
     if sq:
         version, flags = sqlite_amalgamation(sq)
         rows.append(["SQLite", version, "public domain",
-                     f"the amalgamation inside `libsqlite3-sys` {sq['version']}, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's version in Cargo.lock; compile options below"])
-    rows.append(["`vec1`", "not bundled", "", "the search procedure checks that `vec1` is loaded on the caller's connection, since the library cannot build it into the caller's SQLite (decision of 2026-11-30, M2 search procedures, #85)"])
+                     f"the amalgamation inside `libsqlite3-sys` {sq['version']}, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's exact pin; compile options below"])
+        built = vec1_sqlite()
+        if built != version:
+            sys.exit(f"{rel(VEC1)} builds vec1 from SQLite {built}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
+                     "set version, year, and both hashes in that script to the bundled release in the same change")
+    rows.append(["`vec1`", "not bundled", "",
+                 "the search procedure checks that `vec1` is loaded on the caller's connection, since the library cannot build it into the caller's SQLite (decision of 2026-11-30, M2 search procedures, #85). "
+                 f"The tests and CI load the one `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release, checked by SHA-256; this page fails to generate when that release differs from the bundled SQLite"])
     for name, (what, when, issue) in PLANNED.items():
         p = one(name)
         if p:
@@ -165,8 +191,13 @@ def main():
             rows.append([what, "not in the tree", "", f"first needed: {when} ({issue})"])
     toolchain = tomllib.load(open(os.path.join(ROOT, "rust-toolchain.toml"), "rb"))["toolchain"]
     workspace = tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))["workspace"]
-    rows.append(["Rust toolchain", f"channel `{toolchain['channel']}`, minimum {workspace['package']['rust-version']}", "",
-                 "`rust-toolchain.toml` names a channel, not a version, so the compiler is whatever stable is on the day of the build; `rust-version` in the workspace `Cargo.toml` is the floor"])
+    channel, floor = toolchain["channel"], workspace["package"]["rust-version"]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", channel):
+        loose.append(f"Rust toolchain channel {channel} in rust-toolchain.toml")
+    rows.append(["Rust toolchain", channel, "",
+                 f"`rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` {floor} in the workspace `Cargo.toml` is the floor for a build with another compiler"])
+    if loose:
+        sys.exit("not pinned exactly: " + "; ".join(loose))
 
     lines = [
         "# Bundled components",
@@ -174,6 +205,8 @@ def main():
         "<!-- Generated by scripts/components.py from Cargo.lock and cargo metadata. Do not edit by hand. -->",
         "",
         "Every library and binary the crates bundle, its exact version, its licence, and where the pin lives, so that a result, a bug report, or a benchmark row can name what ran ([#97](https://github.com/humemai/humemdb/issues/97)). The page is written by `uv run --no-project python scripts/components.py`, and CI fails when it differs from what Cargo.lock and `cargo metadata` say.",
+        "",
+        UPDATE_RULE,
         "",
         "## Components",
         "",

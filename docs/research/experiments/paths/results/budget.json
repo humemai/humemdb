@@ -1,0 +1,114 @@
+{
+ "rows": [
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 12, trails, bound 8",
+   "form": "outer LIMIT",
+   "budget": 100000,
+   "ok": true,
+   "ms": 196.11,
+   "rows returned": 100001,
+   "deepest": 5,
+   "extra memory, MiB": 2.0
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 12, trails, bound 8",
+   "form": "outer LIMIT, depth first (ORDER BY d DESC in the recursion)",
+   "budget": 100000,
+   "ok": true,
+   "ms": 32.2,
+   "rows returned": 100001,
+   "deepest": 8,
+   "extra memory, MiB": 0.1
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 12, trails, bound 8",
+   "form": "LIMIT inside the recursion",
+   "budget": 100000,
+   "ok": true,
+   "ms": 201.68,
+   "rows returned": 100001,
+   "deepest": 5,
+   "extra memory, MiB": 2.0
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 2,000, trails, bound 6",
+   "form": "outer LIMIT",
+   "budget": 100000,
+   "ok": true,
+   "ms": 627.64,
+   "rows returned": 100001,
+   "deepest": 4,
+   "extra memory, MiB": 2.0
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 2,000, trails, bound 6",
+   "form": "outer LIMIT, depth first (ORDER BY d DESC in the recursion)",
+   "budget": 100000,
+   "ok": true,
+   "ms": 50.79,
+   "rows returned": 100001,
+   "deepest": 6,
+   "extra memory, MiB": 0.3
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 2,000, trails, bound 6",
+   "form": "LIMIT inside the recursion",
+   "budget": 100000,
+   "ok": true,
+   "ms": 667.64,
+   "rows returned": 100001,
+   "deepest": 4,
+   "extra memory, MiB": 2.0
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 12, trails, bound 8",
+   "form": "outer LIMIT",
+   "budget": 100000,
+   "ok": true,
+   "ms": 8.96,
+   "rows returned": 100001,
+   "deepest": 5,
+   "rows scanned from tables": 132,
+   "intermediate rows": 772865
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 2,000, trails, bound 6",
+   "form": "outer LIMIT",
+   "budget": 100000,
+   "ok": true,
+   "ms": 276.02,
+   "rows returned": 100001,
+   "deepest": 4,
+   "rows scanned from tables": 4000,
+   "intermediate rows": 8412523
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 12, trails, bound 8",
+   "form": "outer LIMIT",
+   "budget": 100000,
+   "ok": true,
+   "ms": 47.38,
+   "rows returned": 100001,
+   "deepest": 5
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 2,000, trails, bound 6",
+   "form": "outer LIMIT",
+   "budget": 100000,
+   "ok": true,
+   "ms": 40.64,
+   "rows returned": 100001,
+   "deepest": 4
+  }
+ ]
+}

@@ -1,0 +1,3816 @@
+{
+ "compared": 381,
+ "differ": 0,
+ "rows": [
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.24
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.09
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.1
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.07
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.07
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.07
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.05
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.41
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.39
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.4
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.42
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 9,
+   "sql": 9,
+   "ok": true,
+   "ms": 0.42
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.45
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.41
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 9,
+   "sql": 9,
+   "ok": true,
+   "ms": 0.43
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.41
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 6,
+   "sql": 6,
+   "ok": true,
+   "ms": 0.41
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 15,
+   "sql": 15,
+   "ok": true,
+   "ms": 0.38
+  },
+  {
+   "engine": "sqlite",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 28,
+   "sql": 28,
+   "ok": true,
+   "ms": 0.42
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 21,
+   "sql": 21,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 341,
+   "sql": 341,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 5461,
+   "sql": 5461,
+   "ok": true,
+   "ms": 1.21
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 21,
+   "sql": 21,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 297,
+   "sql": 297,
+   "ok": true,
+   "ms": 0.16
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 3393,
+   "sql": 3393,
+   "ok": true,
+   "ms": 1.36
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 17,
+   "sql": 17,
+   "ok": true,
+   "ms": 0.14
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 65,
+   "sql": 65,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 65,
+   "sql": 65,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 10,
+   "sql": 10,
+   "ok": true,
+   "ms": 0.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 20,
+   "sql": 20,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 30,
+   "sql": 30,
+   "ok": true,
+   "ms": 0.09
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 91,
+   "sql": 91,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 7381,
+   "sql": 7381,
+   "ok": true,
+   "ms": 1.52
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 597871,
+   "sql": 597871,
+   "ok": true,
+   "ms": 133.22
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 91,
+   "sql": 91,
+   "ok": true,
+   "ms": 0.68
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 7147,
+   "sql": 7147,
+   "ok": true,
+   "ms": 2.44
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 537283,
+   "sql": 537283,
+   "ok": true,
+   "ms": 177.69
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 82,
+   "sql": 82,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 3610,
+   "sql": 3610,
+   "ok": true,
+   "ms": 1.46
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 79210,
+   "sql": 79210,
+   "ok": true,
+   "ms": 33.63
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 20,
+   "sql": 20,
+   "ok": true,
+   "ms": 0.18
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 40,
+   "sql": 40,
+   "ok": true,
+   "ms": 0.13
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 60,
+   "sql": 60,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.1
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.1
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 6,
+   "sql": 6,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 15,
+   "sql": 15,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 28,
+   "sql": 28,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.05
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.05
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.07
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 4,
+   "sql": 4,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.05
+  },
+  {
+   "engine": "sqlite",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 10,
+   "sql": 10,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 122,
+   "sql": 122,
+   "ok": true,
+   "ms": 0.07
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1222,
+   "sql": 1222,
+   "ok": true,
+   "ms": 0.29
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.09
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 750,
+   "sql": 750,
+   "ok": true,
+   "ms": 0.32
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 23,
+   "sql": 23,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 34,
+   "sql": 34,
+   "ok": true,
+   "ms": 0.06
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 10202,
+   "sql": 10202,
+   "ok": true,
+   "ms": 2.19
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1020202,
+   "sql": 1020202,
+   "ok": true,
+   "ms": 209.65
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.39
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 10002,
+   "sql": 10002,
+   "ok": true,
+   "ms": 3.13
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 970500,
+   "sql": 970500,
+   "ok": true,
+   "ms": 306.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 0.25
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 0.14
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 0.11
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 203,
+   "sql": 203,
+   "ok": true,
+   "ms": 0.13
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 304,
+   "sql": 304,
+   "ok": true,
+   "ms": 0.18
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.26
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 1002002,
+   "sql": 1002002,
+   "ok": true,
+   "ms": 186.47
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.55
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 1000002,
+   "sql": 1000002,
+   "ok": true,
+   "ms": 298.55
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 0.6
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 0.58
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 0.57
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.28
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 2003,
+   "sql": 2003,
+   "ok": true,
+   "ms": 0.8
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 3004,
+   "sql": 3004,
+   "ok": true,
+   "ms": 1.36
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 0.24
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 11111,
+   "sql": 11111,
+   "ok": true,
+   "ms": 2.68
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1111111,
+   "sql": 1111111,
+   "ok": true,
+   "ms": 245.04
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 0.25
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 11106,
+   "sql": 11106,
+   "ok": true,
+   "ms": 3.96
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 1109123,
+   "sql": 1109123,
+   "ok": true,
+   "ms": 384.54
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 0.32
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 11002,
+   "sql": 11002,
+   "ok": true,
+   "ms": 3.97
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 1078913,
+   "sql": 1078913,
+   "ok": true,
+   "ms": 370.6
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 98,
+   "sql": 98,
+   "ok": true,
+   "ms": 0.27
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 1443,
+   "sql": 1443,
+   "ok": true,
+   "ms": 1.4
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 3417,
+   "sql": 3417,
+   "ok": true,
+   "ms": 5.52
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 456,
+   "sql": 456,
+   "ok": true,
+   "ms": 5.34
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 333252,
+   "sql": 333252,
+   "ok": true,
+   "ms": 71.92
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 444,
+   "sql": 444,
+   "ok": true,
+   "ms": 5.17
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 290762,
+   "sql": 290762,
+   "ok": true,
+   "ms": 95.35
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 444,
+   "sql": 444,
+   "ok": true,
+   "ms": 5.46
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 287788,
+   "sql": 287788,
+   "ok": true,
+   "ms": 94.63
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 344,
+   "sql": 344,
+   "ok": true,
+   "ms": 5.59
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 2344,
+   "sql": 2344,
+   "ok": true,
+   "ms": 9.79
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 4344,
+   "sql": 4344,
+   "ok": true,
+   "ms": 16.09
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 1.14
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 1.05
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.79
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 1.11
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 1.24
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.97
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.92
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 1.02
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.92
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.87
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.9
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.89
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 1.21
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.99
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 1.01
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 1.19
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 9,
+   "sql": 9,
+   "ok": true,
+   "ms": 1.25
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 1.46
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 1.24
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 9,
+   "sql": 9,
+   "ok": true,
+   "ms": 1.13
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 1.11
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 6,
+   "sql": 6,
+   "ok": true,
+   "ms": 1.13
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 15,
+   "sql": 15,
+   "ok": true,
+   "ms": 1.14
+  },
+  {
+   "engine": "duckdb",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 28,
+   "sql": 28,
+   "ok": true,
+   "ms": 1.08
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 21,
+   "sql": 21,
+   "ok": true,
+   "ms": 0.74
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 341,
+   "sql": 341,
+   "ok": true,
+   "ms": 0.78
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 5461,
+   "sql": 5461,
+   "ok": true,
+   "ms": 0.75
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 21,
+   "sql": 21,
+   "ok": true,
+   "ms": 0.89
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 297,
+   "sql": 297,
+   "ok": true,
+   "ms": 0.89
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 3393,
+   "sql": 3393,
+   "ok": true,
+   "ms": 1.59
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 17,
+   "sql": 17,
+   "ok": true,
+   "ms": 0.91
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 65,
+   "sql": 65,
+   "ok": true,
+   "ms": 0.93
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 65,
+   "sql": 65,
+   "ok": true,
+   "ms": 0.95
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 10,
+   "sql": 10,
+   "ok": true,
+   "ms": 0.86
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 20,
+   "sql": 20,
+   "ok": true,
+   "ms": 0.81
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 30,
+   "sql": 30,
+   "ok": true,
+   "ms": 1.05
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 91,
+   "sql": 91,
+   "ok": true,
+   "ms": 0.83
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 7381,
+   "sql": 7381,
+   "ok": true,
+   "ms": 0.97
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 597871,
+   "sql": 597871,
+   "ok": true,
+   "ms": 25.95
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 91,
+   "sql": 91,
+   "ok": true,
+   "ms": 2.49
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 7147,
+   "sql": 7147,
+   "ok": true,
+   "ms": 2.68
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 537283,
+   "sql": 537283,
+   "ok": true,
+   "ms": 26.96
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 82,
+   "sql": 82,
+   "ok": true,
+   "ms": 1.41
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 3610,
+   "sql": 3610,
+   "ok": true,
+   "ms": 1.64
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 79210,
+   "sql": 79210,
+   "ok": true,
+   "ms": 4.92
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 20,
+   "sql": 20,
+   "ok": true,
+   "ms": 0.97
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 40,
+   "sql": 40,
+   "ok": true,
+   "ms": 0.89
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 60,
+   "sql": 60,
+   "ok": true,
+   "ms": 0.76
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.9
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.77
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.84
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.95
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 1.01
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.93
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.87
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.88
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.96
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 6,
+   "sql": 6,
+   "ok": true,
+   "ms": 1.16
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 15,
+   "sql": 15,
+   "ok": true,
+   "ms": 0.82
+  },
+  {
+   "engine": "duckdb",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 28,
+   "sql": 28,
+   "ok": true,
+   "ms": 0.91
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.85
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.73
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.83
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.99
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.95
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.87
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.9
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.86
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.94
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 4,
+   "sql": 4,
+   "ok": true,
+   "ms": 0.74
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.81
+  },
+  {
+   "engine": "duckdb",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 10,
+   "sql": 10,
+   "ok": true,
+   "ms": 0.87
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.74
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 122,
+   "sql": 122,
+   "ok": true,
+   "ms": 0.79
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1222,
+   "sql": 1222,
+   "ok": true,
+   "ms": 0.72
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.88
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 1.02
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 750,
+   "sql": 750,
+   "ok": true,
+   "ms": 0.96
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.8
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.81
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.81
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.82
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 23,
+   "sql": 23,
+   "ok": true,
+   "ms": 0.8
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 34,
+   "sql": 34,
+   "ok": true,
+   "ms": 0.78
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.74
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 10202,
+   "sql": 10202,
+   "ok": true,
+   "ms": 0.83
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1020202,
+   "sql": 1020202,
+   "ok": true,
+   "ms": 5.53
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 1.17
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 10002,
+   "sql": 10002,
+   "ok": true,
+   "ms": 1.74
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 970500,
+   "sql": 970500,
+   "ok": true,
+   "ms": 63.37
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 1.41
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 1.09
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 0.97
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.79
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 203,
+   "sql": 203,
+   "ok": true,
+   "ms": 0.73
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 304,
+   "sql": 304,
+   "ok": true,
+   "ms": 0.77
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.87
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 1002002,
+   "sql": 1002002,
+   "ok": true,
+   "ms": 7.43
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 1.41
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 1000002,
+   "sql": 1000002,
+   "ok": true,
+   "ms": 86.15
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 3.81
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 1.73
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 1.47
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.93
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 2003,
+   "sql": 2003,
+   "ok": true,
+   "ms": 0.86
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 3004,
+   "sql": 3004,
+   "ok": true,
+   "ms": 0.9
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 1.72
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 11111,
+   "sql": 11111,
+   "ok": true,
+   "ms": 1.53
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1111111,
+   "sql": 1111111,
+   "ok": true,
+   "ms": 4.19
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 1.39
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 11106,
+   "sql": 11106,
+   "ok": true,
+   "ms": 2.28
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 1109123,
+   "sql": 1109123,
+   "ok": true,
+   "ms": 35.99
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 1.67
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 11002,
+   "sql": 11002,
+   "ok": true,
+   "ms": 2.93
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 1078913,
+   "sql": 1078913,
+   "ok": true,
+   "ms": 28.51
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 98,
+   "sql": 98,
+   "ok": true,
+   "ms": 1.88
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 1443,
+   "sql": 1443,
+   "ok": true,
+   "ms": 1.17
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 3417,
+   "sql": 3417,
+   "ok": true,
+   "ms": 1.85
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 456,
+   "sql": 456,
+   "ok": true,
+   "ms": 1.97
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 333252,
+   "sql": 333252,
+   "ok": true,
+   "ms": 2.58
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 444,
+   "sql": 444,
+   "ok": true,
+   "ms": 2.72
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 290762,
+   "sql": 290762,
+   "ok": true,
+   "ms": 10.7
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 444,
+   "sql": 444,
+   "ok": true,
+   "ms": 2.27
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 287788,
+   "sql": 287788,
+   "ok": true,
+   "ms": 10.56
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 344,
+   "sql": 344,
+   "ok": true,
+   "ms": 2.04
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 2344,
+   "sql": 2344,
+   "ok": true,
+   "ms": 1.85
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 4344,
+   "sql": 4344,
+   "ok": true,
+   "ms": 3.87
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.63
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.34
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.27
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.36
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.77
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.58
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.35
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.28
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 3,
+   "sql": 3,
+   "ok": true,
+   "ms": 0.39
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.27
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, one direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.25
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.76
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 1.04
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 1.29
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.83
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 9,
+   "sql": 9,
+   "ok": true,
+   "ms": 1.14
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 1.49
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.92
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 9,
+   "sql": 9,
+   "ok": true,
+   "ms": 1.37
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 2.49
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 6,
+   "sql": 6,
+   "ok": true,
+   "ms": 1.24
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 15,
+   "sql": 15,
+   "ok": true,
+   "ms": 1.51
+  },
+  {
+   "engine": "postgres",
+   "case": "ring, either direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 28,
+   "sql": 28,
+   "ok": true,
+   "ms": 1.91
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 21,
+   "sql": 21,
+   "ok": true,
+   "ms": 0.58
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 341,
+   "sql": 341,
+   "ok": true,
+   "ms": 0.47
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 5461,
+   "sql": 5461,
+   "ok": true,
+   "ms": 1.77
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 21,
+   "sql": 21,
+   "ok": true,
+   "ms": 0.47
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 297,
+   "sql": 297,
+   "ok": true,
+   "ms": 0.67
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 3393,
+   "sql": 3393,
+   "ok": true,
+   "ms": 3.95
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 17,
+   "sql": 17,
+   "ok": true,
+   "ms": 0.52
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 65,
+   "sql": 65,
+   "ok": true,
+   "ms": 0.5
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 65,
+   "sql": 65,
+   "ok": true,
+   "ms": 0.53
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 10,
+   "sql": 10,
+   "ok": true,
+   "ms": 0.41
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 20,
+   "sql": 20,
+   "ok": true,
+   "ms": 0.4
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 5",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 30,
+   "sql": 30,
+   "ok": true,
+   "ms": 0.4
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 91,
+   "sql": 91,
+   "ok": true,
+   "ms": 0.5
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 7381,
+   "sql": 7381,
+   "ok": true,
+   "ms": 1.74
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 597871,
+   "sql": 597871,
+   "ok": true,
+   "ms": 97.45
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 91,
+   "sql": 91,
+   "ok": true,
+   "ms": 0.79
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 7147,
+   "sql": 7147,
+   "ok": true,
+   "ms": 3.03
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 537283,
+   "sql": 537283,
+   "ok": true,
+   "ms": 257.48
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 82,
+   "sql": 82,
+   "ok": true,
+   "ms": 1.47
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 3610,
+   "sql": 3610,
+   "ok": true,
+   "ms": 2.03
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 79210,
+   "sql": 79210,
+   "ok": true,
+   "ms": 42.53
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 20,
+   "sql": 20,
+   "ok": true,
+   "ms": 1.45
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 40,
+   "sql": 40,
+   "ok": true,
+   "ms": 0.84
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 60,
+   "sql": 60,
+   "ok": true,
+   "ms": 0.32
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.4
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.33
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.35
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.27
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 31,
+   "sql": 31,
+   "ok": true,
+   "ms": 0.28
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 127,
+   "sql": 127,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 6,
+   "sql": 6,
+   "ok": true,
+   "ms": 0.21
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 15,
+   "sql": 15,
+   "ok": true,
+   "ms": 0.18
+  },
+  {
+   "engine": "postgres",
+   "case": "grid 20 x 20",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 28,
+   "sql": 28,
+   "ok": true,
+   "ms": 0.17
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.28
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.27
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.24
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.22
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.22
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.21
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 5,
+   "sql": 5,
+   "ok": true,
+   "ms": 0.19
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 13,
+   "sql": 13,
+   "ok": true,
+   "ms": 0.21
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 29,
+   "sql": 29,
+   "ok": true,
+   "ms": 0.2
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 4,
+   "sql": 4,
+   "ok": true,
+   "ms": 0.18
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 7,
+   "sql": 7,
+   "ok": true,
+   "ms": 0.17
+  },
+  {
+   "engine": "postgres",
+   "case": "16 diamonds in a row",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 10,
+   "sql": 10,
+   "ok": true,
+   "ms": 0.17
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.38
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 122,
+   "sql": 122,
+   "ok": true,
+   "ms": 0.23
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1222,
+   "sql": 1222,
+   "ok": true,
+   "ms": 0.33
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.23
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.26
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 750,
+   "sql": 750,
+   "ok": true,
+   "ms": 0.55
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.27
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.22
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 11,
+   "sql": 11,
+   "ok": true,
+   "ms": 0.21
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 12,
+   "sql": 12,
+   "ok": true,
+   "ms": 0.2
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 23,
+   "sql": 23,
+   "ok": true,
+   "ms": 0.2
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 10, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 34,
+   "sql": 34,
+   "ok": true,
+   "ms": 0.21
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.36
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 10202,
+   "sql": 10202,
+   "ok": true,
+   "ms": 1.47
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1020202,
+   "sql": 1020202,
+   "ok": true,
+   "ms": 142.55
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 1.5
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 10002,
+   "sql": 10002,
+   "ok": true,
+   "ms": 4.26
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 970500,
+   "sql": 970500,
+   "ok": true,
+   "ms": 495.53
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 1.48
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 0.79
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 101,
+   "sql": 101,
+   "ok": true,
+   "ms": 0.31
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 102,
+   "sql": 102,
+   "ok": true,
+   "ms": 0.24
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 203,
+   "sql": 203,
+   "ok": true,
+   "ms": 0.24
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 100, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 304,
+   "sql": 304,
+   "ok": true,
+   "ms": 0.26
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.92
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 1002002,
+   "sql": 1002002,
+   "ok": true,
+   "ms": 170.62
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 2.16
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 1000002,
+   "sql": 1000002,
+   "ok": true,
+   "ms": 448.16
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 1.73
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 1.21
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 1001,
+   "sql": 1001,
+   "ok": true,
+   "ms": 1.29
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 1002,
+   "sql": 1002,
+   "ok": true,
+   "ms": 0.61
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 2003,
+   "sql": 2003,
+   "ok": true,
+   "ms": 1.31
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, from a leaf",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 3004,
+   "sql": 3004,
+   "ok": true,
+   "ms": 2.48
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 0.81
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 11111,
+   "sql": 11111,
+   "ok": true,
+   "ms": 3.35
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "walk",
+   "k": 6,
+   "predicted": 1111111,
+   "sql": 1111111,
+   "ok": true,
+   "ms": 251.36
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 0.76
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 11106,
+   "sql": 11106,
+   "ok": true,
+   "ms": 5.03
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "trail",
+   "k": 6,
+   "predicted": 1109123,
+   "sql": 1109123,
+   "ok": true,
+   "ms": 615.61
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 111,
+   "sql": 111,
+   "ok": true,
+   "ms": 1.39
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 11002,
+   "sql": 11002,
+   "ok": true,
+   "ms": 4.96
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "acyclic",
+   "k": 6,
+   "predicted": 1078913,
+   "sql": 1078913,
+   "ok": true,
+   "ms": 568.64
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 98,
+   "sql": 98,
+   "ok": true,
+   "ms": 1.27
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 1443,
+   "sql": 1443,
+   "ok": true,
+   "ms": 1.44
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 3417,
+   "sql": 3417,
+   "ok": true,
+   "ms": 4.18
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "walk",
+   "k": 2,
+   "predicted": 456,
+   "sql": 456,
+   "ok": true,
+   "ms": 2.26
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "walk",
+   "k": 4,
+   "predicted": 333252,
+   "sql": 333252,
+   "ok": true,
+   "ms": 54.39
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "trail",
+   "k": 2,
+   "predicted": 444,
+   "sql": 444,
+   "ok": true,
+   "ms": 2.63
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "trail",
+   "k": 4,
+   "predicted": 290762,
+   "sql": 290762,
+   "ok": true,
+   "ms": 128.96
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "acyclic",
+   "k": 2,
+   "predicted": 444,
+   "sql": 444,
+   "ok": true,
+   "ms": 2.76
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "acyclic",
+   "k": 4,
+   "predicted": 287788,
+   "sql": 287788,
+   "ok": true,
+   "ms": 132.59
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 2,
+   "predicted": 344,
+   "sql": 344,
+   "ok": true,
+   "ms": 2.9
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 4,
+   "predicted": 2344,
+   "sql": 2344,
+   "ok": true,
+   "ms": 6.57
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction",
+   "semantics": "reach",
+   "k": 6,
+   "predicted": 4344,
+   "sql": 4344,
+   "ok": true,
+   "ms": 12.36
+  }
+ ]
+}

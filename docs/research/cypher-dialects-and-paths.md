@@ -134,12 +134,14 @@ Shortest path between 5 fixed pairs, bound 15, median (worst) in milliseconds. O
 | form | version | plan | limit |
 |---|---|---|---|
 | `*m..n`, `*0..n` | 0 | unroll up to 6 hops, recursive CTE above | `n` at most a cap, default 6; a larger bound is a compile error |
-| `count(DISTINCT end)` over a bounded path | later | reach | as above |
-| `*`, `*m..` | later | reach or recursive CTE with a cap | reaching the cap is an error, never a silently shorter answer |
+| `count(DISTINCT end)` over a bounded path | later | reach, only for a lower bound of 0 or 1 | as above |
+| `*`, `*m..` | later | recursive CTE with a cap, or reach for `*0..` and `*1..` | reaching the cap is an error, never a silently shorter answer |
 | `shortestPath` | later | two-sided host search | default depth 15 |
 | `allShortestPaths` | later | the same search, keeping predecessors | not measured |
 
 Every statement runs under a timeout through the database's interrupt call. A depth cap alone does not bound the work: DuckDB also accepts an aggregate inside recursion that never ends.
+
+The conditions on reach come from [a later check](cypher-paths-checked.md), which compared these forms with a breadth-first search, found that undirected patterns also need a check for the start node, and recommends a row budget.
 
 ## Open for decision
 

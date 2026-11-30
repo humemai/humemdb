@@ -1,0 +1,431 @@
+{
+ "versions": {
+  "sqlite": "3.54.1",
+  "duckdb": "2.0.1",
+  "postgres": "19.0"
+ },
+ "probes": [
+  {
+   "engine": "sqlite",
+   "probe": "walk, no bound",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptError: interrupted"
+  },
+  {
+   "engine": "sqlite",
+   "probe": "walk, outer LIMIT",
+   "ok": true,
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     1,
+     4
+    ]
+   ],
+   "n_rows": 5
+  },
+  {
+   "engine": "sqlite",
+   "probe": "walk, LIMIT in a sub-query under an aggregate",
+   "ok": true,
+   "rows": [
+    [
+     1000,
+     999
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "sqlite",
+   "probe": "walk, outer ORDER BY and LIMIT",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptError: interrupted"
+  },
+  {
+   "engine": "sqlite",
+   "probe": "walk, LIMIT inside the recursive term",
+   "ok": true,
+   "rows": [
+    [
+     100,
+     99
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "sqlite",
+   "probe": "walk, ORDER BY inside the recursive term",
+   "ok": true,
+   "rows": [
+    [
+     5
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "sqlite",
+   "probe": "UNION on the node only, no bound",
+   "ok": true,
+   "rows": [
+    [
+     3
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "sqlite",
+   "probe": "UNION on node and depth, no bound",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptError: interrupted"
+  },
+  {
+   "engine": "sqlite",
+   "probe": "CYCLE clause on the relationship id",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SQLError: near \"CYCLE\": syntax error"
+  },
+  {
+   "engine": "sqlite",
+   "probe": "SEARCH BREADTH FIRST clause",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SQLError: near \"SEARCH\": syntax error"
+  },
+  {
+   "engine": "sqlite",
+   "probe": "two recursive terms (out and in)",
+   "ok": true,
+   "rows": [
+    [
+     3
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "sqlite",
+   "probe": "USING KEY",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SQLError: near \"USING\": syntax error"
+  },
+  {
+   "engine": "duckdb",
+   "probe": "walk, no bound",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptException: INTERRUPT Error: Interrupted!"
+  },
+  {
+   "engine": "duckdb",
+   "probe": "walk, outer LIMIT",
+   "ok": true,
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     1,
+     4
+    ]
+   ],
+   "n_rows": 5
+  },
+  {
+   "engine": "duckdb",
+   "probe": "walk, LIMIT in a sub-query under an aggregate",
+   "ok": true,
+   "rows": [
+    [
+     1000,
+     999
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "duckdb",
+   "probe": "walk, outer ORDER BY and LIMIT",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptException: INTERRUPT Error: Interrupted!"
+  },
+  {
+   "engine": "duckdb",
+   "probe": "walk, LIMIT inside the recursive term",
+   "ok": false,
+   "stopped": "error",
+   "detail": "ParserException: Parser Error: LIMIT or OFFSET in a recursive query is not allowed"
+  },
+  {
+   "engine": "duckdb",
+   "probe": "walk, ORDER BY inside the recursive term",
+   "ok": false,
+   "stopped": "error",
+   "detail": "ParserException: Parser Error: ORDER BY in a recursive query is not allowed"
+  },
+  {
+   "engine": "duckdb",
+   "probe": "UNION on the node only, no bound",
+   "ok": true,
+   "rows": [
+    [
+     3
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "duckdb",
+   "probe": "UNION on node and depth, no bound",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptException: INTERRUPT Error: Interrupted!"
+  },
+  {
+   "engine": "duckdb",
+   "probe": "CYCLE clause on the relationship id",
+   "ok": false,
+   "stopped": "error",
+   "detail": "ParserException: Parser Error: syntax error at or near \"CYCLE\""
+  },
+  {
+   "engine": "duckdb",
+   "probe": "SEARCH BREADTH FIRST clause",
+   "ok": false,
+   "stopped": "error",
+   "detail": "ParserException: Parser Error: syntax error at or near \"SEARCH\""
+  },
+  {
+   "engine": "duckdb",
+   "probe": "two recursive terms (out and in)",
+   "ok": false,
+   "stopped": "error",
+   "detail": "BinderException: Binder Error: Circular reference to CTE \"p\", use WITH RECURSIVE to use recursive CTEs."
+  },
+  {
+   "engine": "duckdb",
+   "probe": "USING KEY",
+   "ok": true,
+   "rows": [
+    [
+     3,
+     2
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "postgres",
+   "probe": "walk, no bound",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "QueryCanceled: canceling statement due to statement timeout"
+  },
+  {
+   "engine": "postgres",
+   "probe": "walk, outer LIMIT",
+   "ok": true,
+   "rows": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     1,
+     4
+    ]
+   ],
+   "n_rows": 5
+  },
+  {
+   "engine": "postgres",
+   "probe": "walk, LIMIT in a sub-query under an aggregate",
+   "ok": true,
+   "rows": [
+    [
+     1000,
+     999
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "postgres",
+   "probe": "walk, outer ORDER BY and LIMIT",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "QueryCanceled: canceling statement due to statement timeout"
+  },
+  {
+   "engine": "postgres",
+   "probe": "walk, LIMIT inside the recursive term",
+   "ok": false,
+   "stopped": "error",
+   "detail": "FeatureNotSupported: LIMIT in a recursive query is not implemented"
+  },
+  {
+   "engine": "postgres",
+   "probe": "walk, ORDER BY inside the recursive term",
+   "ok": false,
+   "stopped": "error",
+   "detail": "FeatureNotSupported: ORDER BY in a recursive query is not implemented"
+  },
+  {
+   "engine": "postgres",
+   "probe": "UNION on the node only, no bound",
+   "ok": true,
+   "rows": [
+    [
+     3
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "postgres",
+   "probe": "UNION on node and depth, no bound",
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "QueryCanceled: canceling statement due to statement timeout"
+  },
+  {
+   "engine": "postgres",
+   "probe": "CYCLE clause on the relationship id",
+   "ok": true,
+   "rows": [
+    [
+     4,
+     1
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "postgres",
+   "probe": "SEARCH BREADTH FIRST clause",
+   "ok": true,
+   "rows": [
+    [
+     5
+    ]
+   ],
+   "n_rows": 1
+  },
+  {
+   "engine": "postgres",
+   "probe": "two recursive terms (out and in)",
+   "ok": false,
+   "stopped": "error",
+   "detail": "InvalidRecursion: recursive reference to query \"p\" must not appear within its non-recursive term"
+  },
+  {
+   "engine": "postgres",
+   "probe": "USING KEY",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SyntaxError: syntax error at or near \"USING\""
+  },
+  {
+   "engine": "postgres",
+   "probe": "create property graph",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SyntaxError: syntax error at or near \"PROPERTY\""
+  },
+  {
+   "engine": "postgres",
+   "probe": "GRAPH_TABLE, one hop",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SyntaxError: syntax error at or near \"MATCH\""
+  },
+  {
+   "engine": "postgres",
+   "probe": "GRAPH_TABLE, quantifier {1,3}",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SyntaxError: syntax error at or near \"MATCH\""
+  },
+  {
+   "engine": "postgres",
+   "probe": "GRAPH_TABLE, ANY SHORTEST",
+   "ok": false,
+   "stopped": "error",
+   "detail": "SyntaxError: syntax error at or near \"MATCH\""
+  }
+ ],
+ "other": {
+  "duckdb settings about recursion or time": [],
+  "postgres limits": [
+   [
+    "shared_buffers",
+    "131072",
+    "8kB"
+   ],
+   [
+    "statement_timeout",
+    "30000",
+    "ms"
+   ],
+   [
+    "temp_file_limit",
+    "4194304",
+    "kB"
+   ],
+   [
+    "work_mem",
+    "65536",
+    "kB"
+   ]
+  ]
+ }
+}

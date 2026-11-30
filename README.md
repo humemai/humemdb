@@ -45,6 +45,7 @@ CypherGlot:
 | [First subset](docs/research/cypher-subset.md) | [#39](https://github.com/humemai/humemdb/issues/39) | The first Cypher subset, with the [support matrix](docs/research/cypher-support-matrix.csv) |
 | [Semantics and writes](docs/research/cypher-semantics-and-writes.md) | [#36](https://github.com/humemai/humemdb/issues/36), [#35](https://github.com/humemai/humemdb/issues/35) | Cypher meaning in SQL, and how writes translate |
 | [Dialects and paths](docs/research/cypher-dialects-and-paths.md) | [#41](https://github.com/humemai/humemdb/issues/41), [#37](https://github.com/humemai/humemdb/issues/37) | SQLite, DuckDB, and PostgreSQL, and the cost of paths |
+| [Paths checked](docs/research/cypher-paths-checked.md) | [#37](https://github.com/humemai/humemdb/issues/37) | Path SQL compared with a breadth-first search, and where each form blows up |
 | [Values and safety](docs/research/cypher-values-and-safety.md) | [#42](https://github.com/humemai/humemdb/issues/42), [#44](https://github.com/humemai/humemdb/issues/44) | Result values, explain, and safety rules |
 | [Architecture](docs/research/cypher-architecture.md) | [#40](https://github.com/humemai/humemdb/issues/40) | Parser, plan, renderers, and public API |
 | [Conformance and testing](docs/research/cypher-conformance-and-testing.md) | [#38](https://github.com/humemai/humemdb/issues/38), [#43](https://github.com/humemai/humemdb/issues/43) | The openCypher TCK and translation tests |

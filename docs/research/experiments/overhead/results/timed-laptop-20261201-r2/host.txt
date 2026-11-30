@@ -1,0 +1,14 @@
+commit cc55efb6f95090b1c8d350e128586f2166415d00
+Linux laptop 7.0.0-44-generic #44-Ubuntu SMP PREEMPT_DYNAMIC Fri Nov  6 02:38:04 UTC 2026 x86_64 GNU/Linux
+model name	: Intel(R) Core(TM) Ultra X9 388H
+Cpus_allowed_list:	6-7
+lane compare1 cpus 6-7
+no_turbo 0 governor powersave
+throttle cpu6 core 401805 package 989664 core_ms 3541484 package_ms 8558723
+throttle cpu7 core 401805 package 989664 core_ms 3541286 package_ms 8558745
+start 2026-11-30T17:26:34Z
+lane compare1 cpus 6-7
+no_turbo 0 governor powersave
+throttle cpu6 core 401805 package 989664 core_ms 3541484 package_ms 8558723
+throttle cpu7 core 401805 package 989664 core_ms 3541286 package_ms 8558745
+end 2026-11-30T17:54:55Z

@@ -1,0 +1,443 @@
+humemdb#96 overhead study, label main, humemdb cc55efb6f95090b1c8d350e128586f2166415d00, lane compare1 cpus 6-7
+
+## The study (compiled against hand-written)
+
+End to end, query in and results out (compile, prepare and bind, step, rows to owned values):
+
+| workload | pair | reps | compiled µs | hand µs | ratio of medians | bootstrap 95% | Mann-Whitney p |
+|---|---|---|---|---|---|---|---|
+| agent-corpus/agent | agent.active_topics | 10 | 127.3 | 14.6 | 8.730 | 8.647 to 8.776 | 0.000183 |
+| agent-corpus/agent | agent.count_per_topic | 10 | 101.5 | 14.3 | 7.112 | 7.064 to 7.137 | 0.000183 |
+| agent-corpus/agent | agent.default_role | 10 | 57.0 | 8.0 | 7.161 | 7.095 to 7.200 | 0.000183 |
+| agent-corpus/agent | agent.friends_of_friends | 10 | 209.7 | 27.0 | 7.778 | 7.722 to 7.823 | 0.000183 |
+| agent-corpus/agent | agent.importance_bucket | 10 | 77.2 | 8.8 | 8.783 | 8.739 to 8.880 | 0.000183 |
+| agent-corpus/agent | agent.important | 10 | 66.8 | 7.9 | 8.431 | 8.325 to 8.543 | 0.000182 |
+| agent-corpus/agent | agent.last_messages | 10 | 102.8 | 14.1 | 7.296 | 7.240 to 7.360 | 0.000183 |
+| agent-corpus/agent | agent.mentions_between | 10 | 202.2 | 56.5 | 3.577 | 3.551 to 3.600 | 0.000182 |
+| agent-corpus/agent | agent.people_on_topic | 10 | 125.5 | 24.0 | 5.222 | 5.168 to 5.245 | 0.000182 |
+| agent-corpus/agent | agent.preferences | 10 | 97.0 | 11.8 | 8.244 | 8.141 to 8.324 | 0.000183 |
+| agent-corpus/agent | agent.recall_topic | 10 | 160.0 | 29.4 | 5.433 | 5.403 to 5.446 | 0.000183 |
+| agent-corpus/agent | agent.recent_memories | 10 | 109.1 | 14.6 | 7.490 | 7.452 to 7.571 | 0.000183 |
+| agent-corpus/agent | agent.search_text | 10 | 67.8 | 8.2 | 8.281 | 8.244 to 8.381 | 0.000181 |
+| agent-corpus/agent | agent.thread_after | 10 | 560.6 | 41.8 | 13.424 | 13.407 to 13.471 | 0.000183 |
+| agent-corpus/agent | agent.topics_without_memories | 10 | 94.5 | 10.7 | 8.860 | 8.789 to 8.913 | 0.000183 |
+| agent-corpus/agent | agent.who_do_i_know | 10 | 100.0 | 11.9 | 8.389 | 8.315 to 8.421 | 0.000182 |
+| graph-ab/memory0 | own.s12 | 10 | 142.2 | 12.4 | 11.470 | 11.387 to 11.577 | 0.000183 |
+| graph-ab/memory0 | own.s13 | 10 | 153.9 | 15.8 | 9.710 | 9.634 to 9.790 | 0.000183 |
+| graph-ab/memory0 | own.s14 | 10 | 355.0 | 46.4 | 7.650 | 7.585 to 7.697 | 0.000183 |
+| graph-ab/memory0 | own.used | 10 | 96.8 | 7.8 | 12.424 | 12.286 to 12.539 | 0.000182 |
+| graph-ab/toy | agg.empty | 10 | 78.2 | 8.5 | 9.243 | 9.062 to 9.294 | 0.000183 |
+| graph-ab/toy | dir.selfloop | 10 | 126.1 | 9.3 | 13.606 | 13.416 to 13.703 | 0.000183 |
+| graph-ab/toy | dir.two_hop | 10 | 301.9 | 46.8 | 6.457 | 6.414 to 6.514 | 0.000183 |
+| graph-ab/toy | null.in | 10 | 51.1 | 6.7 | 7.589 | 7.565 to 7.687 | 0.000183 |
+| graph-ab/toy | null.literals | 10 | 27.6 | 1.5 | 18.037 | 17.816 to 18.185 | 0.000182 |
+| graph-ab/toy | null.neq | 10 | 44.6 | 5.9 | 7.520 | 7.445 to 7.618 | 0.000183 |
+| graph-ab/toy | null.order | 10 | 47.8 | 7.2 | 6.600 | 6.554 to 6.658 | 0.000183 |
+| graph-ab/toy | opt.count | 10 | 117.9 | 11.5 | 10.253 | 10.174 to 10.338 | 0.000183 |
+| graph-ab/toy | opt.where | 10 | 117.5 | 9.6 | 12.253 | 12.174 to 12.440 | 0.000183 |
+| graph-ab/toy | opt.whole | 10 | 136.0 | 19.7 | 6.889 | 6.826 to 6.959 | 0.000183 |
+| graph-ab/toy | param.list | 10 | 51.5 | 10.4 | 4.942 | 4.864 to 5.007 | 0.000182 |
+| graph-ab/toy | param.quote | 10 | 42.6 | 6.0 | 7.125 | 7.070 to 7.188 | 0.000183 |
+| graph-ab/toy | str.contains | 10 | 46.4 | 6.6 | 7.031 | 6.914 to 7.077 | 0.000183 |
+| graph-ab/toy | type.int_string | 10 | 46.5 | 5.2 | 9.018 | 8.990 to 9.074 | 0.000182 |
+| graph-ab/toy | uniq.comma | 10 | 99.6 | 8.4 | 11.812 | 11.737 to 11.852 | 0.000183 |
+| graph-ab/toy | uniq.nodes_repeat | 10 | 117.0 | 11.3 | 10.349 | 10.289 to 10.443 | 0.000183 |
+| graph-ab/toy | uniq.one_pattern | 10 | 121.0 | 11.1 | 10.947 | 10.870 to 11.075 | 0.000183 |
+| graph-ab/toy | uniq.two_clauses | 10 | 97.6 | 6.8 | 14.280 | 14.220 to 14.400 | 0.000183 |
+| graph-ab/toy | var.cycle | 10 | 202.9 | 33.8 | 5.996 | 5.971 to 6.031 | 0.000183 |
+| graph-ab/toy | var.undirected | 10 | 337.7 | 54.4 | 6.211 | 6.185 to 6.275 | 0.000183 |
+| graph-ab/toy | var.zero | 10 | 93.1 | 6.9 | 13.578 | 13.479 to 13.763 | 0.000183 |
+| labels-large-n1 | labels.filter_count | 10 | 4,810.1 | 4,731.2 | 1.017 | 0.972 to 1.032 | 0.0757 |
+| labels-large-n1 | labels.hop_count | 10 | 141.9 | 79.4 | 1.787 | 1.774 to 1.792 | 0.000183 |
+| labels-large-n1 | labels.point | 10 | 43.2 | 5.6 | 7.715 | 7.652 to 7.860 | 0.000182 |
+| labels-large-n1 | labels.top10 | 10 | 7,356.1 | 7,322.4 | 1.005 | 0.991 to 1.053 | 0.345 |
+| labels-large-n2 | labels.filter_count | 10 | 5,456.7 | 5,521.3 | 0.988 | 0.970 to 1.013 | 0.212 |
+| labels-large-n2 | labels.hop_count | 10 | 502.6 | 93,777 | 0.005 | 0.005 to 0.006 | 0.000183 |
+| labels-large-n2 | labels.point | 10 | 50.1 | 9.1 | 5.530 | 5.472 to 5.579 | 0.000183 |
+| labels-large-n2 | labels.top10 | 10 | 7,474.0 | 7,274.9 | 1.027 | 1.006 to 1.038 | 0.0058 |
+| labels-large-n4 | labels.filter_count | 10 | 5,480.7 | 5,401.1 | 1.015 | 0.982 to 1.028 | 0.623 |
+| labels-large-n4 | labels.hop_count | 10 | 518.8 | 95,137 | 0.005 | 0.005 to 0.006 | 0.000183 |
+| labels-large-n4 | labels.point | 10 | 61.8 | 11.5 | 5.373 | 5.331 to 5.430 | 0.000183 |
+| labels-large-n4 | labels.top10 | 10 | 7,735.8 | 7,481.5 | 1.034 | 1.013 to 1.050 | 0.00171 |
+| labels-large-n8 | labels.filter_count | 10 | 5,428.3 | 5,500.0 | 0.987 | 0.968 to 1.008 | 0.345 |
+| labels-large-n8 | labels.hop_count | 10 | 648.7 | 94,126 | 0.007 | 0.006 to 0.008 | 0.000183 |
+| labels-large-n8 | labels.point | 10 | 87.5 | 18.8 | 4.661 | 4.626 to 4.680 | 0.000183 |
+| labels-large-n8 | labels.top10 | 10 | 7,906.7 | 7,668.9 | 1.031 | 1.021 to 1.050 | 0.000183 |
+| labels-small-n1 | labels.filter_count | 10 | 459.5 | 419.1 | 1.096 | 1.089 to 1.105 | 0.000183 |
+| labels-small-n1 | labels.hop_count | 10 | 78.6 | 16.8 | 4.668 | 4.650 to 4.708 | 0.000183 |
+| labels-small-n1 | labels.point | 10 | 42.6 | 5.6 | 7.658 | 7.629 to 7.733 | 0.000183 |
+| labels-small-n1 | labels.top10 | 10 | 773.0 | 704.8 | 1.097 | 1.094 to 1.103 | 0.000183 |
+| labels-small-n2 | labels.filter_count | 10 | 535.0 | 504.7 | 1.060 | 1.048 to 1.071 | 0.000183 |
+| labels-small-n2 | labels.hop_count | 10 | 151.2 | 7,696.2 | 0.020 | 0.020 to 0.020 | 0.000183 |
+| labels-small-n2 | labels.point | 10 | 50.0 | 9.0 | 5.522 | 5.475 to 5.607 | 0.000183 |
+| labels-small-n2 | labels.top10 | 10 | 809.6 | 732.3 | 1.105 | 1.100 to 1.109 | 0.000183 |
+| labels-small-n4 | labels.filter_count | 10 | 546.6 | 506.6 | 1.079 | 1.068 to 1.090 | 0.000183 |
+| labels-small-n4 | labels.hop_count | 10 | 186.9 | 7,689.3 | 0.024 | 0.024 to 0.025 | 0.000183 |
+| labels-small-n4 | labels.point | 10 | 62.1 | 11.5 | 5.406 | 5.292 to 5.461 | 0.000183 |
+| labels-small-n4 | labels.top10 | 10 | 885.7 | 791.6 | 1.119 | 1.115 to 1.122 | 0.000183 |
+| labels-small-n8 | labels.filter_count | 10 | 564.0 | 512.9 | 1.100 | 1.094 to 1.113 | 0.000183 |
+| labels-small-n8 | labels.hop_count | 10 | 260.8 | 7,628.6 | 0.034 | 0.034 to 0.034 | 0.000183 |
+| labels-small-n8 | labels.point | 10 | 87.1 | 18.8 | 4.640 | 4.606 to 4.718 | 0.000183 |
+| labels-small-n8 | labels.top10 | 10 | 1,037.1 | 912.3 | 1.137 | 1.131 to 1.144 | 0.000183 |
+| ldbc-large | ldbc.fans | 10 | 151.8 | 26.4 | 5.756 | 5.732 to 5.786 | 0.000183 |
+| ldbc-large | ldbc.friend_post_tags | 10 | 625.5 | 382.9 | 1.634 | 1.629 to 1.640 | 0.000183 |
+| ldbc-large | ldbc.friends | 10 | 201.1 | 37.3 | 5.389 | 5.371 to 5.417 | 0.000183 |
+| ldbc-large | ldbc.friends_of_friends | 10 | 241.3 | 84.9 | 2.841 | 2.826 to 2.856 | 0.000183 |
+| ldbc-large | ldbc.long_posts | 10 | 2,991.0 | 2,931.7 | 1.020 | 1.011 to 1.032 | 0.00283 |
+| ldbc-large | ldbc.profile | 10 | 98.9 | 8.9 | 11.140 | 11.065 to 11.232 | 0.000183 |
+| ldbc-large | ldbc.reach2 | 10 | 234.8 | 84.4 | 2.781 | 2.769 to 2.800 | 0.000183 |
+| ldbc-large | ldbc.recent_posts | 10 | 106.4 | 15.2 | 7.005 | 6.987 to 7.050 | 0.000183 |
+| ldbc-small | ldbc.fans | 10 | 153.8 | 27.6 | 5.564 | 5.537 to 5.591 | 0.000183 |
+| ldbc-small | ldbc.friend_post_tags | 10 | 298.5 | 104.4 | 2.858 | 2.845 to 2.861 | 0.000183 |
+| ldbc-small | ldbc.friends | 10 | 190.7 | 30.5 | 6.243 | 6.230 to 6.321 | 0.000183 |
+| ldbc-small | ldbc.friends_of_friends | 10 | 174.5 | 35.8 | 4.870 | 4.845 to 4.896 | 0.000183 |
+| ldbc-small | ldbc.long_posts | 10 | 286.5 | 245.3 | 1.168 | 1.162 to 1.175 | 0.000183 |
+| ldbc-small | ldbc.profile | 10 | 98.9 | 8.8 | 11.176 | 11.068 to 11.259 | 0.000183 |
+| ldbc-small | ldbc.reach2 | 10 | 174.6 | 39.2 | 4.449 | 4.435 to 4.457 | 0.000183 |
+| ldbc-small | ldbc.recent_posts | 10 | 105.3 | 14.0 | 7.505 | 7.451 to 7.526 | 0.000183 |
+| tpch-large | tpch.by_nation | 10 | 17,925 | 16,651 | 1.077 | 1.054 to 1.108 | 0.000183 |
+| tpch-large | tpch.by_region | 10 | 2,498.8 | 1,900.4 | 1.315 | 1.235 to 1.443 | 0.000183 |
+| tpch-large | tpch.orders_of | 10 | 94.2 | 9.2 | 10.224 | 10.134 to 10.277 | 0.000183 |
+| tpch-large | tpch.orders_with_part | 10 | 138.4 | 23.6 | 5.851 | 5.823 to 5.893 | 0.000182 |
+| tpch-large | tpch.point | 10 | 53.7 | 5.9 | 9.131 | 9.067 to 9.237 | 0.000183 |
+| tpch-large | tpch.revenue_of | 10 | 129.8 | 13.4 | 9.667 | 9.611 to 9.712 | 0.000183 |
+| tpch-large | tpch.segment_scan | 10 | 630.4 | 579.9 | 1.087 | 1.083 to 1.094 | 0.000183 |
+| tpch-large | tpch.top_orders | 10 | 6,194.9 | 6,120.7 | 1.012 | 0.967 to 1.034 | 0.85 |
+| tpch-small | tpch.by_nation | 10 | 1,684.1 | 1,406.7 | 1.197 | 1.190 to 1.201 | 0.000183 |
+| tpch-small | tpch.by_region | 10 | 339.9 | 187.9 | 1.809 | 1.750 to 1.818 | 0.000183 |
+| tpch-small | tpch.orders_of | 10 | 94.0 | 9.8 | 9.624 | 9.552 to 9.691 | 0.000183 |
+| tpch-small | tpch.orders_with_part | 10 | 136.5 | 21.9 | 6.219 | 6.181 to 6.249 | 0.000183 |
+| tpch-small | tpch.point | 10 | 53.7 | 5.9 | 9.148 | 9.043 to 9.191 | 0.000183 |
+| tpch-small | tpch.revenue_of | 10 | 130.4 | 14.3 | 9.128 | 9.026 to 9.153 | 0.000183 |
+| tpch-small | tpch.segment_scan | 10 | 115.5 | 63.8 | 1.809 | 1.799 to 1.813 | 0.000183 |
+| tpch-small | tpch.top_orders | 10 | 616.7 | 572.5 | 1.077 | 1.075 to 1.082 | 0.000183 |
+
+Its parts, µs, median over the repetitions (results = end-to-end step and results minus step alone; routing and the DuckDB copy are not on this path); pages = warm page reads:
+
+| workload | pair | c compile | c prepare | c execute | c results | h prepare | h execute | h results | c pages | h pages |
+|---|---|---|---|---|---|---|---|---|---|---|
+| agent-corpus/agent | agent.active_topics | 100.5 | 17.1 | 4.1 | 5.5 | 7.8 | 4.2 | 2.4 | 4 | 4 |
+| agent-corpus/agent | agent.count_per_topic | 79.6 | 12.0 | 5.0 | 5.3 | 7.3 | 4.9 | 1.9 | 3 | 4 |
+| agent-corpus/agent | agent.default_role | 43.7 | 6.0 | 3.8 | 3.4 | 2.9 | 3.8 | 1.3 | 2 | 2 |
+| agent-corpus/agent | agent.friends_of_friends | 163.5 | 34.3 | 4.6 | 7.1 | 19.4 | 4.5 | 2.9 | 8 | 8 |
+| agent-corpus/agent | agent.importance_bucket | 62.5 | 7.1 | 3.9 | 3.7 | 3.5 | 3.8 | 1.4 | 2 | 2 |
+| agent-corpus/agent | agent.important | 53.5 | 6.4 | 3.6 | 3.3 | 3.1 | 3.6 | 1.2 | 2 | 2 |
+| agent-corpus/agent | agent.last_messages | 79.8 | 12.6 | 5.2 | 5.2 | 7.2 | 5.2 | 1.6 | 4 | 4 |
+| agent-corpus/agent | agent.mentions_between | 135.8 | 55.6 | 4.6 | 6.2 | 49.0 | 4.6 | 2.7 | 9 | 9 |
+| agent-corpus/agent | agent.people_on_topic | 98.6 | 16.5 | 4.9 | 5.6 | 16.9 | 4.9 | 2.0 | 6 | 7 |
+| agent-corpus/agent | agent.preferences | 77.5 | 11.5 | 3.8 | 4.2 | 6.6 | 3.8 | 1.4 | 4 | 4 |
+| agent-corpus/agent | agent.recall_topic | 120.4 | 29.0 | 4.6 | 5.5 | 22.5 | 4.6 | 2.2 | 7 | 7 |
+| agent-corpus/agent | agent.recent_memories | 85.5 | 12.8 | 5.5 | 5.2 | 7.2 | 5.5 | 1.8 | 4 | 4 |
+| agent-corpus/agent | agent.search_text | 54.2 | 7.0 | 3.5 | 3.2 | 3.5 | 3.5 | 1.1 | 2 | 2 |
+| agent-corpus/agent | agent.thread_after | 397.9 | 144.3 | 7.3 | 10.5 | 24.5 | 8.0 | 9.1 | 33 | 8 |
+| agent-corpus/agent | agent.topics_without_memories | 77.1 | 10.5 | 3.3 | 3.6 | 5.6 | 3.7 | 1.2 | 6 | 12 |
+| agent-corpus/agent | agent.who_do_i_know | 80.1 | 11.7 | 3.8 | 4.3 | 6.7 | 3.8 | 1.4 | 4 | 4 |
+| graph-ab/memory0 | own.s12 | 119.3 | 13.9 | 3.9 | 5.1 | 6.8 | 3.8 | 1.6 | 4 | 4 |
+| graph-ab/memory0 | own.s13 | 122.6 | 19.6 | 5.4 | 6.5 | 9.4 | 4.2 | 2.1 | 7 | 7 |
+| graph-ab/memory0 | own.s14 | 236.2 | 109.2 | 4.4 | 5.3 | 35.8 | 5.0 | 5.4 | 21 | 6 |
+| graph-ab/memory0 | own.used | 81.8 | 8.8 | 3.0 | 3.3 | 3.7 | 3.0 | 1.0 | 3 | 3 |
+| graph-ab/toy | agg.empty | 63.1 | 8.9 | 3.1 | 3.2 | 4.3 | 3.0 | 1.1 | 2 | 2 |
+| graph-ab/toy | dir.selfloop | 106.6 | 12.2 | 3.4 | 3.8 | 4.7 | 3.4 | 1.2 | 5 | 5 |
+| graph-ab/toy | dir.two_hop | 244.1 | 45.1 | 6.1 | 6.3 | 37.3 | 5.9 | 3.4 | 17 | 17 |
+| graph-ab/toy | null.in | 39.7 | 5.4 | 3.3 | 2.7 | 2.4 | 3.3 | 1.0 | 2 | 2 |
+| graph-ab/toy | null.literals | 25.1 | 2.1 | 0.1 | 0.3 | 1.3 | 0.1 | 0.1 | 0 | 0 |
+| graph-ab/toy | null.neq | 34.3 | 4.9 | 3.1 | 2.4 | 2.0 | 3.0 | 0.9 | 2 | 2 |
+| graph-ab/toy | null.order | 36.0 | 5.2 | 3.9 | 2.8 | 2.3 | 3.9 | 1.0 | 2 | 2 |
+| graph-ab/toy | opt.count | 95.5 | 13.0 | 4.7 | 4.7 | 5.4 | 4.6 | 1.5 | 3 | 3 |
+| graph-ab/toy | opt.where | 98.0 | 11.3 | 4.1 | 4.0 | 4.3 | 4.0 | 1.3 | 4 | 4 |
+| graph-ab/toy | opt.whole | 107.4 | 14.7 | 8.0 | 5.8 | 9.6 | 8.0 | 2.0 | 4 | 5 |
+| graph-ab/toy | param.list | 35.5 | 7.0 | 5.1 | 4.0 | 4.1 | 5.1 | 1.3 | 2 | 2 |
+| graph-ab/toy | param.quote | 32.2 | 5.1 | 3.0 | 2.3 | 2.2 | 2.9 | 0.8 | 2 | 2 |
+| graph-ab/toy | str.contains | 34.9 | 5.7 | 3.1 | 2.6 | 2.6 | 3.1 | 1.0 | 2 | 2 |
+| graph-ab/toy | type.int_string | 35.7 | 5.7 | 2.9 | 2.3 | 1.8 | 2.7 | 0.6 | 2 | 1 |
+| graph-ab/toy | uniq.comma | 83.5 | 8.3 | 4.3 | 3.4 | 3.1 | 4.3 | 1.0 | 3 | 3 |
+| graph-ab/toy | uniq.nodes_repeat | 97.1 | 10.7 | 5.2 | 4.0 | 4.7 | 5.1 | 1.5 | 4 | 4 |
+| graph-ab/toy | uniq.one_pattern | 101.3 | 10.7 | 5.0 | 3.9 | 4.7 | 5.0 | 1.3 | 4 | 4 |
+| graph-ab/toy | uniq.two_clauses | 83.0 | 7.9 | 3.4 | 3.2 | 2.5 | 3.4 | 0.9 | 3 | 3 |
+| graph-ab/toy | var.cycle | 161.1 | 30.3 | 5.9 | 5.2 | 17.4 | 10.0 | 6.1 | 13 | 15 |
+| graph-ab/toy | var.undirected | 265.0 | 59.0 | 6.4 | 7.3 | 31.1 | 12.8 | 10.3 | 21 | 3 |
+| graph-ab/toy | var.zero | 74.8 | 11.7 | 3.0 | 3.6 | 3.1 | 2.9 | 0.9 | 4 | 2 |
+| labels-large-n1 | labels.filter_count | 50.9 | 8.8 | 5,497.9 | -360.7 | 4.8 | 5,493.6 | -359.8 | 954 | 954 |
+| labels-large-n1 | labels.hop_count | 55.8 | 8.3 | 77.7 | 1.3 | 4.6 | 78.7 | -1.2 | 16 | 16 |
+| labels-large-n1 | labels.point | 33.4 | 4.4 | 3.0 | 2.4 | 1.8 | 2.9 | 0.8 | 4 | 4 |
+| labels-large-n1 | labels.top10 | 69.5 | 11.1 | 7,872.0 | -299.3 | 5.9 | 7,691.4 | -363.0 | 954 | 954 |
+| labels-large-n2 | labels.filter_count | 56.0 | 10.9 | 5,549.2 | -149.9 | 9.8 | 5,621.6 | -164.7 | 957 | 957 |
+| labels-large-n2 | labels.hop_count | 176.4 | 52.7 | 256.0 | -0.8 | 24.9 | 93,990 | -136.4 | 18 | 958 |
+| labels-large-n2 | labels.point | 38.6 | 5.9 | 3.1 | 2.6 | 5.0 | 3.1 | 1.0 | 7 | 7 |
+| labels-large-n2 | labels.top10 | 76.9 | 15.2 | 7,652.4 | -287.6 | 13.4 | 7,522.3 | -214.4 | 957 | 957 |
+| labels-large-n4 | labels.filter_count | 65.5 | 12.8 | 5,979.5 | -548.9 | 12.7 | 6,125.4 | -575.5 | 957 | 957 |
+| labels-large-n4 | labels.hop_count | 207.3 | 63.0 | 259.9 | -11.6 | 26.7 | 95,193 | -230.3 | 24 | 958 |
+| labels-large-n4 | labels.point | 47.9 | 8.1 | 3.3 | 2.6 | 7.1 | 3.4 | 1.0 | 9 | 9 |
+| labels-large-n4 | labels.top10 | 93.6 | 21.8 | 8,014.7 | -304.3 | 19.6 | 7,791.6 | -287.7 | 957 | 957 |
+| labels-large-n8 | labels.filter_count | 86.4 | 16.9 | 6,101.8 | -494.1 | 20.1 | 6,311.8 | -445.1 | 961 | 961 |
+| labels-large-n8 | labels.hop_count | 296.7 | 78.9 | 279.4 | 7.8 | 34.7 | 94,480 | -202.0 | 36 | 962 |
+| labels-large-n8 | labels.point | 67.4 | 13.5 | 4.0 | 2.6 | 13.8 | 4.0 | 1.0 | 17 | 17 |
+| labels-large-n8 | labels.top10 | 121.9 | 40.4 | 8,183.0 | -425.4 | 35.8 | 8,043.3 | -437.4 | 961 | 961 |
+| labels-small-n1 | labels.filter_count | 36.6 | 5.3 | 496.5 | -73.1 | 2.6 | 496.6 | -72.6 | 89 | 89 |
+| labels-small-n1 | labels.hop_count | 55.4 | 8.2 | 12.6 | 2.5 | 4.6 | 12.6 | 0.1 | 5 | 5 |
+| labels-small-n1 | labels.point | 33.0 | 4.4 | 2.9 | 2.3 | 1.8 | 2.9 | 0.8 | 3 | 3 |
+| labels-small-n1 | labels.top10 | 51.1 | 7.1 | 774.5 | -51.4 | 3.5 | 759.4 | -50.7 | 89 | 89 |
+| labels-small-n2 | labels.filter_count | 41.6 | 7.2 | 578.9 | -81.3 | 6.3 | 609.6 | -104.8 | 91 | 91 |
+| labels-small-n2 | labels.hop_count | 97.7 | 21.0 | 29.8 | 3.0 | 18.0 | 7,726.7 | -43.2 | 8 | 92 |
+| labels-small-n2 | labels.point | 38.6 | 5.9 | 3.0 | 2.5 | 5.0 | 3.1 | 1.0 | 5 | 5 |
+| labels-small-n2 | labels.top10 | 59.7 | 11.0 | 789.9 | -49.5 | 9.1 | 772.3 | -46.8 | 91 | 91 |
+| labels-small-n4 | labels.filter_count | 49.7 | 8.9 | 533.0 | -16.7 | 8.6 | 561.9 | -25.6 | 93 | 93 |
+| labels-small-n4 | labels.hop_count | 124.2 | 26.3 | 33.2 | 2.8 | 20.6 | 7,701.8 | -21.8 | 13 | 94 |
+| labels-small-n4 | labels.point | 48.2 | 8.1 | 3.3 | 2.6 | 7.1 | 3.3 | 1.0 | 9 | 9 |
+| labels-small-n4 | labels.top10 | 73.1 | 17.0 | 842.5 | -48.0 | 14.7 | 824.7 | -49.1 | 93 | 93 |
+| labels-small-n8 | labels.filter_count | 67.5 | 12.6 | 574.6 | -82.0 | 15.0 | 603.0 | -104.2 | 97 | 97 |
+| labels-small-n8 | labels.hop_count | 177.4 | 40.3 | 40.6 | 2.6 | 26.2 | 7,656.7 | -26.9 | 25 | 98 |
+| labels-small-n8 | labels.point | 67.3 | 13.4 | 3.9 | 2.6 | 13.8 | 3.8 | 1.0 | 17 | 17 |
+| labels-small-n8 | labels.top10 | 100.0 | 34.7 | 948.4 | -46.4 | 28.9 | 930.1 | -46.5 | 97 | 97 |
+| ldbc-large | ldbc.fans | 113.6 | 15.6 | 15.5 | 7.0 | 8.6 | 15.5 | 2.3 | 88 | 88 |
+| ldbc-large | ldbc.friend_post_tags | 175.8 | 32.6 | 386.3 | 33.1 | 21.5 | 339.3 | 23.5 | 1542 | 1542 |
+| ldbc-large | ldbc.friends | 147.0 | 23.4 | 19.2 | 11.0 | 12.7 | 18.0 | 6.3 | 110 | 110 |
+| ldbc-large | ldbc.friends_of_friends | 126.3 | 19.1 | 78.0 | 17.6 | 9.5 | 59.9 | 16.2 | 407 | 407 |
+| ldbc-large | ldbc.long_posts | 47.7 | 8.5 | 3,341.8 | -362.1 | 4.5 | 3,350.7 | -275.6 | 876 | 876 |
+| ldbc-large | ldbc.profile | 83.0 | 9.5 | 3.1 | 3.4 | 4.6 | 3.1 | 1.1 | 4 | 4 |
+| ldbc-large | ldbc.reach2 | 123.6 | 23.8 | 69.5 | 17.2 | 14.3 | 58.8 | 12.0 | 443 | 443 |
+| ldbc-large | ldbc.recent_posts | 81.5 | 10.0 | 9.0 | 6.0 | 4.4 | 8.8 | 1.9 | 35 | 35 |
+| ldbc-small | ldbc.fans | 114.0 | 15.7 | 17.0 | 7.0 | 8.6 | 16.9 | 2.2 | 57 | 57 |
+| ldbc-small | ldbc.friend_post_tags | 166.5 | 29.0 | 77.8 | 26.3 | 19.2 | 68.8 | 17.8 | 158 | 158 |
+| ldbc-small | ldbc.friends | 144.8 | 22.7 | 14.1 | 9.0 | 12.2 | 13.1 | 4.8 | 59 | 59 |
+| ldbc-small | ldbc.friends_of_friends | 120.1 | 17.2 | 28.5 | 8.5 | 8.3 | 22.3 | 5.1 | 94 | 94 |
+| ldbc-small | ldbc.long_posts | 36.8 | 5.3 | 283.2 | -18.3 | 2.5 | 280.6 | -20.7 | 85 | 85 |
+| ldbc-small | ldbc.profile | 82.9 | 9.5 | 3.1 | 3.4 | 4.6 | 3.1 | 1.1 | 4 | 4 |
+| ldbc-small | ldbc.reach2 | 117.5 | 21.6 | 29.5 | 7.2 | 12.7 | 24.0 | 3.8 | 107 | 107 |
+| ldbc-small | ldbc.recent_posts | 81.6 | 10.0 | 7.8 | 6.0 | 4.4 | 7.6 | 1.9 | 17 | 17 |
+| tpch-large | tpch.by_nation | 225.4 | 41.6 | 18,491 | -767.6 | 28.9 | 17,330 | -728.3 | 22676 | 22676 |
+| tpch-large | tpch.by_region | 95.7 | 14.6 | 2,511.6 | -146.2 | 9.2 | 2,146.4 | -228.2 | 40 | 40 |
+| tpch-large | tpch.orders_of | 76.9 | 8.9 | 4.5 | 4.0 | 3.7 | 4.2 | 1.3 | 19 | 17 |
+| tpch-large | tpch.orders_with_part | 105.1 | 12.1 | 14.9 | 6.3 | 6.1 | 14.5 | 3.0 | 126 | 126 |
+| tpch-large | tpch.point | 43.1 | 5.1 | 2.9 | 2.6 | 2.0 | 2.9 | 0.9 | 3 | 3 |
+| tpch-large | tpch.revenue_of | 106.0 | 12.7 | 6.4 | 4.6 | 5.8 | 6.2 | 1.3 | 30 | 30 |
+| tpch-large | tpch.segment_scan | 47.2 | 6.9 | 627.1 | -49.7 | 3.4 | 626.9 | -49.7 | 176 | 176 |
+| tpch-large | tpch.top_orders | 70.0 | 11.1 | 6,530.9 | -379.1 | 6.1 | 6,528.8 | -252.3 | 1221 | 1221 |
+| tpch-small | tpch.by_nation | 152.1 | 26.5 | 1,566.4 | -58.8 | 17.8 | 1,454.6 | -65.9 | 2298 | 2298 |
+| tpch-small | tpch.by_region | 91.3 | 13.6 | 257.1 | -22.9 | 8.2 | 215.6 | -33.2 | 8 | 8 |
+| tpch-small | tpch.orders_of | 76.1 | 8.9 | 4.9 | 4.1 | 3.7 | 4.7 | 1.3 | 15 | 14 |
+| tpch-small | tpch.orders_with_part | 105.2 | 12.0 | 13.6 | 5.9 | 6.1 | 13.3 | 2.6 | 98 | 98 |
+| tpch-small | tpch.point | 43.0 | 5.1 | 2.9 | 2.6 | 2.0 | 2.9 | 0.9 | 3 | 3 |
+| tpch-small | tpch.revenue_of | 105.8 | 12.8 | 7.3 | 4.5 | 5.9 | 7.0 | 1.3 | 35 | 35 |
+| tpch-small | tpch.segment_scan | 46.0 | 6.7 | 59.2 | 3.6 | 3.3 | 59.1 | 1.5 | 20 | 20 |
+| tpch-small | tpch.top_orders | 45.7 | 6.4 | 615.8 | -49.1 | 3.3 | 616.5 | -45.6 | 120 | 120 |
+
+Execution alone, the figure rule R3 decides on (step every row, prepared statement):
+
+| workload | pair | reps | compiled µs | hand µs | ratio of medians | bootstrap 95% | Mann-Whitney p |
+|---|---|---|---|---|---|---|---|
+| agent-corpus/agent | agent.active_topics | 10 | 4.1 | 4.2 | 0.974 | 0.948 to 0.998 | 0.014 |
+| agent-corpus/agent | agent.count_per_topic | 10 | 5.0 | 4.9 | 1.016 | 0.994 to 1.024 | 0.121 |
+| agent-corpus/agent | agent.default_role | 10 | 3.8 | 3.8 | 1.013 | 0.997 to 1.028 | 0.0412 |
+| agent-corpus/agent | agent.friends_of_friends | 10 | 4.6 | 4.5 | 1.025 | 1.007 to 1.046 | 0.00457 |
+| agent-corpus/agent | agent.importance_bucket | 10 | 3.9 | 3.8 | 1.010 | 0.983 to 1.039 | 0.13 |
+| agent-corpus/agent | agent.important | 10 | 3.6 | 3.6 | 1.002 | 0.986 to 1.025 | 0.427 |
+| agent-corpus/agent | agent.last_messages | 10 | 5.2 | 5.2 | 1.002 | 0.984 to 1.024 | 0.307 |
+| agent-corpus/agent | agent.mentions_between | 10 | 4.6 | 4.6 | 1.000 | 0.992 to 1.016 | 0.52 |
+| agent-corpus/agent | agent.people_on_topic | 10 | 4.9 | 4.9 | 0.988 | 0.977 to 1.001 | 0.0312 |
+| agent-corpus/agent | agent.preferences | 10 | 3.8 | 3.8 | 1.005 | 0.991 to 1.019 | 0.65 |
+| agent-corpus/agent | agent.recall_topic | 10 | 4.6 | 4.6 | 1.004 | 0.983 to 1.022 | 0.45 |
+| agent-corpus/agent | agent.recent_memories | 10 | 5.5 | 5.5 | 1.010 | 1.000 to 1.027 | 0.089 |
+| agent-corpus/agent | agent.search_text | 10 | 3.5 | 3.5 | 1.004 | 0.978 to 1.025 | 0.678 |
+| agent-corpus/agent | agent.thread_after | 10 | 7.3 | 8.0 | 0.916 | 0.909 to 0.929 | 0.000183 |
+| agent-corpus/agent | agent.topics_without_memories | 10 | 3.3 | 3.7 | 0.889 | 0.878 to 0.913 | 0.000183 |
+| agent-corpus/agent | agent.who_do_i_know | 10 | 3.8 | 3.8 | 1.006 | 0.988 to 1.021 | 0.473 |
+| graph-ab/memory0 | own.s12 | 10 | 3.9 | 3.8 | 1.014 | 0.998 to 1.030 | 0.0311 |
+| graph-ab/memory0 | own.s13 | 10 | 5.4 | 4.2 | 1.288 | 1.269 to 1.316 | 0.000183 |
+| graph-ab/memory0 | own.s14 | 10 | 4.4 | 5.0 | 0.882 | 0.874 to 0.891 | 0.000182 |
+| graph-ab/memory0 | own.used | 10 | 3.0 | 3.0 | 1.014 | 0.993 to 1.030 | 0.0959 |
+| graph-ab/toy | agg.empty | 10 | 3.1 | 3.0 | 1.006 | 0.993 to 1.018 | 0.545 |
+| graph-ab/toy | dir.selfloop | 10 | 3.4 | 3.4 | 1.009 | 0.996 to 1.024 | 0.162 |
+| graph-ab/toy | dir.two_hop | 10 | 6.1 | 5.9 | 1.031 | 1.016 to 1.045 | 0.00219 |
+| graph-ab/toy | null.in | 10 | 3.3 | 3.3 | 1.005 | 0.986 to 1.031 | 0.241 |
+| graph-ab/toy | null.literals | 10 | 0.1 | 0.1 | 1.000 | 0.952 to 1.042 | 0.613 |
+| graph-ab/toy | null.neq | 10 | 3.1 | 3.0 | 1.010 | 0.994 to 1.023 | 0.0757 |
+| graph-ab/toy | null.order | 10 | 3.9 | 3.9 | 0.998 | 0.981 to 1.022 | 0.734 |
+| graph-ab/toy | opt.count | 10 | 4.7 | 4.6 | 1.015 | 1.003 to 1.032 | 0.0113 |
+| graph-ab/toy | opt.where | 10 | 4.1 | 4.0 | 1.031 | 1.020 to 1.050 | 0.000435 |
+| graph-ab/toy | opt.whole | 10 | 8.0 | 8.0 | 0.992 | 0.968 to 1.011 | 0.162 |
+| graph-ab/toy | param.list | 10 | 5.1 | 5.1 | 1.003 | 0.980 to 1.029 | 0.623 |
+| graph-ab/toy | param.quote | 10 | 3.0 | 2.9 | 1.005 | 0.997 to 1.015 | 0.289 |
+| graph-ab/toy | str.contains | 10 | 3.1 | 3.1 | 1.003 | 0.992 to 1.016 | 0.212 |
+| graph-ab/toy | type.int_string | 10 | 2.9 | 2.7 | 1.086 | 1.063 to 1.107 | 0.000183 |
+| graph-ab/toy | uniq.comma | 10 | 4.3 | 4.3 | 1.005 | 0.977 to 1.035 | 0.307 |
+| graph-ab/toy | uniq.nodes_repeat | 10 | 5.2 | 5.1 | 1.014 | 0.997 to 1.033 | 0.0257 |
+| graph-ab/toy | uniq.one_pattern | 10 | 5.0 | 5.0 | 1.005 | 0.988 to 1.021 | 0.571 |
+| graph-ab/toy | uniq.two_clauses | 10 | 3.4 | 3.4 | 1.010 | 0.985 to 1.023 | 0.104 |
+| graph-ab/toy | var.cycle | 10 | 5.9 | 10.0 | 0.588 | 0.569 to 0.594 | 0.000182 |
+| graph-ab/toy | var.undirected | 10 | 6.4 | 12.8 | 0.503 | 0.490 to 0.518 | 0.000183 |
+| graph-ab/toy | var.zero | 10 | 3.0 | 2.9 | 1.050 | 1.036 to 1.063 | 0.000246 |
+| labels-large-n1 | labels.filter_count | 10 | 5,497.9 | 5,493.6 | 1.001 | 0.922 to 1.099 | 0.678 |
+| labels-large-n1 | labels.hop_count | 10 | 77.7 | 78.7 | 0.987 | 0.909 to 1.093 | 0.85 |
+| labels-large-n1 | labels.point | 10 | 3.0 | 2.9 | 1.012 | 0.990 to 1.027 | 0.212 |
+| labels-large-n1 | labels.top10 | 10 | 7,872.0 | 7,691.4 | 1.023 | 0.940 to 1.080 | 0.571 |
+| labels-large-n2 | labels.filter_count | 10 | 5,549.2 | 5,621.6 | 0.987 | 0.821 to 1.144 | 0.273 |
+| labels-large-n2 | labels.hop_count | 10 | 256.0 | 93,990 | 0.003 | 0.003 to 0.003 | 0.000183 |
+| labels-large-n2 | labels.point | 10 | 3.1 | 3.1 | 0.994 | 0.983 to 1.011 | 1 |
+| labels-large-n2 | labels.top10 | 10 | 7,652.4 | 7,522.3 | 1.017 | 0.993 to 1.043 | 0.0539 |
+| labels-large-n4 | labels.filter_count | 10 | 5,979.5 | 6,125.4 | 0.976 | 0.858 to 1.094 | 0.273 |
+| labels-large-n4 | labels.hop_count | 10 | 259.9 | 95,193 | 0.003 | 0.003 to 0.003 | 0.000183 |
+| labels-large-n4 | labels.point | 10 | 3.3 | 3.4 | 0.997 | 0.987 to 1.011 | 0.762 |
+| labels-large-n4 | labels.top10 | 10 | 8,014.7 | 7,791.6 | 1.029 | 0.997 to 1.044 | 0.014 |
+| labels-large-n8 | labels.filter_count | 10 | 6,101.8 | 6,311.8 | 0.967 | 0.890 to 1.070 | 0.345 |
+| labels-large-n8 | labels.hop_count | 10 | 279.4 | 94,480 | 0.003 | 0.003 to 0.003 | 0.000183 |
+| labels-large-n8 | labels.point | 10 | 4.0 | 4.0 | 1.000 | 0.991 to 1.008 | 0.97 |
+| labels-large-n8 | labels.top10 | 10 | 8,183.0 | 8,043.3 | 1.017 | 1.009 to 1.033 | 0.0022 |
+| labels-small-n1 | labels.filter_count | 10 | 496.5 | 496.6 | 1.000 | 0.967 to 1.033 | 0.85 |
+| labels-small-n1 | labels.hop_count | 10 | 12.6 | 12.6 | 0.998 | 0.909 to 1.105 | 0.734 |
+| labels-small-n1 | labels.point | 10 | 2.9 | 2.9 | 1.004 | 0.994 to 1.022 | 0.226 |
+| labels-small-n1 | labels.top10 | 10 | 774.5 | 759.4 | 1.020 | 0.972 to 1.058 | 0.241 |
+| labels-small-n2 | labels.filter_count | 10 | 578.9 | 609.6 | 0.950 | 0.866 to 1.043 | 0.186 |
+| labels-small-n2 | labels.hop_count | 10 | 29.8 | 7,726.7 | 0.004 | 0.004 to 0.004 | 0.000183 |
+| labels-small-n2 | labels.point | 10 | 3.0 | 3.1 | 0.996 | 0.981 to 1.017 | 0.791 |
+| labels-small-n2 | labels.top10 | 10 | 789.9 | 772.3 | 1.023 | 1.013 to 1.031 | 0.000583 |
+| labels-small-n4 | labels.filter_count | 10 | 533.0 | 561.9 | 0.948 | 0.805 to 1.127 | 0.212 |
+| labels-small-n4 | labels.hop_count | 10 | 33.2 | 7,701.8 | 0.004 | 0.004 to 0.004 | 0.000183 |
+| labels-small-n4 | labels.point | 10 | 3.3 | 3.3 | 0.989 | 0.975 to 1.013 | 0.162 |
+| labels-small-n4 | labels.top10 | 10 | 842.5 | 824.7 | 1.022 | 1.014 to 1.027 | 0.000183 |
+| labels-small-n8 | labels.filter_count | 10 | 574.6 | 603.0 | 0.953 | 0.839 to 1.088 | 0.0757 |
+| labels-small-n8 | labels.hop_count | 10 | 40.6 | 7,656.7 | 0.005 | 0.005 to 0.005 | 0.000183 |
+| labels-small-n8 | labels.point | 10 | 3.9 | 3.8 | 1.003 | 0.986 to 1.013 | 0.82 |
+| labels-small-n8 | labels.top10 | 10 | 948.4 | 930.1 | 1.020 | 1.014 to 1.023 | 0.00033 |
+| ldbc-large | ldbc.fans | 10 | 15.5 | 15.5 | 1.004 | 0.996 to 1.017 | 0.345 |
+| ldbc-large | ldbc.friend_post_tags | 10 | 386.3 | 339.3 | 1.138 | 1.106 to 1.162 | 0.000183 |
+| ldbc-large | ldbc.friends | 10 | 19.2 | 18.0 | 1.071 | 1.055 to 1.093 | 0.000183 |
+| ldbc-large | ldbc.friends_of_friends | 10 | 78.0 | 59.9 | 1.302 | 1.206 to 1.369 | 0.000183 |
+| ldbc-large | ldbc.long_posts | 10 | 3,341.8 | 3,350.7 | 0.997 | 0.935 to 1.068 | 0.791 |
+| ldbc-large | ldbc.profile | 10 | 3.1 | 3.1 | 1.002 | 0.983 to 1.027 | 0.571 |
+| ldbc-large | ldbc.reach2 | 10 | 69.5 | 58.8 | 1.181 | 1.123 to 1.277 | 0.000183 |
+| ldbc-large | ldbc.recent_posts | 10 | 9.0 | 8.8 | 1.020 | 1.011 to 1.032 | 0.000437 |
+| ldbc-small | ldbc.fans | 10 | 17.0 | 16.9 | 1.006 | 0.979 to 1.031 | 0.212 |
+| ldbc-small | ldbc.friend_post_tags | 10 | 77.8 | 68.8 | 1.129 | 1.064 to 1.195 | 0.000183 |
+| ldbc-small | ldbc.friends | 10 | 14.1 | 13.1 | 1.077 | 1.055 to 1.095 | 0.000183 |
+| ldbc-small | ldbc.friends_of_friends | 10 | 28.5 | 22.3 | 1.279 | 1.243 to 1.305 | 0.000183 |
+| ldbc-small | ldbc.long_posts | 10 | 283.2 | 280.6 | 1.009 | 0.896 to 1.124 | 0.791 |
+| ldbc-small | ldbc.profile | 10 | 3.1 | 3.1 | 1.008 | 0.986 to 1.023 | 0.14 |
+| ldbc-small | ldbc.reach2 | 10 | 29.5 | 24.0 | 1.229 | 1.140 to 1.312 | 0.000183 |
+| ldbc-small | ldbc.recent_posts | 10 | 7.8 | 7.6 | 1.026 | 1.001 to 1.036 | 0.00361 |
+| tpch-large | tpch.by_nation | 10 | 18,491 | 17,330 | 1.067 | 1.019 to 1.126 | 0.00171 |
+| tpch-large | tpch.by_region | 10 | 2,511.6 | 2,146.4 | 1.170 | 1.069 to 1.377 | 0.000183 |
+| tpch-large | tpch.orders_of | 10 | 4.5 | 4.2 | 1.059 | 1.046 to 1.071 | 0.000183 |
+| tpch-large | tpch.orders_with_part | 10 | 14.9 | 14.5 | 1.023 | 1.017 to 1.034 | 0.00361 |
+| tpch-large | tpch.point | 10 | 2.9 | 2.9 | 1.000 | 0.992 to 1.011 | 0.623 |
+| tpch-large | tpch.revenue_of | 10 | 6.4 | 6.2 | 1.032 | 1.020 to 1.046 | 0.000246 |
+| tpch-large | tpch.segment_scan | 10 | 627.1 | 626.9 | 1.000 | 0.916 to 1.094 | 0.734 |
+| tpch-large | tpch.top_orders | 10 | 6,530.9 | 6,528.8 | 1.000 | 0.987 to 1.037 | 0.678 |
+| tpch-small | tpch.by_nation | 10 | 1,566.4 | 1,454.6 | 1.077 | 1.061 to 1.093 | 0.000183 |
+| tpch-small | tpch.by_region | 10 | 257.1 | 215.6 | 1.192 | 1.078 to 1.352 | 0.000183 |
+| tpch-small | tpch.orders_of | 10 | 4.9 | 4.7 | 1.047 | 1.040 to 1.066 | 0.000183 |
+| tpch-small | tpch.orders_with_part | 10 | 13.6 | 13.3 | 1.025 | 1.009 to 1.042 | 0.00171 |
+| tpch-small | tpch.point | 10 | 2.9 | 2.9 | 1.004 | 0.974 to 1.034 | 0.623 |
+| tpch-small | tpch.revenue_of | 10 | 7.3 | 7.0 | 1.032 | 1.011 to 1.054 | 0.000583 |
+| tpch-small | tpch.segment_scan | 10 | 59.2 | 59.1 | 1.001 | 0.971 to 1.034 | 0.791 |
+| tpch-small | tpch.top_orders | 10 | 615.8 | 616.5 | 0.999 | 0.951 to 1.059 | 0.85 |
+
+Peak RSS of each part's process, MiB (largest over the repetitions):
+
+| part | peak RSS MiB |
+|---|---|
+| conformance | 10.0 |
+| labels-large | 13.5 |
+| labels-small | 8.8 |
+| ldbc-large | 11.2 |
+| ldbc-small | 8.8 |
+| tpch-large | 12.1 |
+| tpch-small | 8.4 |
+
+Load time and file size of each workload (median over the repetitions):
+
+| workload | loads | load ms | file bytes |
+|---|---|---|---|
+| labels-large-n1 | 10 | 261.7 | 6168576 |
+| labels-large-n2 | 10 | 301.8 | 6230016 |
+| labels-large-n4 | 10 | 395.6 | 6111232 |
+| labels-large-n8 | 10 | 566.3 | 6148096 |
+| labels-small-n1 | 10 | 102.2 | 573440 |
+| labels-small-n2 | 10 | 136.5 | 585728 |
+| labels-small-n4 | 10 | 198.4 | 602112 |
+| labels-small-n8 | 10 | 331.2 | 647168 |
+| ldbc-large | 10 | 1626.0 | 31825920 |
+| ldbc-small | 10 | 414.6 | 2932736 |
+| tpch-large | 10 | 2051.2 | 45916160 |
+| tpch-small | 10 | 417.4 | 4395008 |
+
+
+## The A/A arm (hand-written on both sides: every interval must contain 1)
+
+End to end, query in and results out (compile, prepare and bind, step, rows to owned values):
+
+| workload | pair | reps | compiled µs | hand µs | ratio of medians | bootstrap 95% | Mann-Whitney p |
+|---|---|---|---|---|---|---|---|
+| ldbc-large | ldbc.fans | 10 | 23.8 | 23.8 | 0.999 | 0.989 to 1.011 | 0.791 |
+| ldbc-large | ldbc.friend_post_tags | 10 | 327.0 | 326.8 | 1.001 | 0.997 to 1.005 | 0.678 |
+| ldbc-large | ldbc.friends | 10 | 30.7 | 30.7 | 1.000 | 0.996 to 1.003 | 0.821 |
+| ldbc-large | ldbc.friends_of_friends | 10 | 68.0 | 68.0 | 1.000 | 0.939 to 1.057 | 0.85 |
+| ldbc-large | ldbc.long_posts | 10 | 3,263.1 | 3,278.1 | 0.995 | 0.938 to 1.054 | 0.571 |
+| ldbc-large | ldbc.profile | 10 | 8.0 | 8.0 | 1.001 | 0.986 to 1.014 | 0.85 |
+| ldbc-large | ldbc.reach2 | 10 | 68.5 | 68.6 | 0.999 | 0.968 to 1.031 | 1 |
+| ldbc-large | ldbc.recent_posts | 10 | 13.9 | 13.9 | 1.000 | 0.990 to 1.008 | 0.734 |
+| tpch-large | tpch.by_nation | 10 | 17,271 | 17,193 | 1.004 | 0.965 to 1.053 | 0.678 |
+| tpch-large | tpch.by_region | 10 | 2,147.2 | 2,138.5 | 1.004 | 0.888 to 1.126 | 0.791 |
+| tpch-large | tpch.orders_of | 10 | 8.1 | 8.1 | 0.998 | 0.992 to 1.004 | 0.29 |
+| tpch-large | tpch.orders_with_part | 10 | 21.8 | 21.8 | 1.000 | 0.991 to 1.008 | 0.791 |
+| tpch-large | tpch.point | 10 | 5.4 | 5.5 | 0.999 | 0.987 to 1.010 | 0.705 |
+| tpch-large | tpch.revenue_of | 10 | 11.6 | 11.6 | 1.001 | 0.986 to 1.013 | 0.85 |
+| tpch-large | tpch.segment_scan | 10 | 654.9 | 654.8 | 1.000 | 0.986 to 1.014 | 0.97 |
+| tpch-large | tpch.top_orders | 10 | 6,670.4 | 6,569.8 | 1.015 | 0.965 to 1.028 | 0.85 |
+
+Its parts, µs, median over the repetitions (results = end-to-end step and results minus step alone; routing and the DuckDB copy are not on this path); pages = warm page reads:
+
+| workload | pair | c compile | c prepare | c execute | c results | h prepare | h execute | h results | c pages | h pages |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ldbc-large | ldbc.fans | n/a | 6.5 | 15.4 | 2.0 | 6.5 | 15.3 | 2.1 | 88 | 88 |
+| ldbc-large | ldbc.friend_post_tags | n/a | 10.7 | 310.5 | 6.7 | 10.7 | 310.4 | 7.2 | 1542 | 1542 |
+| ldbc-large | ldbc.friends | n/a | 8.9 | 17.8 | 4.0 | 8.9 | 17.9 | 3.9 | 110 | 110 |
+| ldbc-large | ldbc.friends_of_friends | n/a | 5.7 | 55.9 | 4.9 | 5.7 | 55.9 | 5.1 | 407 | 407 |
+| ldbc-large | ldbc.long_posts | n/a | 4.1 | 3,312.4 | 1.4 | 4.0 | 3,287.2 | 50.8 | 876 | 876 |
+| ldbc-large | ldbc.profile | n/a | 3.9 | 3.1 | 1.0 | 3.9 | 3.1 | 1.0 | 4 | 4 |
+| ldbc-large | ldbc.reach2 | n/a | 8.2 | 57.8 | 2.0 | 8.2 | 57.8 | 2.2 | 443 | 443 |
+| ldbc-large | ldbc.recent_posts | n/a | 3.6 | 8.6 | 1.7 | 3.6 | 8.6 | 1.7 | 35 | 35 |
+| tpch-large | tpch.by_nation | n/a | 20.5 | 17,385 | -292.3 | 20.6 | 17,402 | -199.2 | 22676 | 22676 |
+| tpch-large | tpch.by_region | n/a | 6.7 | 1,904.1 | 222.6 | 6.7 | 1,906.6 | 245.1 | 40 | 40 |
+| tpch-large | tpch.orders_of | n/a | 2.9 | 4.2 | 1.0 | 2.9 | 4.2 | 1.0 | 17 | 17 |
+| tpch-large | tpch.orders_with_part | n/a | 4.7 | 14.5 | 2.6 | 4.7 | 14.5 | 2.6 | 126 | 126 |
+| tpch-large | tpch.point | n/a | 1.7 | 2.9 | 0.8 | 1.7 | 2.9 | 0.8 | 3 | 3 |
+| tpch-large | tpch.revenue_of | n/a | 4.5 | 6.2 | 1.0 | 4.5 | 6.2 | 1.0 | 30 | 30 |
+| tpch-large | tpch.segment_scan | n/a | 3.0 | 636.3 | 21.7 | 3.0 | 636.3 | 24.2 | 176 | 176 |
+| tpch-large | tpch.top_orders | n/a | 5.5 | 6,612.4 | -47.4 | 5.4 | 6,626.4 | -11.7 | 1221 | 1221 |
+
+Execution alone, the figure rule R3 decides on (step every row, prepared statement):
+
+| workload | pair | reps | compiled µs | hand µs | ratio of medians | bootstrap 95% | Mann-Whitney p |
+|---|---|---|---|---|---|---|---|
+| ldbc-large | ldbc.fans | 10 | 15.4 | 15.3 | 1.006 | 0.977 to 1.034 | 0.571 |
+| ldbc-large | ldbc.friend_post_tags | 10 | 310.5 | 310.4 | 1.000 | 0.944 to 1.052 | 0.734 |
+| ldbc-large | ldbc.friends | 10 | 17.8 | 17.9 | 0.996 | 0.987 to 1.007 | 0.427 |
+| ldbc-large | ldbc.friends_of_friends | 10 | 55.9 | 55.9 | 1.000 | 0.948 to 1.054 | 1 |
+| ldbc-large | ldbc.long_posts | 10 | 3,312.4 | 3,287.2 | 1.008 | 0.934 to 1.082 | 0.97 |
+| ldbc-large | ldbc.profile | 10 | 3.1 | 3.1 | 1.004 | 0.990 to 1.016 | 0.496 |
+| ldbc-large | ldbc.reach2 | 10 | 57.8 | 57.8 | 1.000 | 0.962 to 1.038 | 0.97 |
+| ldbc-large | ldbc.recent_posts | 10 | 8.6 | 8.6 | 1.000 | 0.988 to 1.011 | 0.791 |
+| tpch-large | tpch.by_nation | 10 | 17,385 | 17,402 | 0.999 | 0.958 to 1.075 | 0.91 |
+| tpch-large | tpch.by_region | 10 | 1,904.1 | 1,906.6 | 0.999 | 0.935 to 1.064 | 0.91 |
+| tpch-large | tpch.orders_of | 10 | 4.2 | 4.2 | 1.002 | 0.999 to 1.007 | 0.0884 |
+| tpch-large | tpch.orders_with_part | 10 | 14.5 | 14.5 | 0.998 | 0.988 to 1.009 | 0.791 |
+| tpch-large | tpch.point | 10 | 2.9 | 2.9 | 1.003 | 0.984 to 1.016 | 0.88 |
+| tpch-large | tpch.revenue_of | 10 | 6.2 | 6.2 | 1.001 | 0.989 to 1.013 | 0.821 |
+| tpch-large | tpch.segment_scan | 10 | 636.3 | 636.3 | 1.000 | 0.912 to 1.096 | 1 |
+| tpch-large | tpch.top_orders | 10 | 6,612.4 | 6,626.4 | 0.998 | 0.961 to 1.039 | 0.91 |
+
+Peak RSS of each part's process, MiB (largest over the repetitions):
+
+| part | peak RSS MiB |
+|---|---|
+| ldbc-large | 11.2 |
+| tpch-large | 12.2 |
+
+Load time and file size of each workload (median over the repetitions):
+
+| workload | loads | load ms | file bytes |
+|---|---|---|---|
+| ldbc-large | 10 | 1613.7 | 31825920 |
+| tpch-large | 10 | 2073.5 | 45916160 |
+

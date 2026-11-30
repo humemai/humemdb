@@ -11,9 +11,10 @@ The first form writes the generated tables between the result markers of the not
 summary for the issue comment). The second form reads repeated runs of the same parts and
 gives, per pair, the median ratio over the repetitions, a bootstrap 95% interval, and the
 Mann-Whitney U p-value of the per-repetition medians. The timed form reads a whole study
-directory (rep-*, aa-*, host.txt, and the lane's lane-evidence.json when present) and writes
-the study section of the note: host conditions and the validity rule, end to end, its parts,
-execution alone with R3's verdicts, the A/A check, peak RSS, load time, and file size.
+directory (rep-*, aa-*, host.txt, warm-* and the lane's lane-evidence.json when present) and
+writes the study section of the note: host conditions and the validity rule, end to end (cold,
+and warm beside it when the study has the warm arm of #131), its parts, execution alone with R3's
+verdicts, the A/A check, peak RSS, load time, and file size.
 Every figure in the note comes from here.
 """
 
@@ -38,12 +39,16 @@ PAGE_FACTOR, PAGE_SLACK = 1.1, 4
 LABEL_TIME, LABEL_PAGES_PER_TABLE = 2.0, 3
 
 
-def load(dirs):
+def load(dirs, warm=False):
+    """The run and statement records of the cold arm, or with `warm` of the warm arm (#131),
+    which a CI run writes beside the cold one."""
     runs, recs = [], []
     for d in dirs:
         for f in sorted(glob.glob(os.path.join(d, "*.jsonl"))):
             for line in open(f, encoding="utf-8"):
                 r = json.loads(line)
+                if bool(r.get("warm")) != warm:
+                    continue
                 if r["kind"] == "run":
                     runs.append(r)
                 elif r["kind"] == "statement":
@@ -448,6 +453,45 @@ def geomean_boot(xs, rng):
     return gm([x["r"] for x in xs]), boot[50], boot[1949]
 
 
+def warm_paired(recs, keys):
+    """Warm-arm records (#131) of the pairs that the cold arm compared, with the same rows."""
+    for r in recs:
+        c, h = r.get("compiled", {}), r.get("hand") or {}
+        if r.get("warm") and r.get("rows_match") and c.get("e2e_ns") and h.get("e2e_ns") \
+                and (r["workload"], r["id"]) in keys:
+            yield r
+
+
+def cache_totals(recs):
+    """The program cache over every timed warm pair: compiled calls after the warm-up, and the
+    hits, misses, evictions, and bypasses during them."""
+    t = {"pairs": 0, "calls": 0, "hits": 0, "misses": 0, "evictions": 0, "bypasses": 0}
+    for r in recs:
+        ca = (r.get("compiled") or {}).get("cache")
+        if not r.get("warm") or not ca:
+            continue
+        t["pairs"] += 1
+        t["calls"] += ca["calls"]
+        for k in ("hits", "misses", "evictions", "bypasses"):
+            t[k] += ca["during"][k]
+    t["all_hit"] = t["pairs"] > 0 and t["hits"] == t["calls"] and t["misses"] == 0
+    return t
+
+
+def reading_rows(xs, big, g, glo, ghi, gcall, what):
+    """R3's verdict rows, for the figure named by `what`."""
+    def which(c):
+        return ", ".join(f"`{x['pid']}` ({x['w']}, {x['r']:.3f})" for x in xs if x["call"] == c) or "none"
+    return [
+        [f"{what}, per pair", "≤ 1.25× (≤ +20 µs when the hand-written median is under 50 µs), whole 95% interval",
+         len(xs), sum(x["call"] == "within" for x in xs), sum(x["call"] == "gray" for x in xs),
+         sum(x["call"] == "over" for x in xs), which("gray"), which("over")],
+        [f"{what}, geometric mean", f"{len(big)} large TPC-H and LDBC pairs ≤ {GEOMEAN:.2f}×, whole 95% interval", 1,
+         int(gcall == "within"), int(gcall == "gray"), int(gcall == "over"),
+         f"{g:.3f} ({glo:.3f} to {ghi:.3f})" if gcall == "gray" else "", f"{g:.3f}" if gcall == "over" else ""],
+    ]
+
+
 def host_facts(d):
     """The host conditions and the validity rule of the note: the lane's cores against
     Cpus_allowed_list, and the throttle counters at the start and the end (host.txt)."""
@@ -494,6 +538,7 @@ def timed(d):
     """The study section of the note and the summary for the issue comment, from one study directory."""
     reps = sorted(glob.glob(os.path.join(d, "rep-*")))
     aas = sorted(glob.glob(os.path.join(d, "aa-*")))
+    warms = sorted(glob.glob(os.path.join(d, "warm-*")))
     runs, recs = load(reps)
     by = {}
     for r in paired(recs):
@@ -530,8 +575,47 @@ def timed(d):
     aa_in = sum(x["lo"] <= 1 <= x["hi"] for x in aa)
     hosttext, valid, _ = host_facts(d)
     rss, loads = process_rows(reps)
+    if warms:
+        # the warm arm (#131): end to end through the Database API, its cache warmed
+        _, warm_recs = load(warms, warm=True)
+        warm_by = {}
+        for r in warm_paired(warm_recs, by):
+            warm_by.setdefault((r["workload"], r["id"]), []).append(r)
+        we = ratios(warm_by, "e2e_ns", random.Random(96))
+        for x in we:
+            x["lim"] = r3_limit(x["h"])
+            x["call"] = call(x["lo"], x["hi"], x["lim"])
+        wbig = [x for x in we if family(x["w"]) in ("tpch", "ldbc") and size(x["w"]) == "large"]
+        wg, wglo, wghi = geomean_boot(wbig, random.Random(96))
+        wgcall = call(wglo, wghi, GEOMEAN)
+        we_by = {(x["w"], x["pid"]): x for x in we}
+        wsmall = [we_by[(x["w"], x["pid"])] for x in small if (x["w"], x["pid"]) in we_by]
+        ct = cache_totals(warm_recs)
+        wverdict = table(["figure", "limit", "checked", "within", "gray", "over", "which gray", "which over"],
+                         reading_rows(we, wbig, wg, wglo, wghi, wgcall, "warm end to end"))
+        wrss = dict(process_rows(warms)[0])
+        rss = [[p, m, wrss.get(p, "")] for p, m in rss]
+        wparts = []
+        if wsmall:
+            wparts.append(
+                f"for the same {len(wsmall)} pairs, the compiled side takes {min(x['r'] for x in wsmall):.2f} to "
+                f"{max(x['r'] for x in wsmall):.2f} times as long (median {med([x['r'] for x in wsmall]):.2f}).")
+        if wbig:
+            wparts.append(f"The geometric mean over the {len(wbig)} large TPC-H and LDBC pairs is {wg:.3f} (bootstrap "
+                          f"95% {wglo:.3f} to {wghi:.3f}).")
+        wparts.append(
+            f"Read against R3's limits, as a measurement and not a gate: {sum(x['call'] == 'within' for x in we)} of "
+            f"{len(we)} pairs within, {sum(x['call'] == 'gray' for x in we)} gray, "
+            f"{sum(x['call'] == 'over' for x in we)} over" + (f"; the geometric mean {wgcall}." if wbig else "."))
+        warm_bullets = [
+            "End to end and warm (the compiled side through the `Database` connection's `cypher()`, its cache of "
+            "compiled programs warmed by one untimed call per statement): " + " ".join(wparts), (
+            f"The cache in the warm arm: {ct['hits']:,} hits in {ct['calls']:,} compiled calls after the warm-up "
+            f"({ct['pairs']:,} pair runs), {ct['misses']} misses, {ct['evictions']} evictions, {ct['bypasses']} "
+            f"bypasses; every timed call hit the cache: {'yes' if ct['all_hit'] else 'no'}.")]
     header_line = (f"Generated by `report.py --timed {os.path.relpath(d)}`: {len(reps)} repetitions of "
-                   f"{len(runs) // max(len(reps), 1)} parts and {len(aas)} A/A repetitions, commit "
+                   f"{len(runs) // max(len(reps), 1)} parts and {len(aas)} A/A repetitions"
+                   + (f" and {len(warms)} warm repetitions" if warms else "") + ", commit "
                    f"{', '.join(sorted({r['commit'][:10] for r in runs}))}, SQLite "
                    f"{', '.join(sorted({r['sqlite_version'] for r in runs}))}, {runs[0]['profile']} build, budget "
                    f"{runs[0]['budget_ms']} ms per pair, on {'; '.join(sorted({r['cpu'] for r in runs}))}.")
@@ -547,11 +631,33 @@ def timed(d):
         f"A/A arm (hand-written SQL on both sides, large TPC-H and LDBC, end to end and execution): {aa_in} of {len(aa)} "
         f"intervals contain 1.",
     ]
+    if warms:
+        summary[1:1] = warm_bullets
+    if warms:
+        def both(x):
+            y = we_by.get((x["w"], x["pid"]))
+            warm = ([us(y["c"]), us(y["h"]), f"{y['r']:.3f} ({y['lo']:.3f} to {y['hi']:.3f})", f"{y['p']:.3g}",
+                     f"{y['lim']:.3f}", y["call"]] if y else ["", "", "not measured", "", "", ""])
+            return [x["w"], x["pid"], x["n"], us(x["c"]), us(x["h"]), f"{x['r']:.3f} ({x['lo']:.3f} to {x['hi']:.3f})",
+                    f"{x['p']:.3g}", *warm]
+        e2e_part = [
+            "End to end, query in and results out (rows to owned values), cold and warm side by side. Cold: every call "
+            "compiles (compile, prepare and bind, step), on the harness's connection. Warm: the compiled side is one "
+            "`cypher()` call on a `Database` connection whose cache holds the program; the hand-written side is the "
+            "same as cold. Ratio of the medians over the repetitions with its bootstrap 95% interval, the Mann-Whitney "
+            "p, and the warm ratio read against R3's limit for the pair (a measurement, not a gate):", "",
+            table(["workload", "pair", "reps", "cold c µs", "cold h µs", "cold ratio (95%)", "cold p", "warm c µs",
+                   "warm h µs", "warm ratio (95%)", "warm p", "R3 limit", "warm reading"], [both(x) for x in e2e]), "",
+            "The warm end-to-end ratios read against R3's limits, in R3's form (a measurement, not a gate):", "",
+            wverdict, ""]
+    else:
+        e2e_part = [
+            "End to end, query in and results out, cold (compile, prepare and bind, step, rows to owned values):", "",
+            table(head, [[x["w"], x["pid"], x["n"], us(x["c"]), us(x["h"]), f"{x['r']:.3f}",
+                          f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['p']:.3g}"] for x in e2e]), ""]
     block = "\n".join([
         header_line, "", hosttext, "", valid, "", *[f"- {s}" for s in summary], "",
-        "End to end, query in and results out, cold (compile, prepare and bind, step, rows to owned values):", "",
-        table(head, [[x["w"], x["pid"], x["n"], us(x["c"]), us(x["h"]), f"{x['r']:.3f}",
-                      f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['p']:.3g}"] for x in e2e]), "",
+        *e2e_part,
         "Its parts, µs, median over the repetitions (results = end-to-end step and results minus step alone; "
         "routing and the DuckDB copy are not on this path); pages = warm page reads:", "",
         table(["workload", "pair", "c compile", "c prepare", "c execute", "c results", "h prepare", "h execute",
@@ -566,18 +672,26 @@ def timed(d):
         "<details><summary>The A/A arm, end to end and execution alone</summary>", "",
         table(head, ratio_rows(aa_by, "e2e_ns", random.Random(96))), "",
         table(head, ratio_rows(aa_by, "exec_ns", random.Random(96))), "", "</details>", "",
-        "Peak RSS of each part's process, MiB (largest over the repetitions):", "",
-        table(["part", "peak RSS MiB"], rss), "",
+        "Peak RSS of each part's process, MiB (largest over the repetitions"
+        + ("; the warm arm's processes beside the cold arm's" if warms else "") + "):", "",
+        table(["part", "peak RSS MiB"] + (["warm arm"] if warms else []), rss), "",
         "Load time and file size of each workload (median over the repetitions):", "",
         table(["workload", "loads", "load ms", "file bytes"], loads),
     ])
     e2e_by = {(x["w"], x["pid"]): x for x in e2e}
+    def warm_cell(x):
+        y = we_by.get((x["w"], x["pid"])) if warms else None
+        return [f"{y['r']:.2f}" if y else ""] if warms else []
     comment = "\n".join([
         header_line, "", hosttext, "", valid, "", *[f"- {s}" for s in summary], "", verdict, "",
-        "The large TPC-H and LDBC pairs (c/h = compiled/hand; end to end is cold):", "",
-        table(["pair", "end to end c/h", "execution c/h", "bootstrap 95%", "R3 limit", "R3"],
+        *(["Warm end to end against R3's limits (a measurement, not a gate):", "", wverdict, ""] if warms else []),
+        "The large TPC-H and LDBC pairs (c/h = compiled/hand; end to end is cold"
+        + (", and warm through the cache" if warms else "") + "):", "",
+        table(["pair", "end to end c/h"] + (["warm end to end c/h"] if warms else [])
+              + ["execution c/h", "bootstrap 95%", "R3 limit", "R3"],
               [[f"`{x['pid']}`", f"{e2e_by[(x['w'], x['pid'])]['r']:.2f}" if (x["w"], x["pid"]) in e2e_by else "",
-                f"{x['r']:.3f}", f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['lim']:.3f}", x["call"]] for x in big]),
+                *warm_cell(x), f"{x['r']:.3f}", f"{x['lo']:.3f} to {x['hi']:.3f}", f"{x['lim']:.3f}", x["call"]]
+               for x in big]),
     ]) + "\n"
     return block, comment
 

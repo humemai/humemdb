@@ -9,9 +9,15 @@
 //! into owned values. Each part is timed inside the same run, so the parts add up to the whole.
 //! Per workload it records the load time and the file size, per part the peak RSS.
 //!
+//! With `--warm 1` (#131) it measures only the end-to-end time of each pair, with the compiled
+//! side through the `humemdb` `Database` and its connection's `cypher()`, whose cache of
+//! compiled programs is warmed by one untimed call per statement; the hand-written side is the
+//! same as in the cold arm. It records the cache's hits and misses around the timed calls and
+//! fails when a timed call does not hit.
+//!
 //! Usage: `humemdb-overhead --part <part> --out <file.jsonl> [--budget-ms N] [--dir D]
-//! [--commit SHA]`, with part one of conformance, tpch-small, tpch-large, ldbc-small,
-//! ldbc-large, labels-small, labels-large, or the same with `-tiny` for a smoke run.
+//! [--commit SHA] [--aa 1] [--warm 1]`, with part one of conformance, tpch-small, tpch-large,
+//! ldbc-small, ldbc-large, labels-small, labels-large, or the same with `-tiny` for a smoke run.
 //! The rules, the method, and the results are in docs/research/cypher-overhead.md.
 
 mod workloads;
@@ -85,6 +91,9 @@ struct Config {
     commit: String,
     /// The A/A check of a timed study: the hand-written SQL stands in for the compiled side.
     aa: bool,
+    /// The warm arm of a timed study (#131): end to end only, the compiled side through the
+    /// `Database` API with its cache of compiled programs warmed.
+    warm: bool,
 }
 
 fn args() -> Result<Config, String> {
@@ -95,6 +104,7 @@ fn args() -> Result<Config, String> {
         budget_ns: 300_000_000,
         commit: String::new(),
         aa: false,
+        warm: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -106,11 +116,15 @@ fn args() -> Result<Config, String> {
             "--budget-ms" => c.budget_ns = v.parse::<u64>().map_err(|e| e.to_string())? * 1_000_000,
             "--commit" => c.commit = v,
             "--aa" => c.aa = v == "1",
+            "--warm" => c.warm = v == "1",
             _ => return Err(format!("unknown argument {a}")),
         }
     }
     if c.part.is_empty() {
         return Err("--part is required".into());
+    }
+    if c.aa && c.warm {
+        return Err("--aa and --warm are separate arms".into());
     }
     Ok(c)
 }
@@ -398,10 +412,16 @@ fn collect(st: &mut Statement<'_>) -> rusqlite::Result<Vec<Vec<Sql>>> {
     Ok(out)
 }
 
-/// What one side of the end-to-end timing starts from: Cypher to compile, or SQL as written.
+/// What one side of the end-to-end timing starts from: Cypher to compile, SQL as written, or
+/// Cypher through the `Database` API and its cache of compiled programs (the warm arm).
 enum Source<'a> {
     Cypher(&'a str, &'a Adapted, &'a Value),
     Sql(&'a str, &'a Binds),
+    Database(
+        &'a humemdb::Connection,
+        &'a str,
+        &'a [(&'a str, humemdb::Value)],
+    ),
 }
 
 /// Compile a statement to its first SQL step and the values of its binds.
@@ -440,6 +460,15 @@ impl E2e {
 
 fn e2e_one(db: &Connection, src: &Source<'_>, acc: &mut E2e) -> Result<u64, String> {
     let err = |e: rusqlite::Error| e.to_string();
+    if let Source::Database(conn, q, params) = src {
+        // one call: savepoint, cache lookup, binds, step, rows to owned values; no parts
+        let t0 = Instant::now();
+        let rows = conn.cypher(q, params).map_err(|e| e.to_string())?;
+        let ns = t0.elapsed().as_nanos() as u64;
+        drop(std::hint::black_box(rows));
+        acc.total.push(ns);
+        return Ok(ns);
+    }
     let t0 = Instant::now();
     let owned;
     let (sql, binds) = match src {
@@ -448,6 +477,7 @@ fn e2e_one(db: &Connection, src: &Source<'_>, acc: &mut E2e) -> Result<u64, Stri
             (owned.0.as_str(), &owned.1)
         }
         Source::Sql(sql, b) => (*sql, *b),
+        Source::Database(..) => unreachable!("timed above"),
     };
     let t1 = Instant::now();
     let mut st = db.prepare(sql).map_err(err)?;
@@ -564,6 +594,131 @@ struct Ctx<'a> {
     out: BufWriter<File>,
 }
 
+/// The warm arm's handle on a workload's file: a `Database` with the workload's own mapping
+/// declared, so that it compiles the same SQL as the cold arm, and one connection.
+struct Warm {
+    db: humemdb::Database,
+    conn: humemdb::Connection,
+}
+
+impl Warm {
+    fn open(file: &Path, ad: &Adapted) -> Result<Warm, String> {
+        let options = humemdb::Options::with_mapping(ad.mapping.clone());
+        let db = humemdb::Database::open_with(file, options).map_err(|e| e.to_string())?;
+        let conn = db.connect().map_err(|e| e.to_string())?;
+        Ok(Warm { db, conn })
+    }
+}
+
+/// Remove a workload's file, and the WAL files that the warm arm's `Database` adds.
+fn remove_db(file: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut f = file.as_os_str().to_owned();
+        f.push(suffix);
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+fn stats_json(s: &humemdb::CacheStats) -> Value {
+    json!({"hits": s.hits, "misses": s.misses, "evictions": s.evictions, "bypasses": s.bypasses})
+}
+
+/// The warm arm for one pair: the answer check of the cold arm, one untimed `cypher()` call
+/// that compiles and caches the statement, then both sides end to end, interleaved.
+fn measure_warm(
+    cx: &mut Ctx<'_>,
+    mut rec: Value,
+    w: &Warm,
+    db: &Connection,
+    ad: &Adapted,
+    p: &Pair,
+) -> Result<(), String> {
+    rec["warm"] = json!(true);
+    let Some(hand) = p.hand.as_deref() else {
+        return Ok(());
+    };
+    let write =
+        |cx: &mut Ctx<'_>, rec: &Value| writeln!(cx.out, "{rec}").map_err(|e| e.to_string());
+    let (sql, binds) = match compile_once(&p.cypher, ad, &p.params) {
+        Ok(x) => x,
+        Err(e) => {
+            rec["compiled"] = json!({"ok": false, "error": e});
+            return write(cx, &rec);
+        }
+    };
+    let hand_binds = Binds::Named(p.params.clone());
+    let answer = |sql: &str, b: &Binds| -> Result<(usize, String), String> {
+        let mut st = db.prepare(sql).map_err(|e| e.to_string())?;
+        bind(&mut st, b).map_err(|e| e.to_string())?;
+        let (n, rows) = drain(&mut st, true).map_err(|e| format!("{e} in {sql}"))?;
+        Ok((n, digest(&rows)))
+    };
+    let params: Vec<(&str, humemdb::Value)> = p
+        .params
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str(), humemdb::Value::from_json(v.clone())))
+        .collect();
+    let before = w.db.cache_stats();
+    let first = w.conn.cypher(&p.cypher, &params);
+    let warmed = w.db.cache_stats();
+    let (c, h) = (answer(&sql, &binds), answer(hand, &hand_binds));
+    let (c, h, first) = match (c, h, first) {
+        (Ok(c), Ok(h), Ok(f)) => (c, h, f),
+        (c, h, f) => {
+            rec["compiled"] = json!({"ok": true, "sql": sql, "run_error": c.err(),
+                                     "database_error": f.err().map(|e| e.to_string())});
+            rec["hand"] = json!({"sql": hand, "run_error": h.err()});
+            return write(cx, &rec);
+        }
+    };
+    // the cold arm's check (the compiled SQL's rows against the hand-written rows), and the
+    // number of rows that `cypher()` returned
+    let database_rows = first.rows.len();
+    drop(first);
+    rec["rows_match"] = json!(c.1 == h.1 && database_rows == h.0);
+    let warmup =
+        json!({"hits": warmed.hits - before.hits, "misses": warmed.misses - before.misses});
+    if rec["rows_match"] != json!(true) {
+        rec["compiled"] = json!({"ok": true, "sql": sql, "rows": c.0, "digest": c.1,
+                                 "database_rows": database_rows, "cache_warmup": warmup});
+        rec["hand"] = json!({"sql": hand, "rows": h.0, "digest": h.1});
+        return write(cx, &rec);
+    }
+    let a = Source::Database(&w.conn, &p.cypher, &params);
+    let b = Source::Sql(hand, &hand_binds);
+    let (ea, eb) = e2e_timing(db, &a, Some(&b), cx.cfg.budget_ns)?;
+    let after = w.db.cache_stats();
+    // the probe call that sizes the rounds, and the timed calls
+    let timed = ea.total.len() as u64;
+    let cache = json!({"warmup": warmup, "calls": timed + 1, "timed_calls": timed,
+                       "during": {"hits": after.hits - warmed.hits, "misses": after.misses - warmed.misses,
+                                  "evictions": after.evictions - warmed.evictions,
+                                  "bypasses": after.bypasses - warmed.bypasses},
+                       "database": stats_json(&after)});
+    let mut r = json!({"ok": true, "sql": sql, "rows": c.0, "digest": c.1, "cache": cache});
+    for (k, v) in ea.record(false).as_object().into_iter().flatten() {
+        r[k] = v.clone();
+    }
+    let mut hr = json!({"sql": hand, "rows": h.0, "digest": h.1});
+    for (k, v) in eb.record(false).as_object().into_iter().flatten() {
+        hr[k] = v.clone();
+    }
+    rec["compiled"] = r;
+    rec["hand"] = hr;
+    write(cx, &rec)?;
+    let during = &rec["compiled"]["cache"]["during"];
+    if during["misses"] != json!(0) || during["hits"] != json!(timed + 1) {
+        return Err(format!(
+            "{} ({workload}): not every timed call hit the cache: {during}",
+            p.id,
+            workload = rec["workload"]
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn measure(
     cx: &mut Ctx<'_>,
@@ -574,12 +729,21 @@ fn measure(
     p: &Pair,
     execute: bool,
     group: &str,
+    warm: Option<&Warm>,
 ) -> Result<(), String> {
     let budget = cx.cfg.budget_ns;
     let mut rec = json!({
         "kind": "statement", "part": cx.cfg.part, "workload": workload, "group": group,
         "id": p.id, "cypher": p.cypher, "params": p.params,
     });
+    if let Some(w) = warm {
+        // the warm arm measures the pairs that the cold arm runs, and nothing else
+        return if execute {
+            measure_warm(cx, rec, w, db, ad, p)
+        } else {
+            Ok(())
+        };
+    }
     let hand_binds = Binds::Named(p.params.clone());
     let compiled = compile_side(&p.cypher, ad, &p.params, budget);
     let err = |e: rusqlite::Error| e.to_string();
@@ -646,8 +810,14 @@ fn run_workload(cx: &mut Ctx<'_>, w: &Workload) -> Result<(), String> {
     let load = t.elapsed();
     let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     eprintln!("{}: built {bytes} bytes in {load:?}", w.name);
-    let db = open(&file).map_err(|e| e.to_string())?;
     let ad = adapt(&w.mapping);
+    // opened first: the `Database` puts the file in WAL mode, which both sides then read
+    let warm = if cx.cfg.warm {
+        Some(Warm::open(&file, &ad)?)
+    } else {
+        None
+    };
+    let db = open(&file).map_err(|e| e.to_string())?;
     writeln!(
         cx.out,
         "{}",
@@ -657,10 +827,11 @@ fn run_workload(cx: &mut Ctx<'_>, w: &Workload) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     for p in &w.pairs {
-        measure(cx, &w.name, &db, &file, &ad, p, true, "")?;
+        measure(cx, &w.name, &db, &file, &ad, p, true, "", warm.as_ref())?;
     }
     drop(db);
-    let _ = std::fs::remove_file(&file);
+    drop(warm);
+    remove_db(&file);
     Ok(())
 }
 
@@ -695,8 +866,13 @@ fn run_conformance(cx: &mut Ctx<'_>) -> Result<(), String> {
                 pairs: Vec::new(),
             };
             let file = build(&cx.cfg.dir, &w).map_err(|e| e.to_string())?;
-            let db = open(&file).map_err(|e| e.to_string())?;
             let ad = adapt(&fx.mapping);
+            let warm = if cx.cfg.warm {
+                Some(Warm::open(&file, &ad)?)
+            } else {
+                None
+            };
+            let db = open(&file).map_err(|e| e.to_string())?;
             for case in suite.cases.iter().filter(|c| &c.fixture == name) {
                 let hand = if suite.name == "graph-ab" {
                     ab_sql(&case.id)
@@ -711,10 +887,21 @@ fn run_conformance(cx: &mut Ctx<'_>) -> Result<(), String> {
                 };
                 let answered = matches!(case.expected, humemdb_conformance::Expected::Rows { .. });
                 let workload = format!("{}/{name}", suite.name);
-                measure(cx, &workload, &db, &file, &ad, &p, answered, &case.group)?;
+                measure(
+                    cx,
+                    &workload,
+                    &db,
+                    &file,
+                    &ad,
+                    &p,
+                    answered,
+                    &case.group,
+                    warm.as_ref(),
+                )?;
             }
             drop(db);
-            let _ = std::fs::remove_file(&file);
+            drop(warm);
+            remove_db(&file);
         }
     }
     Ok(())
@@ -736,16 +923,15 @@ fn main() -> Result<(), String> {
                 .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_owned())
         })
         .unwrap_or_default();
-    writeln!(
-        cx.out,
-        "{}",
-        json!({"kind": "run", "part": cfg.part, "commit": cfg.commit, "sqlite_version": version,
-               "humemdb_cypher": env!("CARGO_PKG_VERSION"), "cpu": cpu,
-               "threads": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
-               "budget_ms": cfg.budget_ns / 1_000_000,
-               "profile": if cfg!(debug_assertions) { "debug" } else { "release" }})
-    )
-    .map_err(|e| e.to_string())?;
+    let mut run = json!({"kind": "run", "part": cfg.part, "commit": cfg.commit, "sqlite_version": version,
+           "humemdb_cypher": env!("CARGO_PKG_VERSION"), "cpu": cpu,
+           "threads": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+           "budget_ms": cfg.budget_ns / 1_000_000,
+           "profile": if cfg!(debug_assertions) { "debug" } else { "release" }});
+    if cfg.warm {
+        run["warm"] = json!(true);
+    }
+    writeln!(cx.out, "{run}").map_err(|e| e.to_string())?;
     let (kind, size) = cfg.part.split_once('-').unwrap_or((cfg.part.as_str(), ""));
     let scale = match size {
         "tiny" => 0.05,

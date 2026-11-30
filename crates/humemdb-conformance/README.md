@@ -31,7 +31,7 @@ Every case gets exactly one outcome, and nothing leaves the count.
 | refused with a named fix | the subject refused with a support matrix id and the fix (the table, mapping entry, or option that would make it work). A refusal without a fix is wrong. |
 | wrong | anything else: other rows or columns, an error where Neo4j answered, an answer where Neo4j raised, another error class, or a panic |
 
-The TCK listing uses the four outcomes of the note: passed (same answer or same error), failed (wrong), unsupported (refused with a named fix), and not representable (one table per label, built from the scenario's setup, cannot hold the graph). It reports four counts per TCK group and no single percentage.
+The TCK listing uses the four outcomes of the note: passed (same answer or same error), failed (wrong), unsupported (refused with a named fix), and not representable (a table per label set, built from the scenario's setup, cannot hold the graph: a node without a label, a property with two types on one label set, a list or map property, or a setup computed with `UNWIND` or `FOREACH`). It reports four counts per TCK group and no single percentage.
 
 ## Answers
 
@@ -65,11 +65,11 @@ Rows are lists of values in the order of `columns`, in JSON with tags for what J
  "needs": []}
 ```
 
-`from.columns` and `to.columns` are columns of the relationship's `table` that hold the key of the end table. `needs` lists what a fixture uses beyond one label per table and one table per label: several labels on one table, a label or a relationship type on several tables, and list, point, or temporal properties (stored as JSON or ISO text). The graph A/B fixtures are the application's own tables and need nothing. The agent corpus fixtures are built from the Neo4j graph (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`), 6 of the 8 spread a label or a relationship type over several tables, and 5 of them also put several labels on one table, which the [mapping note](../../docs/research/cypher-mapping.md) lists as later. 149 of the 158 cases are on those 6 fixtures.
+`from.columns` and `to.columns` are columns of the relationship's `table` that hold the key of the end table. `needs` lists what a fixture uses beyond one label per table and one table per label: several labels on one table, a label or a relationship type on several tables, and list, point, or temporal properties (stored as JSON or ISO text). The graph A/B fixtures are the application's own tables and need nothing. The agent corpus fixtures are built from the Neo4j graph (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`), 6 of the 8 spread a label or a relationship type over several tables, and 5 of them also put several labels on one table; the compiler reads both since #102. 149 of the 158 cases are on those 6 fixtures.
 
 ## Plugging in the compiler
 
-Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's mapping, call `compile(statement, mapping, Dialect::Sqlite, options)`, run the steps on the connection the runner passes (a fresh in-memory database holding the fixture), and decode the rows into the values above. A syntax error becomes `Response::Error` with class `SyntaxError`, a semantic error the Neo4j class it stands for, and `Error::Unsupported { feature }` becomes `Response::Refused` with the matrix id and its fix. `src/cypher.rs` is that adapter for `humemdb-cypher`: `src/main.rs` runs it, and `tests/compiler.rs` holds the outcome each case must keep, so that a new wrong answer fails CI. Every node table comes along with all its labels, and a label or relationship type may be on several tables (#102). A table with a property type that the mapping model has no value type for would be left out, and the statements that touch it refused with that fix; no fixture has one now. Point properties come along, and the compiler refuses a statement that reads one (`read.values.point`). An `id()` column comes back as `["table", key]` and the adapter writes it as `{"$id": "table:key"}`.
+Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's mapping, call `compile(statement, mapping, Dialect::Sqlite, options)`, run the steps on the connection the runner passes (a fresh in-memory database holding the fixture), and decode the rows into the values above. A syntax error becomes `Response::Error` with class `SyntaxError`, a semantic error the Neo4j class it stands for, and `Error::Unsupported { feature }` becomes `Response::Refused` with the matrix id and its fix. `src/cypher.rs` is that adapter for `humemdb-cypher`: `src/main.rs` runs it, and `tests/compiler.rs` holds the outcome each case must keep, so that a new wrong answer fails CI. Every node table comes along with all its labels, and a label or relationship type may be on several tables (#102). A table with a property type that the mapping model has no value type for would be left out, and the statements that touch it refused with that fix; no fixture has one now. Point properties come along, and the compiler refuses a statement that reads one (`read.values.point`). An `id()` column comes back as `["table", key]` and the adapter writes it as `{"$id": "table:key"}`. Inside a map (`properties()`, a map projection, a map literal) the compiler itself tags dates and datetimes in the form above (#104).
 
 `tests/hand_sql.rs` shows a subject that runs SQL: the hand-written SQLite of the graph A/B, on the same fixtures.
 
@@ -82,14 +82,14 @@ Subject: `humemdb-cypher`. Cases: 193.
 
 | suite | group | cases | same answer | same error | refused with a named fix | wrong |
 |---|---|---:|---:|---:|---:|---:|
-| **agent-corpus** | all | 158 | 138 | 0 | 20 | 0 |
+| **agent-corpus** | all | 158 | 149 | 0 | 9 | 0 |
 | **graph-ab** | all | 35 | 29 | 2 | 4 | 0 |
 
-openCypher at `677cbafabb8c`: 1684 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
+openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
 
 | group | scenarios | with a graph | passed | failed | unsupported | not representable |
 |---|---:|---:|---:|---:|---:|---:|
-| **all** | 1684 | 608 | 0 | 0 | 1377 | 307 |
+| **all** | 1687 | 611 | 0 | 0 | 1382 | 305 |
 <!-- counts:end -->
 
 ## Recording again

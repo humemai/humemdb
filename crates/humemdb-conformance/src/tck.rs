@@ -2,8 +2,8 @@
 //! outcomes of `docs/research/cypher-conformance-and-testing.md`. Written by `tools/tck_scope.py`.
 //!
 //! The TCK outcomes map onto the case outcomes: passed is same answer or same error, failed is
-//! wrong, unsupported is refused with a named fix, and not representable means that one table per
-//! label, built from the scenario's setup, cannot hold its graph.
+//! wrong, unsupported is refused with a named fix, and not representable means that a table per
+//! label set, built from the scenario's setup, cannot hold its graph.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

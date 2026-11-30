@@ -747,13 +747,6 @@ impl Resolver<'_> {
             if !rp.types.is_empty() && !rp.types.iter().any(|t| t.text == s.rel_type) {
                 continue;
             }
-            if rp.length.is_some() && s.from.table != s.to.table {
-                return Err(self.refuse(
-                    "read.var_length.bounded",
-                    rp.span,
-                    "name relationship types that join one label to itself",
-                ));
-            }
             match rp.direction {
                 ast::Direction::Out => out.push(RelChoice {
                     source: i,
@@ -773,20 +766,6 @@ impl Resolver<'_> {
                         forward: false,
                     });
                 }
-            }
-        }
-        if rp.length.is_some() {
-            let mut ls: Vec<&str> = out
-                .iter()
-                .map(|c| self.m.relationships[c.source].from.table.as_str())
-                .collect();
-            ls.dedup();
-            if ls.len() > 1 {
-                return Err(self.refuse(
-                    "read.var_length.bounded",
-                    rp.span,
-                    "name relationship types that join one label to itself",
-                ));
             }
         }
         Ok(out)
@@ -814,6 +793,31 @@ impl Resolver<'_> {
                         fixed(left, labels, &self.vars),
                         fixed(s.node, labels, &self.vars),
                     );
+                    // a hop of a variable-length step may sit inside the chain, so only the
+                    // planner, which builds the chains, checks its ends; with zero hops either
+                    // end may also be the other
+                    if let Some(len) = s.length {
+                        let mut ls = BTreeSet::new();
+                        let mut rs = BTreeSet::new();
+                        for c in &s.choices {
+                            let (a, b) = self.end_labels(c);
+                            ls.insert(a);
+                            rs.insert(b);
+                        }
+                        let ends = if len.min > 0 {
+                            [(left, Some(ls)), (s.node, Some(rs))]
+                        } else {
+                            [(left, rl.map(|x| &ls | &x)), (s.node, ll.map(|x| &rs | &x))]
+                        };
+                        for (v, set) in ends {
+                            if let Some(set) = set {
+                                let e = reach.entry(v).or_insert_with(|| set.clone());
+                                *e = e.intersection(&set).copied().collect();
+                            }
+                        }
+                        left = s.node;
+                        continue;
+                    }
                     let before = s.choices.len();
                     s.choices.retain(|c| {
                         let (a, b) = self.end_labels(c);

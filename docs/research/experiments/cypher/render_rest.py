@@ -605,7 +605,7 @@ kinds = census["kinds"]
 total = census["scenarios"]
 shape = census["setup_shape_counts"]
 S = list(strat.values())
-st_rows = [("A: the harness creates one table per label from each scenario's setup", S[0], "the product's own mapping model; no multi-label node, no property with two types, no list property in setup"),
+st_rows = [("A: the harness creates one table per label from each scenario's setup", S[0], "the product's mapping model before #102; no multi-label node, no property with two types, no list property in setup"),
            ("A, also without unlabeled nodes", S[1], "if there is no catch-all table for them"),
            ("B: one dynamic label column and a JSON property column", S[2], "tests a mapping users do not have; hides type and key behavior"),
            ("C: read queries only, data loaded outside the library", S[3], "says nothing about writes")]

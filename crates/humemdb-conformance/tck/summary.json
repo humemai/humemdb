@@ -2,7 +2,7 @@
  "tck": "https://github.com/opencypher/openCypher",
  "commit": "677cbafabb8c3c5eed458fd3b1ec0daec8d67d23",
  "scenarios_in_tck": 3878,
- "scenarios_in_scope": 1684,
+ "scenarios_in_scope": 1687,
  "outcomes": [
   "passed",
   "failed",
@@ -12,27 +12,27 @@
  "totals": {
   "passed": 0,
   "failed": 0,
-  "unsupported": 1377,
-  "not representable": 307
+  "unsupported": 1382,
+  "not representable": 305
  },
  "with_setup": {
   "passed": 0,
   "failed": 0,
-  "unsupported": 301,
-  "not representable": 307
+  "unsupported": 306,
+  "not representable": 305
  },
  "expect_error": {
   "passed": 0,
   "failed": 0,
-  "unsupported": 527,
-  "not representable": 9
+  "unsupported": 529,
+  "not representable": 7
  },
  "groups": {
   "clauses/match": {
    "passed": 0,
    "failed": 0,
-   "unsupported": 264,
-   "not representable": 36
+   "unsupported": 266,
+   "not representable": 37
   },
   "clauses/match-where": {
    "passed": 0,
@@ -115,8 +115,8 @@
   "expressions/graph": {
    "passed": 0,
    "failed": 0,
-   "unsupported": 17,
-   "not representable": 33
+   "unsupported": 20,
+   "not representable": 30
   },
   "expressions/list": {
    "passed": 0,

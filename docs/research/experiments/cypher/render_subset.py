@@ -28,8 +28,9 @@ M = [
     ("read.match.comma", "several patterns in one MATCH", "first", [], "", "uniqueness spans all of them"),
     ("read.match.type_alternation", "relationship type alternation [:A|B]", "v0", ["type alternation"], "", "UNION ALL over the edge sources"),
     ("read.match.unlabeled", "node pattern without a label", "first", [], "", "only where the relationship type fixes the label; otherwise refused in version 0"),
-    ("read.match.label_alias", "one label over several tables (for example Message)", "later", [], "", "needs a declared label alias"),
-    ("read.match.multi_label", "multi-label patterns (n:A:B)", "later", ["multi-label pattern"], "", "needs tables that share a key"),
+    ("read.match.label_alias", "one label over several tables (for example Message)", "v0", [], "", "built 2026-11-30 as the same label on each table, read with UNION ALL (#102)"),
+    ("read.match.multi_label", "multi-label patterns (n:A:B)", "v0", ["multi-label pattern"], "", "built 2026-11-30 for tables whose every row carries all the labels (#102); a label with a filter and tables that share a key stay later"),
+    ("read.values.point", "point values", "later", [], "", "a point property is stored as JSON text and a statement that reads one is refused (#102); decided 2026-11-30: they stay out until a schema from outside the project needs them"),
     ("read.optional", "OPTIONAL MATCH", "v0", ["OPTIONAL MATCH"], "", "the whole pattern is optional"),
     ("read.where", "WHERE with comparisons, AND, OR, XOR, NOT, IS NULL, IN", "first", ["WHERE", "IS NULL"], "", "three-valued logic"),
     ("read.where.string", "STARTS WITH, ENDS WITH, CONTAINS", "first", ["string predicate"], "yes", "never LIKE"),
@@ -45,10 +46,10 @@ M = [
     ("read.unwind", "UNWIND", "v0", ["UNWIND"], "", "null gives no row"),
     ("read.case", "CASE", "v0", ["CASE"], "", ""),
     ("read.functions.scalar", "coalesce, toInteger, toFloat, toString, size, head, abs, floor, round, substring, toUpper, toLower, trim, replace, split", "v0", [], "", "Cypher meaning, not the SQL function of the same name"),
-    ("read.functions.graph", "id, labels, type, keys, properties, startNode, endNode", "v0", ["labels()", "type()", "id()", "properties/keys()"], "", "id() is an opaque element id"),
+    ("read.functions.graph", "id, labels, type, keys, properties, startNode, endNode", "v0", ["labels()", "type()", "id()", "properties/keys()"], "", "id() is an opaque element id; inside a map from properties(), a date or datetime comes tagged with its type (#104)"),
     ("read.functions.element_id", "elementId", "v0", [], "", "Neo4j's name for the same opaque id as id()"),
     ("read.map_list", "list and map literals, indexing, map projection in RETURN", "v0", [], "", "mixed-type lists refused on DuckDB and PostgreSQL"),
-    ("read.var_length.bounded", "variable length with an upper bound *m..n", "v0", ["var-length"], "", "relationship-unique; the bound is at most the configured cap"),
+    ("read.var_length.bounded", "variable length with an upper bound *m..n", "v0", ["var-length"], "", "relationship-unique; the bound is at most the configured cap; the types may join different tables, one UNION ALL branch per chain of hops (#104)"),
     ("read.var_length.unbounded", "variable length without an upper bound", "later", ["var-length unbounded"], "", "needs a depth cap that raises, never truncates"),
     ("read.shortest_path", "shortestPath", "later", ["shortestPath"], "", "host-driven search"),
     ("read.all_shortest", "allShortestPaths", "later", [], "", ""),
@@ -97,10 +98,10 @@ for f in sorted((tck / "features").rglob("*.feature")):
             if re.search(r"\breduce\s*\(", st, re.I):
                 t.add("reduce")
             setups = list(e["setup"]) + ([graphs[e["graph"]]] if e["graph"] in graphs else [])
-            sh = tc.setup_shape(setups)
+            sh = tc.setup_shape(setups, by_label_set=True)
             scen.append({"tags": t, "data": bool(setups), "write": bool(re.search(r"\b(CREATE|MERGE|SET|REMOVE|DELETE)\b", st, re.I)),
                          "error": e["error"] is not None,
-                         "repr": not (sh["multi_label"] or sh["conflict"] or sh["list_or_map"] or sh["unwind_or_computed"])})
+                         "repr": not (sh["conflict"] or sh["list_or_map"] or sh["unwind_or_computed"])})
 n_all = len(scen)
 blocked = {tag for m in M if m[2] in ("later", "refused") for tag in m[3]}
 first_blocked = {tag for m in M if m[2] != "first" for tag in m[3]}
@@ -132,7 +133,7 @@ for name in reads:
     later = sorted(i for i in need if status[i] in ("later", "refused"))
     snb.append((name.replace("interactive-", ""), later))
 n_v0 = sum(not x for _, x in snb)
-paths_only = {"read.var_length.unbounded", "read.shortest_path", "read.match.label_alias"}
+paths_only = {"read.var_length.unbounded", "read.shortest_path"}
 n_v01 = sum(set(x) <= paths_only for _, x in snb)
 blockers = {}
 for _, x in snb:
@@ -197,7 +198,7 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 
 ## LDBC SNB interactive reads
 
-Version 0 as listed expresses **{n_v0} of {len(snb)}** read queries of the Cypher implementation ([ldbc_snb_interactive_v1_impls](https://github.com/ldbc/ldbc_snb_interactive_v1_impls) at {snb_rev}). Adding unbounded paths, `shortestPath` and a declared `Message` label gives {n_v01} of {len(snb)}. A query counts when no feature it uses is `later` or `refused`. The features are found by pattern matching on the query text, so this is a census and not a run.
+Version 0 as listed expresses **{n_v0} of {len(snb)}** read queries of the Cypher implementation ([ldbc_snb_interactive_v1_impls](https://github.com/ldbc/ldbc_snb_interactive_v1_impls) at {snb_rev}). Adding unbounded paths and `shortestPath` gives {n_v01} of {len(snb)}. A query counts when no feature it uses is `later` or `refused`. The features are found by pattern matching on the query text, so this is a census and not a run.
 
 {table(["query", "needs beyond version 0"], [(q, ", ".join(f"`{i}`" for i in x) or "nothing") for q, x in snb])}
 
@@ -207,7 +208,7 @@ The smallest set that expresses all of them is much larger than a first version:
 
 The TCK at {tck_rev} has {n_all} scenarios after expanding scenario outlines. The five largest groups are {", ".join(f"`{g}` ({c})" for g, c in top)}.
 
-The table gives an **upper bound**: scenarios whose query uses no excluded feature and whose setup fits one table per label. Passing them still has to be shown ([conformance note](cypher-conformance-and-testing.md)).
+The table gives an **upper bound**: scenarios whose query uses no excluded feature and whose setup fits the mapping: a table per label set, with a label on every table that carries it. Passing them still has to be shown ([conformance note](cypher-conformance-and-testing.md)).
 
 {table(["step", "scenarios at most", "with graph data", "without graph data", "of them expecting an error"], bounds)}
 
@@ -219,7 +220,7 @@ The issue asks for a subset of both openCypher and GQL (ISO/IEC 39075:2024). I d
 
 ## Open for decision
 
-Is version 0 the set above ({n_v0} of {len(snb)} SNB reads), or should unbounded paths, `shortestPath` and the label alias move into it ({n_v01} of {len(snb)})? Recommendation: keep version 0 as listed and take those three next. Each of them needs its own design (a depth cap that raises, a host-driven search, and a mapping declaration), and none blocks the first slice.
+Is version 0 the set above ({n_v0} of {len(snb)} SNB reads), or should unbounded paths and `shortestPath` move into it ({n_v01} of {len(snb)})? Recommendation: keep version 0 as listed and take those two next. Each needs its own design (a depth cap that raises, and a host-driven search), and neither blocks the first slice. The label alias moved into version 0 when it was built on 2026-11-30 (#102).
 
 ## Reproduce
 

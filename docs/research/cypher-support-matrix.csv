@@ -5,9 +5,9 @@ read.match.undirected,undirected relationship patterns,first,283,,,a self loop m
 read.match.comma,several patterns in one MATCH,first,,,,uniqueness spans all of them
 read.match.type_alternation,relationship type alternation [:A|B],v0,10,,,UNION ALL over the edge sources
 read.match.unlabeled,node pattern without a label,first,,,,only where the relationship type fixes the label; otherwise refused in version 0
-read.match.label_alias,one label over several tables (for example Message),later,,8,,built 2026-11-30 as the same label on each table read with UNION ALL (#102); the status moves to v0 when the TCK scope is counted again
-read.match.multi_label,multi-label patterns (n:A:B),later,8,,,built 2026-11-30 for tables whose every row carries all the labels (#102); a label with a filter and tables that share a key stay later; the status moves to v0 when the TCK scope is counted again
-read.values.point,point values,later,,,,a point property is stored as JSON text and a statement that reads one is refused (#102)
+read.match.label_alias,one label over several tables (for example Message),v0,,,,"built 2026-11-30 as the same label on each table, read with UNION ALL (#102)"
+read.match.multi_label,multi-label patterns (n:A:B),v0,8,,,built 2026-11-30 for tables whose every row carries all the labels (#102); a label with a filter and tables that share a key stay later
+read.values.point,point values,later,,,,a point property is stored as JSON text and a statement that reads one is refused (#102); decided 2026-11-30: they stay out until a schema from outside the project needs them
 read.optional,OPTIONAL MATCH,v0,100,,,the whole pattern is optional
 read.where,"WHERE with comparisons, AND, OR, XOR, NOT, IS NULL, IN",first,927,,,three-valued logic
 read.where.string,"STARTS WITH, ENDS WITH, CONTAINS",first,31,,yes,never LIKE
@@ -23,10 +23,10 @@ read.with,"WITH, with aggregation, WHERE, ORDER BY, LIMIT",v0,1028,,,
 read.unwind,UNWIND,v0,258,,,null gives no row
 read.case,CASE,v0,75,,,
 read.functions.scalar,"coalesce, toInteger, toFloat, toString, size, head, abs, floor, round, substring, toUpper, toLower, trim, replace, split",v0,,,,"Cypher meaning, not the SQL function of the same name"
-read.functions.graph,"id, labels, type, keys, properties, startNode, endNode",v0,73,,,id() is an opaque element id
+read.functions.graph,"id, labels, type, keys, properties, startNode, endNode",v0,73,,,"id() is an opaque element id; inside a map from properties(), a date or datetime comes tagged with its type (#104)"
 read.functions.element_id,elementId,v0,,,,Neo4j's name for the same opaque id as id()
 read.map_list,"list and map literals, indexing, map projection in RETURN",v0,,,,mixed-type lists refused on DuckDB and PostgreSQL
-read.var_length.bounded,variable length with an upper bound *m..n,v0,146,,,relationship-unique; the bound is at most the configured cap
+read.var_length.bounded,variable length with an upper bound *m..n,v0,146,,,"relationship-unique; the bound is at most the configured cap; the types may join different tables, one UNION ALL branch per chain of hops (#104)"
 read.var_length.unbounded,variable length without an upper bound,later,92,5,,"needs a depth cap that raises, never truncates"
 read.shortest_path,shortestPath,later,0,3,,host-driven search
 read.all_shortest,allShortestPaths,later,,1,,

@@ -10,7 +10,8 @@ docs/research/cypher-conformance-and-testing.md:
   passed            same rows, or the expected error
   failed            anything else
   unsupported       refused with a support matrix id and a named fix
-  not representable strategy A (one table per label, built from the setup) cannot hold its graph
+  not representable strategy A (a table per label set, built from the setup, a label on every table
+                    that carries it) cannot hold its graph
 
 There is no compiler yet, so every representable scenario is `unsupported` today: the stub of
 src/stub.rs refuses every query. Writes tck/scope.jsonl (one scenario per line) and
@@ -32,9 +33,8 @@ import tck_census as census  # noqa: E402
 TCK_REPO = "https://github.com/opencypher/openCypher"
 TCK_COMMIT = "677cbafabb8c3c5eed458fd3b1ec0daec8d67d23"
 V0_OUT = {"CALL", "shortestPath", "list comprehension", "pattern comprehension", "quantifier", "reduce",
-          "exists subquery", "temporal", "regex", "multi-label pattern", "var-length unbounded", "UNION"}
-REASONS = [("multi_label", "a node with several labels in the setup"),
-           ("conflict", "a property with two types in the setup"),
+          "exists subquery", "temporal", "regex", "var-length unbounded", "UNION"}
+REASONS = [("conflict", "a property with two types on one label set in the setup"),
            ("list_or_map", "a list or map property in the setup"),
            ("unwind_or_computed", "a setup computed with UNWIND or FOREACH"),
            ("unlabeled", "a node without a label in the setup")]
@@ -68,10 +68,8 @@ def main():
         is_write = bool(census.re.search(r"\b(CREATE|MERGE|SET|REMOVE|DELETE)\b", census.strip_literals(query), census.re.I))
         if is_write or tags & V0_OUT:
             continue
-        shape = census.setup_shape(s["setups"])
+        shape = census.setup_shape(s["setups"], by_label_set=True)
         reasons = [text for key, text in REASONS if shape[key]]
-        if "multi-label pattern" in tags:
-            reasons.append("a label conjunction in the query")
         outcome = "not representable" if reasons else "unsupported"
         sid = f"{s['file']}::{s['scenario']}" + (f"#{s['example']}" if s["example"] else "")
         rows.append({"id": sid, "group": s["group"], "file": s["file"], "scenario": s["scenario"],

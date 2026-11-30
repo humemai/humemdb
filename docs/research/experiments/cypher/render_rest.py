@@ -1,14 +1,20 @@
 """Write the mapping, semantics and writes, dialects and paths, values and safety, and conformance pages.
 
 Run: uv run python render_rest.py <repo checkout> [comments.json]
-Every number in the pages comes from a file in results/ next to this script.
+     uv run python render_rest.py <repo checkout> --check   # write nothing, fail when a page differs (#146)
+Every number in the pages comes from a file in results/ next to this script, except the TPC-H counts of
+the Rust inference on the mapping page, which name the test that asserts them.
+The pages are written from the templates below: edit a template and run the script, never the page by hand.
 """
 
+import difflib
 import json
 import sys
 from pathlib import Path
 
-repo = Path(sys.argv[1])
+CHECK = "--check" in sys.argv
+args = [a for a in sys.argv[1:] if a != "--check"]
+repo = Path(args[0])
 here = Path(__file__).resolve().parent
 res = here / "results"
 load = lambda n: json.loads((res / n).read_text())
@@ -25,7 +31,16 @@ def page(name, template, values):
     for k, v in values.items():
         template = template.replace("«" + k + "»", str(v))
     assert "«" not in template, (name, template[template.index("«"):][:60])
-    (docs / name).write_text(template)
+    if not CHECK:
+        (docs / name).write_text(template, encoding="utf-8")
+        return
+    have = (docs / name).read_text(encoding="utf-8")
+    if have != template:
+        drift.append(name)
+        sys.stdout.writelines(difflib.unified_diff(have.splitlines(True), template.splitlines(True), f"docs/research/{name}", "render_rest.py output"))
+
+
+drift = []
 
 
 infer = load("infer.json")
@@ -84,6 +99,8 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 - That note and [graph first use](graph-first-use.md) recommend generic tables, on request, as a second source of the same mapping for names the schema does not have. Graph first use would then move a relationship type column, labels from a second table, and a JSON property column into the first mapping work ([#62](https://github.com/humemai/humemdb/issues/62)).
 - The [landscape note](landscape.md) recommends a library over plain SQLite first. This note gives catalog reading, the metadata table, and the fingerprint check to `humemdb`, so a library-only release needs another owner for them ([#58](https://github.com/humemai/humemdb/issues/58)).
 
+**Changed on 2026-11-30 ([#102](https://github.com/humemai/humemdb/issues/102)):** a node table may carry several labels, and every row carries all of them; one label may be on several tables, and matching it reads each of them as `UNION ALL`. A node is still one row of one table, so a relationship end names its table, not a label. The cost of the `UNION ALL` is measured in [#96](https://github.com/humemai/humemdb/issues/96).
+
 ## Recommendation
 
 - The mapping is **data**: a list of node sources and relationship sources over the user's tables. No special tables.
@@ -102,7 +119,7 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 Rules for inference, applied to each table in this order:
 
 1. **No primary key and no unique constraint:** not mapped. A declaration can name a key.
-2. **Junction table:** a key made of exactly the columns of two foreign keys. It becomes a relationship. The first key column is the source. This direction is a guess, so it is reported and can be changed.
+2. **Junction table:** a key made of exactly the columns of two foreign keys. It becomes a relationship. The first key column is the source. This direction is a guess, so it is reported and can be changed. **Changed on 2026-11-30:** a junction table that another table references (TPC-H `PARTSUPP`, referenced by `LINEITEM`) stays a node, with a note that names the tables that reference it. A relationship cannot be the end of another relationship, so the older rule lost the reference from `LINEITEM`; as a node, every reference stays a relationship. An `AsRelationship` override can still make it a relationship, and then the references to it are dropped from the mapping.
 3. **Two foreign keys but a key of its own, and nothing references it:** ambiguous. It stays a node (the safe choice, nothing is lost) and the report says it could be a relationship.
 4. **Everything else with a key:** a node table.
 5. Every foreign key of a node table becomes a relationship type. A composite foreign key is one relationship. A self reference is a relationship from a label to itself. Two keys to the same table give two types, named by their columns.
@@ -122,8 +139,9 @@ Declared only, not inferred:
 | a key or a reference the schema does not state | key, source reference, destination reference | 0 |
 | rename a label, type, or property (LDBC columns are `m_creationdate` and so on) | alias | 0 |
 | turn an ambiguous table into a relationship, or flip a direction | override | 0 |
-| one label over several tables (`Message` is `post` and `comment`) | label alias, a `UNION ALL` | later |
-| several labels in one table (`organisation.o_type`) | label with a filter | later |
+| one label over several tables (`Message` is `post` and `comment`) | the same label on each table, a `UNION ALL` | 0 (2026-11-30, [#102](https://github.com/humemai/humemdb/issues/102)) |
+| several labels on every row of one table (`entity_person` is `Entity:Person`) | the labels of the table | 0 (2026-11-30, [#102](https://github.com/humemai/humemdb/issues/102)) |
+| several labels in one table, by row (`organisation.o_type`) | label with a filter | later |
 | tables that share a key as multi-label nodes | shared key group | later |
 | a JSON column of extra properties | dynamic property column | later |
 
@@ -143,6 +161,7 @@ What this shows:
 - **Partitioned tables hide keys.** Pagila declares the foreign keys of `payment` on its partitions only, and misses «pag_missed» relationships in total.
 - **Ambiguous tables are real:** «amb».
 - Composite keys, composite foreign keys (TPC-H `lineitem` to `partsupp`), self references, and two references to one table all occur.
+- The figures above are from `infer.py`, which applies the older rule 2. With the rule of 2026-11-30, the Rust inference (`crates/humemdb-cypher/src/mapping.rs`, test `tpch_keeps_partsupp_a_node_because_lineitem_references_it`) maps TPC-H on SQLite as 8 node tables, no edge table, and 8 foreign key relationships, with `PARTSUPP` reported as a referenced junction.
 
 Rule changes these runs caused: compare and report names rather than guess them (one SQLite file calls a table `Regions` where PostgreSQL calls it `region`); read foreign keys from partitions or ask for a declaration; keep rule 3 as a report and not an automatic relationship.
 
@@ -705,8 +724,13 @@ comments = {
     38: f"Proposed counting rule and harness plan in {link('cypher-conformance-and-testing.md')}: tables generated per scenario, four outcomes per TCK group, no single percentage. Table-per-label can represent {S[0]} of {total} scenarios; temporal and quantifier scenarios alone are {temporal + quant}.\n\n**To decide:** count it this way? I recommend yes.",
     43: f"Test strategy in {link('cypher-conformance-and-testing.md')} and a first differential test (`experiments/cypher/diff.py`) with {N_READ} read rules and {N_WRITE} writes against Neo4j. It compares hand-written SQL, so I leave this open until the same cases run through the compiler (#47).\n\n**To decide:** Neo4j as a nightly CI reference? I recommend yes.",
 }
-if len(sys.argv) > 2:
-    Path(sys.argv[2]).write_text(json.dumps(comments, indent=1))
+if CHECK:
+    if drift:
+        sys.exit(f"{', '.join(drift)} differ from the templates in render_rest.py: move the edit into the template, then run it without --check")
+    print("pages match the templates")
+    sys.exit(0)
+if len(args) > 1:
+    Path(args[1]).write_text(json.dumps(comments, indent=1))
 print("pages written; comments", len(comments), "v0", v0, "of", nsnb)
 print(score_rows)
 print("tot_guess", tot_guess, "tot_other", tot_other, "w", {e: w_ok[e][:2] for e in ENG})

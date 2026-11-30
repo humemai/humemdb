@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use crate::Error;
-use crate::mapping::{Mapping, RelationshipOrigin};
+use crate::mapping::{Mapping, RelationshipOrigin, ValueType};
 use crate::resolve::{
     Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Step, Type, UnaryOp,
     VarId, VarKind,
@@ -250,6 +250,22 @@ fn key_path(key: &str) -> String {
     format!("$.\"{}\"", key.replace('"', "\\\""))
 }
 
+/// `labels()` has no defined order; these come sorted.
+fn sorted(items: &[String]) -> Vec<String> {
+    let mut v = items.to_vec();
+    v.sort();
+    v
+}
+
+/// A list of strings as JSON text.
+fn json_strings(items: &[String]) -> String {
+    let quoted: Vec<String> = items
+        .iter()
+        .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    format!("[{}]", quoted.join(","))
+}
+
 /// The columns of one variable in the current relation.
 #[derive(Debug, Clone)]
 struct Layout {
@@ -354,21 +370,109 @@ impl Planner<'_> {
         }
     }
 
-    fn label_index(&self, label: &str) -> usize {
-        self.m
-            .nodes
-            .iter()
-            .position(|n| n.label == label)
-            .unwrap_or(usize::MAX)
-    }
-
     fn end_labels(&self, c: &RelChoice) -> (usize, usize) {
         let s = &self.m.relationships[c.source];
-        let (a, b) = (
-            self.label_index(&s.from.label),
-            self.label_index(&s.to.label),
-        );
+        let index = |t: &str| self.m.node_of(t).unwrap_or(usize::MAX);
+        let (a, b) = (index(&s.from.table), index(&s.to.table));
         if c.forward { (a, b) } else { (b, a) }
+    }
+
+    /// The node or relationship sources a variable can stand for.
+    fn sources(&self, v: VarId) -> &[usize] {
+        match &self.b.vars[v].kind {
+            VarKind::Node { labels } => labels,
+            VarKind::Relationship { sources, .. } => sources,
+            VarKind::Value(_) => &[],
+        }
+    }
+
+    /// `id()` in one form for every variable: the table (a relationship: its type and table)
+    /// and the key values, as JSON text, so that ids of variables over different tables compare.
+    fn canonical_id(&self, v: VarId, lay: &Layout) -> SExpr {
+        let id = lay.id.clone();
+        let mut a = Vec::new();
+        let n = match &self.b.vars[v].kind {
+            VarKind::Node { labels } if labels.len() == 1 => {
+                let n = &self.m.nodes[labels[0]];
+                a.push(SExpr::Str(n.table.clone()));
+                n.key.len()
+            }
+            VarKind::Relationship { sources, .. } if sources.len() == 1 => {
+                let s = &self.m.relationships[sources[0]];
+                match &s.origin {
+                    RelationshipOrigin::Table { table, key } if key.len() == 1 => {
+                        a.push(SExpr::Str(s.rel_type.clone()));
+                        a.push(SExpr::Str(table.clone()));
+                        1
+                    }
+                    _ => return id,
+                }
+            }
+            // over several tables the id already starts with the table
+            _ => return id,
+        };
+        if n == 1 {
+            a.push(id.clone());
+        } else {
+            for i in 0..n {
+                a.push(SExpr::Call(
+                    SqlFn::JsonGet,
+                    vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
+                ));
+            }
+        }
+        null_if_absent(&id, SExpr::Call(SqlFn::JsonArray, a))
+    }
+
+    /// A map has no place for the type of a date or datetime value, so `properties()` of a
+    /// node or relationship with one is refused rather than returned as plain text.
+    fn no_temporal_in_map(&self, v: VarId) -> Result<(), Error> {
+        let temporal = |ps: &[crate::mapping::Property]| {
+            ps.iter()
+                .any(|p| matches!(p.value_type, ValueType::Date | ValueType::DateTime))
+        };
+        let any = match &self.b.vars[v].kind {
+            VarKind::Node { labels } => labels
+                .iter()
+                .any(|&i| temporal(&self.m.nodes[i].properties)),
+            VarKind::Relationship { sources, .. } => sources
+                .iter()
+                .any(|&i| temporal(&self.m.relationships[i].properties)),
+            VarKind::Value(_) => false,
+        };
+        if any {
+            return Err(self.refuse(
+                "read.functions.graph",
+                "return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Point values are later: refuse a statement that reads one, by name (`only`) or as part
+    /// of a whole node or relationship (`None`).
+    fn no_point(&self, v: VarId, only: Option<&str>) -> Result<(), Error> {
+        let props: Vec<&crate::mapping::Property> = match &self.b.vars[v].kind {
+            VarKind::Node { labels } => labels
+                .iter()
+                .flat_map(|&i| &self.m.nodes[i].properties)
+                .collect(),
+            VarKind::Relationship { sources, .. } => sources
+                .iter()
+                .flat_map(|&i| &self.m.relationships[i].properties)
+                .collect(),
+            VarKind::Value(_) => Vec::new(),
+        };
+        if props
+            .iter()
+            .any(|p| p.value_type == ValueType::Point && only.is_none_or(|n| n == p.name))
+        {
+            return Err(self.refuse(
+                "read.values.point",
+                "point values are later: return the other properties by name",
+            ));
+        }
+        Ok(())
     }
 
     fn run(&mut self) -> Result<Plan, Error> {
@@ -667,9 +771,10 @@ impl Planner<'_> {
         let id = if !multi && key.len() == 1 {
             key.remove(0)
         } else {
+            // the table tells the rows of several node tables apart, since keys may repeat
             let mut a = Vec::new();
             if multi {
-                a.push(SExpr::Str(n.label.clone()));
+                a.push(SExpr::Str(n.table.clone()));
             }
             a.extend(key);
             SExpr::Call(SqlFn::JsonArray, a)
@@ -689,7 +794,8 @@ impl Planner<'_> {
             .collect();
         Layout {
             id,
-            label: SExpr::Str(n.label.clone()),
+            // the labels as JSON text, which `json()` turns back into a list
+            label: SExpr::Str(json_strings(&sorted(&n.labels))),
             props,
         }
     }
@@ -764,7 +870,7 @@ impl Planner<'_> {
         for (c, r) in s.to.columns.iter().zip(&s.to.referenced) {
             preds.push(eq(col(&holder, c), col(ta, r)));
         }
-        if undirected && !c.forward && s.from.label == s.to.label {
+        if undirected && !c.forward && s.from.table == s.to.table {
             // a relationship from a node to itself matches an undirected pattern once
             let same = s
                 .from
@@ -819,9 +925,11 @@ impl Planner<'_> {
                     };
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
                 } else if picks.is_empty() {
-                    let lk = self.node_layout(left, &l.0, l.1).id;
-                    let rk = self.node_layout(s.node, &r.0, r.1).id;
-                    preds.push(eq(lk, rk));
+                    // zero hops: the same row of the same table, compared by key, since the two
+                    // variables may carry their ids in different forms
+                    let key = &self.m.nodes[l.1].key;
+                    let same = key.iter().map(|k| eq(col(&l.0, k), col(&r.0, k))).collect();
+                    preds.push(and(same));
                 } else {
                     let mut prev = l.clone();
                     for (h, c) in picks.iter().enumerate() {
@@ -1039,8 +1147,14 @@ impl Planner<'_> {
     fn output(&mut self, v: VarId) -> Result<SExpr, Error> {
         let lay = self.layout(v)?.clone();
         Ok(match &self.b.vars[v].kind {
-            VarKind::Node { .. } => self.entity(v, &lay, false),
-            VarKind::Relationship { .. } => self.entity(v, &lay, true),
+            VarKind::Node { .. } => {
+                self.no_point(v, None)?;
+                self.entity(v, &lay, false)
+            }
+            VarKind::Relationship { .. } => {
+                self.no_point(v, None)?;
+                self.entity(v, &lay, true)
+            }
             VarKind::Value(_) => lay.id,
         })
     }
@@ -1054,7 +1168,7 @@ impl Planner<'_> {
         } else {
             (
                 "$._labels",
-                SExpr::Call(SqlFn::JsonArray, vec![lay.label.clone()]),
+                SExpr::Call(SqlFn::Json, vec![lay.label.clone()]),
             )
         };
         null_if_absent(
@@ -1126,12 +1240,14 @@ impl Planner<'_> {
             }
             Expr::Param(n) => self.bind(n, false),
             Expr::Var(v) => self.layout(*v)?.id.clone(),
-            Expr::Prop(v, name) => self
-                .layout(*v)?
-                .props
-                .iter()
-                .find(|(n, _)| n == name)
-                .map_or(SExpr::Null, |(_, e)| e.clone()),
+            Expr::Prop(v, name) => {
+                self.no_point(*v, Some(name))?;
+                self.layout(*v)?
+                    .props
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(SExpr::Null, |(_, e)| e.clone())
+            }
             Expr::Field(base, key) => {
                 let b = self.list(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(key_path(key))])
@@ -1214,6 +1330,17 @@ impl Planner<'_> {
                 }
                 b => SExpr::InList(Box::new(x), Box::new(self.list(b)?)),
             });
+        }
+        if let (B::Eq | B::Ne, Expr::Var(va), Expr::Var(vb)) = (op, a, b) {
+            // ids of variables over different tables have different forms, and keys repeat
+            // across tables, so only variables over the same tables compare by id
+            let entity = |v: &VarId| !matches!(self.b.vars[*v].kind, VarKind::Value(_));
+            if entity(va) && entity(vb) && self.sources(*va) != self.sources(*vb) {
+                return Err(self.refuse(
+                    "read.where",
+                    "compare a key property of the two, as in a.id = b.id",
+                ));
+            }
         }
         let (x, y) = (self.value(a)?, self.value(b)?);
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
@@ -1312,15 +1439,17 @@ impl Planner<'_> {
             }
             Func::Labels => {
                 let (_, lay) = var(self)?;
-                null_if_absent(
-                    &lay.id,
-                    SExpr::Call(SqlFn::JsonArray, vec![lay.label.clone()]),
-                )
+                null_if_absent(&lay.id, SExpr::Call(SqlFn::Json, vec![lay.label.clone()]))
             }
             Func::Type => var(self)?.1.label,
-            Func::Id => var(self)?.1.id,
+            Func::Id => {
+                let (v, lay) = var(self)?;
+                self.canonical_id(v, &lay)
+            }
             Func::Properties => {
                 let (v, lay) = var(self)?;
+                self.no_point(v, None)?;
+                self.no_temporal_in_map(v)?;
                 null_if_absent(&lay.id, self.properties_json(v, &lay))
             }
         })

@@ -246,7 +246,7 @@ mod tests {
         let c = clauses("MATCH (a:Person {id: $id})-[r:KNOWS|LIKES]->(b)<-[:IN*1..3]-(c) RETURN b");
         let Clause::Match(m) = &c[0] else { panic!() };
         let p = &m.patterns[0];
-        assert_eq!(p.start.label.as_ref().unwrap().text, "Person");
+        assert_eq!(p.start.labels[0].text, "Person");
         assert!(matches!(&p.start.properties, Some(Properties::Map(e)) if e[0].0.text == "id"));
         let (r1, b) = &p.steps[0];
         assert_eq!(r1.direction, Direction::Out);
@@ -255,7 +255,7 @@ mod tests {
             ["KNOWS", "LIKES"]
         );
         assert_eq!(r1.variable.as_ref().unwrap().text, "r");
-        assert!(b.label.is_none() && b.variable.as_ref().unwrap().text == "b");
+        assert!(b.labels.is_empty() && b.variable.as_ref().unwrap().text == "b");
         let (r2, _) = &p.steps[1];
         assert_eq!(
             (r2.direction, r2.length),
@@ -368,7 +368,7 @@ mod tests {
                 "MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p",
                 "read.shortest_path",
             ),
-            ("MATCH (a:A:B) RETURN a", "read.match.multi_label"),
+            ("MATCH (a:A|B) RETURN a", "read.match.multi_label"),
             ("RETURN [x IN [1, 2] | x * 2]", "read.list_comprehension"),
             (
                 "MATCH (a) RETURN [(a)-->(b) | b.name]",

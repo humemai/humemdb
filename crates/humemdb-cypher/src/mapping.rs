@@ -59,6 +59,9 @@ pub enum ValueType {
     /// A date and time stored as ISO-8601 text with one offset and one precision for the whole
     /// column, so that the text orders as the times do. Declared, never inferred.
     DateTime,
+    /// A point stored as JSON text, `{"srid": 4326, "coordinates": [x, y]}`. Declared, never
+    /// inferred. Point values are later: a statement that reads one is refused.
+    Point,
 }
 
 impl ValueType {
@@ -91,19 +94,21 @@ pub struct Property {
     pub value_type: ValueType,
 }
 
+/// A node table. Every row is one node and carries all of `labels`; a label may be on several
+/// tables, and matching it reads each of them (decided 2026-11-30, docs/README.md).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSource {
-    pub label: String,
+    pub labels: Vec<String>,
     pub table: String,
     pub key: Vec<String>,
     pub properties: Vec<Property>,
 }
 
-/// One end of a relationship: the node label, the columns that hold the reference, and the key
+/// One end of a relationship: the node table, the columns that hold the reference, and the key
 /// columns of that node they point to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct End {
-    pub label: String,
+    pub table: String,
     pub columns: Vec<String>,
     pub referenced: Vec<String>,
 }
@@ -161,8 +166,11 @@ pub enum Note {
 pub enum Override {
     /// Use these columns as the key of a table that declares none.
     Key { table: String, columns: Vec<String> },
-    /// Name the label of a node table.
+    /// Name the label of a node table, in place of the labels it had.
     Label { table: String, label: String },
+    /// Give a node table several labels, in place of the labels it had. Every row carries all
+    /// of them.
+    Labels { table: String, labels: Vec<String> },
     /// Rename a relationship type.
     RelationshipType { from: String, to: String },
     /// Rename a property of a label or relationship type.
@@ -191,7 +199,10 @@ pub enum MappingError {
     },
     UnknownLabel(String),
     UnknownRelationshipType(String),
-    DuplicateLabel(String),
+    /// A table mapped as two node sources: a node is one row of one table.
+    DuplicateTable(String),
+    /// A node table with no label.
+    NoLabel(String),
     /// `AsRelationship` on a table without exactly two foreign keys, one of them on the columns.
     NotTwoForeignKeys(String),
     EmptyKey(String),
@@ -340,12 +351,12 @@ impl Mapping {
                         key: key.clone(),
                     },
                     from: End {
-                        label: from.table.clone(),
+                        table: from.table.clone(),
                         columns: from.columns.clone(),
                         referenced: from.referenced.clone(),
                     },
                     to: End {
-                        label: to.table.clone(),
+                        table: to.table.clone(),
                         columns: to.columns.clone(),
                         referenced: to.referenced.clone(),
                     },
@@ -364,7 +375,7 @@ impl Mapping {
                 });
             }
             out.mapping.nodes.push(NodeSource {
-                label: t.name.clone(),
+                labels: vec![t.name.clone()],
                 table: t.name.clone(),
                 key,
                 properties: properties(t, &[]),
@@ -388,12 +399,12 @@ impl Mapping {
                         table: t.name.clone(),
                     },
                     from: End {
-                        label: t.name.clone(),
+                        table: t.name.clone(),
                         columns: key.clone(),
                         referenced: key.clone(),
                     },
                     to: End {
-                        label: target.label.clone(),
+                        table: target.table.clone(),
                         columns: fk.columns.clone(),
                         referenced: fk.referenced.clone(),
                     },
@@ -412,20 +423,21 @@ impl Mapping {
     fn apply(&mut self, catalog: &Catalog, o: &Override) -> Result<(), MappingError> {
         match o {
             Override::Key { .. } => {}
-            Override::Label { table, label } => {
+            Override::Label { table, label } => self.apply(
+                catalog,
+                &Override::Labels {
+                    table: table.clone(),
+                    labels: vec![label.clone()],
+                },
+            )?,
+            Override::Labels { table, labels } => {
+                // relationship ends name the table, so they stay as they are
                 let n = self
                     .nodes
                     .iter_mut()
                     .find(|n| &n.table == table)
                     .ok_or_else(|| MappingError::UnknownTable(table.clone()))?;
-                let old = std::mem::replace(&mut n.label, label.clone());
-                for r in &mut self.relationships {
-                    for e in [&mut r.from, &mut r.to] {
-                        if e.label == old {
-                            e.label = label.clone();
-                        }
-                    }
-                }
+                n.labels = labels.clone();
             }
             Override::RelationshipType { from, to } => {
                 let mut found = false;
@@ -449,7 +461,7 @@ impl Mapping {
                 let props = self
                     .nodes
                     .iter_mut()
-                    .filter(|n| &n.label == owner)
+                    .filter(|n| n.labels.contains(owner))
                     .map(|n| &mut n.properties)
                     .chain(
                         self.relationships
@@ -514,17 +526,11 @@ impl Mapping {
                         != RelationshipOrigin::ForeignKey {
                             table: table.clone(),
                         }
-                        && r.from.label != removed.label
-                        && r.to.label != removed.label
+                        && r.from.table != removed.table
+                        && r.to.table != removed.table
                 });
-                let label = |t: &str| {
-                    self.nodes
-                        .iter()
-                        .find(|n| n.table == t)
-                        .map(|n| n.label.clone())
-                };
-                let (Some(from_label), Some(to_label)) = (label(&from.table), label(&to.table))
-                else {
+                let node = |t: &str| self.nodes.iter().any(|n| n.table == t);
+                let (true, true) = (node(&from.table), node(&to.table)) else {
                     return Err(MappingError::UnknownLabel(format!(
                         "{} or {}",
                         from.table, to.table
@@ -539,12 +545,12 @@ impl Mapping {
                         key: removed.key,
                     },
                     from: End {
-                        label: from_label,
+                        table: from.table.clone(),
                         columns: from.columns.clone(),
                         referenced: from.referenced.clone(),
                     },
                     to: End {
-                        label: to_label,
+                        table: to.table.clone(),
                         columns: to.columns.clone(),
                         referenced: to.referenced.clone(),
                     },
@@ -556,8 +562,9 @@ impl Mapping {
         Ok(())
     }
 
-    /// Check the mapping against the catalog: tables and columns exist, keys are not empty,
-    /// labels are unique, and both sides of every reference have the same number of columns.
+    /// Check the mapping against the catalog: tables and columns exist, keys are not empty, a
+    /// table is one node source with at least one label, and both sides of every reference have
+    /// the same number of columns.
     pub fn validate(&self, catalog: &Catalog) -> Result<(), MappingError> {
         let table = |name: &str| {
             catalog
@@ -576,10 +583,13 @@ impl Mapping {
                 })
             }
         };
-        let mut labels = BTreeSet::new();
+        let mut tables = BTreeSet::new();
         for n in &self.nodes {
-            if !labels.insert(n.label.as_str()) {
-                return Err(MappingError::DuplicateLabel(n.label.clone()));
+            if !tables.insert(n.table.as_str()) {
+                return Err(MappingError::DuplicateTable(n.table.clone()));
+            }
+            if n.labels.is_empty() {
+                return Err(MappingError::NoLabel(n.table.clone()));
             }
             if n.key.is_empty() {
                 return Err(MappingError::EmptyKey(n.table.clone()));
@@ -599,8 +609,8 @@ impl Mapping {
                 let n = self
                     .nodes
                     .iter()
-                    .find(|n| n.label == e.label)
-                    .ok_or_else(|| MappingError::UnknownLabel(e.label.clone()))?;
+                    .find(|n| n.table == e.table)
+                    .ok_or_else(|| MappingError::UnknownTable(e.table.clone()))?;
                 if e.columns.len() != e.referenced.len() {
                     return Err(MappingError::ColumnCount(r.rel_type.clone()));
                 }
@@ -614,5 +624,19 @@ impl Mapping {
             }
         }
         Ok(())
+    }
+
+    /// The node sources (indexes into `nodes`) that carry `label`.
+    pub fn sources_of<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(move |(_, n)| n.labels.iter().any(|l| l == label))
+            .map(|(i, _)| i)
+    }
+
+    /// The node source of a table, if it is one.
+    pub fn node_of(&self, table: &str) -> Option<usize> {
+        self.nodes.iter().position(|n| n.table == table)
     }
 }

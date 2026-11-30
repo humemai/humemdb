@@ -69,7 +69,7 @@ Rows are lists of values in the order of `columns`, in JSON with tags for what J
 
 ## Plugging in the compiler
 
-Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's mapping, call `compile(statement, mapping, Dialect::Sqlite, options)`, run the steps on the connection the runner passes (a fresh in-memory database holding the fixture), and decode the rows into the values above. A syntax error becomes `Response::Error` with class `SyntaxError`, a semantic error the Neo4j class it stands for, and `Error::Unsupported { feature }` becomes `Response::Refused` with the matrix id and its fix. `src/cypher.rs` is that adapter for `humemdb-cypher`: `src/main.rs` runs it, and `tests/compiler.rs` holds the outcome each case must keep, so that a new wrong answer fails CI. It leaves out what the mapping model cannot hold yet (a node table with several labels, a label or relationship type over several tables, a point property) and refuses the statements that touch it, with that fix.
+Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's mapping, call `compile(statement, mapping, Dialect::Sqlite, options)`, run the steps on the connection the runner passes (a fresh in-memory database holding the fixture), and decode the rows into the values above. A syntax error becomes `Response::Error` with class `SyntaxError`, a semantic error the Neo4j class it stands for, and `Error::Unsupported { feature }` becomes `Response::Refused` with the matrix id and its fix. `src/cypher.rs` is that adapter for `humemdb-cypher`: `src/main.rs` runs it, and `tests/compiler.rs` holds the outcome each case must keep, so that a new wrong answer fails CI. Every node table comes along with all its labels, and a label or relationship type may be on several tables (#102). A table with a property type that the mapping model has no value type for would be left out, and the statements that touch it refused with that fix; no fixture has one now. Point properties come along, and the compiler refuses a statement that reads one (`read.values.point`). An `id()` column comes back as `["table", key]` and the adapter writes it as `{"$id": "table:key"}`.
 
 `tests/hand_sql.rs` shows a subject that runs SQL: the hand-written SQLite of the graph A/B, on the same fixtures.
 
@@ -82,7 +82,7 @@ Subject: `humemdb-cypher`. Cases: 193.
 
 | suite | group | cases | same answer | same error | refused with a named fix | wrong |
 |---|---|---:|---:|---:|---:|---:|
-| **agent-corpus** | all | 158 | 71 | 0 | 87 | 0 |
+| **agent-corpus** | all | 158 | 138 | 0 | 20 | 0 |
 | **graph-ab** | all | 35 | 29 | 2 | 4 | 0 |
 
 openCypher at `677cbafabb8c`: 1684 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).

@@ -1,12 +1,13 @@
 //! The adapter for `humemdb-cypher`: the harness's `mapping.json` to the compiler's mapping, then
 //! `compile`, run, and decode into the tagged values of the README.
 //!
-//! The compiler's mapping has one label per node table and one table per label (the model of
-//! `docs/research/cypher-mapping.md`). A node table with several labels, a label on several
-//! tables, and a table with a point property are left out, and so is every relationship type
-//! with an end among them. A statement that names one of them, or that has an untyped
-//! relationship where something was left out, is refused here with the fix, since the compiler
-//! would see a smaller graph than Neo4j did.
+//! Every node table comes along with all its labels, and a label or relationship type may be on
+//! several tables (the model of `docs/research/cypher-mapping.md`). A table with a property of a
+//! type the compiler has no value type for is left out, and so is every relationship type with
+//! an end there. A statement that names one of them, or that has an untyped relationship where
+//! something was left out, is refused here with the fix, since the compiler would see a smaller
+//! graph than Neo4j did. Point properties come along as `ValueType::Point`, and the compiler
+//! refuses a statement that reads one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,9 +28,8 @@ use crate::{Case, Fixture, Response, Subject};
 pub struct Compiler;
 
 const LEFT_OUT_FEATURE: &str = "read.match.multi_label";
-const LEFT_OUT_FIX: &str = "several labels on one table, and one label or relationship type over \
-     several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each \
-     label to one table of its own";
+const LEFT_OUT_FIX: &str = "the mapping model has no value type for a property of this table \
+     (docs/research/cypher-mapping.md); map the column with a type it has";
 
 /// A harness mapping in the compiler's form, and what could not come along.
 #[derive(Debug, Clone, Default)]
@@ -59,6 +59,7 @@ fn value_type(t: &str) -> Option<ValueType> {
         "list" | "map" => ValueType::Json,
         "date" => ValueType::Date,
         "datetime" => ValueType::DateTime,
+        "point" => ValueType::Point,
         _ => return None,
     })
 }
@@ -81,24 +82,17 @@ fn properties(item: &Value) -> Option<Vec<Property>> {
 /// Turn the harness's `mapping.json` into the compiler's mapping.
 pub fn adapt(m: &Value) -> Adapted {
     let nodes = m["nodes"].as_array().cloned().unwrap_or_default();
-    let mut tables_of: BTreeMap<String, usize> = BTreeMap::new();
-    for n in &nodes {
-        for l in strings(&n["labels"]) {
-            *tables_of.entry(l).or_default() += 1;
-        }
-    }
     let mut out = Adapted::default();
-    let mut label_of: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut key_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for n in &nodes {
         let labels = strings(&n["labels"]);
         let table = n["table"].as_str().unwrap_or_default().to_owned();
-        let props = properties(n);
-        match (labels.as_slice(), props) {
-            ([l], Some(props)) if tables_of[l] == 1 => {
+        match properties(n) {
+            Some(props) if !labels.is_empty() => {
                 let key = strings(&n["key"]);
-                label_of.insert(table.clone(), (l.clone(), key.clone()));
+                key_of.insert(table.clone(), key.clone());
                 out.mapping.nodes.push(NodeSource {
-                    label: l.clone(),
+                    labels,
                     table,
                     key,
                     properties: props,
@@ -107,15 +101,18 @@ pub fn adapt(m: &Value) -> Adapted {
             _ => out.left_out_labels.extend(labels),
         }
     }
+    // a statement that names a left-out label is refused below, so a table that carries it
+    // and was kept never answers for it alone
     let rels = m["relationships"].as_array().cloned().unwrap_or_default();
     let mut sources = Vec::new();
     for r in &rels {
         let rel_type = r["type"].as_str().unwrap_or_default().to_owned();
         let table = r["table"].as_str().unwrap_or_default().to_owned();
         let end = |e: &Value| -> Option<End> {
-            let (label, key) = label_of.get(e["table"].as_str()?)?;
+            let table = e["table"].as_str()?;
+            let key = key_of.get(table)?;
             Some(End {
-                label: label.clone(),
+                table: table.to_owned(),
                 columns: strings(&e["columns"]),
                 referenced: key.clone(),
             })
@@ -171,7 +168,7 @@ impl Uses {
     }
 
     fn node(&mut self, n: &ast::NodePattern) {
-        self.labels.extend(n.label.iter().map(|l| l.text.clone()));
+        self.labels.extend(n.labels.iter().map(|l| l.text.clone()));
         if let Some(ast::Properties::Map(es)) = &n.properties {
             es.iter().for_each(|(_, e)| self.expr(e));
         }
@@ -263,19 +260,27 @@ fn bind(v: &Value, json: bool) -> Sql {
 }
 
 impl Adapted {
-    fn property_types(&self, owner: &str, node: bool) -> BTreeMap<String, ValueType> {
+    /// The value types of the properties of a node with these labels, or of a relationship of
+    /// this type.
+    fn property_types(&self, owner: &[String], node: bool) -> BTreeMap<String, ValueType> {
         let props: Vec<&Property> = if node {
+            let mut want = owner.to_vec();
+            want.sort();
             self.mapping
                 .nodes
                 .iter()
-                .filter(|n| n.label == owner)
+                .filter(|n| {
+                    let mut have = n.labels.clone();
+                    have.sort();
+                    have == want
+                })
                 .flat_map(|n| &n.properties)
                 .collect()
         } else {
             self.mapping
                 .relationships
                 .iter()
-                .filter(|r| r.rel_type == owner)
+                .filter(|r| owner.first() == Some(&r.rel_type))
                 .flat_map(|r| &r.properties)
                 .collect()
         };
@@ -283,6 +288,26 @@ impl Adapted {
             .into_iter()
             .map(|p| (p.name.clone(), p.value_type))
             .collect()
+    }
+
+    /// An `id()` of the compiler (`["table", key...]`, or `["TYPE", "table", key...]` for a
+    /// relationship) as the README's `{"$id": "<table>:<key>"}`.
+    fn fixture_id(&self, v: Value) -> Value {
+        let Some(Value::Array(parts)) = v.as_str().and_then(|s| serde_json::from_str(s).ok())
+        else {
+            return v;
+        };
+        let text = |x: &Value| match x {
+            Value::String(s) => s.clone(),
+            x => x.to_string(),
+        };
+        let is_node = parts
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(|t| self.mapping.node_of(t).is_some());
+        let skip = if is_node { 0 } else { 1 };
+        let id: Vec<String> = parts.iter().skip(skip).map(text).collect();
+        serde_json::json!({ "$id": id.join(":") })
     }
 
     /// A value parsed from the compiler's JSON, with nodes, relationships, and their dates in
@@ -294,10 +319,16 @@ impl Adapted {
                 let labels = o.remove("_labels");
                 let rel_type = o.remove("_type");
                 let (owner, node) = match (&labels, &rel_type) {
-                    (Some(Value::Array(l)), _) => {
-                        (l.first().and_then(Value::as_str).map(str::to_owned), true)
-                    }
-                    (_, Some(Value::String(t))) => (Some(t.clone()), false),
+                    (Some(Value::Array(l)), _) => (
+                        Some(
+                            l.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect(),
+                        ),
+                        true,
+                    ),
+                    (_, Some(Value::String(t))) => (Some(vec![t.clone()]), false),
                     _ => (None, false),
                 };
                 let Some(owner) = owner else {
@@ -322,7 +353,7 @@ impl Adapted {
                 if node {
                     serde_json::json!({"$node": {"labels": labels, "properties": props}})
                 } else {
-                    serde_json::json!({"$relationship": {"type": owner, "properties": props}})
+                    serde_json::json!({"$relationship": {"type": owner[0], "properties": props}})
                 }
             }
             v => v,
@@ -381,7 +412,18 @@ impl Compiler {
         ad: &Adapted,
         db: &Connection,
     ) -> Response {
+        let mut id_columns = Vec::new();
         if let Ok(tree) = humemdb_cypher::syntax::parse(statement) {
+            if let Some(ast::Clause::Return(p)) = tree.clauses.last() {
+                for (i, it) in p.items.iter().enumerate() {
+                    if let ast::ExprKind::Function { name, .. } = &it.expression.kind {
+                        let n = name.text.to_ascii_lowercase();
+                        if n == "id" || n == "elementid" {
+                            id_columns.push(i);
+                        }
+                    }
+                }
+            }
             let u = Uses::query(&tree);
             let named = u
                 .labels
@@ -455,10 +497,17 @@ impl Compiler {
             Ok(out)
         };
         match run() {
-            Ok(rows) => Response::Rows {
-                columns: program.columns.iter().map(|c| c.name.clone()).collect(),
-                rows,
-            },
+            Ok(mut rows) => {
+                for r in &mut rows {
+                    for &i in &id_columns {
+                        r[i] = ad.fixture_id(std::mem::take(&mut r[i]));
+                    }
+                }
+                Response::Rows {
+                    columns: program.columns.iter().map(|c| c.name.clone()).collect(),
+                    rows,
+                }
+            }
             Err(e) => Response::Error {
                 class: "SQLite".into(),
                 message: format!("{e} in {sql}"),

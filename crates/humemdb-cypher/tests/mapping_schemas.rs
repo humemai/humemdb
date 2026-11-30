@@ -218,10 +218,18 @@ fn tpch() -> Catalog {
 }
 
 fn types(m: &Mapping) -> Vec<String> {
+    let labels = |table: &str| m.nodes[m.node_of(table).unwrap()].labels.join(":");
     let mut t: Vec<_> = m
         .relationships
         .iter()
-        .map(|r| format!("{}:{}->{}", r.rel_type, r.from.label, r.to.label))
+        .map(|r| {
+            format!(
+                "{}:{}->{}",
+                r.rel_type,
+                labels(&r.from.table),
+                labels(&r.to.table)
+            )
+        })
         .collect();
     t.sort();
     t
@@ -255,7 +263,7 @@ fn chinook_matches_the_research_counts() {
         t.contains(&"PlaylistTrack:Playlist->Track".to_string()),
         "{t:?}"
     );
-    let track = m.nodes.iter().find(|n| n.label == "Track").unwrap();
+    let track = m.nodes.iter().find(|n| n.labels == ["Track"]).unwrap();
     assert_eq!(
         track
             .properties
@@ -265,7 +273,7 @@ fn chinook_matches_the_research_counts() {
             .value_type,
         ValueType::Integer
     );
-    let invoice = m.nodes.iter().find(|n| n.label == "Invoice").unwrap();
+    let invoice = m.nodes.iter().find(|n| n.labels == ["Invoice"]).unwrap();
     assert_eq!(
         invoice
             .properties
@@ -355,7 +363,7 @@ fn a_table_without_a_key_is_reported_and_a_declared_key_maps_it() {
         inf.mapping
             .nodes
             .iter()
-            .map(|n| n.label.as_str())
+            .map(|n| n.labels.join(":"))
             .collect::<Vec<_>>(),
         ["REGION"]
     );
@@ -414,7 +422,7 @@ fn overrides_rename_flip_and_turn_a_table_into_a_relationship() {
     assert!(
         m.nodes
             .iter()
-            .any(|n| n.label == "Track" && n.properties.iter().any(|p| p.name == "size"))
+            .any(|n| n.labels == ["Track"] && n.properties.iter().any(|p| p.name == "size"))
     );
 }
 
@@ -450,6 +458,54 @@ fn the_architecture_example_with_its_own_key_needs_a_declaration() {
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>(),
         ["id", "since"]
+    );
+}
+
+#[test]
+fn a_table_may_carry_several_labels_and_a_label_several_tables() {
+    // Customer and Employee both become Person; Employee is also Staff (decided 2026-11-30, #102)
+    let o = [
+        Override::Labels {
+            table: "Customer".into(),
+            labels: vec!["Person".into(), "Customer".into()],
+        },
+        Override::Labels {
+            table: "Employee".into(),
+            labels: vec!["Person".into(), "Staff".into()],
+        },
+    ];
+    let m = Mapping::infer_with(&chinook(), &o).unwrap().mapping;
+    let tables = |label: &str| -> Vec<&str> {
+        m.sources_of(label)
+            .map(|i| m.nodes[i].table.as_str())
+            .collect()
+    };
+    assert_eq!(tables("Person"), ["Customer", "Employee"]);
+    assert_eq!(tables("Staff"), ["Employee"]);
+    assert!(tables("Employee").is_empty());
+    // relationship ends name the table, so a label change leaves them as they were
+    let t = types(&m);
+    assert!(
+        t.contains(&"SupportRepId:Person:Customer->Person:Staff".to_string()),
+        "{t:?}"
+    );
+}
+
+#[test]
+fn a_table_is_one_node_source_with_a_label() {
+    let mut m = Mapping::infer(&chinook()).unwrap().mapping;
+    let mut twice = m.nodes[0].clone();
+    twice.labels = vec!["Other".into()];
+    m.nodes.push(twice);
+    assert_eq!(
+        m.validate(&chinook()),
+        Err(MappingError::DuplicateTable(m.nodes[0].table.clone()))
+    );
+    m.nodes.pop();
+    m.nodes[0].labels.clear();
+    assert_eq!(
+        m.validate(&chinook()),
+        Err(MappingError::NoLabel(m.nodes[0].table.clone()))
     );
 }
 

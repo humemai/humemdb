@@ -4,6 +4,8 @@ Research note, 2026-11-15. The goal is to learn from what exists so that we can 
 
 This note was written before `crates/cypherglot` moved into the HumemDB repository on 2026-11-28. Its issues moved with it and carry the label `crate:cypherglot`.
 
+Update, 2026-11-30: the [engine prior work note](engine-prior-work.md) adds active translators that this note missed, confirms the PostgreSQL revert of section 1 from the commit itself, and corrects section 4: GQL parsers in Rust now exist inside database projects.
+
 Confidence: facts marked (primary) come from the vendor or project documentation we could read. Facts marked (blog) come from third-party posts and need confirming before we rely on them. Facts marked (self-report) are claims by the project itself.
 
 ## 1. The standards path is read-only everywhere we looked

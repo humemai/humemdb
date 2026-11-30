@@ -2,7 +2,9 @@
 
 Research note, 2026-11-30, for [#22](https://github.com/humemai/humemdb/issues/22) and [#11](https://github.com/humemai/humemdb/issues/11), after [#10](https://github.com/humemai/humemdb/issues/10) and the [analytics note](analytics-path.md). It asks whether DuckDB, which was fast for SQL and Cypher analytics in the earlier Python HumemDB, should be connected the same way, and how a query would be sent to SQLite or to DuckDB.
 
-**Every recommendation in this note is provisional.** The measurements ran on GitHub's shared runners and are indicative only. Nothing here is a conclusion about DuckDB until the [timed study](#8-timed-study-kit) has run on the benchmark host.
+<!-- timed-banner:begin -->
+**Every recommendation in this note is provisional.** The answer below and sections 3 to 6 are from GitHub's shared runners. The timed study ran once, on 2026-12-01, on the laptop's compare lane `compare1` with DuckDB on 2 threads at TPC-H SF1, 5 repetitions ([section 9](#9-timed-run-of-2026-12-01-on-the-laptop)); it is valid by the rules written before it. The faster engine is the CI run's for every statement: the copy is 30.0 times faster than SQLite over 22 analytical statements (95% 29.5 to 30.3; CI 37.7) and 91 times slower over 8 lookups (CI 51), with 30 of 30 answers the same in every repetition. The attached file (3.1 times) and the Parquet snapshot (15.0) are both behind the copy. It says nothing about more than 2 threads, about SF10, or about the mini, and it does not decide whether the gain pays for the copy (the W2 condition): no limit for that was written before the run.
+<!-- timed-banner:end -->
 
 ## The answer, provisional
 
@@ -355,7 +357,7 @@ Open decisions, each for the maintainer, with a provisional recommendation:
 
 ## 8. Timed study kit
 
-Not run yet. [`timed_study.sh`](experiments/duckdb/timed_study.sh) runs the same scripts with repetitions, through the Humem Tower queue. The lane is chosen when the study is queued, and the script records it (`HUMEM_HOST_LANE`, `HUMEM_HOST_CPUS`, the `Cpus_allowed_list`, turbo and governor). DuckDB takes as many threads as the process may run on, so a two-core compare lane runs it with 2 threads and the mini's `solo` lane (cores 0 to 11) with 12; `HUMEMDB_DUCKDB_THREADS` and `HUMEMDB_DUCKDB_MEMORY` override the threads and the memory limit. The thread count is part of every figure: the statements are memory-bound, and a two-core run says nothing about how DuckDB scales with more cores. The data is built once and kept; every arm of every repetition starts from a byte copy of it, because every arm changes the files (the oracle's short write transactions add a probe table to both).
+It ran once, at SF1 on a laptop compare lane with two cores ([section 9](#9-timed-run-of-2026-12-01-on-the-laptop)); the SF10 scale and a run with more threads on the mini's `solo` lane have not run. [`timed_study.sh`](experiments/duckdb/timed_study.sh) runs the same scripts with repetitions, through the Humem Tower queue. The lane is chosen when the study is queued, and the script records it (`HUMEM_HOST_LANE`, `HUMEM_HOST_CPUS`, the `Cpus_allowed_list`, turbo and governor). DuckDB takes as many threads as the process may run on, so a two-core compare lane runs it with 2 threads and the mini's `solo` lane (cores 0 to 11) with 12; `HUMEMDB_DUCKDB_THREADS` and `HUMEMDB_DUCKDB_MEMORY` override the threads and the memory limit. The thread count is part of every figure: the statements are memory-bound, and a two-core run says nothing about how DuckDB scales with more cores. The data is built once and kept; every arm of every repetition starts from a byte copy of it, because every arm changes the files (the oracle's short write transactions add a probe table to both).
 
 Rules, fixed before any run:
 
@@ -367,6 +369,212 @@ Rules, fixed before any run:
 6. **Routing scores** are computed by [`route_eval.py`](experiments/duckdb/route_eval.py) on the medians over repetitions, with ties (under 1.3 times) shown apart.
 7. **Record** the versions, the lane's `Cpus_allowed_list`, the package temperature before each arm, and throttle time; a run that throttled is repeated.
 
+## 9. Timed run of 2026-12-01 on the laptop
+
+The kit ran through the Tower queue on the laptop's compare lane `compare1`, alone on the host, at humemdb `3529806` (every arm starts from a fresh copy of the data, [#141](https://github.com/humemai/humemdb/issues/141)), with 5 repetitions of every arm (5 for the copy and freshness arms as well, not the kit's default 3, because rule 1 asks 5 or more for a claim between 1.3 and 2 times). A first attempt the same night stopped in its second oracle repetition, before that fix, and is not a result. The raw outputs are in [`experiments/duckdb/results/timed-laptop-20261201`](experiments/duckdb/results/timed-laptop-20261201/): the study's files as written (`study/`), the run's environment and throttle counters (`env.txt`), the lane checks at the start and the end, and the lane's evidence and samples. Local paths in them are shortened to `$CHECKOUT` (the pinned checkout). Everything between the markers below is generated by `summarize.py --timed`.
+
+How to read it:
+
+- Every DuckDB figure is a two-thread figure. The statements are memory-bound, and this run says nothing about how DuckDB scales with more cores, about SF10, or about the mini.
+- The oracle times a statement end to end on a warm connection (statement in, every row fetched); it does not split that time into parts. The freshness arms do: the catch-up the query waited for, DuckDB's execution, and turning the result into rows.
+- The run measures both sides of the W2 condition (the gain on the analytical statements and what the copy costs: triggers on every write, the apply, the second file, memory). It does not say whether the gain pays for the copy, because no limit for that was written before the run; that stays the owner's call under the W2 row of the [decisions](../README.md#decided-on-2026-11-30).
+
+<!-- timed:begin -->
+Generated by `summarize.py --timed results/timed-laptop-20261201`: 5 repetitions of the oracle, 5 of the attach and Parquet arm, 5 of the copy arm and of each freshness arm, humemdb commit `3529806`, DuckDB 2.0.1 with 2 threads, SQLite 3.54.1 (apsw 3.54.1.0), pyarrow 26.0.1, TPC-H SF1 and 1,000,000 memory rows and persons, on Intel(R) Core(TM) Ultra X9 388H.
+
+Host: lane `compare1`, cores 6-7 (`Cpus_allowed_list` 6-7), governor `powersave`, turbo on, DuckDB with 2 threads and a 3GB memory limit, 2026-11-30T17:55:26Z to 2026-11-30T18:46:26Z (51 min). Package temperature 46 °C at the start and 42 °C at the end, 56 to 69 °C before the 26 steps (`arms.txt`). Other lanes busy at the start and the end: none, none. Beside it on the host: nothing. Throttle counters of the lane's cores during the run: cpu6: core +0 events (+0.0 s), package +0 events (+0.0 s); cpu7: core +0 events (+0.0 s), package +0 events (+0.0 s). Package throttle time read before and after every step: +0.0 s.
+
+Validity by the rules written before the run (section 8, rule 7, and the kit's own checks): the cores are the lane's own, yes; no other lane or job was busy and nothing ran beside it, yes; the throttle counters did not grow, yes; the study exited 0, yes. The run is valid.
+
+What the run answers:
+
+- Answers (rule 3): 30 of 30 statements returned the same answer in SQLite and in the DuckDB copy in all 5 repetitions, so no statement is dropped.
+- The copy against SQLite: over the 22 statements where DuckDB is faster, the geometric mean is 30.0 times faster (bootstrap 95% 29.5 to 30.3; the CI run gave 37.7), and over the 8 lookups it is 91 times slower (80 to 99; CI 51). The faster engine is the CI run's for 30 of 30 statements. Ties under 1.3 times (rule 1): none.
+- The connection: the attached file is 3.1 times faster than SQLite on the same 22 statements (3.0 to 3.1) and slower than SQLite on 3 of them; the Parquet snapshot is 15.0 times faster (14.9 to 15.1), slower on 0. The copy stays the fastest arm.
+- W2-shaped statements (the memory statements where DuckDB is faster: mem-agent-kind, mem-daily, mem-top-sessions, mem-count, mem-agent-newest): the copy is 6.2 to 58.9 times faster. Under a writer, catching up first, the query `mem-agent-kind` took 38.5 to 44.9 ms end to end (median p50 over the four store and rate rows) against SQLite's 410 to 433 ms for the same query under the same writes, 9.4 to 10.9 times faster.
+- What the copy costs: with the triggers, a write transaction of 1, 100 and 10,000 rows took 1.49 (1.34 to 1.53), 0.81 (0.69 to 0.97), 1.09 (1.01 to 1.10) times as long as without; the writer's commit p99 over the four store and rate rows is 0.412 to 2.3 ms alone and 0.394 to 2.2 ms with a catching-up reader; the copy of every table is 361.3 MiB beside the 1541.0 MiB SQLite file; applying 100,000 changes to the lineitem file copy took 454 ms.
+- Freshness: catching up made each query wait 7.5 to 22.3 ms (p50) and left it 0.000 to 21.1 ms behind (p50); the background apply waits for nothing, its queries took 18.0 to 35.8 ms end to end against 38.5 to 44.9 ms, and its answers were 495 to 553 ms behind (p50), up to 1013 ms. DuckDB's execution (p50) took 16.9 to 21.7 ms on the file copy and 30.9 to 35.5 ms on the copy in memory.
+- Graph analytics: the 7 graph statements where DuckDB is faster run 16.1 to 108.8 times faster on the copy (CI 24.5 to 132.1).
+- Routing on the medians: the caller's hint agrees on 29 of 30 (29 of the 30 that are not ties), shape plus plan on 28 (28), the plan estimate on 28 (28).
+
+Each option against SQLite (22 statements where the copy is faster, 8 lookups; geometric means of the per-statement ratios of the medians over the repetitions, bootstrap 95%):
+
+| option | analytical, against SQLite | on CI | analytical, time against the copy | analytical statements slower than SQLite | worst analytical statement, time / SQLite's | lookups, against SQLite | on CI |
+|---|---|---|---|---|---|---|---|
+| DuckDB copy | 30.0 (29.5 to 30.3)x faster | 37.7x | 1.0x | 0 of 22 | mem-top-sessions, 0.16 | 91 (80 to 99)x slower | 51x |
+| DuckDB on the attached file (separate process) | 3.1 (3.0 to 3.1)x faster | 4.3x | 9.8x | 3 of 22 | mem-count, 18.53 | 142 (127 to 151)x slower | 118x |
+| DuckDB on a Parquet snapshot | 15.0 (14.9 to 15.1)x faster | 27.0x | 2.0x | 0 of 22 | g-reach-all, 0.76 | 336 (303 to 365)x slower | 209x |
+
+Per statement, end to end (statement in, every row fetched as Python tuples, warm connection), ms, median over the repetitions of each repetition's median. "By" is the slower median over the faster one, with its bootstrap 95%; "rule 1" reads it against the 1.3 of section 8; "on CI" is the faster engine and factor of the CI run:
+
+| statement | family | reps | SQLite ms | DuckDB copy ms | faster | by | bootstrap 95% | rule 1 | on CI | same answer, every rep | attached ms | Parquet ms |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| tpch-q1 | olap | 5 | 3283 | 52.1 | duckdb | 63.0x | 62.5 to 63.1 | 2x or more | duckdb 83.1x | yes | 758 | 94.2 |
+| tpch-q3 | olap | 5 | 1076 | 31.3 | duckdb | 34.4x | 34.1 to 34.7 | 2x or more | duckdb 43.2x | yes | 456 | 77.7 |
+| tpch-q4 | olap | 5 | 192 | 23.7 | duckdb | 8.1x | 7.9 to 8.3 | 2x or more | duckdb 10.8x | yes | 554 | 49.5 |
+| tpch-q5 | olap | 5 | 974 | 30.4 | duckdb | 32.0x | 31.3 to 32.5 | 2x or more | duckdb 42.7x | yes | 568 | 79.7 |
+| tpch-q6 | olap | 5 | 455 | 17.6 | duckdb | 25.9x | 25.7 to 26.4 | 2x or more | duckdb 40.9x | yes | 280 | 44.3 |
+| tpch-q10 | olap | 5 | 2259 | 48.4 | duckdb | 46.7x | 45.0 to 47.5 | 2x or more | duckdb 52.5x | yes | 372 | 81.2 |
+| tpch-q12 | olap | 5 | 981 | 37.3 | duckdb | 26.3x | 25.9 to 26.4 | 2x or more | duckdb 35.4x | yes | 392 | 73.2 |
+| tpch-q13 | olap | 5 | 2081 | 85.9 | duckdb | 24.2x | 24.0 to 24.9 | 2x or more | duckdb 33.1x | yes | 189 | 131 |
+| tpch-q14 | olap | 5 | 497 | 23.3 | duckdb | 21.4x | 21.1 to 22.9 | 2x or more | duckdb 27.8x | yes | 262 | 61.8 |
+| tpch-q18 | olap | 5 | 622 | 97.7 | duckdb | 6.4x | 6.3 to 6.5 | 2x or more | duckdb 12.5x | yes | 502 | 150 |
+| mem-agent-kind | memory | 5 | 335 | 6.0 | duckdb | 56.1x | 54.2 to 57.7 | 2x or more | duckdb 70.8x | yes | 74.3 | 6.4 |
+| mem-daily | memory | 5 | 236 | 6.9 | duckdb | 34.4x | 31.1 to 35.5 | 2x or more | duckdb 46.8x | yes | 73.0 | 10.7 |
+| mem-top-sessions | memory | 5 | 37.7 | 6.1 | duckdb | 6.2x | 5.6 to 6.5 | 2x or more | duckdb 4.0x | yes | 52.9 | 7.8 |
+| mem-count | memory | 5 | 2.2 | 0.266 | duckdb | 8.5x | 8.1 to 9.7 | 2x or more | duckdb 8.1x | yes | 41.6 | 0.491 |
+| mem-session-newest | memory | 5 | 0.044 | 2.5 | sqlite | 57.5x | 50.0 to 80.3 | 2x or more | sqlite 28.5x | yes | 0.986 | 11.6 |
+| mem-by-id | memory | 5 | 0.016 | 0.947 | sqlite | 57.6x | 26.3 to 102.7 | 2x or more | sqlite 27.1x | yes | 0.672 | 8.7 |
+| mem-session-range | memory | 5 | 0.211 | 2.6 | sqlite | 12.2x | 10.0 to 14.2 | 2x or more | sqlite 10.5x | yes | 1.6 | 2.4 |
+| mem-agent-newest | memory | 5 | 65.1 | 1.1 | duckdb | 58.9x | 42.1 to 64.6 | 2x or more | duckdb 50.2x | yes | 39.8 | 8.5 |
+| g-top-followed | graph | 5 | 11259 | 110 | duckdb | 101.9x | 100.0 to 105.9 | 2x or more | duckdb 132.1x | yes | 480 | 146 |
+| g-region-pairs | graph | 5 | 5509 | 50.6 | duckdb | 108.8x | 98.7 to 113.3 | 2x or more | duckdb 114.6x | yes | 397 | 84.0 |
+| g-friend-age | graph | 5 | 4720 | 52.1 | duckdb | 90.6x | 87.2 to 91.8 | 2x or more | duckdb 112.8x | yes | 393 | 87.5 |
+| g-two-hop-region | graph | 5 | 4824 | 113 | duckdb | 42.6x | 41.4 to 42.9 | 2x or more | duckdb 50.5x | yes | 570 | 174 |
+| g-two-hop-all | graph | 5 | 34767 | 501 | duckdb | 69.4x | 67.6 to 70.8 | 2x or more | duckdb 99.0x | yes | 3610 | 568 |
+| g-triangles-region | graph | 5 | 3859 | 211 | duckdb | 18.3x | 17.5 to 18.5 | 2x or more | duckdb 24.5x | yes | 803 | 299 |
+| g-reach-all | graph | 5 | 3001 | 186 | duckdb | 16.1x | 15.7 to 16.8 | 2x or more | duckdb 28.5x | yes | 343 | 2282 |
+| g-recommend | graph | 5 | 0.029 | 4.5 | sqlite | 157.0x | 132.4 to 159.7 | 2x or more | sqlite 80.7x | yes | 289 | 14.3 |
+| g-neighbours | graph | 5 | 0.024 | 2.7 | sqlite | 111.7x | 99.2 to 155.0 | 2x or more | sqlite 46.4x | yes | 1.9 | 8.1 |
+| g-node | graph | 5 | 0.016 | 1.2 | sqlite | 75.5x | 52.3 to 85.2 | 2x or more | sqlite 32.4x | yes | 0.727 | 2.4 |
+| g-var-1-3 | graph | 5 | 0.200 | 90.1 | sqlite | 451.3x | 432.8 to 570.8 | 2x or more | sqlite 470.8x | yes | 230 | 468 |
+| g-shortest | graph | 5 | 0.405 | 76.4 | sqlite | 188.5x | 173.9 to 193.4 | 2x or more | sqlite 95.3x | yes | 230 | 699 |
+
+<details><summary>Memory and reads per statement</summary>
+
+Medians over the repetitions. Peak RSS is above the process's value at the start of the statement's runs; "read" is the kernel's `rchar` per run (page cache included); "from disk" is `read_bytes` per run.
+
+| statement | SQLite peak RSS +MiB | DuckDB copy peak RSS +MiB | SQLite read MiB | DuckDB read MiB | SQLite from disk MiB | DuckDB from disk MiB | SQLite heap high water MiB | attached peak RSS +MiB | Parquet peak RSS +MiB |
+|---|---|---|---|---|---|---|---|---|---|
+| tpch-q1 | 2.8 | 0.4 | 1242.60 | 0.00 | 0.00 | 0.00 | 4.9 | 7.4 | 12.3 |
+| tpch-q3 | 0.1 | 7.0 | 3498.82 | 0.00 | 0.00 | 0.00 | 4.2 | 8.6 | 4.7 |
+| tpch-q4 | 0.1 | 3.2 | 428.74 | 0.00 | 0.00 | 0.00 | 4.1 | 67.2 | 1.5 |
+| tpch-q5 | 0.0 | 5.4 | 2751.09 | 0.00 | 0.00 | 0.00 | 2.7 | 2.9 | 5.6 |
+| tpch-q6 | 0.0 | 0.0 | 768.58 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 1.1 |
+| tpch-q10 | 0.0 | 15.5 | 7078.76 | 0.00 | 0.00 | 0.00 | 2.2 | 5.9 | 7.3 |
+| tpch-q12 | 0.0 | 2.7 | 998.95 | 0.00 | 0.00 | 0.00 | 3.1 | 2.7 | 1.5 |
+| tpch-q13 | 0.0 | 3.1 | 6064.30 | 0.00 | 0.00 | 0.00 | 4.1 | 7.1 | 34.6 |
+| tpch-q14 | 0.0 | 7.8 | 1059.28 | 0.00 | 0.00 | 0.00 | 2.1 | 6.2 | 0.9 |
+| tpch-q18 | 0.0 | 40.1 | 839.07 | 0.00 | 0.00 | 0.00 | 2.3 | 57.1 | 47.0 |
+| mem-agent-kind | 0.0 | 0.1 | 258.84 | 0.00 | 0.00 | 0.00 | 4.2 | 0.0 | 0.1 |
+| mem-daily | 0.0 | 0.2 | 242.38 | 0.00 | 0.00 | 0.00 | 4.2 | 0.1 | 0.0 |
+| mem-top-sessions | 0.0 | 0.1 | 15.29 | 0.00 | 0.00 | 0.00 | 2.9 | 0.1 | 0.1 |
+| mem-count | 0.0 | 0.0 | 15.29 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 0.0 |
+| mem-session-newest | 0.0 | 0.2 | 0.00 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 0.3 |
+| mem-by-id | 0.0 | 0.0 | 0.00 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 34.3 |
+| mem-session-range | 0.0 | 0.0 | 0.00 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 0.0 |
+| mem-agent-newest | 0.0 | 0.1 | 224.22 | 0.00 | 0.00 | 0.00 | 2.2 | 0.1 | 0.1 |
+| g-top-followed | 0.0 | 34.6 | 38448.97 | 0.00 | 0.00 | 0.00 | 2.2 | 42.6 | 21.2 |
+| g-region-pairs | 0.5 | 28.5 | 13270.07 | 0.00 | 0.00 | 0.00 | 4.3 | 33.7 | 31.6 |
+| g-friend-age | 1.3 | 23.2 | 13272.02 | 0.00 | 0.00 | 0.00 | 4.3 | 5.6 | 24.9 |
+| g-two-hop-region | 3.3 | 19.4 | 13284.62 | 0.00 | 0.00 | 0.00 | 4.2 | 38.4 | 28.3 |
+| g-two-hop-all | 1.7 | 217.1 | 108195.11 | 0.01 | 0.00 | 0.00 | 5.4 | 165.9 | 217.3 |
+| g-triangles-region | 0.0 | 85.0 | 12501.59 | 0.00 | 0.00 | 0.00 | 2.1 | 236.3 | 45.3 |
+| g-reach-all | 0.0 | 147.2 | 6587.12 | 0.00 | 0.00 | 0.00 | 6.2 | 139.6 | 145.9 |
+| g-recommend | 0.0 | 2.1 | 0.00 | 0.00 | 0.00 | 0.00 | 2.2 | 171.7 | 0.2 |
+| g-neighbours | 0.0 | 0.3 | 0.00 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 0.1 |
+| g-node | 0.0 | 0.0 | 0.00 | 0.00 | 0.00 | 0.00 | 2.1 | 0.0 | 0.0 |
+| g-var-1-3 | 0.0 | 217.8 | 0.00 | 0.00 | 0.00 | 0.00 | 2.4 | 158.5 | 235.3 |
+| g-shortest | 0.0 | 130.0 | 0.00 | 0.00 | 0.00 | 0.00 | 2.3 | 151.9 | 177.0 |
+
+</details>
+
+Short write transactions (insert one row, update one row, commit; 500 each), medians over the repetitions:
+
+| engine | median ms | p99 ms | median ms on CI |
+|---|---|---|---|
+| duckdb_file | 7.6 | 9.2 | 1.9 |
+| sqlite_wal_full | 0.999 | 2.1 | 0.114 |
+| sqlite_wal_normal | 0.011 | 0.025 | 0.021 |
+
+Routing (the approaches of `route_eval.py`, scored on the medians over the repetitions; 0 ties under 1.3 times shown apart; sum of the best engine's medians 1693 ms):
+
+| approach | agrees | agrees, the 30 that are not ties | time lost ms | worst single loss ms | agrees on CI |
+|---|---|---|---|---|---|
+| a. hard rules only (every other read to SQLite) | 8/30 | 8/30 | 79342 | 34266 (g-two-hop-all) | 8/30 |
+| always DuckDB | 22/30 | 22/30 | 180 | 89.9 (g-var-1-3) | 22/30 |
+| b1. statement shape, March 2026 rule | 23/30 | 23/30 | 677 | 438 (tpch-q6) | 23/30 |
+| b2. shape plus plan anchor | 28/30 | 28/30 | 588 | 524 (tpch-q18) | 28/30 |
+| c. plan estimate, loop rows >= 100,000 | 28/30 | 28/30 | 2817 | 2815 (g-reach-all) | 28/30 |
+| f. caller hint (reports marked analytics) | 29/30 | 29/30 | 64.0 | 64.0 (mem-agent-newest) | 29/30 |
+
+Applying changes to a copy of lineitem (6,001,923 rows), ms; each repetition's figure is a median of 3, and the table gives the median over the 5 repetitions with its bootstrap 95%:
+
+| changes (a third each inserts, updates, deletes) | file copy, no index | file copy, unique index on the key | copy in memory, no index | of which reading SQLite (no index) | of which the DuckDB transaction (no index) | peak RSS +MiB (no index) |
+|---|---|---|---|---|---|---|
+| 1 | 11.1 (8.5 to 12.3) | 11.5 (8.8 to 14.4) | 2.7 (2.7 to 2.9) | 0.110 | 11.0 | 1.5 |
+| 100 | 19.1 (17.4 to 19.9) | 21.5 (19.8 to 26.2) | 6.1 (5.7 to 6.6) | 0.420 | 18.7 | 1.5 |
+| 10,000 | 62.0 (61.5 to 62.3) | 89.6 (87.1 to 91.7) | 50.2 (48.4 to 50.9) | 22.8 | 37.2 | 25.8 |
+| 100,000 | 454 (449 to 465) | 642 (629 to 651) | 351 (344 to 362) | 196 | 250 | 75.1 |
+
+| item (median over the repetitions) | value |
+|---|---|
+| initial copy of lineitem through the store's own connection (ms) | 21,933 |
+| peak RSS above start during it (MiB) | 411 |
+| lineitem copy file after the initial copy, then after all applies (MiB) | 180.5, 241.0 |
+| building the unique index on the copy's key (ms) | 474 |
+| copying the file copy into memory (ms), and its RSS growth (MiB) | 1,436, 963 |
+| process RSS at the end, with the file and the memory copy open (MiB) | 1,650 |
+| copy equals SQLite afterwards (rows, sum, key sum), repetitions: file, memory | 5 of 5, 5 of 5 |
+| writer transaction, 1 row, without and with the triggers (ms); with / without | 0.011, 0.017; 1.49 (1.34 to 1.53) |
+| writer transaction, 100 rows, without and with the triggers (ms); with / without | 1.1, 0.897; 0.81 (0.69 to 0.97) |
+| writer transaction, 10,000 rows, without and with the triggers (ms); with / without | 156, 170; 1.09 (1.01 to 1.10) |
+
+Freshness while a writer commits (`mem-agent-kind` every 100 ms for 14 s), medians over the repetitions of each run's statistic. End to end is query in to rows out, including the catch-up the query waited for; its parts follow (routing and translation are not on this path):
+
+| copy | commits/s x rows | arm | queries | end to end p50 ms (95%) | end to end p95 ms | catch-up p50 ms | DuckDB execution p50 ms | rows p50 ms | SQLite same query p50 ms, same writes | SQLite / DuckDB end to end |
+|---|---|---|---|---|---|---|---|---|---|---|
+| file | 50 x 1 | catchup | 78 | 38.8 (34.5 to 39.3) | 44.7 | 21.9 | 16.9 | 0.262 | 422 | 10.9 (10.6 to 12.2)x |
+| file | 50 x 1 | background | 86 | 18.0 (17.5 to 18.4) | 22.9 | 0.001 | 17.7 | 0.297 | 426 | 23.6 (23.2 to 24.3)x |
+| file | 500 x 10 | catchup | 76 | 41.2 (39.7 to 42.2) | 47.4 | 22.3 | 19.1 | 0.261 | 433 | 10.5 (10.3 to 10.9)x |
+| file | 500 x 10 | background | 82 | 22.0 (19.7 to 22.2) | 27.4 | 0.002 | 21.7 | 0.306 | 443 | 20.1 (19.4 to 22.5)x |
+| memory | 50 x 1 | catchup | 78 | 38.5 (37.8 to 43.9) | 45.4 | 7.5 | 30.9 | 0.269 | 410 | 10.6 (9.3 to 10.9)x |
+| memory | 50 x 1 | background | 81 | 32.2 (31.1 to 37.7) | 37.4 | 0.001 | 31.9 | 0.289 | 412 | 12.8 (10.9 to 13.2)x |
+| memory | 500 x 10 | catchup | 75 | 44.9 (42.3 to 48.2) | 48.3 | 9.4 | 34.9 | 0.270 | 422 | 9.4 (8.8 to 10.0)x |
+| memory | 500 x 10 | background | 81 | 35.8 (33.3 to 39.8) | 41.3 | 0.001 | 35.5 | 0.304 | 431 | 12.0 (10.8 to 13.0)x |
+
+How far behind the answers were, the apply, and the writer's commit latency (alone, then with the reader):
+
+| copy | commits/s x rows | arm | staleness p50 ms | staleness p95 ms | staleness max ms | apply p50 ms | changed rows per apply p50 | applies | writer commit p50 ms alone / with | writer commit p99 ms alone / with |
+|---|---|---|---|---|---|---|---|---|---|---|
+| file | 50 x 1 | catchup | 11.1 | 20.9 | 21.9 | 21.9 | 7 | 78 | 0.152 / 0.127 | 0.450 / 0.394 |
+| file | 50 x 1 | background | 524 | 951 | 998 | 21.7 | 50 | 15 | 0.152 / 0.120 | 0.450 / 1.0 |
+| file | 500 x 10 | catchup | 21.1 | 25.3 | 26.5 | 22.2 | 356 | 76 | 0.144 / 0.125 | 2.3 / 1.2 |
+| file | 500 x 10 | background | 553 | 975 | 1013 | 31.1 | 2501 | 15 | 0.144 / 0.133 | 2.3 / 1.4 |
+| memory | 50 x 1 | catchup | 0.000 | 7.3 | 8.7 | 7.5 | 7 | 78 | 0.150 / 0.123 | 0.412 / 0.488 |
+| memory | 50 x 1 | background | 495 | 939 | 984 | 7.3 | 50 | 15 | 0.150 / 0.122 | 0.412 / 0.380 |
+| memory | 500 x 10 | catchup | 9.4 | 13.6 | 14.7 | 9.4 | 366 | 75 | 0.144 / 0.132 | 2.3 / 2.2 |
+| memory | 500 x 10 | background | 532 | 973 | 1003 | 16.8 | 2501 | 15 | 0.144 / 0.129 | 2.3 / 2.3 |
+
+What the reader read during each arm (`rchar`, `read_bytes`, SQLite page cache misses of the store's connection, the background thread's included) and the change-log rows left at its end:
+
+| copy | commits/s x rows | arm | read MiB | from disk MiB | SQLite page cache misses | log rows left |
+|---|---|---|---|---|---|---|
+| file | 50 x 1 | catchup | 2,074 | 0.00 | 459,985 | 36 |
+| file | 50 x 1 | background | 2,332 | 0.00 | 517,130 | 34 |
+| file | 500 x 10 | catchup | 2,105 | 0.00 | 464,720 | 3,540 |
+| file | 500 x 10 | background | 2,397 | 0.00 | 526,955 | 3,260 |
+| memory | 50 x 1 | catchup | 2,074 | 0.00 | 459,857 | 38 |
+| memory | 50 x 1 | background | 2,332 | 0.00 | 517,052 | 34 |
+| memory | 500 x 10 | catchup | 2,105 | 0.00 | 464,689 | 3,560 |
+| memory | 500 x 10 | background | 2,370 | 0.00 | 523,293 | 3,350 |
+
+| copy | reader peak RSS MiB | SQLite file MiB | DuckDB copy file MiB | copy load ms | SQLite query, no writer, ms | copy equals SQLite after the runs |
+|---|---|---|---|---|---|---|
+| file | 1,104 | 1,562.6 | 112.5 | 1,928 | 348 | 5 of 5 |
+| memory | 1,104 | 1,561.6 | n/a (memory) | 1,230 | 337 | 5 of 5 |
+
+Data and files (one build per run):
+
+| item | value |
+|---|---|
+| rows | lineitem 6,001,215, knows 5,000,000, orders 1,500,000, memories 1,000,000, person 1,000,000, part 200,000, customer 150,000, supplier 10,000, nation 25, region 5 |
+| SQLite file with indexes, DuckDB copy file, Parquet snapshot (MiB) | 1541.0, 361.3, 390.8 |
+| load into SQLite, its indexes and ANALYZE, load into DuckDB (ms) | 21,277, 6,144, 5,618 |
+| Parquet snapshot through the attached file (ms, median) | 8,917 |
+| process RSS at the end (MiB, median): oracle, attach and Parquet arm | 578, 894 |
+<!-- timed:end -->
+
 ## Not measured
 
-Real agent-memory traces (the workload here is synthetic); sizes above SF1 and one million rows; a Rust implementation of the copy (Python bounds it from above); a table function in DuckDB over HumemDB's own SQLite connection (the attach arm stands in for it, see section 3); DuckPGQ; DuckDB's `USING KEY` recursion on these graphs; Windows and macOS; the dialect differences on a copy rather than an attached file.
+Real agent-memory traces (the workload here is synthetic); a timed run with more than two DuckDB threads; sizes above SF1 and one million rows; a Rust implementation of the copy (Python bounds it from above); a table function in DuckDB over HumemDB's own SQLite connection (the attach arm stands in for it, see section 3); DuckPGQ; DuckDB's `USING KEY` recursion on these graphs; Windows and macOS; the dialect differences on a copy rather than an attached file.

@@ -1,0 +1,288 @@
+{
+ "copy_load_ms": 1233.3,
+ "duckdb_config": {
+  "memory_limit": "3GB",
+  "threads": 2
+ },
+ "equal_after": [
+  [
+   1101973,
+   546986.2
+  ],
+  [
+   1101973,
+   546986.2
+  ],
+  true
+ ],
+ "files_mib": {
+  "duckdb_copy": null,
+  "sqlite": 1561.6
+ },
+ "median_query_note": "statistics over all queries of a run; e2e_ms is query in to rows out, apply_ms is the catch-up cost (the query waits for it in catchup only)",
+ "order": [
+  "background",
+  "catchup"
+ ],
+ "peak_rss_mib": 1104.0,
+ "query": "mem-agent-kind",
+ "routing_note": "routing and translation are not in this path: recorded as null",
+ "runs": [
+  {
+   "mode": "writer alone",
+   "rate": 50,
+   "rows": 1,
+   "writer": {
+    "commit_max_ms": 313.443,
+    "commit_p50_ms": 0.15,
+    "commit_p95_ms": 0.323,
+    "commit_p99_ms": 0.458,
+    "peak_rss_mib": 1104.0,
+    "txns": 501,
+    "txns_per_s": 50.1
+   }
+  },
+  {
+   "applies": 15,
+   "apply_ms": {
+    "max": 27.663,
+    "p50": 7.483,
+    "p95": 27.663
+   },
+   "changed_rows_per_apply": {
+    "max": 50,
+    "p50": 50
+   },
+   "duckdb_query_ms_p50": 32.176,
+   "e2e_ms": {
+    "max": 80.934,
+    "p50": 32.177,
+    "p95": 37.087
+   },
+   "log_rows_left": 34,
+   "mode": "background",
+   "parts_ms_p50": {
+    "catch_up": 0.001,
+    "execute": 31.869,
+    "routing": null,
+    "rows_to_results": 0.28,
+    "translation": null
+   },
+   "parts_ms_p95": {
+    "catch_up": 0.002,
+    "execute": 36.805,
+    "routing": null,
+    "rows_to_results": 0.358,
+    "translation": null
+   },
+   "queries": 81,
+   "rate": 50,
+   "rchar_mib": 2331.58,
+   "read_bytes_mib": 0.0,
+   "rows": 1,
+   "sqlite_cache_misses": 517052,
+   "sqlite_query_ms_p50_under_writes": 411.894,
+   "staleness_ms_at_query": {
+    "max": 984.02,
+    "p50": 502.676,
+    "p95": 927.453
+   },
+   "writer": {
+    "commit_max_ms": 19.548,
+    "commit_p50_ms": 0.124,
+    "commit_p95_ms": 0.291,
+    "commit_p99_ms": 1.02,
+    "peak_rss_mib": 1104.0,
+    "txns": 751,
+    "txns_per_s": 50.1
+   }
+  },
+  {
+   "applies": 78,
+   "apply_ms": {
+    "max": 10.022,
+    "p50": 7.504,
+    "p95": 9.415
+   },
+   "changed_rows_per_apply": {
+    "max": 28,
+    "p50": 7
+   },
+   "duckdb_query_ms_p50": 30.895,
+   "e2e_ms": {
+    "max": 47.708,
+    "p50": 38.124,
+    "p95": 44.555
+   },
+   "log_rows_left": 36,
+   "mode": "catchup",
+   "parts_ms_p50": {
+    "catch_up": 7.517,
+    "execute": 30.625,
+    "routing": null,
+    "rows_to_results": 0.272,
+    "translation": null
+   },
+   "parts_ms_p95": {
+    "catch_up": 9.44,
+    "execute": 35.5,
+    "routing": null,
+    "rows_to_results": 0.336,
+    "translation": null
+   },
+   "queries": 78,
+   "rate": 50,
+   "rchar_mib": 2074.06,
+   "read_bytes_mib": 0.0,
+   "rows": 1,
+   "sqlite_cache_misses": 459944,
+   "sqlite_query_ms_p50_under_writes": 413.798,
+   "staleness_ms_at_query": {
+    "max": 10.672,
+    "p50": 0.789,
+    "p95": 9.164
+   },
+   "writer": {
+    "commit_max_ms": 23.295,
+    "commit_p50_ms": 0.134,
+    "commit_p95_ms": 0.294,
+    "commit_p99_ms": 0.498,
+    "peak_rss_mib": 1104.0,
+    "txns": 751,
+    "txns_per_s": 50.1
+   }
+  },
+  {
+   "mode": "writer alone",
+   "rate": 500,
+   "rows": 10,
+   "writer": {
+    "commit_max_ms": 29.831,
+    "commit_p50_ms": 0.144,
+    "commit_p95_ms": 0.229,
+    "commit_p99_ms": 2.302,
+    "peak_rss_mib": 1104.0,
+    "txns": 5000,
+    "txns_per_s": 499.1
+   }
+  },
+  {
+   "applies": 15,
+   "apply_ms": {
+    "max": 24.819,
+    "p50": 15.347,
+    "p95": 24.819
+   },
+   "changed_rows_per_apply": {
+    "max": 2501,
+    "p50": 2501
+   },
+   "duckdb_query_ms_p50": 33.256,
+   "e2e_ms": {
+    "max": 55.05,
+    "p50": 33.257,
+    "p95": 39.49
+   },
+   "log_rows_left": 2960,
+   "mode": "background",
+   "parts_ms_p50": {
+    "catch_up": 0.001,
+    "execute": 32.95,
+    "routing": null,
+    "rows_to_results": 0.292,
+    "translation": null
+   },
+   "parts_ms_p95": {
+    "catch_up": 0.002,
+    "execute": 39.129,
+    "routing": null,
+    "rows_to_results": 0.378,
+    "translation": null
+   },
+   "queries": 81,
+   "rate": 500,
+   "rchar_mib": 2370.38,
+   "read_bytes_mib": 0.0,
+   "rows": 10,
+   "sqlite_cache_misses": 523293,
+   "sqlite_query_ms_p50_under_writes": 417.347,
+   "staleness_ms_at_query": {
+    "max": 1005.854,
+    "p50": 511.492,
+    "p95": 959.117
+   },
+   "writer": {
+    "commit_max_ms": 33.864,
+    "commit_p50_ms": 0.119,
+    "commit_p95_ms": 0.217,
+    "commit_p99_ms": 2.251,
+    "peak_rss_mib": 1104.0,
+    "txns": 7501,
+    "txns_per_s": 500.1
+   }
+  },
+  {
+   "applies": 75,
+   "apply_ms": {
+    "max": 15.947,
+    "p50": 9.806,
+    "p95": 13.657
+   },
+   "changed_rows_per_apply": {
+    "max": 1451,
+    "p50": 366
+   },
+   "duckdb_query_ms_p50": 35.144,
+   "e2e_ms": {
+    "max": 50.755,
+    "p50": 44.852,
+    "p95": 48.287
+   },
+   "log_rows_left": 3370,
+   "mode": "catchup",
+   "parts_ms_p50": {
+    "catch_up": 9.895,
+    "execute": 34.85,
+    "routing": null,
+    "rows_to_results": 0.27,
+    "translation": null
+   },
+   "parts_ms_p95": {
+    "catch_up": 13.884,
+    "execute": 37.573,
+    "routing": null,
+    "rows_to_results": 0.346,
+    "translation": null
+   },
+   "queries": 75,
+   "rate": 500,
+   "rchar_mib": 2128.64,
+   "read_bytes_mib": 0.0,
+   "rows": 10,
+   "sqlite_cache_misses": 468003,
+   "sqlite_query_ms_p50_under_writes": 428.226,
+   "staleness_ms_at_query": {
+    "max": 15.608,
+    "p50": 9.47,
+    "p95": 14.025
+   },
+   "writer": {
+    "commit_max_ms": 25.531,
+    "commit_p50_ms": 0.132,
+    "commit_p95_ms": 0.227,
+    "commit_p99_ms": 2.248,
+    "peak_rss_mib": 1104.0,
+    "txns": 7493,
+    "txns_per_s": 499.4
+   }
+  }
+ ],
+ "sqlite_query_ms_idle": 336.37,
+ "store": "memory",
+ "versions": {
+  "apsw": "3.54.1.0",
+  "duckdb": "2.0.1",
+  "pyarrow": "26.0.1",
+  "sqlite": "3.54.1"
+ }
+}

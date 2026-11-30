@@ -4,6 +4,11 @@
 //! the run-time counters, the memory high-water mark, the pages read cold and warm, and the
 //! execution time, both sides interleaved on one connection. One JSON object per line.
 //!
+//! It also times each side end to end, query in and results out (owner rule of 2026-12-01 on
+//! #96): compile (the compiled side only), prepare and bind, then step every row and turn it
+//! into owned values. Each part is timed inside the same run, so the parts add up to the whole.
+//! Per workload it records the load time and the file size, per part the peak RSS.
+//!
 //! Usage: `humemdb-overhead --part <part> --out <file.jsonl> [--budget-ms N] [--dir D]
 //! [--commit SHA]`, with part one of conformance, tpch-small, tpch-large, ldbc-small,
 //! ldbc-large, labels-small, labels-large, or the same with `-tiny` for a smoke run.
@@ -378,6 +383,125 @@ fn timing(
     Ok((ta, tb))
 }
 
+/// Step to the end and turn every row into owned values, as a caller receives its results.
+fn collect(st: &mut Statement<'_>) -> rusqlite::Result<Vec<Vec<Sql>>> {
+    let cols = st.column_count();
+    let mut rows = st.raw_query();
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let mut line = Vec::with_capacity(cols);
+        for i in 0..cols {
+            line.push(row.get::<_, Sql>(i)?);
+        }
+        out.push(line);
+    }
+    Ok(out)
+}
+
+/// What one side of the end-to-end timing starts from: Cypher to compile, or SQL as written.
+enum Source<'a> {
+    Cypher(&'a str, &'a Adapted, &'a Value),
+    Sql(&'a str, &'a Binds),
+}
+
+/// Compile a statement to its first SQL step and the values of its binds.
+fn compile_once(q: &str, ad: &Adapted, params: &Value) -> Result<(String, Binds), String> {
+    let program =
+        compile(q, &ad.mapping, Dialect::Sqlite, &Options::default()).map_err(|e| e.to_string())?;
+    let Some(Step::Query { sql, binds }) = program.steps.into_iter().next() else {
+        return Err("no step".into());
+    };
+    let values = binds
+        .iter()
+        .map(|b| to_sql(params.get(&b.parameter).unwrap_or(&Value::Null), b.json))
+        .collect();
+    Ok((sql, Binds::Positional(values)))
+}
+
+/// The four times of one end-to-end run: whole, compile, prepare and bind, step and results.
+#[derive(Default)]
+struct E2e {
+    total: Vec<u64>,
+    compile: Vec<u64>,
+    prepare: Vec<u64>,
+    run: Vec<u64>,
+}
+
+impl E2e {
+    fn record(self, compiled: bool) -> Value {
+        json!({
+            "e2e_ns": summary(self.total),
+            "e2e_compile_ns": if compiled { summary(self.compile) } else { Value::Null },
+            "e2e_prepare_ns": summary(self.prepare),
+            "e2e_run_ns": summary(self.run),
+        })
+    }
+}
+
+fn e2e_one(db: &Connection, src: &Source<'_>, acc: &mut E2e) -> Result<u64, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let t0 = Instant::now();
+    let owned;
+    let (sql, binds) = match src {
+        Source::Cypher(q, ad, params) => {
+            owned = compile_once(q, ad, params)?;
+            (owned.0.as_str(), &owned.1)
+        }
+        Source::Sql(sql, b) => (*sql, *b),
+    };
+    let t1 = Instant::now();
+    let mut st = db.prepare(sql).map_err(err)?;
+    bind(&mut st, binds).map_err(err)?;
+    let t2 = Instant::now();
+    let rows = collect(&mut st).map_err(err)?;
+    drop(st);
+    let t3 = Instant::now();
+    drop(std::hint::black_box(rows));
+    let ns = |a: Instant, b: Instant| (b - a).as_nanos() as u64;
+    acc.compile.push(ns(t0, t1));
+    acc.prepare.push(ns(t1, t2));
+    acc.run.push(ns(t2, t3));
+    acc.total.push(ns(t0, t3));
+    Ok(ns(t0, t3))
+}
+
+/// End-to-end times of both sides, interleaved (ABAB, then BABA), within half the budget.
+fn e2e_timing(
+    db: &Connection,
+    a: &Source<'_>,
+    b: Option<&Source<'_>>,
+    budget_ns: u64,
+) -> Result<(E2e, E2e), String> {
+    let (mut ta, mut tb) = (E2e::default(), E2e::default());
+    let mut one = e2e_one(db, a, &mut E2e::default())?;
+    if let Some(s) = b {
+        one += e2e_one(db, s, &mut E2e::default())?;
+    }
+    let n = (budget_ns / 2 / one.max(1)).clamp(5, 1000);
+    for i in 0..n {
+        let hand_first = i % 2 == 1;
+        if hand_first && let Some(s) = b {
+            e2e_one(db, s, &mut tb)?;
+        }
+        e2e_one(db, a, &mut ta)?;
+        if !hand_first && let Some(s) = b {
+            e2e_one(db, s, &mut tb)?;
+        }
+    }
+    Ok((ta, tb))
+}
+
+/// The process's peak resident set (VmHWM), in KiB.
+fn peak_rss_kib() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("VmHWM:")
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        })
+}
+
 struct Compiled {
     sql: String,
     binds: Binds,
@@ -489,8 +613,23 @@ fn measure(
                 let other = hand.as_ref().map(|(sql, _)| (*sql, &hand_binds));
                 let (ta, tb) = timing(db, (&c.sql, &c.binds), other, budget).map_err(err)?;
                 r["exec_ns"] = summary(ta);
+                // end to end: in the A/A arm the compiled side is the hand SQL, with no compile
+                let aa = rec.get("aa").is_some();
+                let a = if aa {
+                    Source::Sql(&c.sql, &c.binds)
+                } else {
+                    Source::Cypher(&p.cypher, ad, &p.params)
+                };
+                let other = hand.as_ref().map(|(sql, _)| Source::Sql(sql, &hand_binds));
+                let (ea, eb) = e2e_timing(db, &a, other.as_ref(), budget)?;
+                for (k, v) in ea.record(!aa).as_object().into_iter().flatten() {
+                    r[k] = v.clone();
+                }
                 if let Some((_, mut h)) = hand {
                     h["exec_ns"] = summary(tb);
+                    for (k, v) in eb.record(false).as_object().into_iter().flatten() {
+                        h[k] = v.clone();
+                    }
                     rec["rows_match"] = json!(h["digest"] == r["run"]["digest"]);
                     rec["hand"] = h;
                 }
@@ -504,14 +643,16 @@ fn measure(
 fn run_workload(cx: &mut Ctx<'_>, w: &Workload) -> Result<(), String> {
     let t = Instant::now();
     let file = build(&cx.cfg.dir, w).map_err(|e| format!("{}: {e}", w.name))?;
+    let load = t.elapsed();
     let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-    eprintln!("{}: built {bytes} bytes in {:?}", w.name, t.elapsed());
+    eprintln!("{}: built {bytes} bytes in {load:?}", w.name);
     let db = open(&file).map_err(|e| e.to_string())?;
     let ad = adapt(&w.mapping);
     writeln!(
         cx.out,
         "{}",
         json!({"kind": "workload", "part": cx.cfg.part, "workload": w.name, "file_bytes": bytes,
+               "load_ns": load.as_nanos() as u64,
                "left_out_labels": ad.left_out_labels, "left_out_types": ad.left_out_types})
     )
     .map_err(|e| e.to_string())?;
@@ -624,5 +765,11 @@ fn main() -> Result<(), String> {
         }
         _ => return Err(format!("unknown part {}", cfg.part)),
     }
+    writeln!(
+        cx.out,
+        "{}",
+        json!({"kind": "process", "part": cfg.part, "peak_rss_kib": peak_rss_kib()})
+    )
+    .map_err(|e| e.to_string())?;
     cx.out.flush().map_err(|e| e.to_string())
 }

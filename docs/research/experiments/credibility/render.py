@@ -286,6 +286,11 @@ def block_papers(pa):
     return table(["paper", "grade", "venue", "flags besides `not-reproduced`"], rows)
 
 
+def block_papers_weak(pa):
+    rows = [p for p in sorted(pa.values(), key=lambda p: p["key"]) if p["grade"] in ("weak", "unusable")]
+    return table(["paper", "flags besides `not-reproduced`"], [(paper_label(p), code_list(f for f in p["flags"] if f != "not-reproduced")) for p in rows])
+
+
 def block_paper_facts(pa):
     rows = []
     for p in sorted(pa.values(), key=lambda p: (ORDER[p["grade"]], p["key"])):
@@ -412,7 +417,7 @@ def blocks():
         "weak-projects": block_projects(pr, "weak"), "caution-projects": block_projects(pr, "caution"),
         "clean-projects": ", ".join(label(p) for p in sorted(pr.values(), key=lambda p: p["repo"].lower())
                                     if p["grade"] == "no flag"),
-        "project-facts": block_project_facts(pr), "papers": block_papers(pa), "paper-facts": block_paper_facts(pa),
+        "project-facts": block_project_facts(pr), "papers": block_papers(pa), "papers-weak": block_papers_weak(pa), "paper-facts": block_paper_facts(pa),
         "conclusions": block_conclusions(pr, pa), "quotes": block_quotes(quotes), "quote-counts": quote_counts(quotes),
         "weakest": block_weakest(pr, pa), "projects-all": block_projects_all(pr), "packages": block_excluded(), "web": block_web(web), "web-failed": block_web_failed(web),
         "fetched": "Fetched %s." % read("meta.json")["fetched"],

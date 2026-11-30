@@ -1,19 +1,30 @@
-//! The version 0 statements of the agent Cypher corpus
-//! (`docs/research/experiments/agent-cypher`), through the crate's parser.
+//! The agent Cypher corpus (`docs/research/experiments/agent-cypher`) through the crate's
+//! parser and syntax tree.
 
-use humemdb_cypher::syntax;
-use std::collections::HashMap;
+use humemdb_cypher::syntax::{self, Error};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-/// (id, statement) for every statement the corpus classifies as version 0.
-pub fn version_0_statements() -> Vec<(String, String)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/research/experiments/agent-cypher");
-    let read = |p: &str| {
-        std::fs::read_to_string(dir.join(p))
-            .unwrap_or_else(|e| panic!("{p}: {e} (the test needs the repository)"))
-    };
-    let statements: HashMap<String, String> = read("corpus/statements.jsonl")
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(p: &str) -> String {
+    std::fs::read_to_string(repo().join(p))
+        .unwrap_or_else(|e| panic!("{p}: {e} (the test needs the repository)"))
+}
+
+struct Statement {
+    id: String,
+    v0: bool,
+    features: Vec<String>,
+    text: String,
+}
+
+/// Every classified statement of the corpus, with its verdict and features.
+fn corpus() -> Vec<Statement> {
+    let dir = "docs/research/experiments/agent-cypher";
+    let texts: HashMap<String, String> = read(&format!("{dir}/corpus/statements.jsonl"))
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
         .map(|v| {
@@ -23,37 +34,81 @@ pub fn version_0_statements() -> Vec<(String, String)> {
             )
         })
         .collect();
-    read("results/classified.jsonl")
+    read(&format!("{dir}/results/classified.jsonl"))
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-        .filter(|v| v["verdict"] == "v0")
         .map(|v| {
             let id = v["id"].as_str().unwrap().to_string();
-            let q = statements[&id].clone();
-            (id, q)
+            Statement {
+                text: texts[&id].clone(),
+                v0: v["verdict"] == "v0",
+                features: v["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f.as_str().unwrap().to_string())
+                    .collect(),
+                id,
+            }
         })
         .collect()
 }
 
 #[test]
-fn every_version_0_statement_parses() {
-    let all = version_0_statements();
+fn every_version_0_statement_becomes_a_tree() {
+    let all: Vec<_> = corpus().into_iter().filter(|s| s.v0).collect();
     assert_eq!(all.len(), 158);
     let failed: Vec<_> = all
         .iter()
-        .filter(|(_, q)| syntax::check(q).is_err())
-        .map(|(id, _)| id)
+        .filter_map(|s| {
+            syntax::parse(&s.text)
+                .err()
+                .map(|e| format!("{}: {e}", s.id))
+        })
         .collect();
-    assert!(failed.is_empty(), "{failed:?}");
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn every_write_is_refused_with_a_write_row_or_an_earlier_refusal() {
+    let mut writes = 0;
+    for s in corpus() {
+        if !s.features.iter().any(|f| f.starts_with("write.")) {
+            continue;
+        }
+        writes += 1;
+        match syntax::parse(&s.text) {
+            Ok(_) => panic!("{}: a write became a read tree", s.id),
+            Err(Error::Unsupported(_)) | Err(Error::Syntax(_)) => {}
+        }
+    }
+    assert!(writes > 100, "{writes}");
+}
+
+/// What the tree does with the statements outside version 0, by outcome. Printed with
+/// `cargo test -p humemdb-cypher --test agent_corpus -- --nocapture outside`.
+#[test]
+fn outside_version_0_nothing_panics() {
+    let mut outcome: BTreeMap<String, usize> = BTreeMap::new();
+    for s in corpus().into_iter().filter(|s| !s.v0) {
+        let key = match syntax::parse(&s.text) {
+            Ok(_) => "tree (the resolver decides)".to_string(),
+            Err(Error::Unsupported(u)) => format!("refused: {}", u.feature),
+            Err(Error::Syntax(_)) => "syntax error".to_string(),
+        };
+        *outcome.entry(key).or_default() += 1;
+    }
+    println!("{outcome:#?}");
+    assert_eq!(outcome.values().sum::<usize>(), 310);
 }
 
 #[test]
 fn a_misspelled_return_is_reported_at_the_word() {
     let mut checked = 0;
     let word = |b: Option<&u8>| b.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
-    for (id, q) in version_0_statements() {
+    for s in corpus().into_iter().filter(|s| s.v0) {
         // the first whole word RETURN in any case, as in the experiment's `keyword_typo`
-        let upper = q.to_ascii_uppercase();
+        let upper = s.text.to_ascii_uppercase();
         let b = upper.as_bytes();
         let Some(at) = upper
             .match_indices("RETURN")
@@ -62,10 +117,42 @@ fn a_misspelled_return_is_reported_at_the_word() {
         else {
             continue;
         };
-        let broken = format!("{}RETRUN{}", &q[..at], &q[at + 6..]);
-        let e = syntax::check(&broken).expect_err(&id);
-        assert_eq!(e.span.start, at, "{id}: {e}");
+        let broken = format!("{}RETRUN{}", &s.text[..at], &s.text[at + 6..]);
+        let e = syntax::parse(&broken).expect_err(&s.id);
+        assert_eq!(e.span().start, at, "{}: {e}", s.id);
         checked += 1;
     }
     assert!(checked > 100, "{checked}");
+}
+
+/// Every id the crate refuses with is a row of the support matrix, or an `ext.*` id of the
+/// corpus classifier, so the error and the matrix cannot disagree.
+#[test]
+fn every_refusal_id_is_listed() {
+    let mut known: HashSet<String> = read("docs/research/cypher-support-matrix.csv")
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split(',').next())
+        .filter(|id| id.contains('.'))
+        .map(str::to_string)
+        .collect();
+    let classify = read("docs/research/experiments/agent-cypher/classify.py");
+    for piece in classify.split('"').skip(1).step_by(2) {
+        if piece.starts_with("ext.") {
+            known.insert(piece.to_string());
+        }
+    }
+    let src = read("crates/humemdb-cypher/src/syntax/from_decypher.rs");
+    let mut used = 0;
+    for piece in src.split('"').skip(1).step_by(2) {
+        let prefix = ["read.", "write.", "schema.", "ext."];
+        if prefix.iter().any(|p| piece.starts_with(p)) && !piece.contains(' ') {
+            assert!(
+                known.contains(piece),
+                "{piece} is not in the matrix or the classifier"
+            );
+            used += 1;
+        }
+    }
+    assert!(used > 20, "{used}");
 }

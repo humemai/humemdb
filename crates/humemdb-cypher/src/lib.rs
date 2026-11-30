@@ -93,13 +93,19 @@ pub enum Step {
     /// A unique index over values that repeat fails with SQLite's `UNIQUE constraint failed`,
     /// which is where Neo4j raises `Neo.ClientError.Schema.ConstraintCreationFailed`.
     Execute { sql: String, binds: Vec<plan::Bind> },
+    /// Run `sql`, with one value per placeholder, before the steps after it. When it returns a
+    /// row, the runner stops, rolls back, and raises the error of that row, its first column the
+    /// Neo4j code and its second the message. A read with a search procedure starts with them:
+    /// they name the fix when the FTS5 table, the `vec1` table, or the `vec1` extension is
+    /// missing on the caller's connection, since `compile` cannot see it.
+    Check { sql: String, binds: Vec<plan::Bind> },
 }
 
 /// What a program does to the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Access {
-    /// Reads only: every step is a `Query`.
+    /// Reads only: every step is a `Query`, after the `Check` steps of a search.
     ReadOnly,
     /// Creates indexes: `Execute` steps, after the checks (`Query` steps) that may stop them, and
     /// no rows come back.
@@ -158,11 +164,20 @@ pub fn compile(
             json: planned.binds.iter().any(|b| b.parameter == *name && b.json),
         })
         .collect();
-    Ok(Program {
-        steps: vec![Step::Query {
+    let mut steps: Vec<Step> = planned
+        .checks
+        .into_iter()
+        .map(|sql| Step::Check {
             sql,
-            binds: planned.binds,
-        }],
+            binds: Vec::new(),
+        })
+        .collect();
+    steps.push(Step::Query {
+        sql,
+        binds: planned.binds,
+    });
+    Ok(Program {
+        steps,
         parameters,
         columns: planned
             .columns

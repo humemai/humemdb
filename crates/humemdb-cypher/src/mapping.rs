@@ -136,6 +136,49 @@ pub struct RelationshipSource {
 pub struct Mapping {
     pub nodes: Vec<NodeSource>,
     pub relationships: Vec<RelationshipSource>,
+    /// The search indexes that `db.index.fulltext.queryNodes` and `db.index.vector.queryNodes`
+    /// read, by the names the statements use. Declared, never inferred.
+    pub search: Vec<SearchIndex>,
+}
+
+/// The kind of a search index, and how its score is computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    /// An FTS5 table, ranked by `bm25()`. The score is `-bm25()`, so that a higher score is a
+    /// better match, as in Neo4j; the values differ from Lucene's (docs in the conformance
+    /// crate's README, "Search procedures").
+    FullText,
+    /// A `vec1` table, searched by its own index (none, flat, or IVF), with the score computed
+    /// from the stored vector as Neo4j computes it for this similarity.
+    Vector(Similarity),
+}
+
+/// The similarity of a vector index, as Neo4j's `vector.similarity_function` names it. The
+/// `vec1` table must be built with the matching distance (`cos` or `l2`), since its index
+/// chooses the candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Similarity {
+    /// Score `(1 + cos) / 2`, from `vec1_cos_distance`.
+    Cosine,
+    /// Score `1 / (1 + d²)`, from `vec1_l2_distance`, which returns the squared distance.
+    Euclidean,
+}
+
+/// A search index over one node table: the FTS5 or `vec1` table that holds it, whose `rowid`
+/// is the node table's single key column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchIndex {
+    /// The index name in the statements (`db.index.vector.queryNodes('name', ...)`).
+    pub name: String,
+    pub kind: SearchKind,
+    /// The node table whose rows the index ranks; its key is one integer column.
+    pub table: String,
+    /// The FTS5 or `vec1` virtual table.
+    pub search_table: String,
+    /// The columns of `search_table`: for FTS5 the indexed text columns (the `LIKE` fallback
+    /// for queries shorter than three characters on a `trigram` table reads them), for `vec1`
+    /// the one vector column.
+    pub columns: Vec<String>,
 }
 
 /// What inference reports so that a person can check it.
@@ -623,7 +666,28 @@ impl Mapping {
                 }
             }
         }
+        // a search index ranks one node table by its one key column; its own table is virtual
+        // and need not be in the catalog
+        for s in &self.search {
+            let n = self
+                .nodes
+                .iter()
+                .find(|n| n.table == s.table)
+                .ok_or_else(|| MappingError::UnknownTable(s.table.clone()))?;
+            let columns = match s.kind {
+                SearchKind::FullText => !s.columns.is_empty(),
+                SearchKind::Vector(_) => s.columns.len() == 1,
+            };
+            if n.key.len() != 1 || !columns {
+                return Err(MappingError::ColumnCount(s.name.clone()));
+            }
+        }
         Ok(())
+    }
+
+    /// The search index of a name, as the statement wrote it.
+    pub fn search_index(&self, name: &str) -> Option<usize> {
+        self.search.iter().position(|s| s.name == name)
     }
 
     /// The node sources (indexes into `nodes`) that carry `label`.

@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+      - name: vec1, the SQLite extension that the vector search cases load (#85)
+        run: bash crates/humemdb-conformance/tools/vec1.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Lints

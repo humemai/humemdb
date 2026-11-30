@@ -1,0 +1,168 @@
+"""Record the search cases of humemdb#85 once from a throwaway Neo4j.
+
+usage: record_search.py BOLT_URL PASSWORD   (tools/record_search.sh starts and removes the container)
+
+This file holds the fixture: it writes fixtures/search/memory/{schema.sql,data.sql,mapping.json},
+loads the same graph into Neo4j with a full-text index (standard analyzer), a CJK full-text index
+(`cjk` analyzer), and a cosine vector index, runs every case in a transaction that is rolled back,
+and writes fixtures/search/cases.jsonl. Scores are recorded as Neo4j gave them; the runner compares
+only the order they sort (column names in `scores`). Embedding components are exact in float32,
+so Neo4j and vec1 hold the same vectors, and texts and vectors are chosen so that no two hits of a
+case tie.
+"""
+import json
+import math
+import sys
+from pathlib import Path
+
+from neo4j import GraphDatabase
+from neo4j.exceptions import Neo4jError
+from neo4j.graph import Node, Relationship
+
+OUT = Path(__file__).resolve().parent.parent / "fixtures" / "search"
+TOPICS = [(1, "databases"), (2, "travel"), (3, "cooking")]
+MEMORIES = [
+    (1, "SQLite stores the whole database in one file", "fact", 1, [1.0, 0.5, 0.0, 0.25]),
+    (2, "The database keeps every memory of the agent in SQLite", "fact", 1, [0.75, 0.5, 0.25, 0.125]),
+    (3, "A vector index ranks the nearest memories", "fact", 1, [0.5, 1.0, 0.25, 0.5]),
+    (4, "Full text search ranks the documents by BM25", "note", 1, [0.25, 0.75, 1.0, 0.0625]),
+    (5, "The train to the coast leaves at nine", "event", 2, [-0.5, 0.25, 0.5, 1.0]),
+    (6, "Pack the database notes before the long train trip", "task", 2, [0.0625, -0.25, 0.75, 1.0]),
+    (7, "Bake the bread for forty minutes", "task", 3, [-1.0, 0.5, 0.25, 0.75]),
+    (8, "我在北京大学学习数据库", "note", 1, [0.5, 0.25, -0.5, 0.75]),
+    (9, "北京是中国的首都", "fact", 2, [-0.25, 0.75, -0.5, 0.5]),
+    (10, "数据库很重要", "fact", 1, [0.75, -0.25, 0.5, 0.25]),
+    (11, "東京でデータベースを勉強する", "note", 1, [0.25, 0.5, 0.75, -0.5]),
+    (12, "서울에서 데이터베이스를 공부한다", "note", 1, [1.0, -0.5, 0.25, 0.5]),
+    (13, "서울은 한국의 수도", "fact", 2, [-0.75, -0.25, 1.0, 0.5]),
+]
+E1 = [1.0, 0.5, 0.25, 0.25]
+E2 = [0.25, 0.5, 1.0, 0.5]
+FT = "db.index.fulltext.queryNodes"
+VQ = "db.index.vector.queryNodes"
+CASES = [
+    # id, group, statement, params, ordered, score columns
+    ("ft.alone", "fulltext", f"CALL {FT}('memory_text', $q) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC", {"q": "database"}, True, ["score"]),
+    ("ft.limit_node", "fulltext", f"CALL {FT}('memory_text', $q, {{limit: 2}}) YIELD node AS m, score RETURN m, score ORDER BY score DESC", {"q": "sqlite"}, True, ["score"]),
+    ("ft.filter", "fulltext", f"CALL {FT}('memory_text', $q) YIELD node, score WHERE node.kind = $kind RETURN node.text AS text ORDER BY score DESC", {"q": "database", "kind": "fact"}, True, []),
+    ("ft.standalone", "fulltext", f"CALL {FT}('memory_text', $q, {{limit: $limit}}) YIELD node, score", {"q": "train", "limit": 5}, False, ["score"]),
+    ("ft.match_after", "fulltext", f"CALL {FT}('memory_text', $q) YIELD node, score MATCH (node)-[:ABOUT]->(t:Topic) RETURN node.id AS id, t.name AS topic ORDER BY score DESC", {"q": "ranks"}, True, []),
+    ("ft.with_count", "fulltext", f"CALL {FT}('memory_text', $q) YIELD node WITH node.kind AS kind, count(*) AS n RETURN kind, n", {"q": "database"}, False, []),
+    ("ft.no_index", "fulltext", f"CALL {FT}('nope', $q) YIELD node RETURN node.id AS id", {"q": "database"}, False, []),
+    ("ft.cjk_zh2", "cjk", f"CALL {FT}('memory_cjk', $q) YIELD node RETURN node.id AS id", {"q": "北京"}, False, []),
+    ("ft.cjk_zh3", "cjk", f"CALL {FT}('memory_cjk', $q) YIELD node RETURN node.id AS id", {"q": "数据库"}, False, []),
+    ("ft.cjk_ja", "cjk", f"CALL {FT}('memory_cjk', $q) YIELD node RETURN node.id AS id", {"q": "データ"}, False, []),
+    ("ft.cjk_ko2", "cjk", f"CALL {FT}('memory_cjk', $q) YIELD node RETURN node.id AS id", {"q": "서울"}, False, []),
+    ("vec.alone", "vector", f"CALL {VQ}('memory_embedding', $k, $e) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC", {"k": 3, "e": E1}, True, ["score"]),
+    ("vec.threshold_filter", "vector", f"CALL {VQ}('memory_embedding', $limit, $embedding) YIELD node, score WHERE score >= $threshold AND node.kind = $kind RETURN node AS m, score ORDER BY score DESC", {"limit": 6, "embedding": E1, "threshold": 0.8, "kind": "fact"}, True, ["score"]),
+    ("vec.match_after", "vector", f"CALL {VQ}('memory_embedding', 4, $e) YIELD node AS m, score MATCH (m)-[:ABOUT]->(t:Topic) RETURN m.id AS id, t.name AS topic, score ORDER BY score DESC", {"e": E2}, True, ["score"]),
+    ("vec.round", "vector", f"CALL {VQ}('memory_embedding', 2, $embedding) YIELD node, score RETURN node.id AS id, round(score, 3) AS score", {"embedding": E2}, False, ["score"]),
+    ("vec.standalone", "vector", f"CALL {VQ}('memory_embedding', 2, $e)", {"e": E1}, False, ["score"]),
+    ("vec.no_index", "vector", f"CALL {VQ}('memory_text', 2, $e) YIELD node RETURN node.id AS id", {"e": E1}, False, []),
+]
+
+
+def enc(v):
+    if isinstance(v, Node):
+        return {"$node": {"labels": sorted(v.labels), "properties": {k: enc(x) for k, x in sorted(v.items())}}}
+    if isinstance(v, Relationship):
+        return {"$relationship": {"type": v.type, "properties": {k: enc(x) for k, x in sorted(v.items())}}}
+    if isinstance(v, (list, tuple)):
+        return [enc(x) for x in v]
+    if isinstance(v, dict):
+        return {k: enc(x) for k, x in v.items()}
+    return v
+
+
+def lit(v):
+    return "'" + v.replace("'", "''") + "'" if isinstance(v, str) else json.dumps(v)
+
+
+def write_fixture():
+    d = OUT / "memory"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "schema.sql").write_text(
+        "CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n"
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL,\n"
+        "  topic_id INTEGER NOT NULL REFERENCES topic(id), embedding TEXT NOT NULL);\n"
+        "-- the indexes that the search procedures read, by the names of the mapping\n"
+        "CREATE VIRTUAL TABLE memory_text USING fts5(text, content='memory', content_rowid='id');\n"
+        "CREATE VIRTUAL TABLE memory_cjk USING fts5(text, kind, content='memory', content_rowid='id', tokenize='trigram');\n"
+        "CREATE VIRTUAL TABLE memory_vec USING vec1(vector);\n")
+    rows = [f"INSERT INTO topic VALUES({i}, {lit(n)});" for i, n in TOPICS]
+    rows += [f"INSERT INTO memory VALUES({i}, {lit(t)}, {lit(k)}, {tp}, {lit(json.dumps(e))});" for i, t, k, tp, e in MEMORIES]
+    rows += ["INSERT INTO memory_text(memory_text) VALUES('rebuild');",
+             "INSERT INTO memory_cjk(memory_cjk) VALUES('rebuild');",
+             "INSERT INTO memory_vec(rowid, vector) SELECT id, vec1_from_json(embedding) FROM memory;",
+             "INSERT INTO memory_vec(cmd, arg) VALUES('rebuild', '{index:\"flat\", distance:\"cos\"}');"]
+    (d / "data.sql").write_text("\n".join(rows) + "\n")
+    prop = lambda n, t: {"name": n, "column": n, "type": t}
+    mapping = {
+        "nodes": [
+            {"table": "topic", "labels": ["Topic"], "key": ["id"], "properties": [prop("id", "integer"), prop("name", "string")]},
+            {"table": "memory", "labels": ["Memory"], "key": ["id"], "properties": [prop("id", "integer"), prop("text", "string"), prop("kind", "string"), prop("embedding", "list")]},
+        ],
+        "relationships": [{"type": "ABOUT", "kind": "foreign_key", "table": "memory", "key": ["id"], "from": {"table": "memory", "columns": ["id"]}, "to": {"table": "topic", "columns": ["topic_id"]}, "properties": []}],
+        "search": [
+            {"name": "memory_text", "kind": "fulltext", "table": "memory", "search_table": "memory_text", "columns": ["text"]},
+            {"name": "memory_cjk", "kind": "fulltext", "table": "memory", "search_table": "memory_cjk", "columns": ["text", "kind"]},
+            {"name": "memory_embedding", "kind": "vector", "similarity": "cosine", "table": "memory", "search_table": "memory_vec", "columns": ["vector"]},
+        ],
+        "needs": ["vec1"],
+    }
+    (d / "mapping.json").write_text(json.dumps(mapping, indent=1, ensure_ascii=False) + "\n")
+
+
+def check_no_ties():
+    def cos(a, b):
+        return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
+    for e in (E1, E2):
+        s = sorted(((1 + cos(m[4], e)) / 2 for m in MEMORIES), reverse=True)
+        gaps = [a - b for a, b in zip(s, s[1:7])]
+        assert min(gaps) > 1e-4, (e, s[:7])
+
+
+def main():
+    url, password = sys.argv[1], sys.argv[2]
+    check_no_ties()
+    write_fixture()
+    drv = GraphDatabase.driver(url, auth=("neo4j", password))
+    with drv.session() as s:
+        s.run("MATCH (n) DETACH DELETE n").consume()
+        for i, n in TOPICS:
+            s.run("CREATE (:Topic {id: $i, name: $n})", i=i, n=n).consume()
+        for i, t, k, tp, e in MEMORIES:
+            s.run("MATCH (t:Topic {id: $tp}) CREATE (:Memory {id: $i, text: $t, kind: $k, embedding: $e})-[:ABOUT]->(t)",
+                  i=i, t=t, k=k, tp=tp, e=e).consume()
+        s.run("CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text]").consume()
+        # Neo4j keeps one full-text index per schema, so the CJK one covers kind too
+        s.run("CREATE FULLTEXT INDEX memory_cjk IF NOT EXISTS FOR (m:Memory) ON EACH [m.text, m.kind] "
+              "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}").consume()
+        s.run("CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding "
+              "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}").consume()
+        s.run("CALL db.awaitIndexes(120)").consume()
+        out = []
+        for cid, group, stmt, params, ordered, scores in CASES:
+            tx = s.begin_transaction()
+            try:
+                res = tx.run(stmt, params)
+                cols = list(res.keys())
+                rows = [[enc(r[c]) for c in cols] for r in res]
+                expected = {"ok": True, "columns": cols, "rows": rows}
+            except Neo4jError as e:
+                expected = {"ok": False, "code": e.code, "class": e.code.rsplit(".", 1)[-1], "message": e.message}
+            finally:
+                tx.rollback()
+            case = {"id": cid, "suite": "search", "group": group, "fixture": "memory", "statement": stmt,
+                    "params": params, "ordered": ordered}
+            if scores:
+                case["scores"] = scores
+            case["expected"] = expected
+            out.append(json.dumps(case, ensure_ascii=False))
+            print(cid, json.dumps(expected, ensure_ascii=False)[:300])
+    drv.close()
+    (OUT / "cases.jsonl").write_text("\n".join(out) + "\n")
+
+
+if __name__ == "__main__":
+    main()

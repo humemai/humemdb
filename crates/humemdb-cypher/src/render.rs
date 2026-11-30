@@ -1,6 +1,7 @@
 //! Plan to SQL text, one dialect at a time. Identifiers go through one function, [`quote`].
 
-use crate::plan::{Plan, SExpr, SqlAgg, SqlFn, SqlOp};
+use crate::mapping::Similarity;
+use crate::plan::{Plan, SExpr, SearchPlan, SqlAgg, SqlFn, SqlOp};
 
 /// The SQL dialect to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -221,7 +222,70 @@ impl Renderer {
             Plan::Derived { input, alias } => {
                 format!("({}) AS {}", self.select(input), quote(alias))
             }
+            Plan::Search { search, alias } => {
+                format!("({}) AS {}", self.search(search), quote(alias))
+            }
             other => format!("({}) AS {}", self.select(other), quote("s")),
+        }
+    }
+
+    /// One search as a `SELECT` of `key` and `score`. A full-text search on a `trigram` table
+    /// reads the columns with `LIKE` when the query is shorter than three characters, which the
+    /// tokenizer cannot match; the table's own SQL tells whether it is one.
+    fn search(&self, s: &SearchPlan) -> String {
+        match s {
+            SearchPlan::FullText {
+                table,
+                columns,
+                query,
+                limit,
+            } => {
+                let t = quote(table);
+                let q = self.expr(query);
+                let lim = limit.as_ref().map_or("-1".into(), |l| self.expr(l));
+                let trigram = format!(
+                    "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {} AND sql LIKE '%trigram%')",
+                    string(table)
+                );
+                // FTS5 parses the query even where it matches nothing, so a short query on a
+                // trigram table goes in as one quoted phrase, which matches no row
+                let matched = format!(
+                    "CASE WHEN length({q}) < 3 AND {trigram} THEN '\"' || replace({q}, '\"', '\"\"') || '\"' ELSE {q} END"
+                );
+                let pattern = format!(
+                    "'%' || replace(replace(replace({q}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'"
+                );
+                let like = columns
+                    .iter()
+                    .map(|c| format!("{t}.{} LIKE {pattern} ESCAPE '\\'", quote(c)))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                format!(
+                    "SELECT \"key\", \"score\" FROM (SELECT {t}.rowid AS \"key\", -bm25({t}) AS \"score\" FROM {t} WHERE {t} MATCH {matched} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {t}.rowid AS \"key\", 0.0 AS \"score\" FROM {t} WHERE length({q}) < 3 AND {trigram} AND ({like}) ORDER BY {t}.rowid LIMIT {lim})"
+                )
+            }
+            SearchPlan::Vector {
+                table,
+                column,
+                similarity,
+                query,
+                k,
+            } => {
+                let v = quote("v");
+                let qv = format!("vec1_from_json({})", self.expr(query));
+                let c = format!("{v}.{}", quote(column));
+                let score = match similarity {
+                    Similarity::Cosine => format!("1.0 - vec1_cos_distance({c}, {qv}) / 2.0"),
+                    Similarity::Euclidean => {
+                        format!("1.0 / (1.0 + vec1_l2_distance({c}, {qv}))")
+                    }
+                };
+                format!(
+                    "SELECT {v}.rowid AS \"key\", {score} AS \"score\" FROM {}({qv}, '{{K:' || CAST({} AS INTEGER) || '}}') AS {v}",
+                    quote(table),
+                    self.expr(k)
+                )
+            }
         }
     }
 

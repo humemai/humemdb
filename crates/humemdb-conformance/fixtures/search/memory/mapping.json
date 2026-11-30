@@ -1,0 +1,113 @@
+{
+ "nodes": [
+  {
+   "table": "topic",
+   "labels": [
+    "Topic"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "memory",
+   "labels": [
+    "Memory"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    },
+    {
+     "name": "kind",
+     "column": "kind",
+     "type": "string"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "ABOUT",
+   "kind": "foreign_key",
+   "table": "memory",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "memory",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "topic",
+    "columns": [
+     "topic_id"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "search": [
+  {
+   "name": "memory_text",
+   "kind": "fulltext",
+   "table": "memory",
+   "search_table": "memory_text",
+   "columns": [
+    "text"
+   ]
+  },
+  {
+   "name": "memory_cjk",
+   "kind": "fulltext",
+   "table": "memory",
+   "search_table": "memory_cjk",
+   "columns": [
+    "text",
+    "kind"
+   ]
+  },
+  {
+   "name": "memory_embedding",
+   "kind": "vector",
+   "similarity": "cosine",
+   "table": "memory",
+   "search_table": "memory_vec",
+   "columns": [
+    "vector"
+   ]
+  }
+ ],
+ "needs": [
+  "vec1"
+ ]
+}

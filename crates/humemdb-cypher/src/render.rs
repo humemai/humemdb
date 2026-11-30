@@ -92,11 +92,14 @@ impl Renderer {
                 return format!("SELECT * FROM ({}) AS {}", self.select(other), quote("s"));
             }
         };
-        if group_by.is_empty() && !distinct && keys.is_empty() && skip.is_none() && limit.is_none()
+        if group_by.is_empty()
+            && !distinct
+            && keys.is_empty()
+            && skip.is_none()
+            && limit.is_none()
+            && let Some(s) = self.count_over_union(input, items)
         {
-            if let Some(s) = self.count_over_union(input, items) {
-                return s;
-            }
+            return s;
         }
         let grouped = match p {
             Plan::Project { distinct: true, .. } if !keys.is_empty() => {

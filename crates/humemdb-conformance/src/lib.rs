@@ -245,7 +245,7 @@ fn rows(v: &Value) -> Result<Vec<Vec<Value>>, String> {
         .collect()
 }
 
-fn parse_case(line: &str) -> Result<Case, String> {
+pub(crate) fn parse_case(line: &str) -> Result<Case, String> {
     let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
     let e = v.get("expected").ok_or("missing `expected`")?;
     let expected = if e.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -324,8 +324,8 @@ impl Suite {
     }
 }
 
-/// A canonical text for a value: maps by key, floats to 12 significant digits, and an integer
-/// never equal to a float (`1` is not `1.0`, as in Cypher).
+/// A canonical text for a value: maps by key, floats to 12 significant digits with `-0.0` as
+/// `0.0`, and an integer never equal to a float (`1` is not `1.0`, as in Cypher).
 pub fn canonical(v: &Value) -> String {
     let mut out = String::new();
     canon(v, &mut out);
@@ -335,7 +335,10 @@ pub fn canonical(v: &Value) -> String {
 fn canon(v: &Value, out: &mut String) {
     match v {
         Value::Number(n) if n.is_f64() => {
-            let _ = write!(out, "f{:.11e}", n.as_f64().unwrap_or(f64::NAN));
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            // -0.0 = 0.0 in Cypher, so both have one text (Literals5.feature [9], [10])
+            let f = if f == 0.0 { 0.0 } else { f };
+            let _ = write!(out, "f{f:.11e}");
         }
         Value::Number(n) => {
             let _ = write!(out, "i{n}");
@@ -532,7 +535,7 @@ pub fn run(suite: &Suite, subject: &mut dyn Subject) -> Result<Vec<CaseResult>, 
 }
 
 /// The label sets of the mapping's node tables.
-fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
+pub(crate) fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
     let nodes = mapping
         .get("nodes")
         .and_then(Value::as_array)
@@ -552,7 +555,7 @@ fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
 
 /// `labels()` has no defined order, so a list of strings that is the label set of a node table
 /// is sorted, as the recorded answers are (tools/record_neo4j.py).
-fn sort_label_lists(v: &mut Value, sets: &[BTreeSet<String>]) {
+pub(crate) fn sort_label_lists(v: &mut Value, sets: &[BTreeSet<String>]) {
     match v {
         Value::Array(items) => {
             let names: Option<BTreeSet<String>> = items

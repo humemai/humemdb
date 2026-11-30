@@ -594,6 +594,18 @@ impl Compiler {
                 };
             }
         }
+        // the checks of the parameters come before any step, as the crate docs ask of a runner
+        for p in &program.parameters {
+            let Some(check) = &p.check else { continue };
+            if let Some((code, message)) =
+                check.violation(&p.name, plain(&params[&p.name]).as_i64())
+            {
+                return Response::Error {
+                    class: code.rsplit('.').next().unwrap_or_default().into(),
+                    message,
+                };
+            }
+        }
         if program.access == Access::Schema {
             return execute(db, &program.steps);
         }

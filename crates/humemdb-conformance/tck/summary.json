@@ -3,197 +3,129 @@
  "commit": "677cbafabb8c3c5eed458fd3b1ec0daec8d67d23",
  "scenarios_in_tck": 3878,
  "scenarios_in_scope": 1687,
- "outcomes": [
-  "passed",
-  "failed",
-  "unsupported",
-  "not representable"
- ],
  "totals": {
-  "passed": 0,
-  "failed": 0,
-  "unsupported": 1382,
+  "scenarios": 1687,
   "not representable": 305
  },
  "with_setup": {
-  "passed": 0,
-  "failed": 0,
-  "unsupported": 306,
+  "scenarios": 611,
   "not representable": 305
  },
  "expect_error": {
-  "passed": 0,
-  "failed": 0,
-  "unsupported": 529,
+  "scenarios": 536,
   "not representable": 7
  },
  "groups": {
   "clauses/match": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 266,
+   "scenarios": 303,
    "not representable": 37
   },
   "clauses/match-where": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 24,
+   "scenarios": 32,
    "not representable": 8
   },
   "clauses/return": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 21,
+   "scenarios": 57,
    "not representable": 36
   },
   "clauses/return-orderby": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 21,
+   "scenarios": 34,
    "not representable": 13
   },
   "clauses/return-skip-limit": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 20,
+   "scenarios": 31,
    "not representable": 11
   },
   "clauses/unwind": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 10,
+   "scenarios": 12,
    "not representable": 2
   },
   "clauses/with": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 16,
+   "scenarios": 27,
    "not representable": 11
   },
   "clauses/with-orderBy": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 173,
+   "scenarios": 247,
    "not representable": 74
   },
   "clauses/with-skip-limit": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 2,
+   "scenarios": 9,
    "not representable": 7
   },
   "clauses/with-where": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 11,
+   "scenarios": 18,
    "not representable": 7
   },
   "expressions/aggregation": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 17,
+   "scenarios": 34,
    "not representable": 17
   },
   "expressions/boolean": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 149,
+   "scenarios": 150,
    "not representable": 1
   },
   "expressions/comparison": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 52,
+   "scenarios": 72,
    "not representable": 20
   },
   "expressions/conditional": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 12,
+   "scenarios": 13,
    "not representable": 1
   },
   "expressions/graph": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 20,
+   "scenarios": 50,
    "not representable": 30
   },
   "expressions/list": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 170,
+   "scenarios": 171,
    "not representable": 1
   },
   "expressions/literals": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 129,
+   "scenarios": 129,
    "not representable": 0
   },
   "expressions/map": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 44,
+   "scenarios": 44,
    "not representable": 0
   },
   "expressions/mathematical": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 5,
+   "scenarios": 6,
    "not representable": 1
   },
   "expressions/null": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 40,
+   "scenarios": 44,
    "not representable": 4
   },
   "expressions/path": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 7,
+   "scenarios": 7,
    "not representable": 0
   },
   "expressions/pattern": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 33,
+   "scenarios": 37,
    "not representable": 4
   },
   "expressions/precedence": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 62,
+   "scenarios": 62,
    "not representable": 0
   },
   "expressions/string": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 32,
+   "scenarios": 32,
    "not representable": 0
   },
   "expressions/temporal": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 0,
+   "scenarios": 19,
    "not representable": 19
   },
   "expressions/typeConversion": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 17,
+   "scenarios": 17,
    "not representable": 0
   },
   "useCases/countingSubgraphMatches": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 10,
+   "scenarios": 11,
    "not representable": 1
   },
   "useCases/triadicSelection": {
-   "passed": 0,
-   "failed": 0,
-   "unsupported": 19,
+   "scenarios": 19,
    "not representable": 0
   }
  }

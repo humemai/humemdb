@@ -277,6 +277,9 @@ pub struct Bound {
     pub vars: Vec<Var>,
     /// Parameter names, sorted.
     pub parameters: Vec<String>,
+    /// The parameters that are the whole of a `SKIP` or `LIMIT`, sorted: a runner checks that
+    /// each is an integer of 0 or more ([`crate::ParameterCheck::NonNegativeInteger`]).
+    pub count_parameters: Vec<String>,
     pub notices: Vec<Notice>,
 }
 
@@ -459,6 +462,7 @@ pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Boun
         vars: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
+        count_params: BTreeSet::new(),
         notices: Vec::new(),
         unknown: Vec::new(),
         in_aggregate: false,
@@ -499,6 +503,7 @@ pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Boun
         clauses,
         vars: r.vars,
         parameters: r.params.into_iter().collect(),
+        count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
     })
 }
@@ -552,6 +557,8 @@ struct Resolver<'a> {
     vars: Vec<Var>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
+    /// Parameters that are the whole of a `SKIP` or `LIMIT`.
+    count_params: BTreeSet<String>,
     notices: Vec<Notice>,
     /// Variables whose unknown property (read as null) an expression reads outside aggregates,
     /// for the grouping-key check, which cannot see them in the null.
@@ -1270,6 +1277,11 @@ impl Resolver<'_> {
         let skip = p.skip.as_ref().map(|e| self.expr(e, false)).transpose()?;
         let limit = p.limit.as_ref().map(|e| self.expr(e, false)).transpose()?;
         for e in skip.iter().chain(limit.iter()) {
+            if let Expr::Param(name) = e {
+                // SQL cannot raise the error of a negative or float value: SQLite reads a
+                // negative LIMIT as no limit, so the runner checks the value first
+                self.count_params.insert(name.clone());
+            }
             let negative = match e {
                 Expr::Int(n) => *n < 0,
                 Expr::Unary(UnaryOp::Negate, x) => matches!(**x, Expr::Int(n) if n > 0),

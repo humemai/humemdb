@@ -75,9 +75,12 @@ pub struct Options {
     pub limits: syntax::Limits,
 }
 
-/// One statement to run. A runner runs the steps of a program in order, inside one savepoint
-/// that it releases when every step succeeded and rolls back otherwise. New kinds of step will
-/// come (writes, searches), so a runner refuses a step it does not know.
+/// One statement to run. Before the first step, a runner applies the [`Parameter::check`] of
+/// every parameter of the program to its value and raises the error of the first that fails,
+/// running nothing ([`ParameterCheck::violation`]); the SQL does not repeat these checks. Then it
+/// runs the steps in order, inside one savepoint that it releases when every step succeeded and
+/// rolls back otherwise. New kinds of step will come (writes, searches), so a runner refuses a
+/// step, or a parameter check, that it does not know.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
@@ -118,11 +121,62 @@ pub enum Access {
     Schema,
 }
 
-/// A parameter the query reads, and whether it is sent as JSON text (a list or a map).
+/// A parameter the query reads, whether it is sent as JSON text (a list or a map), and the check
+/// its value must pass before the program runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Parameter {
     pub name: String,
     pub json: bool,
+    /// When set, the runner applies it to the value before the first step, and raises its
+    /// error instead of running the program ([`ParameterCheck::violation`]).
+    pub check: Option<ParameterCheck>,
+}
+
+impl Parameter {
+    /// A parameter with no check.
+    pub fn new(name: impl Into<String>, json: bool) -> Parameter {
+        Parameter {
+            name: name.into(),
+            json,
+            check: None,
+        }
+    }
+}
+
+/// A rule for a parameter's value that the SQL cannot apply itself, so the runner applies it
+/// before it runs the steps. New rules may come, so a runner that does not know one refuses the
+/// program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParameterCheck {
+    /// The whole of a `SKIP` or `LIMIT`: an integer of 0 or more. Neo4j raises
+    /// `Neo.ClientError.Statement.SyntaxError` for anything else (the TCK's `InvalidArgumentType`
+    /// for a value that is not an integer, null included, and `NegativeIntegerArgument` for a
+    /// negative one), where SQLite would read a negative `LIMIT` as no limit and fail on a float
+    /// with `datatype mismatch`.
+    NonNegativeInteger,
+}
+
+impl ParameterCheck {
+    /// The Neo4j code and message of the error that the value of parameter `name` raises, or
+    /// `None` when it passes. `integer` is the value when it is an integer, and `None` for any
+    /// other value: a float (`2.0` too), null, a string, a boolean, a list, or a map.
+    pub fn violation(&self, name: &str, integer: Option<i64>) -> Option<(&'static str, String)> {
+        match self {
+            ParameterCheck::NonNegativeInteger => {
+                let why = match integer {
+                    Some(n) if n >= 0 => return None,
+                    Some(n) => format!("{n} is negative"),
+                    None => "the value is not an integer".to_owned(),
+                };
+                Some((
+                    "Neo.ClientError.Statement.SyntaxError",
+                    format!("${name}: SKIP and LIMIT take an integer of 0 or more, and {why}"),
+                ))
+            }
+        }
+    }
 }
 
 /// A result column: its name and its Cypher type. A node comes as a JSON object of its
@@ -171,6 +225,10 @@ pub fn compile(
         .map(|name| Parameter {
             name: name.clone(),
             json: planned.binds.iter().any(|b| b.parameter == *name && b.json),
+            check: bound
+                .count_parameters
+                .contains(name)
+                .then_some(ParameterCheck::NonNegativeInteger),
         })
         .collect();
     let mut steps: Vec<Step> = planned
@@ -224,7 +282,8 @@ mod tests {
             p.parameters,
             [Parameter {
                 name: "ids".into(),
-                json: true
+                json: true,
+                check: None
             }]
         );
         let Step::Query { sql, binds } = &p.steps[0] else {
@@ -233,5 +292,27 @@ mod tests {
         assert!(sql.contains("json_each(?1)"), "{sql}");
         assert_eq!(binds.len(), 1);
         assert_eq!(p.access, Access::ReadOnly);
+    }
+
+    #[test]
+    fn a_skip_or_limit_parameter_carries_its_check() {
+        let m = resolve::tests::sample();
+        let q = "MATCH (p:Person) WHERE p.age > $min RETURN p.name SKIP $s LIMIT $l";
+        let p = compile(q, &m, Dialect::Sqlite, &Options::default()).unwrap();
+        let checks: Vec<_> = p
+            .parameters
+            .iter()
+            .map(|x| (x.name.as_str(), x.check))
+            .collect();
+        let count = Some(ParameterCheck::NonNegativeInteger);
+        assert_eq!(checks, [("l", count), ("min", None), ("s", count)]);
+        let c = ParameterCheck::NonNegativeInteger;
+        assert_eq!(c.violation("l", Some(0)), None);
+        assert_eq!(c.violation("l", Some(2)), None);
+        for bad in [Some(-1), None] {
+            let (code, _) = c.violation("l", bad).expect("a violation");
+            assert_eq!(code, "Neo.ClientError.Statement.SyntaxError");
+        }
+        assert_eq!(Parameter::new("x", true).check, None);
     }
 }

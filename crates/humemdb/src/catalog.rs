@@ -110,11 +110,10 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
         .collect();
     for t in &mut tables {
         for fk in &mut t.foreign_keys {
-            if fk.referenced.is_empty() {
-                if let Some((_, key)) = keys.iter().find(|(n, _)| n.eq_ignore_ascii_case(&fk.table))
-                {
-                    fk.referenced = key.clone();
-                }
+            if fk.referenced.is_empty()
+                && let Some((_, key)) = keys.iter().find(|(n, _)| n.eq_ignore_ascii_case(&fk.table))
+            {
+                fk.referenced = key.clone();
             }
         }
     }

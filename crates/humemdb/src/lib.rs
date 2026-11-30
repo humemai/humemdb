@@ -326,7 +326,7 @@ impl Connection {
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         self.tracked(sql, || {
             let mut st = self.conn.prepare(sql)?;
-            let columns: Vec<String> = st.column_names().into_iter().map(str::to_owned).collect();
+            let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
             let n = columns.len();
             let mut rows = st.query(rusqlite::params_from_iter(params.iter()))?;
             let mut out = Vec::new();

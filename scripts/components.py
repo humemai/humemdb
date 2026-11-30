@@ -29,7 +29,7 @@ UPDATE_RULE = (
     "Update rule: every component is pinned to an exact version so that a build can be reproduced, "
     "and Dependabot proposes each new release of a crate, a GitHub Action, or the Rust toolchain as a pull request. "
     "A bump merges only when CI passes the conformance cases, the openCypher TCK subset, and the golden SQL, "
-    "and `rusqlite`, `libsqlite3-sys`, and `tools/vec1.sh` move in the same pull request, so the bundled SQLite and vec1 stay on one SQLite release."
+    "and `rusqlite`, `libsqlite3-sys`, `tools/vec1.sh`, and `crates/humemdb/vec1` move in the same pull request, so the bundled SQLite and vec1 stay on one SQLite release."
 )
 
 # Components the plans name that are not in the tree yet: (what, first needed, issues).
@@ -80,6 +80,17 @@ def vec1_sqlite():
     """The SQLite release that tools/vec1.sh builds vec1 from, dotted (3540100 -> 3.54.1)."""
     n = int(re.search(r"^version=(\d{7})\b", open(VEC1, encoding="utf-8").read(), re.M).group(1))
     return f"{n // 1000000}.{n // 10000 % 100}.{n // 100 % 100}"
+
+
+VEC1_PIN = os.path.join(ROOT, "crates", "humemdb", "vec1", "PIN")
+
+
+def vec1_pin():
+    """The fields of crates/humemdb/vec1/PIN, and the SQLite release it names, dotted."""
+    pin = dict(line.split("=", 1) for line in open(VEC1_PIN, encoding="utf-8").read().splitlines()
+               if line and not line.startswith("#"))
+    n = int(pin["version"])
+    return pin, f"{n // 1000000}.{n // 10000 % 100}.{n // 100 % 100}"
 
 
 def main():
@@ -180,9 +191,15 @@ def main():
         if built != version:
             sys.exit(f"{rel(VEC1)} builds vec1 from SQLite {built}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
                      "set version, year, and both hashes in that script to the bundled release in the same change")
-    rows.append(["`vec1`", "not bundled", "",
-                 "the search procedure checks that `vec1` is loaded on the caller's connection, since the library cannot build it into the caller's SQLite (decision of 2026-11-30, M2 search procedures, #85). "
-                 f"The tests and CI load the one `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release, checked by SHA-256; this page fails to generate when that release differs from the bundled SQLite"])
+        bundled = vec1_pin()[1]
+        if bundled != version:
+            sys.exit(f"{rel(VEC1_PIN)} names SQLite {bundled}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
+                     "move crates/humemdb/vec1/vec1.c and its PIN to the bundled release in the same change")
+    pin, release = vec1_pin()
+    rows.append(["`vec1`", f"bundled, from SQLite {release}", "public domain",
+                 f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_sha256'][:12]}`, both in `{rel(VEC1_PIN)}`). "
+                 "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. "
+                 f"The tests of `humemdb-conformance` load the extension that `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release; this page fails to generate when either release differs from the bundled SQLite"])
     for name, (what, when, issue) in PLANNED.items():
         p = one(name)
         if p:

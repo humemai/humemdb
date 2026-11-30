@@ -1,0 +1,8 @@
+# vec1.c here is ext/vec1/vec1.c of this SQLite source release, the release whose amalgamation
+# libsqlite3-sys bundles. build.rs refuses to build when the file's SHA-256 or the bundled SQLite
+# version differs; update.sh fetches the file again and checks the archive. Read by build.rs,
+# update.sh, and scripts/components.py.
+version=3540100
+year=2026
+src_sha256=387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b
+vec1_sha256=a38c62274093bec34631831371ad433703d6dde7fa9ecd6088da4ed33d4a61f9

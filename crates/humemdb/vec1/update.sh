@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Fetch ext/vec1/vec1.c again from the SQLite source release named in PIN, check the archive
+# against its SHA-256 there (as crates/humemdb-conformance/tools/vec1.sh does), and compare the
+# file with the copy here. With --write, replace the copy and print the SHA-256 to put in PIN
+# (vec1_sha256) when the release changes together with libsqlite3-sys.
+#
+#   bash crates/humemdb/vec1/update.sh           # check the copy
+#   bash crates/humemdb/vec1/update.sh --write   # replace it
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+pin() { sed -n "s/^$1=//p" "$here/PIN"; }
+version=$(pin version)
+year=$(pin year)
+src_sha=$(pin src_sha256)
+vec1_sha=$(pin vec1_sha256)
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+curl -fsSLO "https://sqlite.org/$year/sqlite-src-$version.zip"
+printf '%s  %s\n' "$src_sha" "sqlite-src-$version.zip" | sha256sum -c --quiet
+unzip -q "sqlite-src-$version.zip" "sqlite-src-$version/ext/vec1/vec1.c"
+fetched="sqlite-src-$version/ext/vec1/vec1.c"
+if [ "${1:-}" = "--write" ]; then
+  cp "$fetched" "$here/vec1.c"
+  echo "vec1_sha256=$(sha256sum "$here/vec1.c" | cut -d' ' -f1)"
+  exit 0
+fi
+cmp "$fetched" "$here/vec1.c"
+printf '%s  %s\n' "$vec1_sha" "$here/vec1.c" | sha256sum -c --quiet
+echo "vec1/vec1.c is ext/vec1/vec1.c of SQLite source release $version"

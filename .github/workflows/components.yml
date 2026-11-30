@@ -1,0 +1,29 @@
+name: components
+
+# docs/components.md is generated from Cargo.lock and cargo metadata (#97). This fails when a
+# dependency changed and the page was not written again.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: components-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: uv
+        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+      - name: docs/components.md matches Cargo.lock
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project python scripts/components.py --check'

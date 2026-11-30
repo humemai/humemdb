@@ -120,3 +120,10 @@ def dump(path, obj):
 
 def file_mib(*paths):
     return round(sum(os.path.getsize(p) for p in paths if os.path.exists(p)) / 2**20, 1)
+
+
+def duck_config(memory="4GB"):
+    """DuckDB's threads and memory limit. HUMEMDB_DUCKDB_THREADS, default the CPUs this process may run on (a two-core
+    lane gives 2, a four-core CI runner 4), and HUMEMDB_DUCKDB_MEMORY, default the script's own figure."""
+    threads = int(os.environ.get("HUMEMDB_DUCKDB_THREADS") or len(os.sched_getaffinity(0)))
+    return {"threads": threads, "memory_limit": os.environ.get("HUMEMDB_DUCKDB_MEMORY") or memory}

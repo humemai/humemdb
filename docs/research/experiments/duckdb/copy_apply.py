@@ -21,7 +21,7 @@ import apsw
 import duckdb
 import pyarrow as pa
 
-from common import PeakRss, dump, file_mib, rss_bytes, versions
+from common import PeakRss, dump, file_mib, rss_bytes, versions, duck_config
 
 random.seed(7)
 COLS = None
@@ -91,7 +91,7 @@ def main(work):
     s.execute("DELETE FROM changes")
 
     # The copy starts here, after the writer measurements, so the log covers every later change.
-    d = duckdb.connect(du, config={"threads": 4, "memory_limit": "4GB"})
+    d = duckdb.connect(du, config=duck_config("4GB"))
     d.execute(f"CREATE TABLE lineitem({', '.join(f'{n} {dmap[r[2]]}' for n, r in zip(names, info))})")
     with PeakRss() as p:
         t = time.perf_counter()

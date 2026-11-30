@@ -19,7 +19,7 @@ import time
 import apsw
 import duckdb
 
-from common import dump, measure, rss_bytes, same_answer, versions
+from common import dump, measure, rss_bytes, same_answer, versions, duck_config
 from workload import STATEMENTS
 
 TABLES = ["lineitem", "orders", "customer", "part", "supplier", "nation", "region", "memories", "person", "knows"]
@@ -95,9 +95,9 @@ def plan_estimate(plan, sql, nrows, eqrows):
 def main(work, only):
     sq, du = os.path.join(work, "store.sqlite"), os.path.join(work, "copy.duckdb")
     s = apsw.Connection(sq)
-    d = duckdb.connect(du, read_only=True, config={"threads": 4, "memory_limit": "4GB"})
+    d = duckdb.connect(du, read_only=True, config=duck_config("4GB"))
     nrows, eqrows = table_rows(s), eq_rows(s)
-    out = {"versions": versions(), "threads": 4, "statements": [], "rss_mib_start": round(rss_bytes() / 2**20)}
+    out = {"versions": versions(), "threads": duck_config()["threads"], "statements": [], "rss_mib_start": round(rss_bytes() / 2**20)}
     for st in STATEMENTS:
         if only and st["id"] not in only:
             continue
@@ -139,7 +139,7 @@ def main(work, only):
             times.append((time.perf_counter() - t) * 1000)
         txn[f"sqlite_wal_{sync.lower()}"] = {"median_ms": round(statistics.median(times), 4),
                                              "p99_ms": round(sorted(times)[int(0.99 * len(times))], 4)}
-    w = duckdb.connect(du, config={"threads": 4, "memory_limit": "4GB"})
+    w = duckdb.connect(du, config=duck_config("4GB"))
     w.execute("CREATE TABLE IF NOT EXISTS probe(id BIGINT PRIMARY KEY, v BIGINT, body VARCHAR)")
     times = []
     for i in range(500):

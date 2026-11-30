@@ -289,7 +289,7 @@ Applying changes to a copy of lineitem (6,001,923 rows; medians of 3, ms):
 - A unique index on the copy's key made every apply slower. A copy in memory was faster than a file copy, but holding `lineitem` in memory grew the process by 1,113 MiB, against a 180.5 MiB file.
 - The triggers added about a third to a one-row write transaction here (0.018 to 0.0234 ms). The analytics note measured 1.04 to 1.50 times on a smaller table.
 
-[`freshness.py`](experiments/duckdb/freshness.py): a writer process commits into `memories` (one million rows) at 50 one-row or 500 ten-row transactions per second; the reader runs the analytical query `mem-agent-kind` every 100 ms for 15 s, either catching the copy up first (`catchup`) or applying in the background once a second (`interval`). Staleness is the age of the oldest commit not yet in the copy when the query starts, from a commit time the trigger records.
+[`freshness.py`](experiments/duckdb/freshness.py): a writer process commits into `memories` (one million rows) at 50 one-row or 500 ten-row transactions per second; the reader runs the analytical query `mem-agent-kind` every 100 ms for 15 s, either catching the copy up first (`catchup`) or applying in the background once a second (`interval`). Staleness is the age of the oldest commit not yet in the copy when the query starts, from a commit time the trigger records. The CI rows below are from that version, in which `interval` applied between two queries of the reader's own loop. Since the timed study kit (section 8) the second arm is `background`: a thread of the reader applies on its own SQLite connection and DuckDB cursor once a second while the queries go on, and each query reports its end-to-end time first, then the catch-up it waited for, DuckDB's execution, and turning the result into rows (routing and translation are not in this path and are recorded as null), with the writer's commit latency, the reader's peak RSS, the file sizes, the load time of the copy, and the bytes and SQLite pages read.
 
 Freshness while a writer commits (memories, 15 s per row, a query every 100 ms):
 
@@ -355,7 +355,7 @@ Open decisions, each for the maintainer, with a provisional recommendation:
 
 ## 8. Timed study kit
 
-Not run, and nothing is queued. [`timed_study.sh`](experiments/duckdb/timed_study.sh) runs the same scripts with repetitions. It belongs on the **mini's `solo` lane** (cores 0 to 11, nothing beside it), through the Humem Tower queue: the statements are memory-bound and DuckDB uses several threads, and the [lane rules](https://github.com/tae898/humem-ops/blob/main/docs/lanes.md) do not allow memory-bound figures beside other jobs.
+Not run yet. [`timed_study.sh`](experiments/duckdb/timed_study.sh) runs the same scripts with repetitions, through the Humem Tower queue. The lane is chosen when the study is queued, and the script records it (`HUMEM_HOST_LANE`, `HUMEM_HOST_CPUS`, the `Cpus_allowed_list`, turbo and governor). DuckDB takes as many threads as the process may run on, so a two-core compare lane runs it with 2 threads and the mini's `solo` lane (cores 0 to 11) with 12; `HUMEMDB_DUCKDB_THREADS` and `HUMEMDB_DUCKDB_MEMORY` override the threads and the memory limit. The thread count is part of every figure: the statements are memory-bound, and a two-core run says nothing about how DuckDB scales with more cores. The data is built once and kept; every copy and freshness repetition starts from a byte copy of it.
 
 Rules, fixed before any run:
 

@@ -17,6 +17,10 @@ agent-corpus  the 158 statements of docs/research/experiments/agent-cypher that 
               integer key `_key`, and one column per property.
 graph-ab      the read cases of docs/research/experiments/graph-ab (groups awkward and own) over that
               experiment's own application tables (toy, chain, empty, memory0).
+schema        the schema commands of the corpus (CREATE, DROP, SHOW for indexes and constraints) on
+              the agent-corpus fixtures, and the hand-written cases of SCHEMA_CASES. Each runs in
+              auto-commit transactions after its setup and is undone by dropping every index and
+              constraint; the notifications Neo4j sent are kept beside the answer.
 
 Each case runs in its own transaction, which is rolled back, so every case sees its fixture.
 Values are written in the tagged JSON of README.md ("Answers").
@@ -478,6 +482,96 @@ def graph_ab(driver, out):
     return cases
 
 
+SCHEMA_CASES = [  # (id, fixture, setup, statement), on top of the corpus's own schema statements
+    ("schema.index_twice", "agent", ["CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"],
+     "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"),
+    ("schema.index_composite_unnamed", "agent", [],
+     "CREATE INDEX IF NOT EXISTS FOR (m:Memory) ON (m.kind, m.importance)"),
+    ("schema.index_relationship", "agent", [],
+     "CREATE INDEX knows_since IF NOT EXISTS FOR ()-[k:KNOWS]-() ON (k.since)"),
+    ("schema.index_without_if_not_exists", "agent", [],
+     "CREATE INDEX memory_text FOR (m:Memory) ON (m.text)"),
+    ("schema.index_unmapped_property", "agent", [],
+     "CREATE INDEX memory_nothing IF NOT EXISTS FOR (m:Memory) ON (m.nothing)"),
+    ("schema.constraint_duplicates", "agent", [],
+     "CREATE CONSTRAINT memory_kind IF NOT EXISTS FOR (m:Memory) REQUIRE m.kind IS UNIQUE"),
+    ("schema.constraint_nulls", "agent", [],
+     "CREATE CONSTRAINT person_role IF NOT EXISTS FOR (p:Person) REQUIRE p.role IS UNIQUE"),
+    ("schema.constraint_composite", "agent", [],
+     "CREATE CONSTRAINT memory_kind_importance IF NOT EXISTS FOR (m:Memory) REQUIRE (m.kind, m.importance) IS UNIQUE"),
+    ("schema.constraint_twice", "agent",
+     ["CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"],
+     "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"),
+    ("schema.constraint_then_index", "agent",
+     ["CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"],
+     "CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)"),
+    ("schema.index_then_constraint", "agent",
+     ["CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)"],
+     "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"),
+    ("schema.drop_if_exists", "agent", [], "DROP INDEX memory_kind IF EXISTS"),
+]
+
+
+def clean_schema(driver):
+    with driver.session() as s:
+        for rec in s.run("SHOW CONSTRAINTS YIELD name RETURN name").data():
+            s.run(f"DROP CONSTRAINT `{rec['name']}`").consume()
+        for rec in s.run("SHOW INDEXES YIELD name, type WHERE type <> 'LOOKUP' RETURN name").data():
+            s.run(f"DROP INDEX `{rec['name']}`").consume()
+
+
+def run_schema(driver, setup, statement):
+    """Setup and statement each in its own auto-commit transaction (a schema command checks the
+    rows when it commits), the notifications of the statement, and the schema dropped again."""
+    clean_schema(driver)
+    try:
+        with driver.session() as s:
+            for st in setup:
+                s.run(st).consume()
+            res = s.run(statement)
+            recs = list(res)
+            keys = list(res.keys())
+            summary = res.consume()
+        notes = sorted({n.code for n in (summary.summary_notifications or [])})
+        answer = {"ok": True, "keys": keys, "records": recs}
+    except neo4j.exceptions.Neo4jError as e:
+        answer, notes = {"ok": False, "code": e.code or "", "message": (e.message or "")[:400]}, []
+    clean_schema(driver)
+    return answer, notes
+
+
+def schema_suite(driver, out):
+    """The schema commands of the corpus on the agent-corpus fixtures that hold their labels, and
+    the cases of SCHEMA_CASES: created, already there (with Neo4j's notification), or refused."""
+    cls = [json.loads(x) for x in (AC / "results" / "classified.jsonl").read_text().splitlines()]
+    by_id = {r["id"]: r for r in map(json.loads, (AC / "corpus" / "statements.jsonl").read_text().splitlines())}
+    fixtures = {by_id[c["id"]]["fixture"] for c in cls if c["verdict"] == "v0"}
+    todo = {}
+    for c in cls:
+        row = by_id[c["id"]]
+        if "ext.schema" in c["features"] and row["fixture"] in fixtures:
+            group = row["repo"] if row["kind"] == "framework" else row["kind"]
+            source = {k: row.get(k) for k in ("repo", "tag", "commit", "file", "line") if row.get(k)}
+            todo.setdefault(row["fixture"], []).append((row["id"], group, [], row["statement"], source))
+    for cid, fixture, setup, statement in SCHEMA_CASES:
+        todo.setdefault(fixture, []).append((cid, "hand-written", setup, statement, {"repo": "humemai/humemdb"}))
+    fx = rn.fixtures()
+    cases = []
+    for name in sorted(todo):
+        rn.load(driver, fx[name])
+        nodes, _ = export(driver)
+        label_sets = {frozenset(n["l"]) for n in nodes if n["l"]}
+        for cid, group, setup, statement, source in todo[name]:
+            answer, notes = run_schema(driver, setup, statement)
+            cases.append({"id": cid, "suite": "schema", "group": group, "fixture": name, "statement": statement,
+                          "setup": setup, "params": {}, "ordered": False,
+                          "expected": expected(answer, {}, False, statement, {}, label_sets),
+                          "notifications": notes, "source": source})
+    (out / "schema").mkdir(parents=True, exist_ok=True)
+    print(f"schema: {len(cases)} cases over {sorted(todo)}")
+    return cases
+
+
 def main():
     uri, password, image = sys.argv[1], sys.argv[2], sys.argv[3]
     check = "--check" in sys.argv
@@ -494,7 +588,8 @@ def main():
             time.sleep(2)
     with driver.session() as s:
         comps = s.run("CALL dbms.components() YIELD name, versions, edition RETURN name, versions, edition").data()
-    suites = {"agent-corpus": agent_corpus(driver, out), "graph-ab": graph_ab(driver, out)}
+    suites = {"agent-corpus": agent_corpus(driver, out), "graph-ab": graph_ab(driver, out),
+              "schema": schema_suite(driver, out)}
     driver.close()
     differ = 0
     for suite, cases in suites.items():

@@ -156,6 +156,11 @@ pub trait Frontend {
 
     /// Parse `text` into this crate's tree. The limits have been checked already.
     fn parse(&self, text: &str) -> Result<ast::Query, Error>;
+
+    /// Parse a read or a schema command. A frontend without schema commands keeps this default.
+    fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
+        self.parse(text).map(ast::Statement::Query)
+    }
 }
 
 /// [`decypher`](https://crates.io/crates/decypher), pinned to 0.4.1.
@@ -168,24 +173,43 @@ impl Frontend for Decypher {
     }
 
     fn parse(&self, text: &str) -> Result<ast::Query, Error> {
-        let tree = decypher::parse(text).map_err(|e| {
-            let span = e.span();
-            Error::Syntax(SyntaxError::at(
-                text,
-                Span::new(span.start, span.end),
-                e.kind().to_string(),
-            ))
-        })?;
+        let tree = decypher_tree(text)?;
         from_decypher::lower(&tree).map_err(|r| from_decypher::to_error(text, r))
+    }
+
+    fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
+        let tree = decypher_tree(text).map_err(|e| from_decypher::unparsed(text).unwrap_or(e))?;
+        from_decypher::lower_statement(text, &tree).map_err(|r| from_decypher::to_error(text, r))
     }
 }
 
-/// Parse `text` with `frontend`, after checking `limits`.
-pub fn parse_with(
+fn decypher_tree(text: &str) -> Result<decypher::Query, Error> {
+    decypher::parse(text).map_err(|e| {
+        let span = e.span();
+        Error::Syntax(SyntaxError::at(
+            text,
+            Span::new(span.start, span.end),
+            e.kind().to_string(),
+        ))
+    })
+}
+
+/// Parse a read or a schema command with `frontend`, after checking `limits`.
+pub fn parse_statement_with(
     frontend: &dyn Frontend,
     text: &str,
     limits: &Limits,
-) -> Result<ast::Query, Error> {
+) -> Result<ast::Statement, Error> {
+    check_limits(text, limits)?;
+    frontend.parse_statement(text)
+}
+
+/// Parse a read or a schema command with the default parser and limits.
+pub fn parse_statement(text: &str) -> Result<ast::Statement, Error> {
+    parse_statement_with(&Decypher, text, &Limits::default())
+}
+
+fn check_limits(text: &str, limits: &Limits) -> Result<(), Error> {
     if text.len() > limits.max_bytes {
         return Err(Error::Syntax(SyntaxError::at(
             text,
@@ -197,6 +221,16 @@ pub fn parse_with(
             ),
         )));
     }
+    Ok(())
+}
+
+/// Parse `text` with `frontend`, after checking `limits`.
+pub fn parse_with(
+    frontend: &dyn Frontend,
+    text: &str,
+    limits: &Limits,
+) -> Result<ast::Query, Error> {
+    check_limits(text, limits)?;
     frontend.parse(text)
 }
 
@@ -412,6 +446,117 @@ mod tests {
         for (q, id) in cases {
             assert_eq!(refused(q), id, "{q}");
         }
+    }
+
+    fn schema(q: &str) -> Schema {
+        match parse_statement(q) {
+            Ok(Statement::Schema(s)) => s,
+            other => panic!("{q}: expected a schema command, got {other:?}"),
+        }
+    }
+
+    fn keys(s: &Schema) -> Vec<&str> {
+        s.properties.iter().map(|p| p.text.as_str()).collect()
+    }
+
+    #[test]
+    fn schema_commands_keep_label_type_and_keys() {
+        let s = schema("CREATE INDEX entity_uuid IF NOT EXISTS FOR (n:Entity) ON (n.uuid)");
+        assert_eq!(s.kind, SchemaKind::Index);
+        assert_eq!(s.name.as_ref().unwrap().text, "entity_uuid");
+        assert!(matches!(&s.target, SchemaTarget::Label(l) if l.text == "Entity"));
+        assert_eq!(keys(&s), ["uuid"]);
+
+        let s = schema(
+            "CREATE INDEX entity_composite IF NOT EXISTS FOR (n :`__Entity__`) ON (n.name, n.user_id)",
+        );
+        assert!(matches!(&s.target, SchemaTarget::Label(l) if l.text == "__Entity__"));
+        assert_eq!(keys(&s), ["name", "user_id"]);
+
+        for q in [
+            "CREATE INDEX created_at IF NOT EXISTS FOR ()-[e:RELATES_TO]-() ON (e.created_at)",
+            "CREATE INDEX created_at IF NOT EXISTS FOR ()-[e:RELATES_TO]->() ON (e.created_at)",
+            "CREATE RANGE INDEX created_at IF NOT EXISTS FOR ()<-[e:RELATES_TO]-() ON (e.created_at)",
+        ] {
+            let s = schema(q);
+            assert!(
+                matches!(&s.target, SchemaTarget::RelationshipType(t) if t.text == "RELATES_TO"),
+                "{q}"
+            );
+            assert_eq!(keys(&s), ["created_at"], "{q}");
+        }
+
+        let s = schema("CREATE CONSTRAINT IF NOT EXISTS FOR (n:Entity) REQUIRE n.id IS UNIQUE;");
+        assert_eq!((s.kind, s.name.is_none()), (SchemaKind::Unique, true));
+        assert_eq!(keys(&s), ["id"]);
+        let s =
+            schema("create constraint c if not exists for (n:A) require (n.a, n.b) is node unique");
+        assert_eq!(s.name.as_ref().unwrap().text, "c");
+        assert_eq!(keys(&s), ["a", "b"]);
+    }
+
+    #[test]
+    fn schema_commands_outside_version_0_name_their_row() {
+        let refused = |q: &str| match parse_statement(q) {
+            Err(Error::Unsupported(u)) => {
+                assert!(u.fix.is_some(), "{q}");
+                u.feature
+            }
+            other => panic!("{q}: expected a refusal, got {other:?}"),
+        };
+        for (q, id) in [
+            ("DROP INDEX entity_id IF EXISTS", "schema.drop.own"),
+            ("DROP CONSTRAINT entity_id IF EXISTS", "schema.drop.own"),
+            ("DROP INDEX vector", "schema.drop.own"),
+            (
+                "CREATE VECTOR INDEX entity IF NOT EXISTS FOR (m:__Entity__) ON m.embedding",
+                "schema.index.vector_fulltext",
+            ),
+            (
+                "SHOW VECTOR INDEXES YIELD name, options RETURN name AS name, options AS options",
+                "schema.show",
+            ),
+            ("SHOW INDEXES YIELD name RETURN name", "schema.show"),
+            (
+                "CREATE FULLTEXT INDEX s IF NOT EXISTS FOR (m:Memory) ON EACH [m.name, m.type]",
+                "schema.index.vector_fulltext",
+            ),
+            (
+                "CREATE TEXT INDEX t IF NOT EXISTS FOR (n:Entity) ON (n.id)",
+                "ext.schema",
+            ),
+            (
+                "CREATE POINT INDEX t IF NOT EXISTS FOR (n:Entity) ON (n.id)",
+                "ext.schema",
+            ),
+            (
+                "CREATE INDEX i FOR (n:Person) ON (n.name)",
+                "schema.index.create",
+            ),
+            (
+                "CREATE CONSTRAINT c FOR (n:Person) REQUIRE n.id IS UNIQUE",
+                "schema.constraint.unique",
+            ),
+            (
+                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS NOT NULL",
+                "ext.schema",
+            ),
+            (
+                "CREATE INDEX i IF NOT EXISTS FOR (n:Person) ON (n.name) OPTIONS {indexProvider: 'range-1.0'}",
+                "schema.index.create",
+            ),
+        ] {
+            assert_eq!(refused(q), id, "{q}");
+        }
+        assert!(matches!(
+            parse_statement("CREATE CONSTRAINT IF NOT EXISTS ON (n:Entity) ASSERT n.id IS UNIQUE"),
+            Err(Error::Syntax(_))
+        ));
+        // a read is a read
+        assert!(matches!(
+            parse_statement("MATCH (n) RETURN n"),
+            Ok(Statement::Query(_))
+        ));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use humemdb_cypher::mapping::{
 };
 use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
-use humemdb_cypher::{Dialect, Error, Options, Step, compile};
+use humemdb_cypher::{Access, Dialect, Error, Options, Step, compile};
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
 use serde_json::{Map, Value};
@@ -404,6 +404,64 @@ fn tag_list(v: Value, tag: &str) -> Value {
     }
 }
 
+/// Run the steps of a schema command inside one savepoint, as a runner does: a check (`Query`)
+/// that returns a row stops it with the Neo4j code and message of that row, and a unique index
+/// over values that repeat is where Neo4j raises `ConstraintCreationFailed`.
+fn execute(db: &Connection, steps: &[Step]) -> Response {
+    let mut stopped: Option<(String, String)> = None;
+    let mut run = || -> rusqlite::Result<()> {
+        db.execute_batch("SAVEPOINT humemdb_program")?;
+        for s in steps {
+            match s {
+                Step::Query { sql, binds } if binds.is_empty() => {
+                    let row = db
+                        .prepare(sql)?
+                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                        .next()
+                        .transpose()?;
+                    if let Some(row) = row {
+                        stopped = Some(row);
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                }
+                Step::Execute { sql, binds } if binds.is_empty() => db.execute_batch(sql)?,
+                other => {
+                    return Err(rusqlite::Error::InvalidParameterName(format!(
+                        "a schema program with another step: {other:?}"
+                    )));
+                }
+            }
+        }
+        db.execute_batch("RELEASE humemdb_program")
+    };
+    match run() {
+        Ok(()) => Response::Rows {
+            columns: Vec::new(),
+            rows: Vec::new(),
+        },
+        Err(e) => {
+            let _ = db.execute_batch("ROLLBACK TO humemdb_program; RELEASE humemdb_program");
+            if let Some((code, message)) = stopped {
+                return Response::Error {
+                    class: code.rsplit('.').next().unwrap_or_default().into(),
+                    message,
+                };
+            }
+            let unique = matches!(&e, rusqlite::Error::SqliteFailure(f, _)
+                if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
+            Response::Error {
+                class: if unique {
+                    "ConstraintCreationFailed"
+                } else {
+                    "SQLite"
+                }
+                .into(),
+                message: e.to_string(),
+            }
+        }
+    }
+}
+
 impl Compiler {
     pub fn answer(
         &self,
@@ -472,6 +530,9 @@ impl Compiler {
                     message: format!("expected parameter(s): {}", p.name),
                 };
             }
+        }
+        if program.access == Access::Schema {
+            return execute(db, &program.steps);
         }
         let Some(Step::Query { sql, binds }) = program.steps.first() else {
             return Response::Error {

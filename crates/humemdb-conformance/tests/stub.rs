@@ -3,9 +3,10 @@
 use humemdb_conformance::{Outcome, SUITES, Suite, run, stub::RefuseAll};
 use serde_json::Value;
 
-/// The cases each suite holds: the version 0 statements of the agent corpus, and the read cases of
-/// the graph engines A/B (docs/research/experiments).
-const CASES: [(&str, usize); 2] = [("agent-corpus", 158), ("graph-ab", 35)];
+/// The cases each suite holds: the version 0 statements of the agent corpus, the read cases of
+/// the graph engines A/B (docs/research/experiments), and the schema commands of the corpus with
+/// the hand-written ones of tools/record_neo4j.py.
+const CASES: [(&str, usize); 3] = [("agent-corpus", 158), ("graph-ab", 35), ("schema", 67)];
 
 #[test]
 fn every_suite_has_its_cases() {

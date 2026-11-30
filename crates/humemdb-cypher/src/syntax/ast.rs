@@ -220,3 +220,38 @@ pub enum MapProjectionItem {
     /// `variable`, which projects as `variable: variable`
     Variable(Name),
 }
+
+/// What one statement is: a read, or a schema command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Statement {
+    Query(Query),
+    Schema(Schema),
+}
+
+/// `CREATE INDEX [name] IF NOT EXISTS FOR (n:Label) ON (n.a, n.b)`, the same on a relationship
+/// type (`FOR ()-[r:TYPE]-()`), or `CREATE CONSTRAINT [name] IF NOT EXISTS FOR (n:Label)
+/// REQUIRE n.a IS UNIQUE`. Every other schema command is refused while lowering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Schema {
+    pub kind: SchemaKind,
+    /// The name given in the statement, if any.
+    pub name: Option<Name>,
+    pub target: SchemaTarget,
+    /// The property keys, in the order written.
+    pub properties: Vec<Name>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaKind {
+    /// A range index.
+    Index,
+    /// A uniqueness constraint.
+    Unique,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchemaTarget {
+    Label(Name),
+    RelationshipType(Name),
+}

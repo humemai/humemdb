@@ -60,6 +60,347 @@ pub(super) fn lower(q: &decypher::Query) -> R<Query> {
     })
 }
 
+/// decypher 0.4.1 does not parse `CREATE VECTOR INDEX` or `SHOW VECTOR INDEXES`, which Neo4j
+/// takes. A statement that does not parse and starts so is refused with its matrix row instead of
+/// a syntax error, read from the tokens of the lexer (which the parse error does not stop).
+pub(super) fn unparsed(text: &str) -> Option<super::Error> {
+    let toks = tokens(text);
+    let first = toks.first()?;
+    let refusal = if first.is("SHOW") {
+        Refusal::Feature(
+            "schema.show",
+            first.span,
+            Some("read the SQLite catalog (sqlite_schema) instead"),
+        )
+    } else if first.is("CREATE")
+        && toks.get(1).is_some_and(|t| t.is("VECTOR"))
+        && toks.get(2).is_some_and(|t| t.is("INDEX"))
+    {
+        Refusal::Feature(
+            "schema.index.vector_fulltext",
+            toks[1].span,
+            Some("vector indexes come with the search scope"),
+        )
+    } else {
+        return None;
+    };
+    Some(to_error(text, refusal))
+}
+
+/// A read, or one of the schema commands that version 0 builds.
+pub(super) fn lower_statement(text: &str, q: &decypher::Query) -> R<Statement> {
+    match q.statements.as_slice() {
+        [dq::QueryBody::SchemaCommand(_)] => schema(text).map(Statement::Schema),
+        _ => lower(q).map(Statement::Query),
+    }
+}
+
+// -- schema commands ---------------------------------------------------------------------------
+//
+// decypher 0.4.1 keeps neither the label nor the property keys of a schema command in its tree
+// (`CreateIndex::target` is the variable, `kind` is always `None`), so the command is read from
+// its tokens, which come from decypher's own lexer: comments, quoting and case are handled there.
+
+const SCHEMA_FIX: Option<&str> = Some(
+    "version 0 builds CREATE INDEX ... IF NOT EXISTS FOR (n:Label) ON (n.key) and CREATE \
+     CONSTRAINT ... IF NOT EXISTS FOR (n:Label) REQUIRE n.key IS UNIQUE; create other indexes in SQL",
+);
+
+/// A token of a schema command: its text (unquoted for a quoted name), whether it was quoted,
+/// and where it is.
+struct Tok {
+    text: String,
+    quoted: bool,
+    span: Span,
+}
+
+impl Tok {
+    fn is(&self, word: &str) -> bool {
+        !self.quoted && self.text.eq_ignore_ascii_case(word)
+    }
+}
+
+fn tokens(text: &str) -> Vec<Tok> {
+    use decypher::cst::AstNode;
+    use decypher::syntax::SyntaxKind as K;
+    let parse = decypher::parse_cst(text);
+    let mut out: Vec<Tok> = parse
+        .tree()
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !matches!(t.kind(), K::WHITESPACE | K::COMMENT))
+        .map(|t| {
+            let r = t.text_range();
+            let span = Span::new(usize::from(r.start()), usize::from(r.end()));
+            let raw = t.text();
+            match raw.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
+                Some(inner) => Tok {
+                    text: inner.replace("``", "`"),
+                    quoted: true,
+                    span,
+                },
+                None => Tok {
+                    text: raw.to_owned(),
+                    quoted: false,
+                    span,
+                },
+            }
+        })
+        .collect();
+    if out.last().is_some_and(|t| t.is(";")) {
+        out.pop();
+    }
+    out
+}
+
+struct Cursor<'a> {
+    toks: &'a [Tok],
+    at: usize,
+    end: Span,
+}
+
+impl Cursor<'_> {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.at)
+    }
+
+    fn here(&self) -> Span {
+        self.peek().map_or(self.end, |t| t.span)
+    }
+
+    fn eat(&mut self, word: &str) -> bool {
+        if self.peek().is_some_and(|t| t.is(word)) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, word: &str) -> R<()> {
+        if self.eat(word) {
+            Ok(())
+        } else {
+            Err(Refusal::Feature("ext.schema", self.here(), SCHEMA_FIX))
+        }
+    }
+
+    /// A name: quoted, or a word that is not one of the command's keywords.
+    fn name(&mut self) -> R<Name> {
+        match self.peek() {
+            Some(t)
+                if t.quoted
+                    || t.text
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphabetic() || c == '_') =>
+            {
+                let n = Name {
+                    text: t.text.clone(),
+                    span: t.span,
+                };
+                self.at += 1;
+                Ok(n)
+            }
+            _ => Err(Refusal::Feature("ext.schema", self.here(), SCHEMA_FIX)),
+        }
+    }
+
+    /// `v.key`, with `v` the variable of the `FOR` pattern.
+    fn property(&mut self, var: &Name) -> R<Name> {
+        let v = self.name()?;
+        if v.text != var.text {
+            return Err(Refusal::NotOpenCypher(
+                "the property must belong to the variable of the FOR pattern",
+                v.span,
+            ));
+        }
+        self.expect(".")?;
+        self.name()
+    }
+}
+
+fn schema(text: &str) -> R<Schema> {
+    let toks = tokens(text);
+    let end = Span::new(text.len(), text.len());
+    let span = match (toks.first(), toks.last()) {
+        (Some(a), Some(b)) => Span::new(a.span.start, b.span.end),
+        _ => end,
+    };
+    let mut c = Cursor {
+        toks: &toks,
+        at: 0,
+        end,
+    };
+    if c.peek().is_some_and(|t| t.is("DROP")) {
+        return Err(Refusal::Feature(
+            "schema.drop.own",
+            span,
+            Some(
+                "DROP INDEX and DROP CONSTRAINT wait for the record of what HumemDB created; \
+                 drop the index in SQL",
+            ),
+        ));
+    }
+    c.expect("CREATE")?;
+    let kind_word = c.here();
+    for (word, id, fix) in [
+        (
+            "VECTOR",
+            "schema.index.vector_fulltext",
+            "vector indexes come with the search scope",
+        ),
+        (
+            "FULLTEXT",
+            "schema.index.vector_fulltext",
+            "full-text indexes come with the search scope",
+        ),
+        (
+            "TEXT",
+            "ext.schema",
+            "SQLite has one index kind; send CREATE INDEX (a range index)",
+        ),
+        (
+            "POINT",
+            "ext.schema",
+            "point values are later; send CREATE INDEX on other properties",
+        ),
+        (
+            "LOOKUP",
+            "ext.schema",
+            "label and type lookups need no index here: a label is a table",
+        ),
+    ] {
+        if c.eat(word) {
+            return Err(Refusal::Feature(id, kind_word, Some(fix)));
+        }
+    }
+    c.eat("RANGE");
+    let kind = if c.eat("INDEX") {
+        SchemaKind::Index
+    } else if c.eat("CONSTRAINT") {
+        SchemaKind::Unique
+    } else {
+        return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
+    };
+    let row = match kind {
+        SchemaKind::Index => "schema.index.create",
+        SchemaKind::Unique => "schema.constraint.unique",
+    };
+    let name = match c.peek() {
+        Some(t) if t.is("IF") || t.is("FOR") || t.is("ON") => None,
+        _ => Some(c.name()?),
+    };
+    let if_not_exists = c.eat("IF");
+    if if_not_exists {
+        c.expect("NOT")?;
+        c.expect("EXISTS")?;
+    }
+    if c.peek().is_some_and(|t| t.is("ON")) && kind == SchemaKind::Unique {
+        return Err(Refusal::NotOpenCypher(
+            "CREATE CONSTRAINT ... ON ... ASSERT is the Neo4j 4 form; write FOR ... REQUIRE",
+            c.here(),
+        ));
+    }
+    if !if_not_exists {
+        return Err(Refusal::Feature(
+            row,
+            span,
+            Some(
+                "add IF NOT EXISTS: without it Neo4j's error depends on what exists already, \
+                 which compile() cannot see",
+            ),
+        ));
+    }
+    c.expect("FOR")?;
+    c.expect("(")?;
+    let (var, target) = if c.eat(")") {
+        // ()-[r:TYPE]-() with any arrow heads
+        while !c.eat("[") {
+            if c.peek().is_none() {
+                return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
+            }
+            c.at += 1;
+        }
+        let var = c.name()?;
+        c.expect(":")?;
+        let t = c.name()?;
+        c.expect("]")?;
+        while !c.eat("(") {
+            if c.peek().is_none() {
+                return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
+            }
+            c.at += 1;
+        }
+        c.expect(")")?;
+        (var, SchemaTarget::RelationshipType(t))
+    } else {
+        let var = c.name()?;
+        c.expect(":")?;
+        let l = c.name()?;
+        c.expect(")")?;
+        (var, SchemaTarget::Label(l))
+    };
+    let mut properties = Vec::new();
+    match kind {
+        SchemaKind::Index => {
+            c.expect("ON")?;
+            c.expect("(")?;
+            loop {
+                properties.push(c.property(&var)?);
+                if !c.eat(",") {
+                    break;
+                }
+            }
+            c.expect(")")?;
+        }
+        SchemaKind::Unique => {
+            c.expect("REQUIRE")?;
+            if c.eat("(") {
+                loop {
+                    properties.push(c.property(&var)?);
+                    if !c.eat(",") {
+                        break;
+                    }
+                }
+                c.expect(")")?;
+            } else {
+                properties.push(c.property(&var)?);
+            }
+            c.expect("IS")?;
+            let _ = c.eat("NODE") || c.eat("REL") || c.eat("RELATIONSHIP");
+            if !c.eat("UNIQUE") {
+                return Err(Refusal::Feature(
+                    "ext.schema",
+                    c.here(),
+                    Some(
+                        "only uniqueness constraints are built; keep NOT NULL, keys and types \
+                         in the table definition",
+                    ),
+                ));
+            }
+        }
+    }
+    if c.peek().is_some_and(|t| t.is("OPTIONS")) {
+        return Err(Refusal::Feature(
+            row,
+            c.here(),
+            Some("OPTIONS are not built; send the command without them"),
+        ));
+    }
+    if c.peek().is_some() {
+        return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
+    }
+    Ok(Schema {
+        kind,
+        name,
+        target,
+        properties,
+        span,
+    })
+}
+
 fn body_span(b: &dq::QueryBody) -> Span {
     match b {
         dq::QueryBody::SingleQuery(s) => single_span(s),
@@ -104,7 +445,7 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
         dq::QueryBody::SchemaCommand(_) => Err(Refusal::Feature(
             "ext.schema",
             Span::default(),
-            Some("schema commands are not built yet (#84); create the index in SQL"),
+            Some("a schema command is not a query; compile() and syntax::parse_statement take it"),
         )),
         dq::QueryBody::Show(_) => Err(Refusal::Feature(
             "schema.show",

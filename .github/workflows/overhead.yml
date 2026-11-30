@@ -1,0 +1,46 @@
+name: overhead
+
+# Indicative numbers for docs/research/cypher-overhead.md (#96): humemdb-cypher against
+# hand-written SQL. Shared runners, one process per part: not a timed study (that runs on a
+# Tower compare lane, bench/overhead/study.sh). Runs when the harness changes, or by hand.
+
+on:
+  pull_request:
+    paths:
+      - "bench/overhead/**"
+      - ".github/workflows/overhead.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: overhead-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  part:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # the humemai org shares 20 job slots
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        part: [conformance, tpch-small, tpch-large, ldbc-small, ldbc-large, labels-small, labels-large]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cargo build --release --locked -p humemdb-overhead
+      - name: Measure
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PART: ${{ matrix.part }}
+        run: ./target/release/humemdb-overhead --part "$PART" --out "overhead-$PART.jsonl" --commit "$COMMIT" --dir "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: overhead-${{ matrix.part }}
+          path: overhead-${{ matrix.part }}.jsonl
+          if-no-files-found: error

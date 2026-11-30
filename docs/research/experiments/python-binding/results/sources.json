@@ -1,0 +1,1206 @@
+{
+ "as_of": "2026-12-01",
+ "fetched": "2026-11-30 15:44 UTC",
+ "projects": {
+  "ArcadeData/arcadedb-python": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "young",
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 189,
+    "contributors": {
+     "people": 5,
+     "people_5_or_more": 4,
+     "top_share": 0.852,
+     "truncated": false
+    },
+    "created": "2026-10-22",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-16",
+    "last_release_name": "26.11.1.post4",
+    "licence": "Apache-2.0",
+    "open_issues": 39,
+    "stars": 2
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 10090,
+    "first": "2026-11-05",
+    "free_threaded": false,
+    "licence": "Apache-2.0",
+    "linux_x86_64_mb": 66.0,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2026-11-16",
+    "requires_python": ">=3.11",
+    "version": "26.11.1.post4",
+    "wheels": 4,
+    "windows": true
+   },
+   "pypi_name": "arcadedb"
+  },
+  "FalkorDB/falkordblite": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 26,
+    "contributors": {
+     "people": 23,
+     "people_5_or_more": 5,
+     "top_share": 0.505,
+     "truncated": false
+    },
+    "created": "2025-10-12",
+    "last_commit": "2026-11-29",
+    "last_release": "2026-11-29",
+    "last_release_name": "v0.13.0",
+    "licence": "NOASSERTION",
+    "open_issues": 9,
+    "stars": 63
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 182645,
+    "first": "2025-10-14",
+    "free_threaded": false,
+    "licence": "BSD-3-Clause AND (SSPL-1.0 OR AGPL-3.0-only) AND (LicenseRef-RSALv2 OR SSPL-1.0 ",
+    "linux_x86_64_mb": 39.4,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp315"
+    ],
+    "released": "2026-11-29",
+    "requires_python": ">=3.12.0",
+    "version": "0.13.0",
+    "wheels": 12,
+    "windows": false
+   },
+   "pypi_name": "falkordblite"
+  },
+  "GrafeoDB/grafeo": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "young",
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 226,
+    "contributors": {
+     "people": 9,
+     "people_5_or_more": 4,
+     "top_share": 0.962,
+     "truncated": false
+    },
+    "created": "2026-01-26",
+    "last_commit": "2026-11-23",
+    "last_release": "2026-11-15",
+    "last_release_name": "v0.6.3",
+    "licence": "Apache-2.0",
+    "open_issues": 103,
+    "stars": 867
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 15893,
+    "first": "2026-01-29",
+    "free_threaded": false,
+    "licence": "Apache-2.0",
+    "linux_x86_64_mb": 8.9,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp312"
+    ],
+    "released": "2026-11-15",
+    "requires_python": ">=3.12",
+    "version": "0.6.3",
+    "wheels": 8,
+    "windows": true
+   },
+   "pypi_name": "grafeo"
+  },
+  "Jij-Inc/pyo3-stub-gen": {
+   "crate": {
+    "created": "2024-08-01",
+    "recent_downloads": 2379919,
+    "updated": "2026-11-20",
+    "version": "0.23.3"
+   },
+   "crate_name": "pyo3-stub-gen",
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 77,
+    "contributors": {
+     "people": 28,
+     "people_5_or_more": 3,
+     "top_share": 0.742,
+     "truncated": false
+    },
+    "created": "2024-01-03",
+    "last_commit": "2026-11-20",
+    "last_release": "2026-11-20",
+    "last_release_name": "0.23.3",
+    "licence": "Apache-2.0",
+    "open_issues": 38,
+    "stars": 225
+   },
+   "grade": "no flag",
+   "pypi": null,
+   "pypi_name": null
+  },
+  "LadybugDB/ladybug-python": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "young"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 17,
+    "contributors": {
+     "people": 37,
+     "people_5_or_more": 16,
+     "top_share": 0.237,
+     "truncated": false
+    },
+    "created": "2026-03-08",
+    "last_commit": "2026-11-28",
+    "last_release": null,
+    "last_release_name": null,
+    "licence": null,
+    "open_issues": 4,
+    "stars": 5
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 479433,
+    "first": "2014-05-24",
+    "free_threaded": false,
+    "licence": "MIT",
+    "linux_x86_64_mb": 10.4,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp311",
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp315"
+    ],
+    "released": "2026-11-29",
+    "requires_python": "<3.16,>=3.11",
+    "version": "0.23.1",
+    "wheels": 39,
+    "windows": true
+   },
+   "pypi_name": "ladybug"
+  },
+  "PyO3/maturin": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 867,
+    "contributors": {
+     "people": 216,
+     "people_5_or_more": 24,
+     "top_share": 0.641,
+     "truncated": false
+    },
+    "created": "2018-07-21",
+    "last_commit": "2026-11-26",
+    "last_release": "2026-10-29",
+    "last_release_name": "v1.16.0",
+    "licence": "Apache-2.0",
+    "open_issues": 38,
+    "stars": 5952
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 20695986,
+    "first": "2019-08-30",
+    "free_threaded": false,
+    "licence": "MIT OR Apache-2.0",
+    "linux_x86_64_mb": 10.8,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2026-10-29",
+    "requires_python": ">=3.7",
+    "version": "1.16.0",
+    "wheels": 13,
+    "windows": true
+   },
+   "pypi_name": "maturin"
+  },
+  "PyO3/pyo3": {
+   "crate": {
+    "created": "2017-07-23",
+    "recent_downloads": 78374602,
+    "updated": "2026-10-14",
+    "version": "0.30.1"
+   },
+   "crate_name": "pyo3",
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 1500,
+    "contributors": {
+     "people": 412,
+     "people_5_or_more": 68,
+     "top_share": 0.342,
+     "truncated": false
+    },
+    "created": "2017-05-13",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-10-14",
+    "last_release_name": "v0.30.1",
+    "licence": "Apache-2.0",
+    "open_issues": 298,
+    "stars": 16418
+   },
+   "grade": "no flag",
+   "pypi": null,
+   "pypi_name": null
+  },
+  "PyO3/pyo3-async-runtimes": {
+   "crate": {
+    "created": "2024-10-04",
+    "recent_downloads": 9121317,
+    "updated": "2026-10-15",
+    "version": "0.30.0"
+   },
+   "crate_name": "pyo3-async-runtimes",
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 17,
+    "contributors": {
+     "people": 23,
+     "people_5_or_more": 6,
+     "top_share": 0.255,
+     "truncated": false
+    },
+    "created": "2024-10-04",
+    "last_commit": "2026-10-20",
+    "last_release": "2026-10-15",
+    "last_release_name": "v0.30.0",
+    "licence": "NOASSERTION",
+    "open_issues": 19,
+    "stars": 202
+   },
+   "grade": "no flag",
+   "pypi": null,
+   "pypi_name": null
+  },
+  "cberner/redb": {
+   "crate": {
+    "created": "2018-09-23",
+    "recent_downloads": 7461696,
+    "updated": "2026-11-18",
+    "version": "5.0.0"
+   },
+   "crate_name": "redb",
+   "flags": [
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 399,
+    "contributors": {
+     "people": 43,
+     "people_5_or_more": 5,
+     "top_share": 0.937,
+     "truncated": false
+    },
+    "created": "2018-09-23",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-18",
+    "last_release_name": "v5.0.0",
+    "licence": "Apache-2.0",
+    "open_issues": 2,
+    "stars": 5025
+   },
+   "grade": "caution",
+   "pypi": null,
+   "pypi_name": null
+  },
+  "colliery-io/graphqlite": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "young",
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 68,
+    "contributors": {
+     "people": 5,
+     "people_5_or_more": 2,
+     "top_share": 0.954,
+     "truncated": false
+    },
+    "created": "2025-07-19",
+    "last_commit": "2026-11-23",
+    "last_release": "2026-11-10",
+    "last_release_name": "v1.0.0",
+    "licence": "MIT",
+    "open_issues": 0,
+    "stars": 538
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 7231,
+    "first": "2025-12-28",
+    "free_threaded": false,
+    "licence": "MIT",
+    "linux_x86_64_mb": 0.5,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2026-11-10",
+    "requires_python": ">=3.12",
+    "version": "1.0.0",
+    "wheels": 4,
+    "windows": true
+   },
+   "pypi_name": "graphqlite"
+  },
+  "cozodb/cozo": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "dormant",
+    "old-release",
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 114,
+    "contributors": {
+     "people": 16,
+     "people_5_or_more": 2,
+     "top_share": 0.985,
+     "truncated": false
+    },
+    "created": "2022-10-14",
+    "last_commit": "2024-12-04",
+    "last_release": "2023-12-11",
+    "last_release_name": "v0.7.6",
+    "licence": "MPL-2.0",
+    "open_issues": 43,
+    "stars": 4155
+   },
+   "grade": "weak",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 7570,
+    "first": "2022-09-18",
+    "free_threaded": false,
+    "licence": "MPL-2.0",
+    "linux_x86_64_mb": 0.0,
+    "macos_arm64": false,
+    "macos_x86_64": false,
+    "musllinux": false,
+    "pure": true,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2023-12-11",
+    "requires_python": "",
+    "version": "0.7.6",
+    "wheels": 1,
+    "windows": false
+   },
+   "pypi_name": "pycozo"
+  },
+  "duckdb/duckdb-python": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 159,
+    "contributors": {
+     "people": 26,
+     "people_5_or_more": 10,
+     "top_share": 0.818,
+     "truncated": false
+    },
+    "created": "2025-07-04",
+    "last_commit": "2026-11-23",
+    "last_release": "2026-11-20",
+    "last_release_name": "v2.0.1",
+    "licence": "MIT",
+    "open_issues": 33,
+    "stars": 207
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 89895675,
+    "first": "2019-05-08",
+    "free_threaded": false,
+    "licence": "",
+    "linux_x86_64_mb": 24.9,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp311",
+     "cp312"
+    ],
+    "released": "2026-11-20",
+    "requires_python": ">=3.11.0",
+    "version": "2.0.1",
+    "wheels": 14,
+    "windows": true
+   },
+   "pypi_name": "duckdb"
+  },
+  "kuzudb/kuzu": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "archived",
+    "dormant",
+    "old-release"
+   ],
+   "github": {
+    "archived": true,
+    "closed_issues": 1687,
+    "contributors": {
+     "people": 54,
+     "people_5_or_more": 32,
+     "top_share": 0.242,
+     "truncated": false
+    },
+    "created": "2020-09-26",
+    "last_commit": "2025-10-10",
+    "last_release": "2025-10-10",
+    "last_release_name": "v0.11.3",
+    "licence": "MIT",
+    "open_issues": 307,
+    "stars": 4021
+   },
+   "grade": "weak",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 482964,
+    "first": "2022-11-15",
+    "free_threaded": true,
+    "licence": "MIT",
+    "linux_x86_64_mb": 7.6,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp310",
+     "cp311",
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp37",
+     "cp38",
+     "cp39"
+    ],
+    "released": "2025-10-10",
+    "requires_python": null,
+    "version": "0.11.3",
+    "wheels": 37,
+    "windows": true
+   },
+   "pypi_name": "kuzu"
+  },
+  "kylebarron/arro3": {
+   "crate": {
+    "created": "2024-06-25",
+    "recent_downloads": 572034,
+    "updated": "2026-11-04",
+    "version": "0.21.0"
+   },
+   "crate_name": "pyo3-arrow",
+   "flags": [
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 134,
+    "contributors": {
+     "people": 15,
+     "people_5_or_more": 2,
+     "top_share": 0.929,
+     "truncated": false
+    },
+    "created": "2024-04-30",
+    "last_commit": "2026-11-04",
+    "last_release": "2026-10-01",
+    "last_release_name": "py-v0.9.0",
+    "licence": "Apache-2.0",
+    "open_issues": 16,
+    "stars": 270
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 8474999,
+    "first": "2024-06-23",
+    "free_threaded": true,
+    "licence": "MIT OR Apache-2.0",
+    "linux_x86_64_mb": 3.1,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp311",
+     "cp313",
+     "cp314",
+     "cp315",
+     "pp311"
+    ],
+    "released": "2026-10-12",
+    "requires_python": ">=3.11",
+    "version": "0.9.1",
+    "wheels": 56,
+    "windows": true
+   },
+   "pypi_name": "arro3-core"
+  },
+  "lancedb/lancedb": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 1184,
+    "contributors": {
+     "people": 333,
+     "people_5_or_more": 50,
+     "top_share": 0.12,
+     "truncated": false
+    },
+    "created": "2023-02-28",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-30",
+    "last_release_name": "v0.42.0",
+    "licence": "Apache-2.0",
+    "open_issues": 459,
+    "stars": 12006
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 5961119,
+    "first": "2024-10-09",
+    "free_threaded": false,
+    "licence": "",
+    "linux_x86_64_mb": 89.7,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp311"
+    ],
+    "released": "2026-11-30",
+    "requires_python": ">=3.11",
+    "version": "0.42.0",
+    "wheels": 4,
+    "windows": true
+   },
+   "pypi_name": "lancedb"
+  },
+  "neo4j/neo4j-python-driver": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 268,
+    "contributors": {
+     "people": 35,
+     "people_5_or_more": 13,
+     "top_share": 0.423,
+     "truncated": false
+    },
+    "created": "2015-05-05",
+    "last_commit": "2026-11-24",
+    "last_release": "2026-10-15",
+    "last_release_name": "5.28.8",
+    "licence": "NOASSERTION",
+    "open_issues": 7,
+    "stars": 1054
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 14940990,
+    "first": "2018-08-10",
+    "free_threaded": false,
+    "licence": "Apache-2.0 AND Python-2.0",
+    "linux_x86_64_mb": 0.4,
+    "macos_arm64": false,
+    "macos_x86_64": false,
+    "musllinux": false,
+    "pure": true,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2026-10-15",
+    "requires_python": ">=3.10",
+    "version": "6.4.1",
+    "wheels": 1,
+    "windows": false
+   },
+   "pypi_name": "neo4j"
+  },
+  "neo4j/neo4j-python-driver-rust-ext": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 6,
+    "contributors": {
+     "people": 4,
+     "people_5_or_more": 2,
+     "top_share": 0.85,
+     "truncated": false
+    },
+    "created": "2023-10-24",
+    "last_commit": "2026-11-26",
+    "last_release": "2026-10-15",
+    "last_release_name": "6.4.1.0",
+    "licence": "NOASSERTION",
+    "open_issues": 0,
+    "stars": 51
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 416001,
+    "first": "2023-11-03",
+    "free_threaded": false,
+    "licence": "Apache-2.0 AND MIT",
+    "linux_x86_64_mb": 0.3,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp310",
+     "cp311",
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp315"
+    ],
+    "released": "2026-10-15",
+    "requires_python": ">=3.10",
+    "version": "6.4.1.0",
+    "wheels": 54,
+    "windows": true
+   },
+   "pypi_name": "neo4j-rust-ext"
+  },
+  "omnilib/aiosqlite": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "quiet"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 77,
+    "contributors": {
+     "people": 36,
+     "people_5_or_more": 7,
+     "top_share": 0.741,
+     "truncated": false
+    },
+    "created": "2017-05-25",
+    "last_commit": "2025-12-23",
+    "last_release": "2025-12-23",
+    "last_release_name": "v0.22.1",
+    "licence": "MIT",
+    "open_issues": 32,
+    "stars": 1585
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 76823454,
+    "first": "2017-05-25",
+    "free_threaded": false,
+    "licence": "",
+    "linux_x86_64_mb": 0.0,
+    "macos_arm64": false,
+    "macos_x86_64": false,
+    "musllinux": false,
+    "pure": true,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2025-12-23",
+    "requires_python": ">=3.9",
+    "version": "0.22.1",
+    "wheels": 1,
+    "windows": false
+   },
+   "pypi_name": "aiosqlite"
+  },
+  "oxigraph/oxigraph": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 278,
+    "contributors": {
+     "people": 45,
+     "people_5_or_more": 10,
+     "top_share": 0.936,
+     "truncated": false
+    },
+    "created": "2018-05-16",
+    "last_commit": "2026-11-29",
+    "last_release": "2026-10-22",
+    "last_release_name": "v0.5.13",
+    "licence": "Apache-2.0",
+    "open_issues": 144,
+    "stars": 2074
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 1239315,
+    "first": "2020-08-09",
+    "free_threaded": true,
+    "licence": "MIT OR Apache-2.0",
+    "linux_x86_64_mb": 8.2,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp311",
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp315",
+     "cp39",
+     "pp311"
+    ],
+    "released": "2026-10-22",
+    "requires_python": ">=3.9",
+    "version": "0.5.13",
+    "wheels": 32,
+    "windows": true
+   },
+   "pypi_name": "pyoxigraph"
+  },
+  "pola-rs/polars": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 11319,
+    "contributors": {
+     "people": 443,
+     "people_5_or_more": 126,
+     "top_share": 0.419,
+     "truncated": false
+    },
+    "created": "2020-05-13",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-24",
+    "last_release_name": "py-2.2.0",
+    "licence": "MIT",
+    "open_issues": 2466,
+    "stars": 40595
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 70794586,
+    "first": "2021-03-15",
+    "free_threaded": false,
+    "licence": "Copyright (c) 2025 Ritchie Vink\n        Copyright (c) 2024 (Some portions) NVIDI",
+    "linux_x86_64_mb": 1.0,
+    "macos_arm64": false,
+    "macos_x86_64": false,
+    "musllinux": false,
+    "pure": true,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2026-11-24",
+    "requires_python": ">=3.11",
+    "version": "2.2.0",
+    "wheels": 1,
+    "windows": false
+   },
+   "pypi_name": "polars"
+  },
+  "pydantic/pydantic": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 5285,
+    "contributors": {
+     "people": 455,
+     "people_5_or_more": 51,
+     "top_share": 0.233,
+     "truncated": false
+    },
+    "created": "2017-05-03",
+    "last_commit": "2026-11-29",
+    "last_release": "2026-11-19",
+    "last_release_name": "v2.14.4",
+    "licence": "MIT",
+    "open_issues": 568,
+    "stars": 29747
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 1158569994,
+    "first": "2022-04-20",
+    "free_threaded": true,
+    "licence": "MIT",
+    "linux_x86_64_mb": 2.3,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp310",
+     "cp311",
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp315",
+     "graalpy312",
+     "graalpy313",
+     "pp311"
+    ],
+    "released": "2026-11-19",
+    "requires_python": ">=3.10",
+    "version": "2.50.5",
+    "wheels": 139,
+    "windows": true
+   },
+   "pypi_name": "pydantic-core"
+  },
+  "python/cpython": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 72488,
+    "contributors": {
+     "people": 355,
+     "people_5_or_more": 355,
+     "top_share": 0.095,
+     "truncated": false
+    },
+    "created": "2017-02-10",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-10",
+    "last_release_name": "v3.16.0a2",
+    "licence": "NOASSERTION",
+    "open_issues": 6961,
+    "stars": 78469
+   },
+   "grade": "no flag",
+   "pypi": null,
+   "pypi_name": null
+  },
+  "relatedb/relate": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "young"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 28,
+    "contributors": {
+     "people": 8,
+     "people_5_or_more": 5,
+     "top_share": 0.774,
+     "truncated": false
+    },
+    "created": "2026-11-04",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-27",
+    "last_release_name": "v1.4.0",
+    "licence": "Apache-2.0",
+    "open_issues": 10,
+    "stars": 535
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 18224,
+    "first": "2026-11-11",
+    "free_threaded": false,
+    "licence": "",
+    "linux_x86_64_mb": 10.8,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp39"
+    ],
+    "released": "2026-11-27",
+    "requires_python": ">=3.9",
+    "version": "1.4.0",
+    "wheels": 5,
+    "windows": true
+   },
+   "pypi_name": "relate-db"
+  },
+  "rogerbinns/apsw": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 502,
+    "contributors": {
+     "people": 4,
+     "people_5_or_more": 1,
+     "top_share": 0.999,
+     "truncated": false
+    },
+    "created": "2013-12-29",
+    "last_commit": "2026-11-23",
+    "last_release": "2026-10-19",
+    "last_release_name": "3.54.1.0",
+    "licence": "NOASSERTION",
+    "open_issues": 29,
+    "stars": 958
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 2615951,
+    "first": "2014-07-08",
+    "free_threaded": true,
+    "licence": "any-OSI",
+    "linux_x86_64_mb": 3.7,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": true,
+    "pure": false,
+    "pythons": [
+     "cp311",
+     "cp312",
+     "cp313",
+     "cp314",
+     "cp315"
+    ],
+    "released": "2026-10-19",
+    "requires_python": ">=3.11",
+    "version": "3.54.1.0",
+    "wheels": 94,
+    "windows": true
+   },
+   "pypi_name": "apsw"
+  },
+  "surrealdb/surrealdb.py": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 85,
+    "contributors": {
+     "people": 41,
+     "people_5_or_more": 7,
+     "top_share": 0.538,
+     "truncated": false
+    },
+    "created": "2022-04-07",
+    "last_commit": "2026-11-20",
+    "last_release": "2026-11-04",
+    "last_release_name": "v3.0.0",
+    "licence": "Apache-2.0",
+    "open_issues": 6,
+    "stars": 271
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 154638,
+    "first": "2022-09-17",
+    "free_threaded": false,
+    "licence": "Apache-2.0",
+    "linux_x86_64_mb": 0.3,
+    "macos_arm64": false,
+    "macos_x86_64": false,
+    "musllinux": false,
+    "pure": true,
+    "pythons": [
+     "py3"
+    ],
+    "released": "2026-11-04",
+    "requires_python": ">=3.10",
+    "version": "3.0.0",
+    "wheels": 1,
+    "windows": false
+   },
+   "pypi_name": "surrealdb"
+  },
+  "tursodatabase/turso": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [],
+   "github": {
+    "archived": false,
+    "closed_issues": 2814,
+    "contributors": {
+     "people": 379,
+     "people_5_or_more": 138,
+     "top_share": 0.234,
+     "truncated": false
+    },
+    "created": "2023-08-26",
+    "last_commit": "2026-11-30",
+    "last_release": "2026-11-20",
+    "last_release_name": "v0.9.0-pre.6",
+    "licence": "MIT",
+    "open_issues": 1555,
+    "stars": 25407
+   },
+   "grade": "no flag",
+   "pypi": {
+    "abi3": true,
+    "downloads_month": 37380,
+    "first": "2025-06-30",
+    "free_threaded": false,
+    "licence": "",
+    "linux_x86_64_mb": 28.1,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp310"
+    ],
+    "released": "2026-11-20",
+    "requires_python": ">=3.10",
+    "version": "0.8.4",
+    "wheels": 4,
+    "windows": false
+   },
+   "pypi_name": "pyturso"
+  },
+  "velr-ai/velr": {
+   "crate": null,
+   "crate_name": null,
+   "flags": [
+    "young",
+    "one-person"
+   ],
+   "github": {
+    "archived": false,
+    "closed_issues": 14,
+    "contributors": {
+     "people": 1,
+     "people_5_or_more": 1,
+     "top_share": 1.0,
+     "truncated": false
+    },
+    "created": "2026-03-16",
+    "last_commit": "2026-11-15",
+    "last_release": "2026-11-15",
+    "last_release_name": "v0.2.61",
+    "licence": null,
+    "open_issues": 0,
+    "stars": 24
+   },
+   "grade": "caution",
+   "pypi": {
+    "abi3": false,
+    "downloads_month": 5764,
+    "first": "2025-12-01",
+    "free_threaded": false,
+    "licence": "MIT AND LicenseRef-Velr-Runtime-Binary-Redistribution-License",
+    "linux_x86_64_mb": 14.1,
+    "macos_arm64": true,
+    "macos_x86_64": true,
+    "musllinux": false,
+    "pure": false,
+    "pythons": [
+     "cp312",
+     "cp313",
+     "cp314"
+    ],
+    "released": "2026-11-26",
+    "requires_python": ">=3.12",
+    "version": "0.2.67",
+    "wheels": 15,
+    "windows": true
+   },
+   "pypi_name": "velr"
+  }
+ }
+}

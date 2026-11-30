@@ -1,0 +1,48 @@
+{
+ "arm": "falkordblite",
+ "engine": "FalkorDBLite 0.13.0",
+ "errors": {},
+ "gil_enabled": true,
+ "implementation": "cpython",
+ "measures": {
+  "fetchall": {
+   "max_s": 0.5183969680219889,
+   "median_s": 0.5118565010488965,
+   "min_s": 0.5100821910309605,
+   "ms": 511.85650104889646,
+   "ns_per_row": 2559.2825052444823,
+   "ns_per_value": 639.8206263111206,
+   "reps": 5
+  },
+  "lookup": {
+   "calls": 4745,
+   "max_s": 0.4468584649730474,
+   "median_s": 0.4146596369682811,
+   "min_s": 0.3855154259945266,
+   "per_call_us": 87.38875383946916,
+   "reps": 7
+  },
+  "nodes": {
+   "max_s": 1.1473093999666162,
+   "median_s": 1.144777289009653,
+   "min_s": 1.1385990270064212,
+   "ms": 1144.777289009653,
+   "ns_per_row": 5723.886445048265,
+   "ns_per_value": 1430.9716112620663,
+   "reps": 5
+  },
+  "trivial": {
+   "calls": 4472,
+   "max_s": 0.20824491599341854,
+   "median_s": 0.19643541699042544,
+   "min_s": 0.17841178696835414,
+   "per_call_us": 43.92562991735811,
+   "reps": 7
+  }
+ },
+ "package": "falkordblite",
+ "python": "3.14.5",
+ "reps": 7,
+ "rows": 200000,
+ "version": "0.13.0"
+}

@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for [#8](https://github.com/humemai/humemdb/issues/8). **This is a recommendation. The decision is open.** Nothing described here is built yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** the promise of the first product, `humemdb-cypher`, is "Query the SQLite tables you already have with Cypher, in your own transaction", and where vectors come in, the text says that the vector table needs `vec1`. `humemdb-cypher` stops if, after its first installable release, Cypher over real schemas is not clearly easier than hand-written SQL, or three schemas or users from outside the project never ask for it. The crash and W2 criteria below, and the `e2` condition of the [benchmark plan](benchmark-plan.md), apply only to the database layer. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - The [landscape note](landscape.md) finds that the promise does not stand as written. It recommends "Query the SQLite tables you already have with Cypher, in your own transaction", a library first, keyword search in the first scope, and outside users before writes or the database layer ([#58](https://github.com/humemai/humemdb/issues/58)).

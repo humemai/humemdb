@@ -228,7 +228,7 @@
    "steps": [
     {
      "error": "SQLError: no such column: last_seen",
-     "ms": 0.063
+     "ms": 0.059
     }
    ],
    "before_error": {
@@ -893,7 +893,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: allergen",
-     "ms": 0.029
+     "ms": 0.03
     }
    ],
    "before_error": {
@@ -1571,7 +1571,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.065
+     "ms": 0.043
     }
    ],
    "after": {
@@ -2084,7 +2084,7 @@
    "steps": [
     {
      "error": "SQLError: table fact has no column named confidence",
-     "ms": 0.048
+     "ms": 0.04
     }
    ],
    "before_error": {
@@ -2876,7 +2876,7 @@
    "steps": [
     {
      "error": "SQLError: no such column: valid_to",
-     "ms": 0.097
+     "ms": 0.094
     }
    ],
    "before_error": {
@@ -3732,7 +3732,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: allergic_to",
-     "ms": 0.058
+     "ms": 0.044
     }
    ],
    "before_error": {
@@ -4621,7 +4621,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: mentions_person",
-     "ms": 0.062
+     "ms": 0.054
     }
    ],
    "before_error": {
@@ -5556,7 +5556,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: prefers",
-     "ms": 0.029
+     "ms": 0.034
     }
    ],
    "before_error": {
@@ -6539,7 +6539,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: agent",
-     "ms": 0.04
+     "ms": 0.048
     }
    ],
    "before_error": {
@@ -7560,7 +7560,7 @@
        ]
       ]
      ],
-     "ms": 0.071
+     "ms": 0.081
     },
     {
      "rows": [
@@ -7568,7 +7568,7 @@
        "Botty"
       ]
      ],
-     "ms": 0.005
+     "ms": 0.007
     }
    ],
    "after": {
@@ -8265,7 +8265,7 @@
    "steps": [
     {
      "error": "SQLError: no such column: pronouns",
-     "ms": 0.043
+     "ms": 0.047
     }
    ],
    "before_error": {
@@ -9318,7 +9318,7 @@
        "Delft"
       ]
      ],
-     "ms": 0.055
+     "ms": 0.044
     }
    ],
    "after": {
@@ -10092,7 +10092,7 @@
        "I moved to Delft and I am allergic to peanuts"
       ]
      ],
-     "ms": 0.119
+     "ms": 0.136
     }
    ],
    "after": {
@@ -10804,7 +10804,7 @@
        "Delft"
       ]
      ],
-     "ms": 0.079
+     "ms": 0.083
     }
    ],
    "after": {
@@ -11587,7 +11587,7 @@
        "Hi"
       ]
      ],
-     "ms": 0.489
+     "ms": 0.507
     }
    ],
    "after": {
@@ -12290,7 +12290,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.035
+     "ms": 0.037
     }
    ],
    "after": {
@@ -12997,7 +12997,7 @@
        3
       ]
      ],
-     "ms": 0.032
+     "ms": 0.031
     }
    ],
    "after": {
@@ -13700,7 +13700,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.057
+     "ms": 0.063
     }
    ],
    "after": {
@@ -14377,7 +14377,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.12
+     "ms": 0.112
     }
    ],
    "after": {
@@ -14956,7 +14956,7 @@
    "steps": [
     {
      "error": "CypherError: node still has relationships",
-     "ms": 0.055
+     "ms": 0.062
     }
    ],
    "before_error": {
@@ -15761,7 +15761,7 @@
        2
       ]
      ],
-     "ms": 0.094
+     "ms": 0.093
     }
    ],
    "after": {
@@ -16185,7 +16185,7 @@
        1
       ]
      ],
-     "ms": 0.122
+     "ms": 0.102
     }
    ],
    "after": {
@@ -16576,7 +16576,7 @@
        30
       ]
      ],
-     "ms": 0.084
+     "ms": 0.077
     }
    ],
    "after": {
@@ -16967,7 +16967,7 @@
        5
       ]
      ],
-     "ms": 0.018
+     "ms": 0.016
     }
    ],
    "after": {
@@ -17376,7 +17376,7 @@
        1
       ]
      ],
-     "ms": 0.055
+     "ms": 0.049
     }
    ],
    "after": {
@@ -18179,7 +18179,7 @@
        39
       ]
      ],
-     "ms": 0.063
+     "ms": 0.056
     }
    ],
    "after": {
@@ -19028,7 +19028,7 @@
        4
       ]
      ],
-     "ms": 0.033
+     "ms": 0.036
     }
    ],
    "after": {
@@ -19419,7 +19419,7 @@
        42
       ]
      ],
-     "ms": 0.021
+     "ms": 0.022
     }
    ],
    "after": {
@@ -19810,7 +19810,7 @@
        49
       ]
      ],
-     "ms": 0.018
+     "ms": 0.017
     }
    ],
    "after": {
@@ -20263,7 +20263,7 @@
        2
       ]
      ],
-     "ms": 0.036
+     "ms": 0.034
     }
    ],
    "after": {
@@ -20663,7 +20663,7 @@
        2
       ]
      ],
-     "ms": 0.025
+     "ms": 0.033
     }
    ],
    "after": {
@@ -21084,7 +21084,7 @@
        1
       ]
      ],
-     "ms": 0.085
+     "ms": 0.088
     }
    ],
    "after": {
@@ -21507,7 +21507,7 @@
        null
       ]
      ],
-     "ms": 0.065
+     "ms": 0.06
     }
    ],
    "after": {
@@ -21919,7 +21919,7 @@
        null
       ]
      ],
-     "ms": 0.028
+     "ms": 0.03
     }
    ],
    "after": {
@@ -23146,7 +23146,7 @@
        null
       ]
      ],
-     "ms": 0.021
+     "ms": 0.024
     }
    ],
    "after": {
@@ -23552,7 +23552,7 @@
        3
       ]
      ],
-     "ms": 0.027
+     "ms": 0.019
     }
    ],
    "after": {
@@ -23945,7 +23945,7 @@
        null
       ]
      ],
-     "ms": 0.013
+     "ms": 0.014
     }
    ],
    "after": {
@@ -24725,7 +24725,7 @@
        true
       ]
      ],
-     "ms": 0.014
+     "ms": 0.015
     }
    ],
    "after": {
@@ -25120,7 +25120,7 @@
        8.0
       ]
      ],
-     "ms": 0.03
+     "ms": 0.04
     }
    ],
    "after": {
@@ -25511,7 +25511,7 @@
        null
       ]
      ],
-     "ms": 0.015
+     "ms": 0.013
     }
    ],
    "after": {
@@ -25902,7 +25902,7 @@
        4
       ]
      ],
-     "ms": 0.016
+     "ms": 0.015
     }
    ],
    "after": {
@@ -26296,7 +26296,7 @@
        []
       ]
      ],
-     "ms": 0.035
+     "ms": 0.038
     }
    ],
    "after": {
@@ -26683,7 +26683,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: persn",
-     "ms": 0.047
+     "ms": 0.037
     }
    ],
    "before_error": {
@@ -27835,7 +27835,7 @@
    "steps": [
     {
      "error": "SQLError: no such column: agee",
-     "ms": 0.015
+     "ms": 0.016
     }
    ],
    "before_error": {
@@ -28418,7 +28418,7 @@
        3
       ]
      ],
-     "ms": 0.07
+     "ms": 0.093
     }
    ],
    "after": {
@@ -28805,7 +28805,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.015
+     "ms": 0.016
     }
    ],
    "after": {
@@ -29192,7 +29192,7 @@
    "steps": [
     {
      "error": "KeyError: 'missing'",
-     "ms": 0.017
+     "ms": 0.018
     }
    ],
    "before_error": {
@@ -29768,7 +29768,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.02
+     "ms": 0.022
     }
    ],
    "after": {
@@ -30155,7 +30155,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.017
+     "ms": 0.018
     }
    ],
    "after": {
@@ -30552,7 +30552,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.047
+     "ms": 0.051
     }
    ],
    "after": {
@@ -30949,7 +30949,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.036
+     "ms": 0.038
     }
    ],
    "after": {
@@ -31349,7 +31349,7 @@
    "steps": [
     {
      "error": "ConstraintError: NOT NULL constraint failed: city.name",
-     "ms": 0.035
+     "ms": 0.03
     }
    ],
    "before_error": {
@@ -31925,7 +31925,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.014
+     "ms": 0.013
     }
    ],
    "after": {
@@ -32312,7 +32312,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.024
+     "ms": 0.022
     }
    ],
    "after": {
@@ -32699,7 +32699,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.029
+     "ms": 0.026
     }
    ],
    "after": {
@@ -33104,7 +33104,7 @@
    "steps": [
     {
      "error": "SQLError: no such table: allergen",
-     "ms": 0.024
+     "ms": 0.018
     }
    ],
    "before_error": {
@@ -33680,7 +33680,7 @@
    "steps": [
     {
      "error": "ConstraintError: NOT NULL constraint failed: city.name",
-     "ms": 0.065
+     "ms": 0.048
     }
    ],
    "before_error": {
@@ -34256,7 +34256,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.046
+     "ms": 0.043
     }
    ],
    "after": {
@@ -34581,7 +34581,7 @@
    "steps": [
     {
      "error": "CypherError: node still has relationships",
-     "ms": 0.037
+     "ms": 0.034
     }
    ],
    "before_error": {
@@ -35733,7 +35733,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.038
+     "ms": 0.03
     }
    ],
    "after": {
@@ -36617,7 +36617,7 @@
        "Leiden"
       ]
      ],
-     "ms": 0.063
+     "ms": 0.068
     }
    ],
    "after": {
@@ -37067,7 +37067,7 @@
        "Utrecht"
       ]
      ],
-     "ms": 0.095
+     "ms": 0.079
     }
    ],
    "after": {
@@ -38421,7 +38421,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.055
+     "ms": 0.034
     }
    ],
    "after": {
@@ -38919,7 +38919,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.045
+     "ms": 0.044
     }
    ],
    "after": {
@@ -39495,7 +39495,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.076
+     "ms": 0.077
     }
    ],
    "after": {
@@ -40087,7 +40087,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.056
+     "ms": 0.062
     }
    ],
    "after": {
@@ -40705,7 +40705,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.074
+     "ms": 0.077
     }
    ],
    "after": {
@@ -41367,7 +41367,7 @@
     },
     {
      "rows": [],
-     "ms": 0.042
+     "ms": 0.044
     }
    ],
    "after": {
@@ -42752,7 +42752,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 0.035
+     "ms": 0.034
     }
    ],
    "after": {

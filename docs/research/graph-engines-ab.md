@@ -10,9 +10,9 @@ Marks: **observed** means it is in the results of this run; **inferred** is my r
 
 - **Observed: every tool answers some cases silently otherwise than Neo4j, and the silent differences are the main finding.** Memory statements, outcome by arm: cypher-to-sql 19 same, 1 same-error of 20; GraphQLite 19 same, 1 same-error of 20; LadybugDB typed tables 5 same, 1 same-error, 11 refused, 1 different, 2 cannot-load of 20; SQLite by hand 10 same, 1 same-error, 9 refused of 20. Awkward cases: cypher-to-sql 39 same, 6 same-error, 1 different of 46; GraphQLite 39 same, 3 same-error, 4 different of 46; LadybugDB typed tables 21 same, 4 same-error, 7 refused, 14 different of 46; SQLite by hand 35 same, 5 same-error, 4 refused, 1 different, 1 no-sql of 46.
 - **Observed: cypher-to-sql's one silent difference is a depth cap.** On `MATCH (:Step {i: 0})-[:NEXT*]->(x) RETURN count(*), max(x.i)` over a chain of 39 relationships, Neo4j returns 39 and 39, cypher-to-sql 10 and 10. The cause, read in its code and not isolated by a run: an unbounded `*` takes the default `maxPathDepth` of 10 without an error, while an explicit bound over 10 raises `LimitExceededError` (`resolvePathDepth` in `dist/plan.js`). cypher-to-sql is new and has one author, so these figures hold for version 1.2.0 only.
-- **Observed: the tools differ in kind.** The two closest on correctness keep the graph in tables of their own: cypher-to-sql (1 silent difference) and GraphQLite (4). The one that reads the application's own tables in place (LadybugDB over an attached file) has the most silent differences on variable-length and untyped patterns, and a lock problem inside one process (below).
-- **Observed: none of them runs Cypher over the application's own tables inside the application's transaction.** GraphQLite and cypher-to-sql join the application's transaction but over their own tables. LadybugDB reads the application's tables but cannot see uncommitted rows, and opening the file in the application's process released the application's write lock.
-- **Inferred:** the plan's one narrow gap (Cypher over the user's own tables, in the user's transaction, with refusals instead of silent differences) is still open after this run. What exists is worth borrowing from, not building on: see the last section.
+- **Observed: the tools differ in kind.** The two closest on correctness keep the graph in tables of their own: cypher-to-sql (1 silent difference) and GraphQLite (4). The one that reads the application's own tables in place (LadybugDB over an attached file) has the most silent differences on variable-length and untyped patterns, and a lock problem inside one process (below). cypher-to-sql over two views of the application's tables (my mapping, reads only) answered as on its own tables: awkward reads 28 same, 2 same-error, 1 different of 31, own reads 4 same of 4, and the one difference is the same depth cap.
+- **Observed: for reads, only cypher-to-sql runs Cypher over the application's own tables inside the application's transaction, and only with two parts I wrote: views over the tables and an executor that uses savepoints.** The two were run apart: the views arm ran the read cases above, and the transaction probe read the application's uncommitted rows through such views. Writes through views were not tested. GraphQLite joins the application's transaction but over its own tables. LadybugDB reads the application's tables but cannot see uncommitted rows, and opening the file in the application's process released the application's write lock.
+- **Inferred:** the plan's one narrow gap (Cypher over the user's own tables, in the user's transaction, with refusals instead of silent differences) is narrower after this run but still open: cypher-to-sql over hand-written views covers reads only, and its unbounded `*` stops at depth 10 without an error, so it does not pass the "own tables" rule of `rules.py` (no `different` outcome). What exists is worth borrowing from, not building on: see the last section.
 - **Recommendation:** keep the first release as planned, take the checks below as tests the engine must pass (each silent difference is a regression test), and decide nothing about generic tables for invented names from this run alone.
 
 ## What ran
@@ -52,7 +52,7 @@ Three groups: **memory** (the 20 statements of the graph storage experiment), **
 |---|---|---|---|---|---|---|
 | SQLite, SQL by hand, memory | 20 | 11 | 9 | 0 | 0 | 9 |
 | SQLite, SQL by hand, awkward | 46 | 40 | 4 | 1 | 0 | 0 |
-| LadybugDB, typed tables, memory | 20 | 6 | 11 | 1 | 2 | 9 |
+| LadybugDB, typed tables, memory | 20 | 6 | 11 | 1 | 2 | 10 |
 | LadybugDB, typed tables, awkward | 46 | 25 | 7 | 14 | 0 | 2 |
 | LadybugDB, open graph, memory | 20 | 0 | 0 | 0 | 20 | 10 |
 | LadybugDB, open graph, awkward | 46 | 0 | 1 | 0 | 45 | 13 |
@@ -70,7 +70,7 @@ S same, E same-error, R refused, D different (silent), L cannot load, `-` no SQL
 | case | SQLite, SQL by hand | LadybugDB, typed tables | LadybugDB, open graph | GraphQLite | cypher-to-sql |
 |---|---|---|---|---|---|
 | `s01` | R>S | R>S | L>R | S | S |
-| `s02` | R>S | R>R | L>S | S | S |
+| `s02` | R>S | R>S | L>S | S | S |
 | `s03` | S | S | L>S | S | S |
 | `s04` | R>S | R>S | L>S | S | S |
 | `s05` | R>S | R>S | L>R | S | S |
@@ -161,15 +161,15 @@ These ran without an error and answered otherwise than Neo4j.
 
 | case | what differs |
 |---|---|
-| `s15` | Neo4j `[[["Person"], "Ada"], [["Message"], "I moved to Delft and I…`, here `[["Fact", "trains"], ["Fact", "Leiden"], ["Message", "Book …` |
-| `var.cycle` | Neo4j `[[2], [1], [2], [3], [1], [3], [2], [1], [2], [3], [1], [3]]`, here `[[3], [3], [3], [3], [1], [1], [1], [1], [2], [2], [2], [2]…` |
-| `var.undirected` | Neo4j `[[2], [1], [1], [1], [1], [2], [2], [4], [2], [3], [2], [1]]`, here `[[4], [2], [2], [2], [2], [2], [2], [1], [1], [1], [1], [1]…` |
+| `s15` | Neo4j `[[["Message"], "I moved to Delft and I am allergic to peanu…`, here `[["Message", "Book a train"], ["Fact", "Leiden"], ["Message…` |
+| `var.cycle` | Neo4j `[[2], [3], [1], [3], [1], [2], [2], [3], [1], [3], [1], [2]]`, here `[[3], [3], [3], [3], [1], [1], [1], [1], [2], [2], [2], [2]…` |
+| `var.undirected` | Neo4j `[[2], [1], [1], [1], [1], [2], [2], [2], [4], [3], [2], [1]]`, here `[[4], [2], [2], [2], [2], [2], [2], [1], [1], [1], [1], [1]…` |
 | `var.long_chain` | Neo4j `[[39, 39]]`, here `[[30, 30]]` |
-| `uniq.one_pattern` | Neo4j `[[2, 1, 3], [4, 1, 3], [3, 1, 2], [4, 1, 2], [3, 1, 4], [2,…`, here `[[1, 2, 1], [1, 2, 1], [1, 2, 1], [1, 2, 1], [2, 1, 2], [4,…` |
+| `uniq.one_pattern` | Neo4j `[[4, 1, 2], [3, 1, 2], [2, 1, 4], [3, 1, 4], [2, 1, 3], [4,…`, here `[[1, 2, 1], [1, 2, 1], [1, 2, 1], [1, 2, 1], [2, 1, 2], [4,…` |
 | `uniq.comma` | Neo4j `[[42]]`, here `[[49]]` |
-| `uniq.nodes_repeat` | Neo4j `[[4, 1, 2], [3, 1, 2], [2, 1, 2], [4, 1, 2], [3, 1, 2], [2,…`, here `[[1, 2, 1], [1, 2, 1], [1, 2, 3], [1, 2, 3], [2, 1, 2], [4,…` |
-| `dir.selfloop` | Neo4j `[[12, 2], [13, 1], [14, 3]]`, here `[[14, 3], [13, 1], [14, 3], [12, 2]]` |
-| `dir.two_hop` | Neo4j `[[1], [1], [3], [1], [1], [3], [3], [2], [1], [1], [3]]`, here `[[1], [3], [1], [1], [1], [1], [1], [3], [1], [3], [1], [3]…` |
+| `uniq.nodes_repeat` | Neo4j `[[4, 1, 2], [2, 1, 2], [3, 1, 2], [4, 1, 2], [2, 1, 2], [3,…`, here `[[1, 2, 1], [1, 2, 1], [1, 2, 3], [1, 2, 3], [2, 1, 2], [4,…` |
+| `dir.selfloop` | Neo4j `[[12, 2], [14, 3], [13, 1]]`, here `[[14, 3], [13, 1], [14, 3], [12, 2]]` |
+| `dir.two_hop` | Neo4j `[[3], [1], [1], [3], [1], [1], [2], [3], [3], [1], [1]]`, here `[[1], [3], [1], [3], [1], [1], [1], [1], [1], [3], [1], [3]…` |
 | `null.in` | Neo4j `[[1, true], [2, null], [3, null], [4, true], [5, null], [6,…`, here `[[5, false], [6, false], [2, null], [1, true], [4, true], […` |
 | `type.int_string` | Neo4j `[]`, here `[[1], [4]]` |
 | `type.cross` | Neo4j `[[null, false, true]]`, here `[[true, true, true]]` |
@@ -250,14 +250,14 @@ These ran without an error and answered otherwise than Neo4j.
 | same, junction tables renamed, awkward | 31 | 7 | 5 | 19 | 0 | 0 |
 | same, end columns copied, own | 4 | 0 | 1 | 3 | 0 | 0 |
 | same, end columns copied, awkward | 31 | 7 | 4 | 20 | 0 | 0 |
-| cypher-to-sql over views, own | 4 | 0 | 0 | 0 | 4 | 0 |
-| cypher-to-sql over views, awkward | 31 | 0 | 0 | 0 | 31 | 0 |
+| cypher-to-sql over views, own | 4 | 4 | 0 | 0 | 0 | 0 |
+| cypher-to-sql over views, awkward | 31 | 30 | 0 | 1 | 0 | 0 |
 
 Observed, over the application's own tables:
 
 - **SQLite by hand** reads them in place by construction. It is the baseline, not a Cypher engine.
 - **GraphQLite** has no mapping: its graph lives in its own tables, so its "own" group above ran on a loaded copy and says nothing about reading the application's tables.
-- **cypher-to-sql** has a table and column renaming (`mapping`) for its two generic tables, not a mapping of other tables. I wrote an "over views" arm (two `CREATE VIEW`s over the application's tables). Not obtained: all 35 of its cases failed before the first statement with `view nodes already exists`. The fault is in my harness, not the tool: the first run of the arm had left its two views in the baseline's database files (the file of `var.cycle` holds the views `nodes` and `edges`). `arm_c2s.mjs` now opens a copy of each file; it was not rerun, and the failed output is kept apart as `results/c2s-views-failed.json` so that it counts nowhere. The "own" row of cypher-to-sql in the first table ran on a loaded copy in its own tables, like GraphQLite's. Only the probe of reading uncommitted rows through such views ran: they were visible.
+- **cypher-to-sql** has a table and column renaming (`mapping`) for its two generic tables, not a mapping of other tables. The "over views" arm is mine: two `CREATE VIEW`s that show the application's tables as its `nodes` and `edges`, over a copy of the baseline's file for each case, reads only. It read the application's tables in place: awkward reads 28 same, 2 same-error, 1 different of 31, own reads 4 same of 4. The one difference is `var.long_chain`, the depth cap it also has on its own tables, and by the "own tables" rule of `rules.py` that one difference is enough to fail. The "own" row of cypher-to-sql in the first table ran on a loaded copy in its own tables, like GraphQLite's. The transaction probe read uncommitted rows through such views: they were visible.
 - **LadybugDB over attached tables** reads the application's `person` table in place as the label `Person` (names are case-insensitive), and sees rows that another connection committed later. For relationships it needs `CREATE REL TABLE ... WITH (storage = 'u.table')`, and observed limits are: a view is refused (`Table 'knows_v' does not exist in attached database 'u'`); a relationship type with the name of an attached table is refused (`KNOWS already exists in catalog`); a column named `from` fails inside SQLite; the first two columns of the table are the two ends, so a table in the natural order (`id`, `a`, `b`, `since`) answers a fixed-length pattern with no rows and no error (`results/ladybug-columns.txt`), and a table with the ends first answers it correctly; a variable-length pattern over such a table answered with no rows in that probe and in the arms (cause not isolated); a foreign key column cannot be a relationship (`LIVES_IN`, `ABOUT` and the others are refused or need a copied table); a flag column stored as 0 and 1 reads back as an integer; a write to an attached table fails with `std::bad_alloc`. The three arms are: tables as the application has them, junction tables renamed, and renamed with the end columns copied (a copy, which the plan wants to avoid).
 
 ## Inside the application's transaction
@@ -295,10 +295,11 @@ Inferred: the lock loss is the two-copies hazard of the [analytics note](analyti
 
 ## Agent use
 
-Judged by hand from the messages in the tables below, with the levels defined in `rules.py`. The Neo4j columns of the probe tables are empty: that probe run stopped on an error in my script (see Method and limits). The Neo4j warning for an unknown name quoted below is from the log of that run, written before it stopped.
+Judged by hand from the messages in the tables below, with the levels defined in `rules.py`. Neo4j is the reference, not a candidate: its row is there to compare with. Its warnings for unknown names quoted below are from the log of the run; the probe tables record only the empty answer.
 
 | | schema catalog | read-only mode that refuses a write | limit that raises | named parameters, all types | error level 2 on mistake probes |
 |---|---|---|---|---|---|
+| Neo4j (reference) | yes (`db.labels()`, `db.schema.nodeTypeProperties()` and others) | yes, a `READ` session refuses a write (`Writing in read access mode not allowed`) | not tested: my script passed `timeout` to `session.run`, which takes it as a query parameter, so no limit was set; 40,000 rows returned | yes | 0 of 8: a syntax error, an unknown function, a wrong argument type and a missing parameter name the token or the position (level 1; the syntax error lists every keyword it expected, which I counted as level 1); an unknown label, type or property returns no rows with a warning that gives the position (level 0, the rule counts errors); `COUNT { }` is valid in Neo4j and ran |
 | SQLite by hand | yes (`sqlite_schema`, `PRAGMA`) | yes (`query_only`) | no | yes | see table |
 | GraphQLite | no procedure; a scan with `MATCH (n) RETURN DISTINCT labels(n)` | refuses a write, message `Failed to create node` (level 0), reads work on a read-only file | no (40,000 rows and an 8,000,000 row product returned) | yes | 0 of 8: syntax and unknown function name the place or token (level 1); an unknown label, type or property, a wrong argument type and a missing parameter raise nothing |
 | LadybugDB | yes (`show_tables`, `table_info`) | yes (`read_only=True`, level 1) | the one second timeout did not fire on a count that returned at once; no row limit | yes | 0 of 8: 6 name the token or the position (level 1), a wrong argument type and a missing parameter raise nothing |
@@ -310,14 +311,14 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 
 | probe | sql | neo4j | ladybug | graphqlite | c2s |
 |---|---|---|---|---|---|
-| `later Cypher construct` | error: SQLError: unrecognized token: "{" |  | error: RuntimeError: Parser exception: Invalid input <COUNT { (>: expected rule oC_ProjectionItem (line: 1, offset: 32) "MATCH (p:Person) RETURN COUNT { (p)- | ok: {'rows': 6, 'first': [[2], [2], [2]]} | error: CypherSyntaxError: Invalid Cypher: no viable alternative at input 'COUNT { (' (line 1, column 32) [hint: COUNT { ... } and COLLECT { ... } are not sup |
-| `missing parameter` | error: KeyError: 'id' |  | ok: {'rows': 0, 'first': []} | ok: {'rows': 0, 'first': []} | error: SemanticError: Missing parameter $id (line 1, column 21) |
-| `syntax` | error: SQLError: near "SELEC": syntax error |  | error: RuntimeError: Parser exception: Invalid input <MATCH (p:Person) RETRUN>: expected rule oC_SingleQuery (line: 1, offset: 17) "MATCH (p:Person) RETRUN p | error: SQLError: {"error":"SyntaxError: UnexpectedSyntax: Line 1, Col 18: syntax error, unexpected IDENTIFIER, expecting end of file","code":"PARSE_ERROR","l | error: CypherSyntaxError: Invalid Cypher: no viable alternative at input 'MATCH (p:Person) RETRUN' (line 1, column 17) [hint: Did you mean RETURN?] |
-| `unknown function` | error: SQLError: no such function: lenght |  | error: RuntimeError: Catalog exception: function LENGHT does not exist. | error: SQLError: {"error":"SyntaxError: UnknownFunction: lenght","code":"EXECUTION_ERROR"} | error: SemanticError: Unknown function lenght() (line 1, column 24) [hint: Supported functions: abs, acos, asin, atan, atan2, ceil, coalesce, cos, date, date |
-| `unknown label` | error: SQLError: no such table: persn |  | error: RuntimeError: Binder exception: Table Persn does not exist. | ok: {'rows': 0, 'first': []} | ok: [] |
-| `unknown property` | error: SQLError: no such column: agee |  | error: RuntimeError: Binder exception: Cannot find property agee for p. | ok: {'rows': 0, 'first': []} | ok: [] |
-| `unknown relationship type` | error: SQLError: no such table: know |  | error: RuntimeError: Binder exception: Table KNOW does not exist. | ok: {'rows': 0, 'first': []} | ok: [] |
-| `wrong argument type` | ok: {'rows': 1, 'first': [[1]]} |  | ok: {'rows': 1, 'first': [[1]]} | ok: {'rows': 1, 'first': [[1]]} | error: SemanticError: Type mismatch: expected string or list but was an integer (line 1, column 12) |
+| `later Cypher construct` | error: SQLError: unrecognized token: "{" | ok: {'rows': 6, 'first': [[2], [2], [2]]} | error: RuntimeError: Parser exception: Invalid input <COUNT { (>: expected rule oC_ProjectionItem (line: 1, offset: 32) "MATCH (p:Person) RETURN COUNT { (p)- | ok: {'rows': 6, 'first': [[2], [2], [2]]} | error: CypherSyntaxError: Invalid Cypher: no viable alternative at input 'COUNT { (' (line 1, column 32) [hint: COUNT { ... } and COLLECT { ... } are not sup |
+| `missing parameter` | error: KeyError: 'id' | error: ClientError: {neo4j_code: Neo.ClientError.Statement.ParameterMissing} {message: Expected parameter(s): id} {gql_status: 42001} {gql_status_description | ok: {'rows': 0, 'first': []} | ok: {'rows': 0, 'first': []} | error: SemanticError: Missing parameter $id (line 1, column 21) |
+| `syntax` | error: SQLError: near "SELEC": syntax error | error: CypherSyntaxError: {neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Invalid input 'RETRUN': expected a graph pattern, ',', 'ORDER BY', 'C | error: RuntimeError: Parser exception: Invalid input <MATCH (p:Person) RETRUN>: expected rule oC_SingleQuery (line: 1, offset: 17) "MATCH (p:Person) RETRUN p | error: SQLError: {"error":"SyntaxError: UnexpectedSyntax: Line 1, Col 18: syntax error, unexpected IDENTIFIER, expecting end of file","code":"PARSE_ERROR","l | error: CypherSyntaxError: Invalid Cypher: no viable alternative at input 'MATCH (p:Person) RETRUN' (line 1, column 17) [hint: Did you mean RETURN?] |
+| `unknown function` | error: SQLError: no such function: lenght | error: CypherSyntaxError: {neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Unknown function 'lenght' (line 1, column 25 (offset: 24)) "MATCH (p: | error: RuntimeError: Catalog exception: function LENGHT does not exist. | error: SQLError: {"error":"SyntaxError: UnknownFunction: lenght","code":"EXECUTION_ERROR"} | error: SemanticError: Unknown function lenght() (line 1, column 24) [hint: Supported functions: abs, acos, asin, atan, atan2, ceil, coalesce, cos, date, date |
+| `unknown label` | error: SQLError: no such table: persn | ok: {'rows': 0, 'first': []} | error: RuntimeError: Binder exception: Table Persn does not exist. | ok: {'rows': 0, 'first': []} | ok: [] |
+| `unknown property` | error: SQLError: no such column: agee | ok: {'rows': 0, 'first': []} | error: RuntimeError: Binder exception: Cannot find property agee for p. | ok: {'rows': 0, 'first': []} | ok: [] |
+| `unknown relationship type` | error: SQLError: no such table: know | ok: {'rows': 0, 'first': []} | error: RuntimeError: Binder exception: Table KNOW does not exist. | ok: {'rows': 0, 'first': []} | ok: [] |
+| `wrong argument type` | ok: {'rows': 1, 'first': [[1]]} | error: CypherSyntaxError: {neo4j_code: Neo.ClientError.Statement.SyntaxError} {message: Type mismatch: expected String, Vector or List<T> but was Integer (li | ok: {'rows': 1, 'first': [[1]]} | ok: {'rows': 1, 'first': [[1]]} | error: SemanticError: Type mismatch: expected string or list but was an integer (line 1, column 12) |
 
 </details>
 
@@ -325,9 +326,10 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 
 | probe | sql | neo4j | ladybug | graphqlite | c2s |
 |---|---|---|---|---|---|
-| `CALL db.labels()` |  |  |  | error: SQLError: {"error":"ProcedureError: ProcedureNotFound: there is no procedure db.labels","code":"EXECUTION_ERROR"} | error: SemanticError: There is no procedure `db.labels` (line 1, column 0) [hint: Register it with createGraph({ procedures: { ... } }).] |
-| `CALL db.propertyKeys()` |  |  |  | error: SQLError: {"error":"ProcedureError: ProcedureNotFound: there is no procedure db.propertyKeys","code":"EXECUTION_ERROR"} |  |
-| `CALL db.relationshipTypes()` |  |  |  | error: SQLError: {"error":"ProcedureError: ProcedureNotFound: there is no procedure db.relationshipTypes","code":"EXECUTION_ERROR"} |  |
+| `CALL db.labels()` |  | ok: {'rows': 2, 'first': [['City'], ['Person']]} |  | error: SQLError: {"error":"ProcedureError: ProcedureNotFound: there is no procedure db.labels","code":"EXECUTION_ERROR"} | error: SemanticError: There is no procedure `db.labels` (line 1, column 0) [hint: Register it with createGraph({ procedures: { ... } }).] |
+| `CALL db.propertyKeys()` |  | ok: {'rows': 4, 'first': [['name'], ['id'], ['age'], ['since']]} |  | error: SQLError: {"error":"ProcedureError: ProcedureNotFound: there is no procedure db.propertyKeys","code":"EXECUTION_ERROR"} |  |
+| `CALL db.relationshipTypes()` |  | ok: {'rows': 2, 'first': [['LIVES_IN'], ['KNOWS']]} |  | error: SQLError: {"error":"ProcedureError: ProcedureNotFound: there is no procedure db.relationshipTypes","code":"EXECUTION_ERROR"} |  |
+| `CALL db.schema.nodeTypeProperties()` |  | ok: {'rows': 5, 'first': [[':`Person`', ['Person'], 'name', ['STRING NOT NULL'], True], [':`Person`', [' |  |  |  |
 | `CALL show_tables() RETURN *` |  |  | ok: {'rows': 4, 'first': [[0, 'City', 'NODE', 'main(graph)', ''], [1, 'Person', 'NODE', 'main(graph)', ' |  |  |
 | `CALL table_info('Person') RETURN *` |  |  | ok: {'rows': 4, 'first': [[0, '_pk', 'SERIAL', '', True], [1, 'id', 'INT64', 'NULL', False], [2, 'name', |  |  |
 | `MATCH (n) RETURN DISTINCT labels(n)` |  |  |  | ok: {'rows': 2, 'first': [[['City']], [['Person']]]} | ok: [{"labels(n)":["City"]},{"labels(n)":["Person"]}] |
@@ -343,10 +345,10 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 |---|---|---|---|---|---|
 | `default_graph_read` |  |  |  |  | ok: [{"c":"6n"}] |
 | `default_graph_write` |  |  |  |  | error: ReadOnlyViolationError: CREATE is not allowed on a read-only graph (line 1, column 0) [hint: Remove the write clause, or run the query on a graph crea |
-| `read` |  |  | ok: {'rows': 1, 'first': [[6]]} |  |  |
+| `read` |  | ok: {'rows': 1, 'first': [[6]]} | ok: {'rows': 1, 'first': [[6]]} |  |  |
 | `read_query_only` |  |  |  | ok: {'rows': 1, 'first': [[12]]} |  |
 | `read_readonly_file` |  |  |  | ok: {'rows': 1, 'first': [[6]]} |  |
-| `write` | error: ReadOnlyError: attempt to write a readonly database |  | error: RuntimeError: Connection exception: Cannot execute write operations in a read-only database! |  |  |
+| `write` | error: ReadOnlyError: attempt to write a readonly database | error: ClientError: {neo4j_code: Neo.ClientError.Statement.AccessMode} {message: Writing in read access mode not allowed. Attempted write to neo4j} {gql_stat | error: RuntimeError: Connection exception: Cannot execute write operations in a read-only database! |  |  |
 | `write_query_only` |  |  |  | error: SQLError: {"error":"Failed to create node","code":"EXECUTION_ERROR"} |  |
 | `write_readonly_file` |  |  |  | error: SQLError: {"error":"Failed to create node","code":"EXECUTION_ERROR"} |  |
 
@@ -359,9 +361,9 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 | `cross3_timeout_1ms` |  |  |  |  | ok: [{"c":"8000000n"}] |
 | `defaults` |  |  |  |  | {"maxPathDepth": 10, "maxRowsPerStep": 100000, "maxResultRows": 10000, "maxFrontierSize": 100000, "m |
 | `no_limit_cross3` | ok: {'rows': 1, 'first': [[8000000]]} |  |  | ok: {'rows': 1, 'first': [[8000000]]} |  |
-| `rows_40000` | ok: {'rows': 40000} |  | ok: {'rows': 40000} | ok: {'rows': 40000} |  |
+| `rows_40000` | ok: {'rows': 40000} | ok: {'rows': 40000} | ok: {'rows': 40000} | ok: {'rows': 40000} |  |
 | `rows_40000_default` |  |  |  |  | error: LimitExceededError: The query returned more than 10000 records (maxResultRows) [hint: Add LIMIT to the query.] |
-| `timeout_1s` |  |  | ok: {'rows': 1, 'first': [[1600000000]]} |  |  |
+| `timeout_1s` |  | ok: {'rows': 1, 'first': [[1600000000]]} | ok: {'rows': 1, 'first': [[1600000000]]} |  |  |
 | `unbounded_var_length` |  |  |  |  | ok: [{"c":"0n"}] |
 
 </details>
@@ -370,13 +372,13 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 
 | probe | sql | neo4j | ladybug | graphqlite | c2s |
 |---|---|---|---|---|---|
-| `bool` |  |  | ok: {'rows': 1, 'first': [[True]]} | ok: {'rows': 1, 'first': [[True]]} | ok: [{"x":true}] |
-| `float` |  |  | ok: {'rows': 1, 'first': [[1.5]]} | ok: {'rows': 1, 'first': [[1.5]]} | ok: [{"x":1.5}] |
-| `int` |  |  | ok: {'rows': 1, 'first': [[1]]} | ok: {'rows': 1, 'first': [[1]]} | ok: [{"x":"1n"}] |
-| `list` |  |  | ok: {'rows': 1, 'first': [[[1, 2]]]} | ok: {'rows': 1, 'first': [[[1, 2]]]} | ok: [{"x":["1n","2n"]}] |
-| `map` |  |  | ok: {'rows': 1, 'first': [[{'a': 1}]]} | ok: {'rows': 1, 'first': [[{'a': 1}]]} | ok: [{"x":{"a":"1n"}}] |
-| `null` |  |  | ok: {'rows': 1, 'first': [[None]]} | ok: {'rows': 1, 'first': [[None]]} | ok: [{"x":null}] |
-| `string` |  |  | ok: {'rows': 1, 'first': [['s']]} | ok: {'rows': 1, 'first': [['s']]} | ok: [{"x":"s"}] |
+| `bool` |  | ok: {'rows': 1, 'first': [[True]]} | ok: {'rows': 1, 'first': [[True]]} | ok: {'rows': 1, 'first': [[True]]} | ok: [{"x":true}] |
+| `float` |  | ok: {'rows': 1, 'first': [[1.5]]} | ok: {'rows': 1, 'first': [[1.5]]} | ok: {'rows': 1, 'first': [[1.5]]} | ok: [{"x":1.5}] |
+| `int` |  | ok: {'rows': 1, 'first': [[1]]} | ok: {'rows': 1, 'first': [[1]]} | ok: {'rows': 1, 'first': [[1]]} | ok: [{"x":"1n"}] |
+| `list` |  | ok: {'rows': 1, 'first': [[[1, 2]]]} | ok: {'rows': 1, 'first': [[[1, 2]]]} | ok: {'rows': 1, 'first': [[[1, 2]]]} | ok: [{"x":["1n","2n"]}] |
+| `map` |  | ok: {'rows': 1, 'first': [[{'a': 1}]]} | ok: {'rows': 1, 'first': [[{'a': 1}]]} | ok: {'rows': 1, 'first': [[{'a': 1}]]} | ok: [{"x":{"a":"1n"}}] |
+| `null` |  | ok: {'rows': 1, 'first': [[None]]} | ok: {'rows': 1, 'first': [[None]]} | ok: {'rows': 1, 'first': [[None]]} | ok: [{"x":null}] |
+| `string` |  | ok: {'rows': 1, 'first': [['s']]} | ok: {'rows': 1, 'first': [['s']]} | ok: {'rows': 1, 'first': [['s']]} | ok: [{"x":"s"}] |
 
 </details>
 
@@ -398,7 +400,7 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 **What to test next**
 
 1. LadybugDB over SQLite: why a variable-length pattern over an attached relationship table returns no rows and why untyped end nodes return none; the first-two-columns rule against a table where the ids coincide (a wrong link instead of an empty answer); the lock loss with a second plain SQLite copy and no LadybugDB, in the rollback journal and in WAL mode, because the application's `COMMIT` failed in one of them.
-2. cypher-to-sql over views: first the rerun of its views arm with the fixed harness, then views with indexes, with `INSTEAD OF` triggers for writes, and with declared property types; its speed over views is not measured.
+2. cypher-to-sql over views: writes through `INSTEAD OF` triggers, views with indexes and with declared property types, and its speed over views, which is not measured here.
 3. The combination the [graph storage note](graph-storage-designs.md) recommends (the mapping plus generic tables for invented names) against GraphQLite and cypher-to-sql on the same cases, so that generic tables are judged by the same table.
 4. Scale: graphs of thousands of nodes, to see whether the correct tools stay correct and what the `maxRowsPerStep` and depth limits do to a deep path.
 5. The cases where Neo4j on `CYPHER 5` and `CYPHER 25` differ, so that the reference is not a moving target.
@@ -411,7 +413,7 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 - The baseline converts `0`/`1` to booleans and JSON text to lists in host code where it knows the column type. A tool that maps tables without that knowledge cannot.
 - Timing is a laptop doing other work, inside containers limited to two CPUs. The medians in `summary.json` are of a few milliseconds on graphs of tens of nodes and say nothing about scale. No claim here rests on them.
 - Not run: graphs of any size, concurrent writers, Windows or macOS, the tools' own test suites, and LadybugDB's change capture from SQLite.
-- **Gaps.** Two parts were not obtained, both for faults in my scripts; both fixes are in this branch and neither was rerun. The probes of Neo4j itself stopped at the read-only probe with `ValueError: Unsupported access mode r, must be one of 'READ' or 'WRITE'.` (`probes.py` now loads the graph in a write session and probes in a `READ` session), so the Neo4j columns of the probe tables are empty. The views arm of cypher-to-sql failed on every case at load (see the reads over the application's own tables). To fill them in, run all of "Run it" on a fresh output folder (the old folder's database files still hold the views), then `judge.py` and `render.py`.
+- **Two runs.** The results are from a second run of all of "Run it" on the same images and a fresh output folder, because two parts of the first run were lost to faults in my scripts (the views arm of cypher-to-sql and the probes of Neo4j). Every verbatim outcome of the other arms came out the same in the second. One rewrite changed: `s02` (a `MERGE` with the new label `Allergen`) on LadybugDB typed tables was refused in the first run and the same in the second. The cause was in my script: it built the rewrite's schema by matching nodes of two loads by their Neo4j ids, and Neo4j reuses ids, so in the first run the new node had the id of an old one and its label was left out. `arm_ladybug.py` now keeps the two graphs apart; rerun with that fix, every LadybugDB outcome is as in the first run except `s02`.
 - Weak points of this run: one rewrite per case, written by me after reading the first error; Neo4j's default is `CYPHER 25`, and a different language version may answer a few cases differently.
 
 ## Run it

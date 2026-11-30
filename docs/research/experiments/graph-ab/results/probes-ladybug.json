@@ -9,7 +9,7 @@
   "unknown label": {
    "ok": false,
    "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-   "ms": 2
+   "ms": 3
   },
   "unknown relationship type": {
    "ok": false,
@@ -225,7 +225,7 @@
    "result": {
     "rows": 40000
    },
-   "ms": 32
+   "ms": 33
   },
   "timeout_1s": {
    "ok": true,
@@ -244,7 +244,7 @@
   "write": {
    "ok": false,
    "error": "RuntimeError: Connection exception: Cannot execute write operations in a read-only database!",
-   "ms": 0
+   "ms": 1
   },
   "read": {
    "ok": true,
@@ -256,7 +256,7 @@
      ]
     ]
    },
-   "ms": 2
+   "ms": 3
   }
  },
  "transactions": {
@@ -267,14 +267,14 @@
     "result": [
      "Attached database successfully."
     ],
-    "ms": 4
+    "ms": 7
    },
    "sees_uncommitted_person": {
     "ok": true,
     "result": [
      false
     ],
-    "ms": 2
+    "ms": 3
    },
    "sees_committed_persons": {
     "ok": true,
@@ -292,7 +292,7 @@
    "app_commit": {
     "ok": false,
     "error": "IOError: disk I/O error",
-    "ms": 8
+    "ms": 10
    }
   },
   "wal": {
@@ -302,14 +302,14 @@
     "result": [
      "Attached database successfully."
     ],
-    "ms": 3
+    "ms": 6
    },
    "sees_uncommitted_person": {
     "ok": true,
     "result": [
      false
     ],
-    "ms": 1
+    "ms": 2
    },
    "sees_committed_persons": {
     "ok": true,
@@ -318,7 +318,7 @@
       6
      ]
     ],
-    "ms": 1
+    "ms": 2
    },
    "second_process_with_ladybug_open": "second process wrote",
    "second_process_after_detach": "second process refused: UNIQUE constraint failed: notes.id",
@@ -326,8 +326,8 @@
    "app_still_in_transaction": true,
    "app_commit": {
     "ok": true,
-    "result": "<apsw.Cursor (closed) at 0x6fab9c3501e0>",
-    "ms": 5
+    "result": "<apsw.Cursor (closed) at 0x7456441681e0>",
+    "ms": 6
    }
   }
  }

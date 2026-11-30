@@ -199,7 +199,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 4.619
+     "ms": 4.412
     }
    ],
    "after": {
@@ -586,7 +586,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.137
+     "ms": 4.053
     }
    ],
    "after": {
@@ -977,7 +977,7 @@
        0
       ]
      ],
-     "ms": 4.27
+     "ms": 7.192
     }
    ],
    "after": {
@@ -1364,7 +1364,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.235
+     "ms": 3.927
     }
    ],
    "after": {
@@ -1751,7 +1751,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Variable r is not in scope.",
-     "ms": 1.053
+     "ms": 1.507
     }
    ],
    "before_error": {
@@ -2743,7 +2743,7 @@
        null
       ]
      ],
-     "ms": 2.504
+     "ms": 5.71
     }
    ],
    "after": {
@@ -3541,7 +3541,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 5.696
+     "ms": 6.332
     }
    ],
    "after": {
@@ -3932,7 +3932,7 @@
        0
       ]
      ],
-     "ms": 6.21
+     "ms": 7.511
     }
    ],
    "after": {
@@ -4323,7 +4323,7 @@
        0
       ]
      ],
-     "ms": 7.162
+     "ms": 8.458
     }
    ],
    "after": {
@@ -4710,7 +4710,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 5.476
+     "ms": 6.654
     }
    ],
    "after": {
@@ -5097,7 +5097,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.723
+     "ms": 4.178
     }
    ],
    "after": {
@@ -5484,7 +5484,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 5.9
+     "ms": 6.798
     }
    ],
    "after": {
@@ -5902,7 +5902,7 @@
        null
       ]
      ],
-     "ms": 3.156
+     "ms": 9.309
     }
    ],
    "after": {
@@ -6314,7 +6314,7 @@
        null
       ]
      ],
-     "ms": 3.787
+     "ms": 7.444
     }
    ],
    "after": {
@@ -6732,7 +6732,7 @@
        1
       ]
      ],
-     "ms": 8.327
+     "ms": 9.4
     }
    ],
    "after": {
@@ -7129,7 +7129,7 @@
        6
       ]
      ],
-     "ms": 1.567
+     "ms": 1.676
     }
    ],
    "after": {
@@ -7541,7 +7541,7 @@
        false
       ]
      ],
-     "ms": 1.606
+     "ms": 3.638
     }
    ],
    "after": {
@@ -7947,7 +7947,7 @@
        2
       ]
      ],
-     "ms": 1.506
+     "ms": 1.728
     }
    ],
    "after": {
@@ -8340,7 +8340,7 @@
        null
       ]
      ],
-     "ms": 0.422
+     "ms": 1.056
     }
    ],
    "after": {
@@ -8734,7 +8734,7 @@
        4
       ]
      ],
-     "ms": 1.708
+     "ms": 1.884
     }
    ],
    "after": {
@@ -9127,7 +9127,7 @@
        true
       ]
      ],
-     "ms": 1.184
+     "ms": 1.169
     }
    ],
    "after": {
@@ -9522,7 +9522,7 @@
        8.0
       ]
      ],
-     "ms": 1.189
+     "ms": 1.237
     }
    ],
    "after": {
@@ -9909,7 +9909,7 @@
    "steps": [
     {
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 0.928
+     "ms": 1.743
     }
    ],
    "before_error": {
@@ -10489,7 +10489,7 @@
        4
       ]
      ],
-     "ms": 1.488
+     "ms": 1.705
     }
    ],
    "after": {
@@ -10883,7 +10883,7 @@
        []
       ]
      ],
-     "ms": 3.753
+     "ms": 4.83
     }
    ],
    "after": {
@@ -11270,7 +11270,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.427
+     "ms": 0.541
     }
    ],
    "before_error": {
@@ -11846,7 +11846,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.337
+     "ms": 0.94
     }
    ],
    "before_error": {
@@ -12422,7 +12422,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.324
+     "ms": 0.831
     }
    ],
    "before_error": {
@@ -13005,7 +13005,7 @@
        3
       ]
      ],
-     "ms": 1.675
+     "ms": 2.088
     }
    ],
    "after": {
@@ -13392,7 +13392,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.221
+     "ms": 4.012
     }
    ],
    "after": {
@@ -13779,7 +13779,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 1.264
+     "ms": 1.518
     }
    ],
    "after": {
@@ -14195,7 +14195,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 2.799
+     "ms": 6.157
     }
    ],
    "after": {
@@ -14640,7 +14640,7 @@
    "steps": [
     {
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 0.546
+     "ms": 1.364
     }
    ],
    "before_error": {
@@ -15303,7 +15303,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 2.914
+     "ms": 4.981
     }
    ],
    "after": {
@@ -15754,7 +15754,7 @@
        1
       ]
      ],
-     "ms": 1.102
+     "ms": 2.696
     }
    ],
    "after": {

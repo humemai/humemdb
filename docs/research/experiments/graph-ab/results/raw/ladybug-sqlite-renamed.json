@@ -199,7 +199,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.405
+     "ms": 4.285
     }
    ],
    "after": {
@@ -586,7 +586,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.575
+     "ms": 4.437
     }
    ],
    "after": {
@@ -977,7 +977,7 @@
        0
       ]
      ],
-     "ms": 1.816
+     "ms": 6.753
     }
    ],
    "after": {
@@ -1364,7 +1364,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 2.379
+     "ms": 3.924
     }
    ],
    "after": {
@@ -1751,7 +1751,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Variable r is not in scope.",
-     "ms": 0.526
+     "ms": 1.376
     }
    ],
    "before_error": {
@@ -2743,7 +2743,7 @@
        null
       ]
      ],
-     "ms": 3.526
+     "ms": 5.422
     }
    ],
    "after": {
@@ -3541,7 +3541,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 5.588
+     "ms": 6.179
     }
    ],
    "after": {
@@ -3932,7 +3932,7 @@
        0
       ]
      ],
-     "ms": 6.546
+     "ms": 7.163
     }
    ],
    "after": {
@@ -4323,7 +4323,7 @@
        0
       ]
      ],
-     "ms": 7.164
+     "ms": 8.472
     }
    ],
    "after": {
@@ -4710,7 +4710,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 2.562
+     "ms": 6.185
     }
    ],
    "after": {
@@ -5097,7 +5097,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 3.805
+     "ms": 4.274
     }
    ],
    "after": {
@@ -5484,7 +5484,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 6.091
+     "ms": 6.598
     }
    ],
    "after": {
@@ -5871,7 +5871,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table LIVES_IN does not exist.",
-     "ms": 0.886
+     "ms": 1.12
     }
    ],
    "before_error": {
@@ -6472,7 +6472,7 @@
        null
       ]
      ],
-     "ms": 7.135
+     "ms": 7.743
     }
    ],
    "after": {
@@ -6860,21 +6860,6 @@
     {
      "rows": [
       [
-       1,
-       0,
-       1
-      ],
-      [
-       5,
-       0,
-       1
-      ],
-      [
-       2,
-       0,
-       1
-      ],
-      [
        3,
        0,
        1
@@ -6888,9 +6873,24 @@
        6,
        0,
        1
+      ],
+      [
+       1,
+       0,
+       1
+      ],
+      [
+       5,
+       0,
+       1
+      ],
+      [
+       2,
+       0,
+       1
       ]
      ],
-     "ms": 8.597
+     "ms": 10.594
     }
    ],
    "after": {
@@ -7287,7 +7287,7 @@
        6
       ]
      ],
-     "ms": 1.622
+     "ms": 2.403
     }
    ],
    "after": {
@@ -7699,7 +7699,7 @@
        false
       ]
      ],
-     "ms": 2.407
+     "ms": 1.961
     }
    ],
    "after": {
@@ -8105,7 +8105,7 @@
        2
       ]
      ],
-     "ms": 1.681
+     "ms": 1.867
     }
    ],
    "after": {
@@ -8498,7 +8498,7 @@
        null
       ]
      ],
-     "ms": 1.113
+     "ms": 1.209
     }
    ],
    "after": {
@@ -8892,7 +8892,7 @@
        4
       ]
      ],
-     "ms": 1.555
+     "ms": 3.371
     }
    ],
    "after": {
@@ -9285,7 +9285,7 @@
        true
       ]
      ],
-     "ms": 1.183
+     "ms": 1.197
     }
    ],
    "after": {
@@ -9680,7 +9680,7 @@
        8.0
       ]
      ],
-     "ms": 1.161
+     "ms": 1.373
     }
    ],
    "after": {
@@ -10067,7 +10067,7 @@
    "steps": [
     {
      "error": "RuntimeError: Runtime exception: Divide by zero.",
-     "ms": 1.357
+     "ms": 2.027
     }
    ],
    "before_error": {
@@ -10647,7 +10647,7 @@
        4
       ]
      ],
-     "ms": 1.871
+     "ms": 1.827
     }
    ],
    "after": {
@@ -11041,7 +11041,7 @@
        []
       ]
      ],
-     "ms": 2.755
+     "ms": 3.419
     }
    ],
    "after": {
@@ -11428,7 +11428,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table Persn does not exist.",
-     "ms": 0.219
+     "ms": 0.596
     }
    ],
    "before_error": {
@@ -12004,7 +12004,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
-     "ms": 0.622
+     "ms": 0.948
     }
    ],
    "before_error": {
@@ -12580,7 +12580,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
-     "ms": 0.714
+     "ms": 0.822
     }
    ],
    "before_error": {
@@ -13163,7 +13163,7 @@
        3
       ]
      ],
-     "ms": 1.065
+     "ms": 2.072
     }
    ],
    "after": {
@@ -13550,7 +13550,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 1.459
+     "ms": 1.97
     }
    ],
    "after": {
@@ -13937,7 +13937,7 @@
    "steps": [
     {
      "rows": [],
-     "ms": 1.087
+     "ms": 1.7
     }
    ],
    "after": {
@@ -14353,7 +14353,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table ABOUT does not exist.",
-     "ms": 1.074
+     "ms": 1.266
     }
    ],
    "before_error": {
@@ -15016,7 +15016,7 @@
    "steps": [
     {
      "error": "RuntimeError: Catalog exception: function TYPE does not exist.",
-     "ms": 1.292
+     "ms": 1.333
     }
    ],
    "before_error": {
@@ -15679,7 +15679,7 @@
    "steps": [
     {
      "error": "RuntimeError: Binder exception: Table SUPERSEDED_BY does not exist.",
-     "ms": 1.005
+     "ms": 1.067
     }
    ],
    "before_error": {
@@ -16348,7 +16348,7 @@
        1
       ]
      ],
-     "ms": 2.216
+     "ms": 2.68
     }
    ],
    "after": {

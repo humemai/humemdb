@@ -10,7 +10,6 @@ import copy
 import json
 import os
 import re
-import sys
 
 import ladybug as lb
 
@@ -93,7 +92,7 @@ class Ladybug:
             self.go(statement)
 
     def dump(self):
-        nodes, rels, names = [], [], {}
+        nodes, rels = [], []
         try:
             for (n,) in self.go("MATCH (n) RETURN n"):
                 key = f"{n['_ID']['table']}:{n['_ID']['offset']}"
@@ -252,8 +251,12 @@ def any_variant(case):
 
 
 def union(a, b):
+    """Every node and relationship of both graphs, for the DDL only. The ids of b get a prefix: they come from
+    another load, and Neo4j reuses ids, so an id of b can name another node of a (in one run s02 lost its new
+    label `Allergen` that way, and its rewrite was refused)."""
     graph = copy.deepcopy(a)
-    graph["nodes"] += [n for n in copy.deepcopy(b["nodes"]) if not any(m["id"] == n["id"] for m in a["nodes"])]
+    graph["nodes"] += [dict(n, id="after:" + n["id"]) for n in copy.deepcopy(b["nodes"])]
+    graph["rels"] += [dict(r, src="after:" + r["src"], dst="after:" + r["dst"]) for r in copy.deepcopy(b["rels"])]
     return graph
 
 
@@ -262,12 +265,7 @@ def typed_variant(case):
     start = case["start_graph"]
     out = {"note": "dialect rewrites (labels(x) as [label(x)], type(r) as label(r)) and a schema that already holds every name of the result"}
     if after is not None and case["group"] != "own":
-        schema = union(start, after)
-        schema["rels"] = start["rels"] + after["rels"]
-        # a schema needs the labels of each end; take them from the node lists of both graphs
-        nodes = {n["id"]: n for n in schema["nodes"]}
-        schema["rels"] = [r for r in schema["rels"] if r["src"] in nodes and r["dst"] in nodes]
-        out["case"] = {"schema_graph": schema}
+        out["case"] = {"schema_graph": union(start, after)}
     out["statements"] = ADAPTED_STATEMENTS.get(case["id"]) or [rewrite(s) for s in case["statements"]]
     if out["statements"] == case["statements"] and "case" not in out:
         return None

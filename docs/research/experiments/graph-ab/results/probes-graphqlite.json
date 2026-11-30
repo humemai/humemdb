@@ -207,7 +207,7 @@
    "result": {
     "rows": 40000
    },
-   "ms": 75
+   "ms": 81
   },
   "no_limit_cross3": {
    "ok": true,
@@ -219,7 +219,7 @@
      ]
     ]
    },
-   "ms": 295
+   "ms": 297
   }
  },
  "read_only": {
@@ -301,7 +301,7 @@
       "{\"nodes_created\":1,\"relationships_created\":0,\"nodes_deleted\":0,\"relationships_deleted\":0,\"properties_set\":1}"
      ]
     ],
-    "ms": 0
+    "ms": 1
    },
    "transaction_alive_after_error": true,
    "y_after_failed_rollback": {

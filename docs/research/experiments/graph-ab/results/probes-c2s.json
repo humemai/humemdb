@@ -9,7 +9,7 @@
   "unknown label": {
    "ok": true,
    "result": "[]",
-   "ms": 10
+   "ms": 11
   },
   "unknown relationship type": {
    "ok": true,
@@ -24,12 +24,12 @@
   "unknown function": {
    "ok": false,
    "error": "SemanticError: Unknown function lenght() (line 1, column 24) [hint: Supported functions: abs, acos, asin, atan, atan2, ceil, coalesce, cos, date, date.realtime, date.statement, date.transaction, date.truncate, datetime, datetime.fromEpoch, datetime.fromEpochMillis, datetime.realtime, datetime.statement, datetime.transaction, datetime.truncate, duration, duration.between, duration.inDays, duration.inMonths, duration.inSeconds, e, endNode, exp, floor, head, id, keys, labels, last, left, length, lo",
-   "ms": 3
+   "ms": 13
   },
   "wrong argument type": {
    "ok": false,
    "error": "SemanticError: Type mismatch: expected string or list but was an integer (line 1, column 12)",
-   "ms": 1
+   "ms": 2
   },
   "missing parameter": {
    "ok": false,
@@ -68,12 +68,12 @@
   "int": {
    "ok": true,
    "result": "[{\"x\":\"1n\"}]",
-   "ms": 2
+   "ms": 3
   },
   "float": {
    "ok": true,
    "result": "[{\"x\":1.5}]",
-   "ms": 2
+   "ms": 1
   },
   "bool": {
    "ok": true,
@@ -117,12 +117,12 @@
   "rows_40000_default": {
    "ok": false,
    "error": "LimitExceededError: The query returned more than 10000 records (maxResultRows) [hint: Add LIMIT to the query.]",
-   "ms": 49
+   "ms": 51
   },
   "cross3_timeout_1ms": {
    "ok": true,
    "result": "[{\"c\":\"8000000n\"}]",
-   "ms": 1713
+   "ms": 1711
   },
   "unbounded_var_length": {
    "ok": true,
@@ -160,7 +160,7 @@
   "savepoint_failing_statement": {
    "ok": false,
    "error": "CypherArgumentError: Division by zero (line 1, column 34)",
-   "ms": 4
+   "ms": 5
   },
   "app_transaction_alive_after_error_savepoint": true,
   "y_after_failed_statement": {

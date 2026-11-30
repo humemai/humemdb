@@ -5,16 +5,12 @@ Run: uv run --no-project python -I tools/tck_scope.py <openCypher checkout at TC
 It reuses the census of docs/research/experiments/cypher/tck_census.py (the same line parser, the
 same tags, the same definition of a version 0 read: no write clause and none of the features kept
 out of version 0). Every listed scenario gets one of the four outcomes of
-docs/research/cypher-conformance-and-testing.md:
-
-  passed            same rows, or the expected error
-  failed            anything else
-  unsupported       refused with a support matrix id and a named fix
-  not representable strategy A (a table per label set, built from the setup, a label on every table
-                    that carries it) cannot hold its graph
-
-There is no compiler yet, so every representable scenario is `unsupported` today: the stub of
-src/stub.rs refuses every query. Writes tck/scope.jsonl (one scenario per line) and
+docs/research/cypher-conformance-and-testing.md (passed, failed, unsupported, not representable).
+This listing decides only the last one: strategy A (a table per label set, built from the setup, a
+label on every table that carries it) cannot hold the graph of a scenario whose setup has a node
+without a label, a property with two types on one label set, a list or map property, or UNWIND or
+FOREACH. The other three come from running the scenarios (src/tck.rs, after tools/tck_record.sh).
+Writes tck/scope.jsonl (one scenario per line, `not_representable` empty or the reasons) and
 tck/summary.json (counts per TCK group).
 """
 
@@ -70,13 +66,11 @@ def main():
             continue
         shape = census.setup_shape(s["setups"], by_label_set=True)
         reasons = [text for key, text in REASONS if shape[key]]
-        outcome = "not representable" if reasons else "unsupported"
         sid = f"{s['file']}::{s['scenario']}" + (f"#{s['example']}" if s["example"] else "")
         rows.append({"id": sid, "group": s["group"], "file": s["file"], "scenario": s["scenario"],
                      "example": s["example"], "query": query, "setup": bool(s["setups"]),
                      "expects": "error" if e["error"] else "side effects" if e["side_effects"] else "rows",
-                     "error": e["error"], "outcome": outcome,
-                     "reason": "; ".join(reasons) if reasons else "refused: no compiler yet (stub)"})
+                     "error": e["error"], "not_representable": "; ".join(reasons)})
     ids = [r["id"] for r in rows]
     assert len(ids) == len(set(ids)), "scenario ids are not unique"
     (CRATE / "tck").mkdir(exist_ok=True)
@@ -84,14 +78,16 @@ def main():
     groups = {}
     for r in rows:
         g = groups.setdefault(r["group"], Counter())
-        g[r["outcome"]] += 1
-    outcomes = ["passed", "failed", "unsupported", "not representable"]
+        g["scenarios"] += 1
+        g["not representable"] += bool(r["not_representable"])
+    kinds = ["scenarios", "not representable"]
     summary = {"tck": TCK_REPO, "commit": TCK_COMMIT, "scenarios_in_tck": total, "scenarios_in_scope": len(rows),
-               "outcomes": outcomes,
-               "totals": {o: sum(g[o] for g in groups.values()) for o in outcomes},
-               "with_setup": {o: sum(r["setup"] and r["outcome"] == o for r in rows) for o in outcomes},
-               "expect_error": {o: sum(r["expects"] == "error" and r["outcome"] == o for r in rows) for o in outcomes},
-               "groups": {k: {o: groups[k][o] for o in outcomes} for k in sorted(groups)}}
+               "totals": {k: sum(g[k] for g in groups.values()) for k in kinds},
+               "with_setup": {k: sum(r["setup"] and (k == "scenarios" or bool(r["not_representable"])) for r in rows)
+                              for k in kinds},
+               "expect_error": {k: sum(r["expects"] == "error" and (k == "scenarios" or bool(r["not_representable"]))
+                                       for r in rows) for k in kinds},
+               "groups": {k: {x: groups[k][x] for x in kinds} for k in sorted(groups)}}
     (CRATE / "tck" / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps({k: summary[k] for k in ("scenarios_in_tck", "scenarios_in_scope", "totals", "with_setup",
                                                  "expect_error")}))

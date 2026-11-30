@@ -245,7 +245,7 @@ fn rows(v: &Value) -> Result<Vec<Vec<Value>>, String> {
         .collect()
 }
 
-fn parse_case(line: &str) -> Result<Case, String> {
+pub(crate) fn parse_case(line: &str) -> Result<Case, String> {
     let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
     let e = v.get("expected").ok_or("missing `expected`")?;
     let expected = if e.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -532,7 +532,7 @@ pub fn run(suite: &Suite, subject: &mut dyn Subject) -> Result<Vec<CaseResult>, 
 }
 
 /// The label sets of the mapping's node tables.
-fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
+pub(crate) fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
     let nodes = mapping
         .get("nodes")
         .and_then(Value::as_array)
@@ -552,7 +552,7 @@ fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
 
 /// `labels()` has no defined order, so a list of strings that is the label set of a node table
 /// is sorted, as the recorded answers are (tools/record_neo4j.py).
-fn sort_label_lists(v: &mut Value, sets: &[BTreeSet<String>]) {
+pub(crate) fn sort_label_lists(v: &mut Value, sets: &[BTreeSet<String>]) {
     match v {
         Value::Array(items) => {
             let names: Option<BTreeSet<String>> = items

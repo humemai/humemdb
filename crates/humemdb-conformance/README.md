@@ -11,16 +11,21 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `fixtures/<suite>/cases.jsonl` | one case per line: statement, parameters, fixture, whether order counts, Neo4j's answer; in `schema` also the statements that run first (`setup`) and the notifications Neo4j sent |
 | `fixtures/<suite>/<fixture>/` | `schema.sql`, `data.sql`, and `mapping.json` |
 | `fixtures/neo4j.json` | the Neo4j image (by digest), version, and driver the answers came from |
-| `tck/scope.jsonl`, `tck/summary.json` | the openCypher TCK scenarios in the version 0 subset, each with its outcome |
+| `tck/scope.jsonl`, `tck/summary.json` | the openCypher TCK scenarios in the version 0 subset, and which of them a table per label set cannot hold |
+| `tck/cases.jsonl`, `tck/fixtures.jsonl` | the other TCK scenarios as cases: each scenario's graph as tables and a mapping, and its own expected rows or error |
+| `tck/exported-not-representable.txt` | scenarios whose graph, once built, turned out not representable after all |
+| `src/tck.rs` | the TCK runner: the listing, the cases, the TCK's comparison, the counts per group |
 | `src/lib.rs` | loading, the `Subject` trait, the judge, the runner, and the tables |
 | `src/cypher.rs` | the adapter for `humemdb-cypher`: `mapping.json` to its mapping, `compile`, run, decode |
 | `src/stub.rs` | the stub compiler, `RefuseAll` |
 | `tests/compiler-outcomes.tsv` | the outcome each case must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test compiler` writes it again) |
+| `tests/tck-outcomes.tsv` | the outcome each TCK scenario must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test tck` writes it again) |
 | `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
 | `tools/vec1.sh` | build SQLite's `vec1` extension from the pinned 3.54.1 release, checked by hash, into `target/vec1/vec1.so` (CI runs it; `HUMEMDB_VEC1` names another path) |
 | `tools/record_search.sh`, `tools/record_search.py` | write the search fixture and record its answers once from a throwaway Neo4j |
 | `tests/search.rs` | Chinese, Japanese, and Korean text, a search inside an open transaction, the errors that name the fix, and the recall of `vec1` after data drift |
 | `tools/tck_scope.py` | write the TCK listing from an openCypher checkout |
+| `tools/tck_record.sh`, `tools/tck_cases.py` | build the TCK cases from an openCypher checkout, with a throwaway Neo4j that only builds each scenario's graph |
 | `../../.github/workflows/conformance-neo4j.yml` | the nightly comparison with the pinned Neo4j, scheduled in `humemai/humemdb` only (forks skip it), and by hand |
 
 Run `bash tools/vec1.sh` once, then `cargo run -p humemdb-conformance` for the tables below and `cargo test -p humemdb-conformance` for the checks.
@@ -37,6 +42,12 @@ Every case gets exactly one outcome, and nothing leaves the count.
 | wrong | anything else: other rows or columns, an error where Neo4j answered, an answer where Neo4j raised, another error class, or a panic |
 
 The TCK listing uses the four outcomes of the note: passed (same answer or same error), failed (wrong), unsupported (refused with a named fix), and not representable (a table per label set, built from the scenario's setup, cannot hold the graph: a node without a label, a property with two types on one label set, a list or map property, or a setup computed with `UNWIND` or `FOREACH`). It reports four counts per TCK group and no single percentage.
+
+## The TCK runner
+
+`src/tck.rs` runs every scenario of the listing that a table per label set can hold through the subject, on SQLite, and judges it against the scenario's own expected rows or error, never against Neo4j's answer. `tools/tck_record.sh` built the cases once: a throwaway Neo4j runs each scenario's setup (the named graph, then every `having executed` block, as `CYPHER 5`, since Cypher 25 refuses some of the TCK's older setups) on an empty database, and the graph is exported into tables by the rules of the agent corpus (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`). Scenarios with the same setup share one fixture. The scenario's parameters and result table are read from the feature file, in the README's tagged JSON.
+
+The comparison is the TCK's: rows as a multiset, or in order for `in order`; every list as a multiset for `ignoring element order for lists`; only the rows for `the result should be empty`, which names no columns. An expected error is the same error when the subject raises the error type the TCK names (for example `SyntaxError`), whatever the phase (`compile time`, `runtime`) and the detail. `tests/tck.rs` holds every scenario to its outcome in `tests/tck-outcomes.tsv` and fails on a failed scenario whatever the file says.
 
 ## Answers
 
@@ -141,7 +152,7 @@ openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset
 
 | group | scenarios | with a graph | passed | failed | unsupported | not representable |
 |---|---:|---:|---:|---:|---:|---:|
-| **all** | 1687 | 611 | 0 | 0 | 1382 | 305 |
+| **all** | 1687 | 611 | 621 | 218 | 543 | 305 |
 <!-- counts:end -->
 
 ## Recording again
@@ -154,4 +165,4 @@ openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset
 - `id()` is mapped to a fixture row only in a result column of the form `id(x) AS name` or `id(x)`, and only for nodes.
 - The agent corpus answers come from that note's parameters and fixtures, so many reads return few rows (61 of 158 return none).
 - Neo4j answered in its default language, `CYPHER 25`.
-- The TCK listing is not run yet: running it needs the loader that builds tables and a mapping from each scenario's setup (strategy A of the note), and the scenario parameters, which the census parser does not read.
+- TCK scenarios that write, and those that use a feature kept out of version 0, are not in the listing. Side effects are not compared, since every listed scenario is a read.

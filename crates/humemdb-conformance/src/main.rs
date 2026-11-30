@@ -14,6 +14,7 @@ fn main() -> Result<(), String> {
     println!("## Conformance cases\n");
     println!("{}", markdown("humemdb-cypher", &results));
     println!("## openCypher TCK, scenarios in the version 0 subset\n");
-    println!("{}", tck::markdown(&tck::Listing::load()?));
+    let scenarios = tck::run(&mut subject)?;
+    println!("{}", tck::markdown(&tck::Listing::load()?, &scenarios));
     Ok(())
 }

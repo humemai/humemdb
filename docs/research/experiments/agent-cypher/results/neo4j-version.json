@@ -1,0 +1,20 @@
+{
+  "server": [
+    {
+      "name": "Neo4j Kernel",
+      "versions": [
+        "2026.10.2"
+      ],
+      "edition": "community"
+    },
+    {
+      "name": "Cypher",
+      "versions": [
+        "5",
+        "25"
+      ],
+      "edition": ""
+    }
+  ],
+  "python_driver": "6.4.1"
+}

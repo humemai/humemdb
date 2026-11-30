@@ -1,0 +1,756 @@
+{
+  "_doc": "How build.py turns a source string into the statement the framework sends. 'subs' replaces an f-string field (the text between « and ») with what the framework puts there for Neo4j with its default settings; a field not listed here is filled from the module-level string constants of the same source, else the statement stays a template and is not run. 'kind' is framework or prompt-example. 'format_template' means the source is a str.format template, so {{ and }} become { and }. 'params' gives parameter values by name for this source; run_neo4j.py fills the rest by name (see default_param). Values starting with 'dt:' are sent as a timezone-aware datetime.",
+  "getzep/graphiti": {
+    "kind": "framework",
+    "subs": {
+      "get_entity_node_return_query(GraphProvider.NEO4J)": "n.uuid AS uuid, n.name AS name, n.group_id AS group_id, n.created_at AS created_at, n.summary AS summary, labels(n) AS labels, properties(n) AS attributes",
+      "get_entity_node_return_query(driver.provider)": "n.uuid AS uuid, n.name AS name, n.group_id AS group_id, n.created_at AS created_at, n.summary AS summary, labels(n) AS labels, properties(n) AS attributes",
+      "get_entity_edge_return_query(GraphProvider.NEO4J)": "e.uuid AS uuid, startNode(e).uuid AS source_node_uuid, endNode(e).uuid AS target_node_uuid, e.group_id AS group_id, e.created_at AS created_at, e.name AS name, e.fact AS fact, e.episodes AS episodes, e.expired_at AS expired_at, e.valid_at AS valid_at, e.invalid_at AS invalid_at, properties(e) AS attributes",
+      "get_entity_edge_return_query(driver.provider)": "e.uuid AS uuid, startNode(e).uuid AS source_node_uuid, endNode(e).uuid AS target_node_uuid, e.group_id AS group_id, e.created_at AS created_at, e.name AS name, e.fact AS fact, e.episodes AS episodes, e.expired_at AS expired_at, e.valid_at AS valid_at, e.invalid_at AS invalid_at, properties(e) AS attributes",
+      "cursor_clause": "",
+      "limit_clause": "LIMIT $limit",
+      "filter_query": "",
+      "group_filter_query": "",
+      "source_clause": "",
+      "group_clause": "AND e.group_id = $group_id",
+      "label": "Entity",
+      "max_depth": "3",
+      "bfs_max_depth": "3",
+      "name": "node_name_and_summary",
+      "query": "$query",
+      "save_embedding_query": "WITH e CALL db.create.setRelationshipVectorProperty(e, \"fact_embedding\", $edge_data.fact_embedding)",
+      "labels": "Entity:Person",
+      "label_subquery": "SET n:Person",
+      "label_expr": "Person",
+      "get_vector_cosine_func_query('n.name_embedding', '$search_vector', GraphProvider.NEO4J)": "vector.similarity.cosine(n.name_embedding, $search_vector)",
+      "get_vector_cosine_func_query('e.fact_embedding', '$search_vector', GraphProvider.NEO4J)": "vector.similarity.cosine(e.fact_embedding, $search_vector)",
+      "get_vector_cosine_func_query('c.name_embedding', '$search_vector', GraphProvider.NEO4J)": "vector.similarity.cosine(c.name_embedding, $search_vector)",
+      "get_vector_cosine_func_query('n.name_embedding', 'node.name_embedding', driver.provider)": "vector.similarity.cosine(n.name_embedding, node.name_embedding)",
+      "get_nodes_query('node_name_and_summary', 'node.fulltext_query', limit=limit, provider=driver.provider)": "CALL db.index.fulltext.queryNodes(\"node_name_and_summary\", node.fulltext_query, {limit: $limit})"
+    },
+    "params": {
+      "uuid": "n1",
+      "uuids": [
+        "n1",
+        "n2"
+      ],
+      "node_uuids": [
+        "n1",
+        "n2"
+      ],
+      "edge_uuids": [
+        "r1",
+        "r2"
+      ],
+      "group_id": "g1",
+      "group_ids": [
+        "g1"
+      ],
+      "episode_uuid": "ep1",
+      "source_episode_uuid": "ep1",
+      "target_episode_uuid": "ep2",
+      "entity_uuid": "n1",
+      "entity_node_uuid": "n1",
+      "community_uuid": "c1",
+      "community_uuids": [
+        "c1"
+      ],
+      "saga_uuid": "s1",
+      "saga_name": "trip",
+      "center_uuid": "n1",
+      "bfs_origin_node_uuids": [
+        "n1"
+      ],
+      "source_node_uuid": "n1",
+      "target_node_uuid": "n2",
+      "first_episode_uuid": "ep1",
+      "last_episode_uuid": "ep2",
+      "query": "alice",
+      "num_episodes": 3,
+      "min_score": 0.1,
+      "reference_time": "dt:2026-06-01T00:00:00+00:00",
+      "valid_at": "dt:2026-01-01T00:00:00+00:00",
+      "created_at": "dt:2026-01-01T00:00:00+00:00",
+      "last_summarized_at": "dt:2026-01-01T00:00:00+00:00",
+      "last_summarized_episode_valid_at": "dt:2026-01-01T00:00:00+00:00",
+      "entity_data": {
+        "uuid": "n9",
+        "name": "Carol",
+        "group_id": "g1",
+        "summary": "a new person",
+        "name_embedding": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "created_at": "2026-01-01T00:00:00Z"
+      },
+      "edge_data": {
+        "uuid": "r9",
+        "source_uuid": "n1",
+        "target_uuid": "n2",
+        "name": "KNOWS",
+        "fact": "Alice knows Bob",
+        "group_id": "g1",
+        "episodes": [
+          "ep1"
+        ],
+        "fact_embedding": [
+          0.1,
+          0.2,
+          0.3,
+          0.4
+        ],
+        "created_at": "2026-01-01T00:00:00Z"
+      },
+      "nodes": [
+        {
+          "uuid": "n9",
+          "name": "Carol",
+          "group_id": "g1",
+          "summary": "a new person",
+          "labels": [
+            "Entity",
+            "Person"
+          ],
+          "name_embedding": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ],
+          "created_at": "2026-01-01T00:00:00Z",
+          "fulltext_query": "alice"
+        }
+      ],
+      "edges": [
+        {
+          "uuid": "r9",
+          "source_node_uuid": "n1",
+          "target_node_uuid": "n2",
+          "source_uuid": "n1",
+          "target_uuid": "n2",
+          "name": "KNOWS",
+          "fact": "Alice knows Bob",
+          "group_id": "g1",
+          "episodes": [
+            "ep1"
+          ],
+          "fact_embedding": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ],
+          "created_at": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "episodes": [
+        {
+          "uuid": "ep9",
+          "name": "chat 9",
+          "group_id": "g1",
+          "source": "message",
+          "source_description": "chat",
+          "content": "hi",
+          "valid_at": "2026-01-01T00:00:00Z",
+          "created_at": "2026-01-01T00:00:00Z",
+          "entity_edges": []
+        }
+      ],
+      "episodic_edges": [
+        {
+          "uuid": "m9",
+          "source_node_uuid": "ep1",
+          "target_node_uuid": "n1",
+          "group_id": "g1",
+          "created_at": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "entity_edges": [
+        {
+          "uuid": "r9",
+          "source_node_uuid": "n1",
+          "target_node_uuid": "n2",
+          "name": "KNOWS",
+          "fact": "Alice knows Bob",
+          "group_id": "g1",
+          "episodes": [
+            "ep1"
+          ],
+          "fact_embedding": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ],
+          "created_at": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "name": "Alice",
+      "summary": "a person",
+      "content": "hi",
+      "source": "message",
+      "source_description": "chat",
+      "name_embedding": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "search_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "ids": [
+        "n1"
+      ],
+      "batch_size": 100
+    }
+  },
+  "topoteretes/cognee": {
+    "kind": "framework",
+    "subs": {
+      "fold_clause": "",
+      "id_filter": "",
+      "node_scope_clause": "WHERE",
+      "edge_scope_keyword": "",
+      "edge_label": "contains",
+      "relationship_name": "contains",
+      "id": "__Node__",
+      "label": "Entity",
+      "depth": "2",
+      "where_clause": "n.type = 'Entity'",
+      "where_clause.replace('n.', 'm.')": "m.type = 'Entity'",
+      "graph_name": "g",
+      "\"', '\".join(node_labels)": "__Node__",
+      "relationship_types_undirected_str": "{contains: {orientation: 'UNDIRECTED'}}",
+      "node_type": "Entity",
+      "' AND '.join(conditions)": "n.timestamp_str IS NOT NULL",
+      "where": "t.type = 'Timestamp'"
+    },
+    "params": {
+      "node_id": "n1",
+      "node_ids": [
+        "n1",
+        "n2"
+      ],
+      "ids": [
+        "n1",
+        "n2"
+      ],
+      "from_node": "n1",
+      "to_node": "n2",
+      "from_node_id": "n1",
+      "to_node_id": "n2",
+      "node_label": "Entity",
+      "names": [
+        "alice"
+      ],
+      "tags": [
+        "set1"
+      ],
+      "types": [
+        "Entity"
+      ],
+      "edge_types": [
+        "contains"
+      ],
+      "chunk_ids": [
+        "c1"
+      ],
+      "candidate_ids": [
+        "n1"
+      ],
+      "target_ids": [
+        "n2"
+      ],
+      "edge_object_ids": [
+        "r1"
+      ],
+      "data_id": "d1",
+      "document_key": "d1",
+      "chunk_key_prefix": "c",
+      "default_weight": 0.5,
+      "property": "name",
+      "v": "alice",
+      "values": [
+        "alice"
+      ],
+      "k": 5,
+      "offset": 0,
+      "nodes": [
+        {
+          "node_id": "n9",
+          "label": "Entity",
+          "properties": {
+            "id": "n9",
+            "name": "carol",
+            "type": "Entity"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from_node": "n1",
+          "to_node": "n2",
+          "relationship_name": "contains",
+          "properties": {
+            "edge_object_id": "r9"
+          }
+        }
+      ],
+      "items": [
+        {
+          "id": "n1",
+          "feedback_weight": 0.7
+        }
+      ],
+      "rows": [
+        {
+          "id": "n1",
+          "value": 1
+        }
+      ],
+      "batch": [
+        {
+          "id": "n1"
+        }
+      ],
+      "properties": {
+        "name": "alice"
+      },
+      "token": "t",
+      "prov_": "p"
+    }
+  },
+  "langchain-ai/langchain-neo4j": {
+    "kind": "framework",
+    "subs": {
+      "self.index_name": "vector",
+      "call_prefix": "CALL (n) {",
+      "store.node_label": "Chunk",
+      "self.node_label": "Chunk",
+      "node_label": "Chunk",
+      "self.embedding_node_property": "embedding",
+      "embedding_node_property": "embedding",
+      "self.text_node_property": "text",
+      "text_node_properties": "['text']",
+      "', '.join([f'`{prop}`: Null' for prop in text_node_properties])": "`text`: Null",
+      "entity_prefix": "node",
+      "BASE_ENTITY_LABEL": "__Entity__"
+    },
+    "params": {
+      "props": [
+        "text"
+      ],
+      "document": {
+        "page_content": "Alice met Bob",
+        "metadata": {
+          "source": "doc1"
+        }
+      },
+      "data": [
+        {
+          "id": "k9",
+          "text": "Carol joined",
+          "embedding": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ],
+          "metadata": {
+            "source": "doc9"
+          }
+        }
+      ]
+    }
+  },
+  "langchain-ai/langchain": {
+    "kind": "prompt-example",
+    "format_template": true,
+    "subs": {},
+    "params": {
+      "candidate": "Casino"
+    }
+  },
+  "run-llama/llama_index": {
+    "kind": "framework",
+    "subs": {
+      "self.node_label": "__Entity__",
+      "depth": "2",
+      "[subj.lower() for subj in subjs] if subjs else []": "['alice']",
+      "limit": "10",
+      "VECTOR_INDEX_NAME": "entity",
+      "':`' + '`|`'.join(relation_names) + '`' if relation_names else ''": "",
+      "filters": "e.name IS NOT NULL",
+      "rel": "KNOWS",
+      "label_or_type": "__Entity__",
+      "prop_name": "name",
+      "',\\n     '.join(with_clauses)": "count(*) AS total",
+      "', '.join((f'`{k}`: {v}' for k, v in output_dict.items()))": "`total`: total"
+    },
+    "params": {
+      "ids": [
+        "alice",
+        "bob"
+      ],
+      "entity_names": [
+        "alice"
+      ],
+      "limit": 5,
+      "dimension": 4,
+      "embedding": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "EXCLUDED_LABELS": [
+        "_Bloom_Perspective_",
+        "_Bloom_Scene_"
+      ],
+      "data": [
+        {
+          "id": "carol",
+          "name": "carol",
+          "label": "PERSON",
+          "properties": {
+            "age": 30
+          },
+          "embedding": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ]
+        }
+      ],
+      "subj": "alice",
+      "obj": "bob",
+      "entity": "alice",
+      "config": {
+        "sample": 1000
+      }
+    },
+    "percent_s": "Entity",
+    "empty_braces": [
+      "Entity",
+      "KNOWS",
+      "Entity"
+    ]
+  },
+  "mem0ai/mem0": {
+    "kind": "framework",
+    "subs": {
+      "self.node_label": ":`__Entity__`",
+      "node_props_str": "user_id: $user_id",
+      "source_props_str": "name: $source_name, user_id: $user_id",
+      "dest_props_str": "name: $dest_name, user_id: $user_id",
+      "relationship": "LIKES",
+      "destination_label": ":`__Entity__`",
+      "source_label": ":`__Entity__`",
+      "merge_props_str": "name: $destination_name, user_id: $user_id",
+      "destination_extra_set": "",
+      "source_extra_set": "",
+      "where_clause": "source_candidate.user_id = $user_id"
+    },
+    "params": {
+      "user_id": "u1",
+      "source_name": "alice",
+      "dest_name": "pizza",
+      "destination_name": "pizza",
+      "source_id": "elem:alice",
+      "destination_id": "elem:pizza",
+      "n_embedding": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "source_embedding": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "destination_embedding": [
+        0.4,
+        0.3,
+        0.2,
+        0.1
+      ],
+      "dest_embedding": [
+        0.4,
+        0.3,
+        0.2,
+        0.1
+      ],
+      "threshold": 0.5,
+      "limit": 10
+    }
+  },
+  "microsoft/graphrag": {
+    "kind": "framework",
+    "subs": {
+      "statement": "MERGE (d:__Document__ {id:value.id}) SET d += value {.title}"
+    },
+    "params": {
+      "rows": [
+        {
+          "id": "d9",
+          "title": "doc 9",
+          "text": "t",
+          "n_tokens": 3,
+          "document_ids": [
+            "d1"
+          ],
+          "human_readable_id": 9,
+          "name": "CAROL",
+          "description": "x",
+          "type": "PERSON",
+          "text_unit_ids": [
+            "t1"
+          ],
+          "description_embedding": [
+            0.1,
+            0.2,
+            0.3,
+            0.4
+          ],
+          "source": "ALICE",
+          "target": "BOB",
+          "rank": 1,
+          "weight": 1.0,
+          "level": 0,
+          "community": 9,
+          "relationship_ids": [
+            "rel1"
+          ],
+          "rank_explanation": "x",
+          "full_content": "x",
+          "summary": "x",
+          "findings": [
+            {
+              "summary": "s",
+              "explanation": "e"
+            }
+          ],
+          "text_unit_id": "t1"
+        }
+      ]
+    },
+    "wrap": {
+      "var": "value",
+      "prefix": "UNWIND $rows AS value\n"
+    }
+  },
+  "neo4j-contrib/mcp-neo4j": {
+    "kind": "framework",
+    "subs": {
+      "entity.type": "person",
+      "relation.relationType": "KNOWS"
+    },
+    "params": {
+      "filter": "alice",
+      "names": [
+        "Alice",
+        "Bob"
+      ],
+      "entities": [
+        "Bob"
+      ],
+      "entity": {
+        "name": "Carol",
+        "type": "person",
+        "observations": [
+          "likes tea"
+        ]
+      },
+      "relation": {
+        "source": "Alice",
+        "target": "Bob",
+        "relationType": "KNOWS"
+      },
+      "observations": [
+        {
+          "entityName": "Alice",
+          "observations": [
+            "likes tea"
+          ]
+        }
+      ],
+      "deletions": [
+        {
+          "entityName": "Alice",
+          "observations": [
+            "likes coffee"
+          ]
+        }
+      ]
+    }
+  },
+  "neo4j/neo4j-graphrag-python": {
+    "kind": "framework",
+    "subs": {
+      "variables": "n, row",
+      "set_labels": "SET n:Person ",
+      "call_prefix": "CALL (n, row) {",
+      "batch_size": "1000",
+      "node_label": "Chunk",
+      "index_name": "vector",
+      "vector_index_name": "vector",
+      "where_part": "",
+      "vector_part": "MATCH (node:`Chunk`) SEARCH node IN (VECTOR INDEX `vector` FOR $query_vector LIMIT $top_k) SCORE AS score RETURN node, score",
+      "fulltext_part": "CALL db.index.fulltext.queryNodes($fulltext_index_name, $query_text, {limit: $top_k}) YIELD node, score RETURN node, score",
+      "embedding_node_property": "embedding",
+      "return_properties_cypher": ".text"
+    },
+    "params": {
+      "query_text": "alice",
+      "query_vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "vector": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "top_k": 3,
+      "effective_search_ratio": 1,
+      "alpha": 0.5,
+      "vector_index_name": "vector",
+      "fulltext_index_name": "fulltext",
+      "embedding_dimension": 4,
+      "embedding_property": "embedding",
+      "node_element_id": "elem:k1",
+      "rel_element_id": "elem:r1",
+      "rows": [
+        {
+          "id": "x9",
+          "labels": [
+            "Person"
+          ],
+          "properties": {
+            "name": "Carol"
+          },
+          "embedding_properties": {
+            "embedding": [
+              0.1,
+              0.2,
+              0.3,
+              0.4
+            ]
+          },
+          "start_node_id": "x1",
+          "end_node_id": "x2",
+          "type": "KNOWS"
+        }
+      ]
+    },
+    "prompt_files": [
+      "examples/retrieve/text2cypher_search.py"
+    ]
+  },
+  "neo4j-labs/agent-memory": {
+    "kind": "framework",
+    "subs": {
+      "entity_keys_set_clause()": "e.name_key = toLower(e.name)",
+      "entity_keys_set_clause('target')": "target.name_key = toLower(target.name)",
+      "entity_keys_set_clause('n')": "n.name_key = toLower(n.name)",
+      "constraint_name": "entity_id",
+      "label": "Entity",
+      "property_name": "id",
+      "index_name": "entity_name",
+      "dimensions": "4",
+      "name": "entity_id",
+      "name_property": "name",
+      "pole_type": "PERSON",
+      "subtype": "INDIVIDUAL",
+      "from_label": "Person",
+      "removal_clauses": "",
+      "added": "e:Person",
+      "type_clause": ""
+    },
+    "params": {
+      "id": "e1",
+      "entity_id": "e1",
+      "source_id": "e1",
+      "target_id": "e2",
+      "conversation_id": "c1",
+      "message_id": "m1",
+      "session_id": "s1",
+      "trace_id": "t1",
+      "step_id": "st1",
+      "preference_id": "p1",
+      "name": "Alice",
+      "names": [
+        "Alice"
+      ],
+      "type": "PERSON",
+      "subtype": "INDIVIDUAL",
+      "embedding": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "task_embedding": [
+        0.1,
+        0.2,
+        0.3,
+        0.4
+      ],
+      "limit": 5,
+      "offset": 0,
+      "skip": 0,
+      "threshold": 0.1,
+      "category": "food",
+      "preference": "likes pizza",
+      "content": "hello",
+      "role": "user",
+      "since": "dt:2025-01-01T00:00:00+00:00",
+      "until": "dt:2027-01-01T00:00:00+00:00",
+      "messages": [
+        {
+          "id": "m9",
+          "role": "user",
+          "content": "hi",
+          "timestamp": "2026-01-01T00:00:00Z",
+          "metadata": "{}"
+        }
+      ],
+      "keys": [
+        "alice"
+      ],
+      "key": "alice",
+      "label_lc": "person",
+      "prefix": "Al",
+      "latitude": 52.37,
+      "longitude": 4.9,
+      "radius_meters": 5000,
+      "min_lat": 52.0,
+      "max_lat": 53.0,
+      "min_lon": 4.0,
+      "max_lon": 5.0,
+      "order_by": "timestamp",
+      "order_dir": "ASC",
+      "user_identifier": "u1",
+      "success_only": false,
+      "include_embeddings": false,
+      "message_limit": 10,
+      "metadata": "{}",
+      "config": "{}",
+      "derived": false,
+      "spec": "{}"
+    }
+  }
+}

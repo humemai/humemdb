@@ -1,0 +1,92 @@
+[
+  {
+    "repo": "getzep/graphiti",
+    "tag": "v0.32.1",
+    "commit": "b22ae9eb76e7caeb285396f1838c85ef1c35494e",
+    "licence": "Apache-2.0",
+    "licence_file": "LICENSE",
+    "copyright": "",
+    "keep_text": true
+  },
+  {
+    "repo": "topoteretes/cognee",
+    "tag": "v1.6.11",
+    "commit": "c78a56ff4a705a6f46090a1fe6a3a9737f45e17b",
+    "licence": "Apache-2.0",
+    "licence_file": "LICENSE",
+    "copyright": "",
+    "keep_text": true
+  },
+  {
+    "repo": "langchain-ai/langchain-neo4j",
+    "tag": "libs/neo4j/v0.11.0",
+    "commit": "664226bd558d8cbe7514c01a5709362f64684dd0",
+    "licence": "MIT",
+    "licence_file": "LICENSE",
+    "copyright": "Copyright (c) 2024 LangChain",
+    "keep_text": true
+  },
+  {
+    "repo": "langchain-ai/langchain",
+    "tag": "langchain==0.3.0",
+    "commit": "58c7414e10a00bb33f45ad5d1965ed44b3b4f0df",
+    "licence": "MIT",
+    "licence_file": "LICENSE",
+    "copyright": "Copyright (c) LangChain, Inc.",
+    "keep_text": true
+  },
+  {
+    "repo": "run-llama/llama_index",
+    "tag": "v0.14.26",
+    "commit": "3aaab93a2e823b9637ce3c6f0611e5e18a4a7a5b",
+    "licence": "MIT",
+    "licence_file": "LICENSE",
+    "copyright": "Copyright (c) Jerry Liu",
+    "keep_text": true
+  },
+  {
+    "repo": "mem0ai/mem0",
+    "tag": "v1.0.11",
+    "commit": "144627c4ce5bc4db6acac17cbd158065f2b27a8d",
+    "licence": "Apache-2.0",
+    "licence_file": "LICENSE",
+    "copyright": "",
+    "keep_text": true
+  },
+  {
+    "repo": "microsoft/graphrag",
+    "tag": "v2.7.0",
+    "commit": "fdb7e3835badc483f50605db476d8636aeea7156",
+    "licence": "MIT",
+    "licence_file": "LICENSE",
+    "copyright": "Copyright (c) Microsoft Corporation.",
+    "keep_text": true
+  },
+  {
+    "repo": "neo4j-contrib/mcp-neo4j",
+    "tag": "mcp-neo4j-memory-v0.4.5",
+    "commit": "d477c092e6184f34c5f87271063b96813f2746dd",
+    "licence": "MIT",
+    "licence_file": "LICENSE.txt",
+    "copyright": "Copyright (c) 2024-2025 Neo4j",
+    "keep_text": true
+  },
+  {
+    "repo": "neo4j/neo4j-graphrag-python",
+    "tag": "1.24.0",
+    "commit": "edbdf09f14f678b5c3c63b2accf46e9d27f52af6",
+    "licence": "Apache-2.0 (parts PSF-2.0, marked in the code)",
+    "licence_file": "LICENSE.txt",
+    "copyright": "",
+    "keep_text": true
+  },
+  {
+    "repo": "neo4j-labs/agent-memory",
+    "tag": "python-v0.7.0",
+    "commit": "4866fdc917f61899efcfd7fdebe459cbc2a02450",
+    "licence": "Apache-2.0",
+    "licence_file": "LICENSE",
+    "copyright": "",
+    "keep_text": true
+  }
+]

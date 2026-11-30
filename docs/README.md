@@ -86,6 +86,7 @@ Smaller choices that the newest notes do not move (mapping format, result values
 | [Cypher prior art](research/cypherglot-prior-art.md) | What exists for Cypher over tables? | |
 | [Mapping](research/cypher-mapping.md) | How do tables become a graph, and where does the mapping live? | [#32](https://github.com/humemai/humemdb/issues/32), [#33](https://github.com/humemai/humemdb/issues/33), [#34](https://github.com/humemai/humemdb/issues/34), [#15](https://github.com/humemai/humemdb/issues/15) |
 | [First subset](research/cypher-subset.md) | Which Cypher comes first? | [#39](https://github.com/humemai/humemdb/issues/39) |
+| [Agent Cypher corpus](research/experiments/agent-cypher/README.md) | What Cypher do agent frameworks send, and how much of it does version 0 run? | [#39](https://github.com/humemai/humemdb/issues/39) |
 | [Semantics and writes](research/cypher-semantics-and-writes.md) | How does Cypher meaning map to SQL, and how do writes translate? | [#36](https://github.com/humemai/humemdb/issues/36), [#35](https://github.com/humemai/humemdb/issues/35) |
 | [Dialects and paths](research/cypher-dialects-and-paths.md) | Where do the three databases differ, and what do paths cost? | [#41](https://github.com/humemai/humemdb/issues/41), [#37](https://github.com/humemai/humemdb/issues/37) |
 | [Values and safety](research/cypher-values-and-safety.md) | How do results come back, and how is the SQL kept safe? | [#42](https://github.com/humemai/humemdb/issues/42), [#44](https://github.com/humemai/humemdb/issues/44) |

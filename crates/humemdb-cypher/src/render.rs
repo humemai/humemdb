@@ -486,6 +486,42 @@ mod tests {
         assert_eq!(s.matches(" UNION ALL ").count(), 2, "{s}");
     }
 
+    fn sql_over(q: &str, m: &crate::mapping::Mapping) -> String {
+        let tree = crate::syntax::parse(q).unwrap();
+        let b = crate::resolve::resolve(q, &tree, m).unwrap();
+        render(&crate::plan::plan(q, &b, m).unwrap().plan, Dialect::Sqlite)
+    }
+
+    #[test]
+    fn a_derived_table_carries_only_the_columns_read_from_it() {
+        // the label literal and the age are not read
+        let s = sql("MATCH (p:Person) WHERE p.age > 3 RETURN p.name ORDER BY p.name LIMIT 2");
+        assert!(!s.contains(r#"'["Person"]'"#), "{s}");
+        // the last projection only renamed the one below it, so that one is the statement
+        assert!(!s.contains("AS \"w"), "{s}");
+        assert_eq!(s.matches("\"age\"").count(), 1, "{s}");
+        // a DISTINCT projection keeps its columns, since they decide its rows
+        let s = sql("MATCH (a:Person) WITH DISTINCT a.name AS n, a.age AS g RETURN n");
+        assert!(s.contains("\"age\""), "{s}");
+    }
+
+    #[test]
+    fn a_node_whose_key_alone_is_read_is_not_joined_under_an_enforced_reference() {
+        let s =
+            sql("MATCH (a:Person {id: 1})-[:KNOWS]->(:Person)-[:KNOWS]->(b) RETURN DISTINCT b.id");
+        assert!(!s.contains("\"Person\" AS"), "{s}");
+        // a property other than the key keeps the join to that node only
+        let s = sql("MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN b.name");
+        assert_eq!(s.matches("\"Person\" AS").count(), 1, "{s}");
+        // a reference the database does not enforce keeps every join
+        let mut m = crate::resolve::tests::sample();
+        for r in &mut m.relationships {
+            r.enforced = false;
+        }
+        let s = sql_over("MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN b.id", &m);
+        assert_eq!(s.matches("\"Person\" AS").count(), 2, "{s}");
+    }
+
     #[test]
     fn identifiers_are_quoted_by_one_function() {
         assert_eq!(quote("a\"b"), "\"a\"\"b\"");

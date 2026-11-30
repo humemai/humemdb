@@ -8,6 +8,7 @@
 
 pub mod mapping;
 pub mod plan;
+mod prune;
 pub mod render;
 pub mod resolve;
 mod schema;

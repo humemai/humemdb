@@ -1,0 +1,424 @@
+//! Two rewrites of a finished plan that keep its answers and make its SQL cheaper (#115).
+//!
+//! The planner gives every variable of a pattern all of its columns, in every `UNION ALL`
+//! branch, and joins every node table on the path. When SQLite cannot flatten the derived
+//! table (under `DISTINCT`, in a `UNION ALL` below `ORDER BY ... LIMIT`, on the right of a
+//! `LEFT JOIN`), each row computes and carries those columns. [`columns`] keeps in a derived
+//! table only the columns read from it, and [`joins`] drops the join to a node table when all
+//! that is read of it is a key that a relationship row already holds under a reference the
+//! database enforces.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::plan::{Plan, SExpr, SearchPlan, SqlOp};
+
+/// The columns read, by table alias.
+type Refs = BTreeMap<String, BTreeSet<String>>;
+
+/// For a node alias, the columns of its key and what may stand in for each: the column of a
+/// relationship row that references it, under a reference the database enforces.
+pub(crate) type StandIns = BTreeMap<String, Vec<(String, SExpr)>>;
+
+/// The expressions of one plan node and its child plans.
+fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
+    match p {
+        Plan::Unit | Plan::Scan { .. } => (Vec::new(), Vec::new()),
+        Plan::Expand { input, on, .. } => (vec![on], vec![input.as_mut()]),
+        Plan::Join {
+            left, right, on, ..
+        } => (vec![on], vec![left.as_mut(), right.as_mut()]),
+        Plan::Unwind { input, list, .. } => (vec![list], vec![input.as_mut()]),
+        Plan::Filter { input, predicate } => (vec![predicate], vec![input.as_mut()]),
+        Plan::Project { input, items, .. } => (
+            items.iter_mut().map(|(e, _)| e).collect(),
+            vec![input.as_mut()],
+        ),
+        Plan::Aggregate {
+            input,
+            items,
+            group_by,
+            ..
+        } => (
+            items
+                .iter_mut()
+                .map(|(e, _)| e)
+                .chain(group_by.iter_mut())
+                .collect(),
+            vec![input.as_mut()],
+        ),
+        Plan::Sort { input, keys } => (
+            keys.iter_mut().map(|(e, _)| e).collect(),
+            vec![input.as_mut()],
+        ),
+        Plan::Limit { input, skip, limit } => (
+            skip.iter_mut().chain(limit.iter_mut()).collect(),
+            vec![input.as_mut()],
+        ),
+        Plan::Union { inputs } => (Vec::new(), inputs.iter_mut().collect()),
+        Plan::Derived { input, .. } => (Vec::new(), vec![input.as_mut()]),
+        Plan::Search { search, .. } => (
+            match search {
+                SearchPlan::FullText { query, limit, .. } => {
+                    std::iter::once(query).chain(limit.iter_mut()).collect()
+                }
+                SearchPlan::Vector { query, k, .. } => vec![query, k],
+            },
+            Vec::new(),
+        ),
+    }
+}
+
+/// The direct subexpressions of an expression (not the plan of an `EXISTS`).
+fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
+    match e {
+        SExpr::Column { .. }
+        | SExpr::Out(_)
+        | SExpr::Null
+        | SExpr::Int(_)
+        | SExpr::Float(_)
+        | SExpr::Str(_)
+        | SExpr::Bool(_)
+        | SExpr::Param(_)
+        | SExpr::Exists(_) => Vec::new(),
+        SExpr::Not(x) | SExpr::Neg(x) | SExpr::IsNull(_, x) => vec![x.as_mut()],
+        SExpr::Binary(_, a, b) | SExpr::InList(a, b) => vec![a.as_mut(), b.as_mut()],
+        SExpr::Call(_, args) => args.iter_mut().collect(),
+        SExpr::Agg { arg, filter, .. } => arg
+            .iter_mut()
+            .chain(filter.iter_mut())
+            .map(|b| b.as_mut())
+            .collect(),
+        SExpr::Case {
+            subject,
+            branches,
+            otherwise,
+        } => subject
+            .iter_mut()
+            .map(|b| b.as_mut())
+            .chain(branches.iter_mut().flat_map(|(w, t)| [w, t]))
+            .chain(otherwise.iter_mut().map(|b| b.as_mut()))
+            .collect(),
+        SExpr::InValues(x, items) => std::iter::once(x.as_mut())
+            .chain(items.iter_mut())
+            .collect(),
+    }
+}
+
+/// Calls `f` on every expression of the plan, inside `EXISTS` too, the inner ones first.
+fn each_expr(p: &mut Plan, f: &mut dyn FnMut(&mut SExpr)) {
+    let (es, ps) = parts(p);
+    for e in es {
+        expr_each(e, f);
+    }
+    for c in ps {
+        each_expr(c, f);
+    }
+}
+
+fn expr_each(e: &mut SExpr, f: &mut dyn FnMut(&mut SExpr)) {
+    if let SExpr::Exists(p) = e {
+        each_expr(p, f);
+    }
+    for x in subexprs(e) {
+        expr_each(x, f);
+    }
+    f(e);
+}
+
+/// Calls `f` on every plan node, inside `EXISTS` too, the outer ones first.
+fn each_plan(p: &mut Plan, f: &mut dyn FnMut(&mut Plan)) {
+    f(p);
+    let (es, ps) = parts(p);
+    for e in es {
+        exists_each(e, f);
+    }
+    for c in ps {
+        each_plan(c, f);
+    }
+}
+
+fn exists_each(e: &mut SExpr, f: &mut dyn FnMut(&mut Plan)) {
+    if let SExpr::Exists(p) = e {
+        each_plan(p, f);
+    }
+    for x in subexprs(e) {
+        exists_each(x, f);
+    }
+}
+
+/// The columns the plan reads, by alias. Aliases are unique in a plan, so this is per table.
+fn refs(p: &mut Plan) -> Refs {
+    let mut r = Refs::new();
+    each_expr(p, &mut |e| {
+        if let SExpr::Column { alias, name } = e {
+            r.entry(alias.clone()).or_default().insert(name.clone());
+        }
+    });
+    r
+}
+
+/// The output columns of the same projection that a sort key reads.
+fn outs(e: &mut SExpr, out: &mut BTreeSet<String>) {
+    expr_each(e, &mut |x| {
+        if let SExpr::Out(n) = x {
+            out.insert(n.clone());
+        }
+    });
+}
+
+/// Keeps in the projections at the top of a derived table the columns in `keep` and those its
+/// own sort keys read. A `DISTINCT` projection keeps all of them, since they decide its rows,
+/// and so does an aggregation, whose grouping is apart from its columns and costs the same.
+fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<String>) -> bool {
+    match p {
+        Plan::Limit { input, .. } => prune_top(input, keep, sorted),
+        Plan::Sort { input, keys } => {
+            let mut s = sorted.clone();
+            for (k, _) in keys.iter_mut() {
+                outs(k, &mut s);
+            }
+            prune_top(input, keep, &s)
+        }
+        Plan::Union { inputs } => {
+            // every branch, so no short circuit
+            let mut changed = false;
+            for i in inputs.iter_mut() {
+                changed |= prune_top(i, keep, sorted);
+            }
+            changed
+        }
+        Plan::Project {
+            items,
+            distinct: false,
+            ..
+        } => {
+            let n = items.len();
+            items.retain(|(_, name)| {
+                keep.is_some_and(|k| k.contains(name)) || sorted.contains(name)
+            });
+            items.len() != n
+        }
+        _ => false,
+    }
+}
+
+/// The names of the columns at the top of a projection, through its sort and limit.
+fn top_names(p: &Plan) -> Option<Vec<&str>> {
+    match p {
+        Plan::Limit { input, .. } | Plan::Sort { input, .. } => top_names(input),
+        Plan::Project { items, .. } | Plan::Aggregate { items, .. } => {
+            Some(items.iter().map(|(_, n)| n.as_str()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// When the last projection returns the columns of the one below it, in the same order (it
+/// returns values, no node or relationship), the one below is the statement. As its own
+/// level, SQLite runs it as a co-routine and cannot merge a `UNION ALL` under `ORDER BY ...
+/// LIMIT` (`labels.top10`). Results are read by position, so the names do not matter.
+pub(crate) fn last(plan: &mut Plan) {
+    let Plan::Project {
+        input,
+        items,
+        distinct: false,
+    } = plan
+    else {
+        return;
+    };
+    let Plan::Derived {
+        input: inner,
+        alias,
+    } = input.as_mut()
+    else {
+        return;
+    };
+    let same = top_names(inner).is_some_and(|names| {
+        names.len() == items.len()
+            && items.iter().zip(&names).all(|((e, _), n)| {
+                matches!(e, SExpr::Column { alias: a, name } if a == alias && name == n)
+            })
+    });
+    if same {
+        *plan = std::mem::replace(inner.as_mut(), Plan::Unit);
+    }
+}
+
+/// Drops the columns of derived tables that nothing reads, until none is left to drop (a
+/// column dropped outside may leave one inside unread).
+pub(crate) fn columns(plan: &mut Plan) {
+    loop {
+        let r = refs(plan);
+        let mut changed = false;
+        each_plan(plan, &mut |p| {
+            if let Plan::Derived { input, alias } = p {
+                changed |= prune_top(input, r.get(alias.as_str()), &BTreeSet::new());
+            }
+        });
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Takes the tables in `gone` out of chains of tables joined without conditions of their own
+/// (the conditions are in a filter above), and says how many it took out. When one starts its
+/// chain, the table after it starts it instead; a table alone is left where it is.
+fn take_out<V>(p: &mut Plan, gone: &BTreeMap<String, V>) -> usize {
+    // a pass runs outer tables first, so a table that comes to start its chain is taken out by
+    // the next pass
+    let mut total = 0;
+    loop {
+        let n = take_out_once(p, gone);
+        total += n;
+        if n == 0 {
+            return total;
+        }
+    }
+}
+
+fn take_out_once<V>(p: &mut Plan, gone: &BTreeMap<String, V>) -> usize {
+    let mut n = 0;
+    each_plan(p, &mut |q| {
+        loop {
+            let next = match q {
+                Plan::Expand {
+                    input,
+                    alias,
+                    on: SExpr::Bool(true),
+                    ..
+                } if gone.contains_key(alias.as_str()) => {
+                    std::mem::replace(input.as_mut(), Plan::Unit)
+                }
+                Plan::Expand {
+                    input,
+                    table,
+                    alias,
+                    on: SExpr::Bool(true),
+                } if matches!(input.as_ref(), Plan::Scan { alias: s, .. } if gone.contains_key(s.as_str())) => {
+                    Plan::Scan {
+                        table: std::mem::take(table),
+                        alias: std::mem::take(alias),
+                    }
+                }
+                _ => break,
+            };
+            *q = next;
+            n += 1;
+        }
+    });
+    n
+}
+
+/// The columns an expression reads.
+fn read_by(e: &SExpr) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    expr_each(&mut e.clone(), &mut |x| {
+        if let SExpr::Column { alias, name } = x {
+            out.push((alias.clone(), name.clone()));
+        }
+    });
+    out
+}
+
+/// Replaces a column of a dropped table by what stands in for it.
+fn stand_in(e: &mut SExpr, alias: &str, by: &BTreeMap<String, SExpr>) {
+    if let SExpr::Column { alias: a, name } = e
+        && a == alias
+        && let Some(s) = by.get(name)
+    {
+        *e = s.clone();
+    }
+}
+
+/// `x = x` as a condition of a filter holds exactly when `x` is not null.
+fn not_null(e: &mut SExpr) {
+    match e {
+        SExpr::Binary(SqlOp::And, a, b) => {
+            not_null(a);
+            not_null(b);
+        }
+        SExpr::Binary(SqlOp::Eq, a, b) if a == b && matches!(a.as_ref(), SExpr::Column { .. }) => {
+            *e = SExpr::IsNull(true, a.clone());
+        }
+        _ => {}
+    }
+}
+
+/// Drops the join to a node table when every column read of it is a key column that a
+/// relationship row in the same branch references under an enforced reference: that row's
+/// column stands in for it, and the reference, as the planner joined on it, becomes a test
+/// that the column is not null. The database guarantees that exactly one node row matches, so
+/// the rows are the same. (A reference column declared with another type than the key it
+/// references would return its own stored value; the mapping assumes the same type.)
+///
+/// The tables to drop are decided first, on the columns read, kept up to date as each one
+/// goes; then the plan is rewritten once, so the cost stays linear in the size of the plan.
+pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
+    if stand_ins.is_empty() {
+        return;
+    }
+    let mut read = refs(plan);
+    // each dropped table, with what stands in for its columns, in terms of the tables kept
+    let mut gone: BTreeMap<String, BTreeMap<String, SExpr>> = BTreeMap::new();
+    let aliases: Vec<String> = stand_ins.keys().cloned().collect();
+    for alias in aliases {
+        let Some(cands) = stand_ins.remove(&alias) else {
+            continue;
+        };
+        let mut by: BTreeMap<String, SExpr> = BTreeMap::new();
+        for (c, e) in cands {
+            by.entry(c).or_insert(e);
+        }
+        let Some(cols) = read.get(&alias) else {
+            continue;
+        };
+        let covered = cols.iter().all(|c| {
+            by.get(c)
+                .is_some_and(|e| read_by(e).iter().all(|(a, _)| *a != alias))
+        });
+        if !covered {
+            continue;
+        }
+        let mut now = Vec::new();
+        for c in cols {
+            now.extend(read_by(&by[c]));
+        }
+        read.remove(&alias);
+        for (a, n) in now {
+            read.entry(a).or_default().insert(n);
+        }
+        for e in stand_ins
+            .values_mut()
+            .flat_map(|v| v.iter_mut().map(|(_, e)| e))
+            .chain(gone.values_mut().flat_map(|m| m.values_mut()))
+        {
+            expr_each(e, &mut |x| stand_in(x, &alias, &by));
+        }
+        gone.insert(alias, by);
+    }
+    if gone.is_empty() {
+        return;
+    }
+    let before = plan.clone();
+    if take_out(plan, &gone) != gone.len() {
+        // a table that is alone in its chain, which the planner does not build: keep the joins
+        *plan = before;
+        return;
+    }
+    each_expr(plan, &mut |e| {
+        let dropped = match e {
+            SExpr::Column { alias, .. } => gone.get_key_value(alias.as_str()),
+            _ => None,
+        };
+        if let Some((a, by)) = dropped {
+            let a = a.clone();
+            stand_in(e, &a, by);
+        }
+    });
+    each_plan(plan, &mut |p| {
+        if let Plan::Filter { predicate, .. } = p {
+            not_null(predicate);
+        }
+    });
+}

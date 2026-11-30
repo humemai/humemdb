@@ -7,6 +7,8 @@
 //! produced. Inside one `MATCH` two relationships of the same source never bind the same row
 //! (Cypher's relationship uniqueness). Every variable has the same columns in each of those
 //! projections: an identity, a label or type, and its properties, null where a source has none.
+//! Once the plan is built, [`crate::prune`] drops the columns nothing reads and the joins to node
+//! tables whose key alone is read and is held by a relationship row (#115).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -329,8 +331,12 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         binds: Vec::new(),
         cols: BTreeMap::new(),
         tagged: BTreeSet::new(),
+        stand_ins: BTreeMap::new(),
     };
-    let plan = p.run()?;
+    let mut plan = p.run()?;
+    crate::prune::last(&mut plan);
+    crate::prune::columns(&mut plan);
+    crate::prune::joins(&mut plan, std::mem::take(&mut p.stand_ins));
     let mut checks = Vec::new();
     for c in &bound.clauses {
         if let Clause::Search(s) = c {
@@ -463,6 +469,8 @@ struct Planner<'a> {
     cols: BTreeMap<VarId, Layout>,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
+    /// Node aliases whose key a relationship row holds under an enforced reference.
+    stand_ins: crate::prune::StandIns,
 }
 
 impl Planner<'_> {
@@ -1147,6 +1155,11 @@ impl Planner<'_> {
         } else {
             (&right.0, &left.0)
         };
+        let ends = if c.forward {
+            [(&s.from, left), (&s.to, right)]
+        } else {
+            [(&s.from, right), (&s.to, left)]
+        };
         let holder = match &s.origin {
             RelationshipOrigin::Table { table, .. } => {
                 let a = self.name("r");
@@ -1155,6 +1168,21 @@ impl Planner<'_> {
             }
             RelationshipOrigin::ForeignKey { .. } => fa.clone(),
         };
+        if s.enforced {
+            // the reference holds the whole key of the node table, so its columns can stand in
+            // for the node's key and the join to the node may be dropped (`prune::joins`)
+            for (end, (alias, label)) in ends {
+                let key = &m.nodes[*label].key;
+                let whole = end.referenced.len() == key.len()
+                    && key.iter().all(|k| end.referenced.contains(k));
+                if whole && holder != *alias {
+                    let at = self.stand_ins.entry(alias.clone()).or_default();
+                    for (c, r) in end.columns.iter().zip(&end.referenced) {
+                        at.push((r.clone(), col(&holder, c)));
+                    }
+                }
+            }
+        }
         for (c, r) in s.from.columns.iter().zip(&s.from.referenced) {
             if !(holder == *fa && c == r) {
                 preds.push(eq(col(&holder, c), col(fa, r)));

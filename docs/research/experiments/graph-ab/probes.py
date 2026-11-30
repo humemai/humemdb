@@ -202,7 +202,9 @@ def read_only(out):
     result = {}
     if ARM == "neo4j":
         p = Neo4jP()
-        p.open(TOY, default_access_mode="r")
+        p.open(TOY)  # load in a write session, then probe in a read session
+        p.session.close()
+        p.session = p.driver.session(default_access_mode="READ")
         result["write"] = attempt(lambda: short(p.run("CREATE (:X)")))
         result["read"] = attempt(lambda: short(p.run("MATCH (p:Person) RETURN count(p)")))
         p.close()

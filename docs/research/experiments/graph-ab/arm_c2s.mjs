@@ -2,7 +2,7 @@
 // application's own tables (arm c2s-views, reads only). Executor: the one of its examples
 // (BEGIN IMMEDIATE for writes, BEGIN DEFERRED and query_only for reads), without the statement cache.
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import * as lib from '/app/node_modules/cypher-to-sql/dist/index.js';
 
 const inputs = JSON.parse(readFileSync('/out/inputs.json', 'utf8'));
@@ -100,7 +100,10 @@ class Generic {
 class Views extends Generic {
   // The application's tables are in a file made by the SQL baseline; the graph is two views over them.
   async load(graph, loadStatement, c) {
-    this.db = new DatabaseSync(`/out/db/${c.id.replace(/[^a-z0-9]/gi, '_')}.db`);
+    // A copy: views created in the baseline's file stay there and break the next run.
+    const file = `${c.id.replace(/[^a-z0-9]/gi, '_')}.db`;
+    copyFileSync(`/out/db/${file}`, `/tmp/c2s-views-${file}`);
+    this.db = new DatabaseSync(`/tmp/c2s-views-${file}`);
     lib.registerSqliteFunctions(this.db);
     this.ex = executor(this.db);
     for (const sql of VIEWS[c.start]) this.db.exec(sql);

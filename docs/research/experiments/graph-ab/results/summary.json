@@ -25,6 +25,706 @@
   ]
  },
  "arms": {
+  "c2s": {
+   "meta": {
+    "compare_graph": true,
+    "cypher-to-sql": "1.2.0",
+    "node": "v22.23.3",
+    "sqlite": "3.51.3"
+   },
+   "counts": {
+    "memory": {
+     "same": 19,
+     "same-error": 1
+    },
+    "awkward": {
+     "same": 39,
+     "different": 1,
+     "same-error": 6
+    },
+    "own": {
+     "same": 4
+    }
+   },
+   "cases": {
+    "s01": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "MERGE a node that exists, set a new property",
+     "ms": 8.2
+    },
+    "s02": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "MERGE a node with a new label",
+     "ms": 1.163
+    },
+    "s03": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "CREATE a node and two relationships",
+     "ms": 4.119
+    },
+    "s04": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "CREATE a node with a new property",
+     "ms": 9.944
+    },
+    "s05": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Supersede a fact",
+     "ms": 15.425
+    },
+    "s06": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "A relationship type the model invented, with a boolean and a list",
+     "ms": 5.215
+    },
+    "s07": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "One relationship type between three label pairs",
+     "ms": 1.345
+    },
+    "s08": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "MERGE a relationship (run twice)",
+     "ms": 8.043
+    },
+    "s09": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Two labels: create a node with both, add one to another node",
+     "ms": 2.309
+    },
+    "s10": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Read by label",
+     "ms": 1.955
+    },
+    "s11": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "SET += a map that holds a null",
+     "ms": 2.742
+    },
+    "s12": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Current facts (a pattern predicate)",
+     "ms": 11.263
+    },
+    "s13": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Untyped pattern, both directions",
+     "ms": 3.214
+    },
+    "s14": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Variable length, one type",
+     "ms": 2.431
+    },
+    "s15": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "Variable length, untyped",
+     "ms": 2.096
+    },
+    "s16": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "The same property, now with text",
+     "ms": 3.488
+    },
+    "s17": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "A numeric filter over that property",
+     "ms": 1.771
+    },
+    "s18": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "DELETE a relationship",
+     "ms": 3.039
+    },
+    "s19": {
+     "outcome": "same",
+     "group": "memory",
+     "title": "DETACH DELETE a node",
+     "ms": 1.687
+    },
+    "s20": {
+     "outcome": "same-error",
+     "group": "memory",
+     "title": "DELETE a connected node (Cypher requires an error)",
+     "error": "CypherConstraintError: Cannot delete a node that still has relationships; use DETACH DELETE",
+     "ms": 1.313
+    },
+    "var.cycle": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "variable length over cycles, directed *1..3",
+     "ms": 1.256
+    },
+    "var.undirected": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "variable length over cycles, undirected *1..2",
+     "ms": 1.173
+    },
+    "var.unbounded": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "unbounded * over cycles ends and counts trails",
+     "ms": 2.957
+    },
+    "var.zero": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "*0..1 includes the start node",
+     "ms": 0.903
+    },
+    "var.rel_list": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "the relationships of a variable-length match",
+     "ms": 5.45
+    },
+    "var.long_chain": {
+     "outcome": "different",
+     "group": "awkward",
+     "title": "unbounded * on a chain of 39 relationships",
+     "why": "other rows or graph",
+     "problems": [
+      {
+       "statement": 0,
+       "reference_rows": [
+        [
+         39,
+         39
+        ]
+       ],
+       "rows": [
+        [
+         10,
+         10
+        ]
+       ]
+      }
+     ],
+     "flag": "F1",
+     "ms": 4.068
+    },
+    "uniq.one_pattern": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a relationship is used once per pattern",
+     "ms": 0.92
+    },
+    "uniq.comma": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "uniqueness across comma-separated patterns",
+     "ms": 1.282
+    },
+    "uniq.two_clauses": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "two MATCH clauses may reuse a relationship",
+     "ms": 0.52
+    },
+    "uniq.nodes_repeat": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "nodes may repeat inside a pattern",
+     "ms": 0.562
+    },
+    "dir.selfloop": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "an undirected pattern matches a self loop once",
+     "ms": 0.559
+    },
+    "dir.two_hop": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "two undirected hops never reuse a relationship",
+     "ms": 0.903
+    },
+    "opt.whole": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "OPTIONAL MATCH binds the whole pattern or nothing",
+     "ms": 1.325
+    },
+    "opt.where": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "WHERE of an OPTIONAL MATCH filters the optional part",
+     "ms": 0.773
+    },
+    "opt.count": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "count(x) skips unmatched rows, count(*) does not",
+     "ms": 1.434
+    },
+    "null.neq": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "<> never matches null",
+     "ms": 0.52
+    },
+    "null.in": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "IN over a list with null is unknown",
+     "ms": 5.036
+    },
+    "null.order": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "descending order puts null first",
+     "ms": 4.096
+    },
+    "null.literals": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "comparisons with null are null",
+     "ms": 2.333
+    },
+    "type.int_string": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a number never equals a string",
+     "ms": 1.128
+    },
+    "type.cross": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "ordering across types is null, equality is false",
+     "ms": 1.44
+    },
+    "num.arithmetic": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "integer division, remainder sign, float power",
+     "ms": 12.807
+    },
+    "num.div_zero": {
+     "outcome": "same-error",
+     "group": "awkward",
+     "title": "integer division by zero raises",
+     "error": "CypherArgumentError: Division by zero (line 1, column 32)",
+     "ms": 5.055
+    },
+    "str.contains": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "CONTAINS takes % and _ literally",
+     "ms": 2.459
+    },
+    "agg.empty": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "aggregates over no rows",
+     "ms": 1.567
+    },
+    "unknown.label": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a label that does not exist",
+     "ms": 0.23
+    },
+    "unknown.type": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a relationship type that does not exist",
+     "ms": 0.466
+    },
+    "unknown.property": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a property that does not exist",
+     "ms": 0.503
+    },
+    "param.list": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a list parameter",
+     "ms": 3.334
+    },
+    "param.quote": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "a parameter that holds quotes stays a value",
+     "ms": 1.292
+    },
+    "param.missing": {
+     "outcome": "same-error",
+     "group": "awkward",
+     "title": "a missing parameter raises",
+     "error": "SemanticError: Missing parameter $missing (line 1, column 21)",
+     "ms": 0.583
+    },
+    "merge.match": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "MERGE that matches",
+     "ms": 1.252
+    },
+    "merge.create": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "MERGE that creates",
+     "ms": 1.608
+    },
+    "merge.rows": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "MERGE over several input rows creates once",
+     "ms": 17.499
+    },
+    "merge.rel": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "MERGE a relationship between bound nodes",
+     "ms": 2.412
+    },
+    "merge.whole": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "MERGE of a partly existing path creates the whole path",
+     "ms": 1.611
+    },
+    "merge.null": {
+     "outcome": "same-error",
+     "group": "awkward",
+     "title": "MERGE on a null property raises",
+     "error": "SemanticError: MERGE cannot use a null property value (for \"name\") [hint: A pattern with a null property never matches; leave the property out.]",
+     "ms": 0.699
+    },
+    "set.null": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "SET to null removes the property",
+     "ms": 1.176
+    },
+    "set.order": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "SET items apply from left to right",
+     "ms": 2.426
+    },
+    "create.rel": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "CREATE one relationship per matched row",
+     "ms": 4.317
+    },
+    "create.new_label": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "CREATE with a label that does not exist yet",
+     "ms": 0.216
+    },
+    "write.error_midway": {
+     "outcome": "same-error",
+     "group": "awkward",
+     "title": "a statement that fails on its third row writes nothing",
+     "error": "CypherArgumentError: Division by zero (line 1, column 64)",
+     "ms": 5.849
+    },
+    "delete.detach": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "DETACH DELETE removes the node and its relationships",
+     "ms": 1.043
+    },
+    "delete.connected": {
+     "outcome": "same-error",
+     "group": "awkward",
+     "title": "DELETE of a connected node raises",
+     "error": "CypherConstraintError: Cannot delete a node that still has relationships; use DETACH DELETE",
+     "ms": 0.957
+    },
+    "delete.fk_only": {
+     "outcome": "same-error",
+     "group": "awkward",
+     "title": "a node whose only relationship is its own foreign key is connected",
+     "error": "CypherConstraintError: Cannot delete a node that still has relationships; use DETACH DELETE",
+     "ms": 0.933
+    },
+    "delete.target": {
+     "outcome": "same",
+     "group": "awkward",
+     "title": "DETACH DELETE of the target of a foreign key",
+     "ms": 1.177
+    },
+    "own.s12": {
+     "outcome": "same",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "ms": 5.042
+    },
+    "own.s13": {
+     "outcome": "same",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "ms": 1.024
+    },
+    "own.s14": {
+     "outcome": "same",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "ms": 1.105
+    },
+    "own.used": {
+     "outcome": "same",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "ms": 0.678
+    }
+   },
+   "median_ms_of_same": 1.61
+  },
+  "c2s-views": {
+   "meta": {
+    "compare_graph": false,
+    "cypher-to-sql": "1.2.0",
+    "node": "v22.23.3",
+    "sqlite": "3.51.3"
+   },
+   "counts": {
+    "awkward": {
+     "cannot-load": 31
+    },
+    "own": {
+     "cannot-load": 4
+    }
+   },
+   "cases": {
+    "var.cycle": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "variable length over cycles, directed *1..3",
+     "error": "Error: view nodes already exists"
+    },
+    "var.undirected": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "variable length over cycles, undirected *1..2",
+     "error": "Error: view nodes already exists"
+    },
+    "var.unbounded": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "unbounded * over cycles ends and counts trails",
+     "error": "Error: view nodes already exists"
+    },
+    "var.zero": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "*0..1 includes the start node",
+     "error": "Error: view nodes already exists"
+    },
+    "var.rel_list": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "the relationships of a variable-length match",
+     "error": "Error: view nodes already exists"
+    },
+    "var.long_chain": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "unbounded * on a chain of 39 relationships",
+     "error": "Error: view nodes already exists"
+    },
+    "uniq.one_pattern": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a relationship is used once per pattern",
+     "error": "Error: view nodes already exists"
+    },
+    "uniq.comma": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "uniqueness across comma-separated patterns",
+     "error": "Error: view nodes already exists"
+    },
+    "uniq.two_clauses": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "two MATCH clauses may reuse a relationship",
+     "error": "Error: view nodes already exists"
+    },
+    "uniq.nodes_repeat": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "nodes may repeat inside a pattern",
+     "error": "Error: view nodes already exists"
+    },
+    "dir.selfloop": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "an undirected pattern matches a self loop once",
+     "error": "Error: view nodes already exists"
+    },
+    "dir.two_hop": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "two undirected hops never reuse a relationship",
+     "error": "Error: view nodes already exists"
+    },
+    "opt.whole": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "OPTIONAL MATCH binds the whole pattern or nothing",
+     "error": "Error: view nodes already exists"
+    },
+    "opt.where": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "WHERE of an OPTIONAL MATCH filters the optional part",
+     "error": "Error: view nodes already exists"
+    },
+    "opt.count": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "count(x) skips unmatched rows, count(*) does not",
+     "error": "Error: view nodes already exists"
+    },
+    "null.neq": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "<> never matches null",
+     "error": "Error: view nodes already exists"
+    },
+    "null.in": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "IN over a list with null is unknown",
+     "error": "Error: view nodes already exists"
+    },
+    "null.order": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "descending order puts null first",
+     "error": "Error: view nodes already exists"
+    },
+    "null.literals": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "comparisons with null are null",
+     "error": "Error: view nodes already exists"
+    },
+    "type.int_string": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a number never equals a string",
+     "error": "Error: view nodes already exists"
+    },
+    "type.cross": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "ordering across types is null, equality is false",
+     "error": "Error: view nodes already exists"
+    },
+    "num.arithmetic": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "integer division, remainder sign, float power",
+     "error": "Error: view nodes already exists"
+    },
+    "num.div_zero": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "integer division by zero raises",
+     "error": "Error: view nodes already exists"
+    },
+    "str.contains": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "CONTAINS takes % and _ literally",
+     "error": "Error: view nodes already exists"
+    },
+    "agg.empty": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "aggregates over no rows",
+     "error": "Error: view nodes already exists"
+    },
+    "unknown.label": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a label that does not exist",
+     "error": "Error: view nodes already exists"
+    },
+    "unknown.type": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a relationship type that does not exist",
+     "error": "Error: view nodes already exists"
+    },
+    "unknown.property": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a property that does not exist",
+     "error": "Error: view nodes already exists"
+    },
+    "param.list": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a list parameter",
+     "error": "Error: view nodes already exists"
+    },
+    "param.quote": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a parameter that holds quotes stays a value",
+     "error": "Error: view nodes already exists"
+    },
+    "param.missing": {
+     "outcome": "cannot-load",
+     "group": "awkward",
+     "title": "a missing parameter raises",
+     "error": "Error: view nodes already exists"
+    },
+    "own.s12": {
+     "outcome": "cannot-load",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "error": "Error: view nodes already exists"
+    },
+    "own.s13": {
+     "outcome": "cannot-load",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "error": "Error: view nodes already exists"
+    },
+    "own.s14": {
+     "outcome": "cannot-load",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "error": "Error: view nodes already exists"
+    },
+    "own.used": {
+     "outcome": "cannot-load",
+     "group": "own",
+     "title": "a read of the application's own tables",
+     "error": "Error: view nodes already exists"
+    }
+   },
+   "median_ms_of_same": null
+  },
   "graphqlite": {
    "meta": {
     "graphqlite": "1.0.0",

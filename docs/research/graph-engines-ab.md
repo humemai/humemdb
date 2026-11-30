@@ -8,8 +8,9 @@ Research note, 2026-11-30, for [#20](https://github.com/humemai/humemdb/issues/2
 
 Marks: **observed** means it is in the results of this run; **inferred** is my reading; **not run** is what I did not test.
 
-- **Observed: every tool whose cases ran (GraphQLite, LadybugDB, SQLite by hand) answers some cases silently otherwise than Neo4j, and the silent differences are the main finding.** Memory statements, outcome by arm: GraphQLite 19 same, 1 same-error of 20; LadybugDB typed tables 5 same, 1 same-error, 11 refused, 1 different, 2 cannot-load of 20; SQLite by hand 10 same, 1 same-error, 9 refused of 20. Awkward cases: GraphQLite 39 same, 3 same-error, 4 different of 46; LadybugDB typed tables 21 same, 4 same-error, 7 refused, 14 different of 46; SQLite by hand 35 same, 5 same-error, 4 refused, 1 different, 1 no-sql of 46. **Not obtained: the case results of cypher-to-sql.** Its loader in my arm script was missing, so the first run held an empty graph; the script is fixed in this branch and the rerun was still waiting for the single heavy slot when I had to stop. Its probes (errors, read-only, limits, transactions) did run and are reported.
-- **Observed: the tools differ in kind.** Of the tools whose cases ran, the one that was closest on correctness keeps the graph in tables of its own (GraphQLite). The one that reads the application's own tables in place (LadybugDB over an attached file) has the most silent differences on variable-length and untyped patterns, and a lock problem inside one process (below).
+- **Observed: every tool answers some cases silently otherwise than Neo4j, and the silent differences are the main finding.** Memory statements, outcome by arm: cypher-to-sql 19 same, 1 same-error of 20; GraphQLite 19 same, 1 same-error of 20; LadybugDB typed tables 5 same, 1 same-error, 11 refused, 1 different, 2 cannot-load of 20; SQLite by hand 10 same, 1 same-error, 9 refused of 20. Awkward cases: cypher-to-sql 39 same, 6 same-error, 1 different of 46; GraphQLite 39 same, 3 same-error, 4 different of 46; LadybugDB typed tables 21 same, 4 same-error, 7 refused, 14 different of 46; SQLite by hand 35 same, 5 same-error, 4 refused, 1 different, 1 no-sql of 46.
+- **Observed: cypher-to-sql's one silent difference is a depth cap.** On `MATCH (:Step {i: 0})-[:NEXT*]->(x) RETURN count(*), max(x.i)` over a chain of 39 relationships, Neo4j returns 39 and 39, cypher-to-sql 10 and 10. The cause, read in its code and not isolated by a run: an unbounded `*` takes the default `maxPathDepth` of 10 without an error, while an explicit bound over 10 raises `LimitExceededError` (`resolvePathDepth` in `dist/plan.js`). cypher-to-sql is new and has one author, so these figures hold for version 1.2.0 only.
+- **Observed: the tools differ in kind.** The two closest on correctness keep the graph in tables of their own: cypher-to-sql (1 silent difference) and GraphQLite (4). The one that reads the application's own tables in place (LadybugDB over an attached file) has the most silent differences on variable-length and untyped patterns, and a lock problem inside one process (below).
 - **Observed: none of them runs Cypher over the application's own tables inside the application's transaction.** GraphQLite and cypher-to-sql join the application's transaction but over their own tables. LadybugDB reads the application's tables but cannot see uncommitted rows, and opening the file in the application's process released the application's write lock.
 - **Inferred:** the plan's one narrow gap (Cypher over the user's own tables, in the user's transaction, with refusals instead of silent differences) is still open after this run. What exists is worth borrowing from, not building on: see the last section.
 - **Recommendation:** keep the first release as planned, take the checks below as tests the engine must pass (each silent difference is a regression test), and decide nothing about generic tables for invented names from this run alone.
@@ -57,6 +58,8 @@ Three groups: **memory** (the 20 statements of the graph storage experiment), **
 | LadybugDB, open graph, awkward | 46 | 0 | 1 | 0 | 45 | 13 |
 | GraphQLite, memory | 20 | 20 | 0 | 0 | 0 | 0 |
 | GraphQLite, awkward | 46 | 42 | 0 | 4 | 0 | 0 |
+| cypher-to-sql, memory | 20 | 20 | 0 | 0 | 0 | 0 |
+| cypher-to-sql, awkward | 46 | 45 | 0 | 1 | 0 | 0 |
 
 "Same after one rewrite" counts the refused or different cases whose adapted form was the same: for SQLite the schema change a person writes first, for LadybugDB typed tables the dialect rewrites and a schema that already holds the names, for the open graph the rename of the property `id`.
 
@@ -66,72 +69,72 @@ S same, E same-error, R refused, D different (silent), L cannot load, `-` no SQL
 
 | case | SQLite, SQL by hand | LadybugDB, typed tables | LadybugDB, open graph | GraphQLite | cypher-to-sql |
 |---|---|---|---|---|---|
-| `s01` | R>S | R>S | L>R | S |  |
-| `s02` | R>S | R>R | L>S | S |  |
-| `s03` | S | S | L>S | S |  |
-| `s04` | R>S | R>S | L>S | S |  |
-| `s05` | R>S | R>S | L>R | S |  |
-| `s06` | R>S | R>S | L>S | S |  |
-| `s07` | R>S | R>S | L>S | S |  |
-| `s08` | R>S | R>S | L>R | S |  |
-| `s09` | R>S | R>R | L>R | S |  |
-| `s10` | S | L>L | L>S | S |  |
-| `s11` | R>S | R>S | L>R | S |  |
-| `s12` | S | S | L>D | S |  |
-| `s13` | S | R>S | L>R | S |  |
-| `s14` | S | S | L>D | S |  |
-| `s15` | S | D>S | L>S | S |  |
-| `s16` | S | R>R | L>R | S |  |
-| `s17` | S | L>L | L>D | S |  |
-| `s18` | S | S | L>S | S |  |
-| `s19` | S | S | L>S | S |  |
-| `s20` | E | E | L>E | E |  |
-| `var.cycle` | S | D>D | L>D | S |  |
-| `var.undirected` | S | D>D | L>D | S |  |
-| `var.unbounded` | S | R>R | L>R | S |  |
-| `var.zero` | S | S | L>D | S |  |
-| `var.rel_list` | S | R>R | L>R | S |  |
-| `var.long_chain` | S | D>D | R>R | S |  |
-| `uniq.one_pattern` | S | D>D | L>D | S |  |
-| `uniq.comma` | S | D>D | L>D | D |  |
-| `uniq.two_clauses` | S | S | L>D | S |  |
-| `uniq.nodes_repeat` | S | D>D | L>D | S |  |
-| `dir.selfloop` | S | D>D | L>D | S |  |
-| `dir.two_hop` | S | D>D | L>D | S |  |
-| `opt.whole` | S | S | L>D | S |  |
-| `opt.where` | S | S | L>D | S |  |
-| `opt.count` | S | S | L>D | S |  |
-| `null.neq` | S | S | L>D | S |  |
-| `null.in` | S | D>D | L>D | S |  |
-| `null.order` | S | S | L>D | S |  |
-| `null.literals` | S | S | L>S | S |  |
-| `type.int_string` | S | D>D | L>D | S |  |
-| `type.cross` | S | D>D | L>D | S |  |
-| `num.arithmetic` | S | S | L>S | S |  |
-| `num.div_zero` | D | E | L>E | D |  |
-| `str.contains` | S | S | L>D | S |  |
-| `agg.empty` | S | D>D | L>R | S |  |
-| `unknown.label` | R | R>R | L>S | S |  |
-| `unknown.type` | R | R>R | L>D | S |  |
-| `unknown.property` | R | R>R | L>S | S |  |
-| `param.list` | S | S | L>D | S |  |
-| `param.quote` | S | S | L>S | S |  |
-| `param.missing` | E | D>D | L>D | D |  |
-| `merge.match` | S | S | L>R | S |  |
-| `merge.create` | S | S | L>R | S |  |
-| `merge.rows` | S | S | L>R | S |  |
-| `merge.rel` | S | S | L>R | S |  |
-| `merge.whole` | - | R>S | L>S | S |  |
-| `merge.null` | E | D>D | L>D | E |  |
-| `set.null` | S | S | L>R | S |  |
-| `set.order` | S | S | L>R | S |  |
-| `create.rel` | S | S | L>D | S |  |
-| `create.new_label` | R | R>S | L>S | S |  |
-| `write.error_midway` | E | E | L>E | D |  |
-| `delete.detach` | S | S | L>S | S |  |
-| `delete.connected` | E | E | L>E | E |  |
-| `delete.fk_only` | E | E | L>E | E |  |
-| `delete.target` | S | S | L>S | S |  |
+| `s01` | R>S | R>S | L>R | S | S |
+| `s02` | R>S | R>R | L>S | S | S |
+| `s03` | S | S | L>S | S | S |
+| `s04` | R>S | R>S | L>S | S | S |
+| `s05` | R>S | R>S | L>R | S | S |
+| `s06` | R>S | R>S | L>S | S | S |
+| `s07` | R>S | R>S | L>S | S | S |
+| `s08` | R>S | R>S | L>R | S | S |
+| `s09` | R>S | R>R | L>R | S | S |
+| `s10` | S | L>L | L>S | S | S |
+| `s11` | R>S | R>S | L>R | S | S |
+| `s12` | S | S | L>D | S | S |
+| `s13` | S | R>S | L>R | S | S |
+| `s14` | S | S | L>D | S | S |
+| `s15` | S | D>S | L>S | S | S |
+| `s16` | S | R>R | L>R | S | S |
+| `s17` | S | L>L | L>D | S | S |
+| `s18` | S | S | L>S | S | S |
+| `s19` | S | S | L>S | S | S |
+| `s20` | E | E | L>E | E | E |
+| `var.cycle` | S | D>D | L>D | S | S |
+| `var.undirected` | S | D>D | L>D | S | S |
+| `var.unbounded` | S | R>R | L>R | S | S |
+| `var.zero` | S | S | L>D | S | S |
+| `var.rel_list` | S | R>R | L>R | S | S |
+| `var.long_chain` | S | D>D | R>R | S | D |
+| `uniq.one_pattern` | S | D>D | L>D | S | S |
+| `uniq.comma` | S | D>D | L>D | D | S |
+| `uniq.two_clauses` | S | S | L>D | S | S |
+| `uniq.nodes_repeat` | S | D>D | L>D | S | S |
+| `dir.selfloop` | S | D>D | L>D | S | S |
+| `dir.two_hop` | S | D>D | L>D | S | S |
+| `opt.whole` | S | S | L>D | S | S |
+| `opt.where` | S | S | L>D | S | S |
+| `opt.count` | S | S | L>D | S | S |
+| `null.neq` | S | S | L>D | S | S |
+| `null.in` | S | D>D | L>D | S | S |
+| `null.order` | S | S | L>D | S | S |
+| `null.literals` | S | S | L>S | S | S |
+| `type.int_string` | S | D>D | L>D | S | S |
+| `type.cross` | S | D>D | L>D | S | S |
+| `num.arithmetic` | S | S | L>S | S | S |
+| `num.div_zero` | D | E | L>E | D | E |
+| `str.contains` | S | S | L>D | S | S |
+| `agg.empty` | S | D>D | L>R | S | S |
+| `unknown.label` | R | R>R | L>S | S | S |
+| `unknown.type` | R | R>R | L>D | S | S |
+| `unknown.property` | R | R>R | L>S | S | S |
+| `param.list` | S | S | L>D | S | S |
+| `param.quote` | S | S | L>S | S | S |
+| `param.missing` | E | D>D | L>D | D | E |
+| `merge.match` | S | S | L>R | S | S |
+| `merge.create` | S | S | L>R | S | S |
+| `merge.rows` | S | S | L>R | S | S |
+| `merge.rel` | S | S | L>R | S | S |
+| `merge.whole` | - | R>S | L>S | S | S |
+| `merge.null` | E | D>D | L>D | E | E |
+| `set.null` | S | S | L>R | S | S |
+| `set.order` | S | S | L>R | S | S |
+| `create.rel` | S | S | L>D | S | S |
+| `create.new_label` | R | R>S | L>S | S | S |
+| `write.error_midway` | E | E | L>E | D | E |
+| `delete.detach` | S | S | L>S | S | S |
+| `delete.connected` | E | E | L>E | E | E |
+| `delete.fk_only` | E | E | L>E | E | E |
+| `delete.target` | S | S | L>S | S | S |
 
 </details>
 
@@ -152,7 +155,7 @@ These ran without an error and answered otherwise than Neo4j.
 
 | case | what differs |
 |---|---|
-| (not obtained) | the case results of this arm were not obtained |
+| `var.long_chain` | Neo4j `[[39, 39]]`, here `[[10, 10]]` |
 
 **LadybugDB, typed tables**
 
@@ -223,6 +226,7 @@ These ran without an error and answered otherwise than Neo4j.
 
 | case | message |
 |---|---|
+| (none) | no case was refused |
 
 </details>
 
@@ -230,7 +234,7 @@ These ran without an error and answered otherwise than Neo4j.
 
 | case | message |
 |---|---|
-| (not obtained) | |
+| (none) | no case was refused |
 
 </details>
 
@@ -246,12 +250,14 @@ These ran without an error and answered otherwise than Neo4j.
 | same, junction tables renamed, awkward | 31 | 7 | 5 | 19 | 0 | 0 |
 | same, end columns copied, own | 4 | 0 | 1 | 3 | 0 | 0 |
 | same, end columns copied, awkward | 31 | 7 | 4 | 20 | 0 | 0 |
+| cypher-to-sql over views, own | 4 | 0 | 0 | 0 | 4 | 0 |
+| cypher-to-sql over views, awkward | 31 | 0 | 0 | 0 | 31 | 0 |
 
 Observed, over the application's own tables:
 
 - **SQLite by hand** reads them in place by construction. It is the baseline, not a Cypher engine.
 - **GraphQLite** has no mapping: its graph lives in its own tables, so its "own" group above ran on a loaded copy and says nothing about reading the application's tables.
-- **cypher-to-sql** has a table and column renaming (`mapping`) for its two generic tables, not a mapping of other tables. I wrote an "over views" arm (two `CREATE VIEW`s over the application's tables); it did not run, for the same reason as its other cases. Only the probe of reading uncommitted rows through such views ran: they were visible.
+- **cypher-to-sql** has a table and column renaming (`mapping`) for its two generic tables, not a mapping of other tables. I wrote an "over views" arm (two `CREATE VIEW`s over the application's tables). Not obtained: all 35 of its cases failed before the first statement with `view nodes already exists`. The fault is in my harness, not the tool: the first run of the arm had left its two views in the baseline's database files (the file of `var.cycle` holds the views `nodes` and `edges`). `arm_c2s.mjs` now opens a copy of each file; it was not rerun, and the failed output is kept apart as `results/c2s-views-failed.json` so that it counts nowhere. The "own" row of cypher-to-sql in the first table ran on a loaded copy in its own tables, like GraphQLite's. Only the probe of reading uncommitted rows through such views ran: they were visible.
 - **LadybugDB over attached tables** reads the application's `person` table in place as the label `Person` (names are case-insensitive), and sees rows that another connection committed later. For relationships it needs `CREATE REL TABLE ... WITH (storage = 'u.table')`, and observed limits are: a view is refused (`Table 'knows_v' does not exist in attached database 'u'`); a relationship type with the name of an attached table is refused (`KNOWS already exists in catalog`); a column named `from` fails inside SQLite; the first two columns of the table are the two ends, so a table in the natural order (`id`, `a`, `b`, `since`) answers a fixed-length pattern with no rows and no error (`results/ladybug-columns.txt`), and a table with the ends first answers it correctly; a variable-length pattern over such a table answered with no rows in that probe and in the arms (cause not isolated); a foreign key column cannot be a relationship (`LIVES_IN`, `ABOUT` and the others are refused or need a copied table); a flag column stored as 0 and 1 reads back as an integer; a write to an attached table fails with `std::bad_alloc`. The three arms are: tables as the application has them, junction tables renamed, and renamed with the end columns copied (a copy, which the plan wants to avoid).
 
 ## Inside the application's transaction
@@ -289,7 +295,7 @@ Inferred: the lock loss is the two-copies hazard of the [analytics note](analyti
 
 ## Agent use
 
-Judged by hand from the messages in the tables below, with the levels defined in `rules.py`. Neo4j's own results come from the probe run listed in the tables (the Neo4j columns are empty when that run did not finish).
+Judged by hand from the messages in the tables below, with the levels defined in `rules.py`. The Neo4j columns of the probe tables are empty: that probe run stopped on an error in my script (see Method and limits). The Neo4j warning for an unknown name quoted below is from the log of that run, written before it stopped.
 
 | | schema catalog | read-only mode that refuses a write | limit that raises | named parameters, all types | error level 2 on mistake probes |
 |---|---|---|---|---|---|
@@ -382,17 +388,17 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 |---|---|---|
 | Neo4j | the warning for an unknown name, with its position | an agent that mistypes `Persn` gets an empty answer from three of the tools and nothing says why |
 | cypher-to-sql | errors with a hint that names the fix; read-only by default, refused before any SQL; `compile()` and `explain()` without a database; limits that raise (`LimitExceededError`) with the way out in the message; the executor as the only door to the database; a savepoint executor for the application's transaction | the best agent-use probe results of the four, and it joins a transaction without owning it |
-| cypher-to-sql | its test approach: the TCK allow-list and a differential run against Neo4j | its own claims of a pass rate were not checked here; its case results were not obtained |
+| cypher-to-sql | its test approach: the TCK allow-list and a differential run against Neo4j | its own claims of a pass rate were not checked here; on this run's cases it matched Neo4j on more cases than the other Cypher tools (counts above) |
 | GraphQLite | an extension on the application's connection, rows as JSON, parameters as JSON; its variable-length and relationship uniqueness behaviour (all the variable-length cases matched Neo4j) | closest correctness on the awkward cases, and it keeps the application's transaction |
 | LadybugDB | the catalog calls (`show_tables`, `table_info`), `read_only` as an open flag, and column types that refuse `'certain'` in a number column | the clearest typed refusals |
 | SQLite by hand | the host-side conversion of flags and JSON using the declared column types; refusal as an error for unknown names | an unknown name is an error, never an empty answer |
 
-**What each one teaches HumemDB not to do** (observed): do not return walks for variable-length patterns or cap them at a depth without an error (LadybugDB); do not give 1/0 a null in a write (GraphQLite wrote a city without a name); do not skip relationship uniqueness across comma patterns (GraphQLite, LadybugDB); do not coerce a text to a number in a comparison (LadybugDB); do not name a property `id` in a schemaless store and lose it silently (LadybugDB open graph); do not open the application's file with a second SQLite in the same process (LadybugDB).
+**What each one teaches HumemDB not to do** (observed): do not return walks for variable-length patterns or cap them at a depth without an error (LadybugDB; cypher-to-sql caps an unbounded `*` at its default `maxPathDepth` of 10); do not give 1/0 a null in a write (GraphQLite wrote a city without a name); do not skip relationship uniqueness across comma patterns (GraphQLite, LadybugDB); do not coerce a text to a number in a comparison (LadybugDB); do not name a property `id` in a schemaless store and lose it silently (LadybugDB open graph); do not open the application's file with a second SQLite in the same process (LadybugDB).
 
 **What to test next**
 
 1. LadybugDB over SQLite: why a variable-length pattern over an attached relationship table returns no rows and why untyped end nodes return none; the first-two-columns rule against a table where the ids coincide (a wrong link instead of an empty answer); the lock loss with a second plain SQLite copy and no LadybugDB, in the rollback journal and in WAL mode, because the application's `COMMIT` failed in one of them.
-2. cypher-to-sql over views with indexes and with `INSTEAD OF` triggers for writes, and with declared property types: its reads work over views in this run only for what the views expose; its speed over views is not measured.
+2. cypher-to-sql over views: first the rerun of its views arm with the fixed harness, then views with indexes, with `INSTEAD OF` triggers for writes, and with declared property types; its speed over views is not measured.
 3. The combination the [graph storage note](graph-storage-designs.md) recommends (the mapping plus generic tables for invented names) against GraphQLite and cypher-to-sql on the same cases, so that generic tables are judged by the same table.
 4. Scale: graphs of thousands of nodes, to see whether the correct tools stay correct and what the `maxRowsPerStep` and depth limits do to a deep path.
 5. The cases where Neo4j on `CYPHER 5` and `CYPHER 25` differ, so that the reference is not a moving target.
@@ -405,7 +411,7 @@ By the rule written before the run, no tool passes agent use: the closest is cyp
 - The baseline converts `0`/`1` to booleans and JSON text to lists in host code where it knows the column type. A tool that maps tables without that knowledge cannot.
 - Timing is a laptop doing other work, inside containers limited to two CPUs. The medians in `summary.json` are of a few milliseconds on graphs of tens of nodes and say nothing about scale. No claim here rests on them.
 - Not run: graphs of any size, concurrent writers, Windows or macOS, the tools' own test suites, and LadybugDB's change capture from SQLite.
-- **Gaps.** The case results of cypher-to-sql (both arms) and the probes of Neo4j itself were not obtained: the first c2s run had no loader (fixed in `arm_c2s.mjs`), and the reruns were queued behind other agents for the single heavy slot. Run `run.sh OUT c2s probes-neo4j`, then `judge.py` and `render.py` to fill them in. The Neo4j columns of the probe tables are empty for that reason.
+- **Gaps.** Two parts were not obtained, both for faults in my scripts; both fixes are in this branch and neither was rerun. The probes of Neo4j itself stopped at the read-only probe with `ValueError: Unsupported access mode r, must be one of 'READ' or 'WRITE'.` (`probes.py` now loads the graph in a write session and probes in a `READ` session), so the Neo4j columns of the probe tables are empty. The views arm of cypher-to-sql failed on every case at load (see the reads over the application's own tables). To fill them in, run all of "Run it" on a fresh output folder (the old folder's database files still hold the views), then `judge.py` and `render.py`.
 - Weak points of this run: one rewrite per case, written by me after reading the first error; Neo4j's default is `CYPHER 25`, and a different language version may answer a few cases differently.
 
 ## Run it

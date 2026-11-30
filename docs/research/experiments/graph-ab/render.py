@@ -118,7 +118,7 @@ def refusals(arm, limit=40):
             if key not in seen:
                 seen.add(key)
                 lines.append(f"| `{cid}` | {text.replace('|', '/')} |")
-    return lines[:limit]
+    return lines[:limit] or ["| (none) | no case was refused |"]
 
 
 def versions_table():

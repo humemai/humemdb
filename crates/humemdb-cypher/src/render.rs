@@ -363,6 +363,28 @@ impl Renderer {
             SqlFn::JsonSet => named("json_set"),
             SqlFn::JsonLength => named("json_array_length"),
             SqlFn::JsonDropNulls => format!("json_patch('{{}}', {})", a(0)),
+            // a double of 2^52 or more is whole already, and CAST truncates towards zero
+            SqlFn::Floor => format!(
+                "CAST(CASE WHEN abs({0}) >= 4503599627370496 OR {0} = CAST({0} AS INTEGER) THEN {0} ELSE CAST({0} AS INTEGER) - ({0} < 0) END AS REAL)",
+                a(0)
+            ),
+            // x - floor(x) is exact below 2^52, so a half is seen as a half
+            SqlFn::Round => format!(
+                "CAST(CASE WHEN abs({0}) >= 4503599627370496 OR {0} = CAST({0} AS INTEGER) THEN {0} ELSE CAST({0} AS INTEGER) - ({0} < 0) + ({0} - (CAST({0} AS INTEGER) - ({0} < 0)) >= 0.5) END AS REAL)",
+                a(0)
+            ),
+            SqlFn::Substr => named("substr"),
+            SqlFn::Replace => named("replace"),
+            // one row per part, in order; the text gets one delimiter more so the last part ends
+            SqlFn::Split => format!(
+                "CASE WHEN {0} IS NULL OR {1} IS NULL THEN NULL ELSE (SELECT json_group_array(part) FROM (WITH RECURSIVE parts(i, part, rest) AS (SELECT 0, NULL, {0} || {1} UNION ALL SELECT i + 1, substr(rest, 1, instr(rest, {1}) - 1), substr(rest, instr(rest, {1}) + length({1})) FROM parts WHERE rest <> '') SELECT part FROM parts WHERE i > 0 ORDER BY i)) END",
+                a(0),
+                a(1)
+            ),
+            SqlFn::Keys => format!(
+                "CASE WHEN {0} IS NULL THEN NULL ELSE (SELECT json_group_array(key) FROM (SELECT key FROM json_each({0}) ORDER BY key)) END",
+                a(0)
+            ),
         }
     }
 }

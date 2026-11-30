@@ -22,8 +22,8 @@ read.params,parameters $name,first,66,,,"always bound, never inlined"
 read.with,"WITH, with aggregation, WHERE, ORDER BY, LIMIT",v0,1028,,,
 read.unwind,UNWIND,v0,258,,,null gives no row
 read.case,CASE,v0,75,,,
-read.functions.scalar,"coalesce, toInteger, toFloat, toString, size, head, abs, floor, round, substring, toUpper, toLower, trim, replace, split",v0,,,,"Cypher meaning, not the SQL function of the same name"
-read.functions.graph,"id, labels, type, keys, properties, startNode, endNode",v0,73,,,"id() is an opaque element id; inside a map from properties(), a date or datetime comes tagged with its type (#104)"
+read.functions.scalar,"coalesce, toInteger, toFloat, toString, size, head, abs, floor, round, substring, toUpper, toLower, trim, replace, split",v0,,,,"Cypher meaning, not the SQL function of the same name; floor and round take a typed number, substring a literal start and length, replace and split a literal search text that is not empty, and other arguments are refused with the fix (#84)"
+read.functions.graph,"id, labels, type, keys, properties, startNode, endNode",v0,73,,,"id() is an opaque element id; inside a map from properties(), a date or datetime comes tagged with its type (#104), and only reading such a key back is refused; keys() is sorted, as Neo4j returns it"
 read.functions.element_id,elementId,v0,,,,Neo4j's name for the same opaque id as id()
 read.map_list,"list and map literals, indexing, map projection in RETURN",v0,,,,mixed-type lists refused on DuckDB and PostgreSQL
 read.var_length.bounded,variable length with an upper bound *m..n,v0,146,,,"relationship-unique; the bound is at most the configured cap; the types may join different tables, one UNION ALL branch per chain of hops (#104)"

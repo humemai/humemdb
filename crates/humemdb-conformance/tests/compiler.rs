@@ -2,6 +2,7 @@
 //! `tests/compiler-outcomes.tsv`, so that a case that changes its outcome fails. After a change
 //! that should move cases, write the file again with
 //! `HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test compiler` and review its diff.
+//! A wrong answer fails whatever the file says: blessing cannot make one pass.
 
 use std::path::Path;
 
@@ -10,11 +11,11 @@ use humemdb_conformance::{Outcome, Suite, cypher::Compiler, run};
 #[test]
 fn every_case_keeps_its_outcome() {
     let mut lines = Vec::new();
-    let mut wrong_ab = Vec::new();
+    let mut wrong = Vec::new();
     for suite in Suite::all().unwrap() {
         for r in run(&suite, &mut Compiler).unwrap() {
-            if r.suite == "graph-ab" && r.outcome == Outcome::Wrong {
-                wrong_ab.push(r.id.clone());
+            if r.outcome == Outcome::Wrong {
+                wrong.push(format!("{}/{}", r.suite, r.id));
             }
             let detail: String = r
                 .detail
@@ -54,5 +55,5 @@ fn every_case_keeps_its_outcome() {
         "outcomes changed:\n{}",
         changed.join("\n")
     );
-    assert!(wrong_ab.is_empty(), "graph-ab cases wrong: {wrong_ab:?}");
+    assert!(wrong.is_empty(), "cases with a wrong answer: {wrong:?}");
 }

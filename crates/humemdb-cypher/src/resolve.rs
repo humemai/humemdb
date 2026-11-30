@@ -222,6 +222,12 @@ pub enum Func {
     ToInteger,
     ToFloat,
     Abs,
+    Floor,
+    Round,
+    Substring,
+    Replace,
+    Split,
+    Keys,
     Labels,
     Type,
     Id,
@@ -304,6 +310,36 @@ fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {
     out
 }
 
+/// The type of `base.key` when the query itself gives the keys of the map: `properties(v)`, a
+/// map projection, or a map literal (`Null` for a key the map does not have). `Any` otherwise.
+fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
+    let prop = |v: VarId| {
+        properties(m, vars, v)
+            .into_iter()
+            .find(|(n, _)| n == key)
+            .map_or(Type::Null, |(_, t)| t)
+    };
+    let entry = |es: &[(String, Expr)]| {
+        es.iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, x)| type_of(m, vars, x))
+    };
+    match base {
+        Expr::Call(Func::Properties, args) => match args.as_slice() {
+            [Expr::Var(v)] => prop(*v),
+            _ => Type::Any,
+        },
+        Expr::Map(es) => entry(es).unwrap_or(Type::Null),
+        Expr::MapProjection(v, all, es) => match entry(es) {
+            Some(t) => t,
+            None if *all => prop(*v),
+            None => Type::Null,
+        },
+        _ => Type::Any,
+    }
+}
+
 fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
     let t = |x: &Expr| type_of(m, vars, x);
     match e {
@@ -320,7 +356,8 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
                 .unwrap_or(Type::Any),
         )),
         Expr::Map(_) | Expr::MapProjection(..) => Type::Map,
-        Expr::Param(_) | Expr::Field(..) => Type::Any,
+        Expr::Param(_) => Type::Any,
+        Expr::Field(base, key) => key_type(m, vars, base, key),
         Expr::Var(v) => match &vars[*v].kind {
             VarKind::Node { .. } => Type::Node,
             VarKind::Relationship { .. } => Type::Relationship,
@@ -330,7 +367,10 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             .into_iter()
             .find(|(n, _)| n == name)
             .map_or(Type::Null, |(_, t)| t),
-        Expr::Index(base, _) => t(base).element(),
+        Expr::Index(base, key) => match key.as_ref() {
+            Expr::Str(k) if t(base) == Type::Map => key_type(m, vars, base, k),
+            _ => t(base).element(),
+        },
         Expr::Unary(UnaryOp::Not, _) => Type::Boolean,
         Expr::Unary(_, x) => t(x),
         Expr::Binary(op, a, b) => {
@@ -369,6 +409,9 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::ToFloat => Type::Float,
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
+            Func::Floor | Func::Round => Type::Float,
+            Func::Substring | Func::Replace => Type::String,
+            Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
@@ -434,6 +477,14 @@ const TEMPORAL_FIX: &str =
     "pass the time as a parameter; mapped date and datetime columns compare as ISO-8601 text";
 const VECTOR_FIX: &str = "use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
+const ROUND_FIX: &str =
+    "round to a whole number with round(x), or round to a precision in the host";
+const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
+const SUBSTRING_FIX: &str = "pass a string, and the start and length as literal integers of 0 or more, as in substring(n.text, 0, 100); convert other values with toString()";
+const REPLACE_FIX: &str = "pass strings, and the text to replace as a literal that is not empty, as in replace(n.name, ' ', '_')";
+const SPLIT_FIX: &str =
+    "pass a string, and the delimiter as a literal that is not empty, as in split(n.tags, ',')";
+const KEYS_FIX: &str = "pass a node, a relationship, or a map";
 
 struct Resolver<'a> {
     text: &'a str,
@@ -1116,6 +1167,77 @@ impl Resolver<'_> {
         }
     }
 
+    /// `floor`, `round`, `substring`, `replace`, `split`, and `keys`: SQLite has the same or a
+    /// near function, but treats some arguments differently from Cypher (a string in `floor`, a
+    /// negative start in `substr`, an empty search text in `replace`). An argument that SQLite
+    /// could give another answer for is refused with the fix, so only arguments whose type the
+    /// mapping or the query gives, and literal positions and search texts, compile. `None` for
+    /// any other name.
+    fn checked_function(
+        &mut self,
+        name: &ast::Name,
+        lower: &str,
+        args: &[ast::Expr],
+        agg: bool,
+        span: Span,
+    ) -> Result<Option<Expr>, Error> {
+        let f = match lower {
+            "floor" => Func::Floor,
+            "round" => Func::Round,
+            "substring" => Func::Substring,
+            "replace" => Func::Replace,
+            "split" => Func::Split,
+            "keys" => Func::Keys,
+            _ => return Ok(None),
+        };
+        match f {
+            Func::Round if (2..=3).contains(&args.len()) => {
+                return Err(self.refuse("read.functions.scalar", span, ROUND_FIX));
+            }
+            Func::Substring if args.len() == 2 => {}
+            Func::Substring | Func::Replace => self.arity(name, args, 3, span)?,
+            Func::Split => self.arity(name, args, 2, span)?,
+            _ => self.arity(name, args, 1, span)?,
+        }
+        let args = self.exprs(args, agg)?;
+        let ty = |i: usize| type_of(self.m, &self.vars, &args[i]);
+        let text = |i: usize| matches!(ty(i), Type::String | Type::Null);
+        let literal = |i: usize| matches!(&args[i], Expr::Str(s) if !s.is_empty());
+        let (ok, feature, fix) = match f {
+            Func::Floor | Func::Round => (
+                matches!(ty(0), Type::Integer | Type::Float | Type::Null),
+                "read.functions.scalar",
+                NUMBER_FIX,
+            ),
+            Func::Substring => (
+                text(0)
+                    && args[1..]
+                        .iter()
+                        .all(|a| matches!(a, Expr::Int(n) if *n >= 0)),
+                "read.functions.scalar",
+                SUBSTRING_FIX,
+            ),
+            Func::Replace => (
+                text(0) && literal(1) && text(2),
+                "read.functions.scalar",
+                REPLACE_FIX,
+            ),
+            Func::Split => (text(0) && literal(1), "read.functions.scalar", SPLIT_FIX),
+            _ => (
+                matches!(
+                    ty(0),
+                    Type::Map | Type::Node | Type::Relationship | Type::Null
+                ),
+                "read.functions.graph",
+                KEYS_FIX,
+            ),
+        };
+        if !ok {
+            return Err(self.refuse(feature, span, fix));
+        }
+        Ok(Some(Expr::Call(f, args)))
+    }
+
     fn arity(
         &self,
         name: &ast::Name,
@@ -1218,6 +1340,9 @@ impl Resolver<'_> {
                 return Err(self.refuse("read.functions.scalar", span, FUNCTION_FIX));
             }
             return Ok(Expr::Call(f, args));
+        }
+        if let Some(e) = self.checked_function(name, &lower, args, agg, span)? {
+            return Ok(e);
         }
         let graph = match lower.as_str() {
             "labels" => Some(Func::Labels),

@@ -1,0 +1,1577 @@
+{
+ "with_foreign_keys": [
+  {
+   "design": "C with foreign keys",
+   "labels": 500,
+   "types": 1000,
+   "ddl": 7534,
+   "indexes": 2515,
+   "schema_bytes": 942041,
+   "tables": 1511,
+   "triggers": 3516,
+   "file_bytes": 18157568,
+   "schema_memory": 5726896,
+   "first_query_ms": 10.007,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 32,
+    "vm_steps": 33,
+    "memory": 4368,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.006
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 67889,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_hop_split": {
+    "statements": 4,
+    "chars": 104736,
+    "vm_steps": 8069,
+    "memory": 285064,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 10.868
+   },
+   "union_terms": 1000,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 68411,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_nested": {
+    "statements": 1,
+    "chars": 68443,
+    "error": "VIEWs and/or subqueries nested too deep"
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 550977,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_host": {
+    "statements": 12,
+    "chars": 631548,
+    "vm_steps": 948615,
+    "memory": 979528,
+    "answer": [
+     "(299,)"
+    ],
+    "ms": 83.977
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 33396,
+    "memory": 2826480,
+    "rows": 0,
+    "answer": [],
+    "ms": 115.877
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 19181,
+    "memory": 1216128,
+    "rows": 0,
+    "answer": [],
+    "ms": 8.069
+   },
+   "new_type": {
+    "ddl": 5,
+    "ms": 11.833
+   }
+  },
+  {
+   "design": "C2 with foreign keys",
+   "labels": 500,
+   "types": 1000,
+   "ddl": 3539,
+   "indexes": 517,
+   "schema_bytes": 419570,
+   "tables": 1513,
+   "triggers": 1518,
+   "file_bytes": 10792960,
+   "schema_memory": 2276560,
+   "first_query_ms": 3.938,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 51,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 65,
+    "memory": 4368,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 65,
+    "memory": 4368,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 654,
+    "vm_steps": 17550,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(299,)"
+    ],
+    "ms": 0.299
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 90549,
+    "memory": 1222248,
+    "rows": 0,
+    "answer": [],
+    "ms": 170.262
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 201,
+    "memory": 7920,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.048
+   },
+   "new_type": {
+    "ddl": 1,
+    "ms": 4.506
+   }
+  }
+ ],
+ "sqlite": "3.54.1",
+ "nodes": 10000,
+ "relationships": 30000,
+ "runs": [
+  {
+   "design": "A",
+   "labels": 5,
+   "types": 10,
+   "ddl": 106,
+   "indexes": 70,
+   "schema_bytes": 9158,
+   "tables": 39,
+   "file_bytes": 1974272,
+   "schema_memory": 36616,
+   "first_query_ms": 0.237,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 127,
+    "vm_steps": 42,
+    "memory": 4752,
+    "rows": 5,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.015
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 1144,
+    "vm_steps": 164,
+    "memory": 10472,
+    "rows": 14,
+    "answer": [
+     "('L0', 1444)"
+    ],
+    "ms": 0.069
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 1144,
+    "vm_steps": 164,
+    "memory": 10472,
+    "rows": 14,
+    "answer": [
+     "('L0', 1444)"
+    ],
+    "ms": 0.06
+   },
+   "union_terms": 28,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 3641,
+    "vm_steps": 1042905,
+    "memory": 72856,
+    "rows": 1,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 26.808
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 13362,
+    "vm_steps": 261673,
+    "memory": 111000,
+    "rows": 1,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 23.741
+   },
+   "untyped_path_host": {
+    "statements": 3,
+    "chars": 18229,
+    "vm_steps": 50424,
+    "memory": 139080,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 4.584
+   },
+   "delete_node": {
+    "statements": 19,
+    "chars": 729,
+    "vm_steps": 601,
+    "memory": 12016,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.137
+   },
+   "delete_node_fk_off": {
+    "statements": 19,
+    "chars": 729,
+    "vm_steps": 339,
+    "memory": 2528,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.107
+   },
+   "new_type": {
+    "ddl": 3,
+    "ms": 0.168
+   }
+  },
+  {
+   "design": "B",
+   "labels": 5,
+   "types": 10,
+   "ddl": 12,
+   "indexes": 5,
+   "schema_bytes": 1581,
+   "tables": 3,
+   "triggers": 4,
+   "file_bytes": 2531328,
+   "schema_memory": 13016,
+   "first_query_ms": 0.04,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 102,
+    "memory": 4368,
+    "rows": 14,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.009
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 102,
+    "memory": 4368,
+    "rows": 14,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 644,
+    "vm_steps": 42923,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 0.739
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 657,
+    "memory": 8760,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.076
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 270,
+    "memory": 8048,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.055
+   },
+   "new_type": {
+    "ddl": 0,
+    "ms": 0.0
+   }
+  },
+  {
+   "design": "C",
+   "labels": 5,
+   "types": 10,
+   "ddl": 109,
+   "indexes": 40,
+   "schema_bytes": 13011,
+   "tables": 26,
+   "triggers": 51,
+   "file_bytes": 1966080,
+   "schema_memory": 83392,
+   "first_query_ms": 0.181,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 32,
+    "vm_steps": 33,
+    "memory": 4368,
+    "rows": 5,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.006
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 749,
+    "vm_steps": 174,
+    "memory": 13680,
+    "rows": 14,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.104
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 999,
+    "vm_steps": 174,
+    "memory": 13568,
+    "rows": 14,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.033
+   },
+   "union_terms": 10,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 1271,
+    "vm_steps": 853709,
+    "memory": 27768,
+    "rows": 1,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 22.807
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 5397,
+    "vm_steps": 115027,
+    "memory": 53288,
+    "rows": 1,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 4.163
+   },
+   "untyped_path_host": {
+    "statements": 3,
+    "chars": 6057,
+    "vm_steps": 29128,
+    "memory": 36896,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 1.338
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 443,
+    "memory": 30648,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.101
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 443,
+    "memory": 30648,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.085
+   },
+   "new_type": {
+    "ddl": 5,
+    "ms": 0.353
+   }
+  },
+  {
+   "design": "C2",
+   "labels": 5,
+   "types": 10,
+   "ddl": 74,
+   "indexes": 22,
+   "schema_bytes": 8620,
+   "tables": 28,
+   "triggers": 33,
+   "file_bytes": 2424832,
+   "schema_memory": 53232,
+   "first_query_ms": 0.131,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 51,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 102,
+    "memory": 4368,
+    "rows": 14,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.009
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 102,
+    "memory": 4368,
+    "rows": 14,
+    "answer": [
+     "(12,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 654,
+    "vm_steps": 42923,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(831,)"
+    ],
+    "ms": 0.717
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 638,
+    "memory": 9376,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.067
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 276,
+    "memory": 7920,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.053
+   },
+   "new_type": {
+    "ddl": 1,
+    "ms": 0.224
+   }
+  },
+  {
+   "design": "A",
+   "labels": 50,
+   "types": 100,
+   "ddl": 1009,
+   "indexes": 657,
+   "schema_bytes": 90553,
+   "tables": 355,
+   "file_bytes": 4300800,
+   "schema_memory": 320088,
+   "first_query_ms": 0.769,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 38,
+    "memory": 4624,
+    "rows": 5,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 574,
+    "vm_steps": 100,
+    "memory": 22048,
+    "rows": 10,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.016
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 574,
+    "vm_steps": 100,
+    "memory": 22048,
+    "rows": 10,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.014
+   },
+   "union_terms": 299,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 33198,
+    "vm_steps": 1021554,
+    "memory": 758016,
+    "rows": 1,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 32.067
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 127912,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_host": {
+    "statements": 3,
+    "chars": 58043,
+    "vm_steps": 112805,
+    "memory": 954456,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 9.253
+   },
+   "delete_node": {
+    "statements": 10,
+    "chars": 391,
+    "vm_steps": 368,
+    "memory": 6952,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.068
+   },
+   "delete_node_fk_off": {
+    "statements": 10,
+    "chars": 391,
+    "vm_steps": 209,
+    "memory": 2528,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.054
+   },
+   "new_type": {
+    "ddl": 3,
+    "ms": 0.931
+   }
+  },
+  {
+   "design": "B",
+   "labels": 50,
+   "types": 100,
+   "ddl": 12,
+   "indexes": 5,
+   "schema_bytes": 1581,
+   "tables": 3,
+   "triggers": 4,
+   "file_bytes": 2629632,
+   "schema_memory": 13016,
+   "first_query_ms": 0.043,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 66,
+    "memory": 4368,
+    "rows": 10,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 66,
+    "memory": 4368,
+    "rows": 10,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 644,
+    "vm_steps": 24805,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 0.426
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 497,
+    "memory": 8760,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.064
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 210,
+    "memory": 8048,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.052
+   },
+   "new_type": {
+    "ddl": 0,
+    "ms": 0.0
+   }
+  },
+  {
+   "design": "C",
+   "labels": 50,
+   "types": 100,
+   "ddl": 784,
+   "indexes": 265,
+   "schema_bytes": 92241,
+   "tables": 161,
+   "triggers": 366,
+   "file_bytes": 2551808,
+   "schema_memory": 578056,
+   "first_query_ms": 0.988,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 32,
+    "vm_steps": 33,
+    "memory": 4368,
+    "rows": 5,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.006
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 6689,
+    "vm_steps": 858,
+    "memory": 105864,
+    "rows": 10,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 4.221
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 10269,
+    "vm_steps": 858,
+    "memory": 109328,
+    "rows": 10,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.446
+   },
+   "union_terms": 100,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 7211,
+    "vm_steps": 836379,
+    "memory": 212040,
+    "rows": 1,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 24.328
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 54177,
+    "vm_steps": 486638,
+    "memory": 456720,
+    "rows": 1,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 490.627
+   },
+   "untyped_path_host": {
+    "statements": 3,
+    "chars": 61947,
+    "vm_steps": 146415,
+    "memory": 447144,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 6.825
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 2093,
+    "memory": 138648,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.365
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 2093,
+    "memory": 138648,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.35
+   },
+   "new_type": {
+    "ddl": 5,
+    "ms": 1.346
+   }
+  },
+  {
+   "design": "C2",
+   "labels": 50,
+   "types": 100,
+   "ddl": 389,
+   "indexes": 67,
+   "schema_bytes": 41770,
+   "tables": 163,
+   "triggers": 168,
+   "file_bytes": 2732032,
+   "schema_memory": 247720,
+   "first_query_ms": 0.466,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 51,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.006
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 66,
+    "memory": 4368,
+    "rows": 10,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 66,
+    "memory": 4368,
+    "rows": 10,
+    "answer": [
+     "(102,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 654,
+    "vm_steps": 24805,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(465,)"
+    ],
+    "ms": 0.406
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 478,
+    "memory": 9376,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.064
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 216,
+    "memory": 7920,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.045
+   },
+   "new_type": {
+    "ddl": 1,
+    "ms": 0.616
+   }
+  },
+  {
+   "design": "A",
+   "labels": 250,
+   "types": 500,
+   "ddl": 5012,
+   "indexes": 3259,
+   "schema_bytes": 470789,
+   "tables": 1756,
+   "file_bytes": 21348352,
+   "schema_memory": 1577776,
+   "first_query_ms": 4.518,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 38,
+    "memory": 4624,
+    "rows": 5,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.009
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 1272,
+    "vm_steps": 176,
+    "memory": 11760,
+    "rows": 16,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.034
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 1272,
+    "vm_steps": 176,
+    "memory": 11760,
+    "rows": 16,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.032
+   },
+   "union_terms": 1500,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 173057,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_nested": {
+    "statements": 1,
+    "chars": 173105,
+    "error": "VIEWs and/or subqueries nested too deep"
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 664564,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_host": {
+    "statements": 4,
+    "chars": 130267,
+    "vm_steps": 310526,
+    "memory": 1189096,
+    "answer": [
+     "(756,)"
+    ],
+    "ms": 25.525
+   },
+   "delete_node": {
+    "statements": 20,
+    "chars": 828,
+    "vm_steps": 658,
+    "memory": 12312,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.13
+   },
+   "delete_node_fk_off": {
+    "statements": 20,
+    "chars": 828,
+    "vm_steps": 370,
+    "memory": 2528,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.102
+   },
+   "new_type": {
+    "ddl": 3,
+    "ms": 5.055
+   }
+  },
+  {
+   "design": "B",
+   "labels": 250,
+   "types": 500,
+   "ddl": 12,
+   "indexes": 5,
+   "schema_bytes": 1581,
+   "tables": 3,
+   "triggers": 4,
+   "file_bytes": 2732032,
+   "schema_memory": 13016,
+   "first_query_ms": 0.037,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 108,
+    "memory": 4368,
+    "rows": 16,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.009
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 108,
+    "memory": 4368,
+    "rows": 16,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 644,
+    "vm_steps": 40960,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(756,)"
+    ],
+    "ms": 0.688
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 737,
+    "memory": 8760,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.088
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 300,
+    "memory": 8048,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.069
+   },
+   "new_type": {
+    "ddl": 0,
+    "ms": 0.0
+   }
+  },
+  {
+   "design": "C",
+   "labels": 250,
+   "types": 500,
+   "ddl": 3784,
+   "indexes": 1265,
+   "schema_bytes": 450041,
+   "tables": 761,
+   "triggers": 1766,
+   "file_bytes": 9244672,
+   "schema_memory": 2780856,
+   "first_query_ms": 4.614,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 32,
+    "vm_steps": 33,
+    "memory": 4368,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.006
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 33889,
+    "vm_steps": 4100,
+    "memory": 550768,
+    "rows": 16,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 111.395
+   },
+   "untyped_hop_split": {
+    "statements": 2,
+    "chars": 52258,
+    "vm_steps": 4104,
+    "memory": 285064,
+    "rows": 16,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 6.131
+   },
+   "union_terms": 500,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 34411,
+    "error": "VIEWs and/or subqueries nested too deep"
+   },
+   "untyped_path_nested": {
+    "statements": 1,
+    "chars": 34427,
+    "error": "VIEWs and/or subqueries nested too deep"
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 274977,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_host": {
+    "statements": 6,
+    "chars": 315114,
+    "vm_steps": 993314,
+    "memory": 979856,
+    "answer": [
+     "(756,)"
+    ],
+    "ms": 50.042
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 9787,
+    "memory": 616928,
+    "rows": 0,
+    "answer": [],
+    "ms": 2.62
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 9787,
+    "memory": 616928,
+    "rows": 0,
+    "answer": [],
+    "ms": 2.565
+   },
+   "new_type": {
+    "ddl": 5,
+    "ms": 5.704
+   }
+  },
+  {
+   "design": "C2",
+   "labels": 250,
+   "types": 500,
+   "ddl": 1789,
+   "indexes": 267,
+   "schema_bytes": 191570,
+   "tables": 763,
+   "triggers": 768,
+   "file_bytes": 6332416,
+   "schema_memory": 1106520,
+   "first_query_ms": 1.885,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 51,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 108,
+    "memory": 4368,
+    "rows": 16,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.009
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 108,
+    "memory": 4368,
+    "rows": 16,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.009
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 654,
+    "vm_steps": 40960,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(756,)"
+    ],
+    "ms": 0.683
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 712,
+    "memory": 9376,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.082
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 306,
+    "memory": 7920,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.067
+   },
+   "new_type": {
+    "ddl": 1,
+    "ms": 2.238
+   }
+  },
+  {
+   "design": "A",
+   "labels": 500,
+   "types": 1000,
+   "ddl": 10012,
+   "indexes": 6509,
+   "schema_bytes": 950503,
+   "tables": 3506,
+   "file_bytes": 42639360,
+   "schema_memory": 3154184,
+   "first_query_ms": 11.556,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 37,
+    "memory": 4624,
+    "rows": 5,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 1010,
+    "vm_steps": 117,
+    "memory": 9048,
+    "rows": 9,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.028
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 1010,
+    "vm_steps": 117,
+    "memory": 9048,
+    "rows": 9,
+    "answer": [
+     "('L1', 1)"
+    ],
+    "ms": 0.025
+   },
+   "union_terms": 3000,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 350039,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_nested": {
+    "statements": 1,
+    "chars": 350135,
+    "error": "VIEWs and/or subqueries nested too deep"
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 1339014,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_host": {
+    "statements": 3,
+    "chars": 63655,
+    "vm_steps": 72746,
+    "memory": 957536,
+    "answer": [
+     "(299,)"
+    ],
+    "ms": 8.022
+   },
+   "delete_node": {
+    "statements": 16,
+    "chars": 663,
+    "vm_steps": 449,
+    "memory": 11128,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.106
+   },
+   "delete_node_fk_off": {
+    "statements": 16,
+    "chars": 663,
+    "vm_steps": 252,
+    "memory": 2528,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.077
+   },
+   "new_type": {
+    "ddl": 3,
+    "ms": 12.467
+   }
+  },
+  {
+   "design": "B",
+   "labels": 500,
+   "types": 1000,
+   "ddl": 12,
+   "indexes": 5,
+   "schema_bytes": 1581,
+   "tables": 3,
+   "triggers": 4,
+   "file_bytes": 2744320,
+   "schema_memory": 13016,
+   "first_query_ms": 0.046,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 58,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 65,
+    "memory": 4368,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 94,
+    "vm_steps": 65,
+    "memory": 4368,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 644,
+    "vm_steps": 17550,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(299,)"
+    ],
+    "ms": 0.313
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 457,
+    "memory": 8760,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.062
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 29,
+    "vm_steps": 195,
+    "memory": 8048,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.047
+   },
+   "new_type": {
+    "ddl": 0,
+    "ms": 0.0
+   }
+  },
+  {
+   "design": "C",
+   "labels": 500,
+   "types": 1000,
+   "ddl": 7534,
+   "indexes": 2515,
+   "schema_bytes": 898041,
+   "tables": 1511,
+   "triggers": 3516,
+   "file_bytes": 18100224,
+   "schema_memory": 5534856,
+   "first_query_ms": 9.774,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 32,
+    "vm_steps": 33,
+    "memory": 4368,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.006
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 67889,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_hop_split": {
+    "statements": 4,
+    "chars": 104736,
+    "vm_steps": 8069,
+    "memory": 285064,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 11.323
+   },
+   "union_terms": 1000,
+   "untyped_path": {
+    "statements": 1,
+    "chars": 68411,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_nested": {
+    "statements": 1,
+    "chars": 68443,
+    "error": "VIEWs and/or subqueries nested too deep"
+   },
+   "untyped_path_per_table": {
+    "statements": 1,
+    "chars": 550977,
+    "error": "too many terms in compound SELECT"
+   },
+   "untyped_path_host": {
+    "statements": 12,
+    "chars": 631548,
+    "vm_steps": 948615,
+    "memory": 979528,
+    "answer": [
+     "(299,)"
+    ],
+    "ms": 85.012
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 19181,
+    "memory": 1216128,
+    "rows": 0,
+    "answer": [],
+    "ms": 7.558
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 19181,
+    "memory": 1216128,
+    "rows": 0,
+    "answer": [],
+    "ms": 7.25
+   },
+   "new_type": {
+    "ddl": 5,
+    "ms": 11.606
+   }
+  },
+  {
+   "design": "C2",
+   "labels": 500,
+   "types": 1000,
+   "ddl": 3539,
+   "indexes": 517,
+   "schema_bytes": 379570,
+   "tables": 1513,
+   "triggers": 1518,
+   "file_bytes": 10747904,
+   "schema_memory": 2180520,
+   "first_query_ms": 3.769,
+   "typed_hop": {
+    "statements": 1,
+    "chars": 51,
+    "vm_steps": 34,
+    "memory": 4496,
+    "rows": 5,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.007
+   },
+   "untyped_hop": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 65,
+    "memory": 4368,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_hop_split": {
+    "statements": 1,
+    "chars": 96,
+    "vm_steps": 65,
+    "memory": 4368,
+    "rows": 9,
+    "answer": [
+     "(1002,)"
+    ],
+    "ms": 0.008
+   },
+   "untyped_path": {
+    "statements": 1,
+    "chars": 654,
+    "vm_steps": 17550,
+    "memory": 8448,
+    "rows": 1,
+    "answer": [
+     "(299,)"
+    ],
+    "ms": 0.307
+   },
+   "delete_node": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 432,
+    "memory": 9376,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.06
+   },
+   "delete_node_fk_off": {
+    "statements": 1,
+    "chars": 28,
+    "vm_steps": 201,
+    "memory": 7920,
+    "rows": 0,
+    "answer": [],
+    "ms": 0.046
+   },
+   "new_type": {
+    "ddl": 1,
+    "ms": 4.308
+   }
+  }
+ ],
+ "column_limit": {
+  "c_properties": 1999,
+  "c_error": "too many columns on sqlite_altertab_Note",
+  "b_properties": 2500
+ }
+}

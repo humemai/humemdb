@@ -1,8 +1,9 @@
 name: conformance-neo4j
 
 # Nightly comparison with a pinned Neo4j (docs/research/cypher-conformance-and-testing.md).
-# Off by default: the schedule runs only when the repository variable HUMEMDB_NEO4J_NIGHTLY is
-# 'true', which is meant to be set once humemdb-cypher has a compiler. It can be run by hand.
+# The schedule runs in humemai/humemdb only (decided on 2026-11-30: on once the compiler answers
+# cases); a fork's schedule skips the job. Anyone can still run it by hand (workflow_dispatch).
+# One job, no matrix: it takes one CI slot of the organization at a time.
 #
 # 1. Neo4j answers every case again; the job fails if an answer differs from the committed one
 #    (a new image, or a fixture that changed), so the expected files never drift silently.
@@ -27,7 +28,7 @@ env:
 
 jobs:
   neo4j:
-    if: github.event_name == 'workflow_dispatch' || vars.HUMEMDB_NEO4J_NIGHTLY == 'true'
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

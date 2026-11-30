@@ -16,7 +16,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `tests/compiler-outcomes.tsv` | the outcome each case must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test compiler` writes it again) |
 | `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
 | `tools/tck_scope.py` | write the TCK listing from an openCypher checkout |
-| `../../.github/workflows/conformance-neo4j.yml` | the nightly comparison with the pinned Neo4j, off by default |
+| `../../.github/workflows/conformance-neo4j.yml` | the nightly comparison with the pinned Neo4j, scheduled in `humemai/humemdb` only (forks skip it), and by hand |
 
 Run `cargo run -p humemdb-conformance` for the tables below, `cargo test -p humemdb-conformance` for the checks.
 

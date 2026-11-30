@@ -2,6 +2,8 @@
 
 Research note, 2026-11-15. The goal is to learn from what exists so that we can choose differently on purpose, not to copy it. Each section ends with **Our position**, a hypothesis that an issue in this repository tests. Nothing here is decided.
 
+Update, 2026-11-30: the name CypherGlot has been dropped, and the crate is now `humemdb-cypher`, with the label `crate:humemdb-cypher`. This note keeps the old name.
+
 This note was written before `crates/cypherglot` moved into the HumemDB repository on 2026-11-28. Its issues moved with it and carry the label `crate:cypherglot`.
 
 Update, 2026-11-30: the [engine prior work note](engine-prior-work.md) adds active translators that this note missed, confirms the PostgreSQL revert of section 1 from the commit itself, and corrects section 4: GQL parsers in Rust now exist inside database projects.

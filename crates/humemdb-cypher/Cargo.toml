@@ -1,5 +1,5 @@
 [package]
-name = "cypherglot"
+name = "humemdb-cypher"
 version = "0.0.0"
 description = "Cypher to SQL over ordinary tables for SQLite, DuckDB and PostgreSQL (pre-alpha, placeholder)"
 edition.workspace = true

@@ -3,9 +3,9 @@
 version = 4
 
 [[package]]
-name = "cypherglot"
+name = "humemdb"
 version = "0.0.0"
 
 [[package]]
-name = "humemdb"
+name = "humemdb-cypher"
 version = "0.0.0"

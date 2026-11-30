@@ -68,7 +68,7 @@ Research note, 2026-11-30, for issues #41 and #37.
 | DuckDB | 1.4 | needs nothing newer for the read forms; `USING KEY` (not in 1.1.3) is optional | 1.1.3, 1.4.5, 2.0.1 |
 | PostgreSQL | 14 | nothing in the read forms needs more | 14, 18, 19 |
 
-HumemDB bundles its engines (#16), so the floors matter for users of `cypherglot` alone.
+HumemDB bundles its engines (#16), so the floors matter for users of `humemdb-cypher` alone.
 
 ## Where the renderer branches
 

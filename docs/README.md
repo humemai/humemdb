@@ -1,6 +1,6 @@
 # State of the research
 
-As of 2026-11-30. HumemDB and CypherGlot have no code yet, and nothing here is decided. Each recommendation comes from a note in [`research`](research/) and waits for a yes or no in its issue. [#58](https://github.com/humemai/humemdb/issues/58) lists the places where notes disagree. [#67](https://github.com/humemai/humemdb/issues/67) asks how far the sources behind the newest notes can be trusted, so read their figures with that open.
+As of 2026-11-30. HumemDB and its Cypher crate, `humemdb-cypher`, have no code yet, and nothing here is decided. Each recommendation comes from a note in [`research`](research/) and waits for a yes or no in its issue. [#58](https://github.com/humemai/humemdb/issues/58) lists the places where notes disagree. [#67](https://github.com/humemai/humemdb/issues/67) asks how far the sources behind the newest notes can be trusted, so read their figures with that open.
 
 ## The five newest notes
 
@@ -63,7 +63,7 @@ Smaller choices that the newest notes do not move (mapping format, result values
 | [Crash testing](research/crash-testing.md) | How is behaviour after a crash tested? | [#18](https://github.com/humemai/humemdb/issues/18) |
 | [API surface](research/api-surface.md) | What does the public interface look like? | [#19](https://github.com/humemai/humemdb/issues/19) |
 | [Benchmark plan](research/benchmark-plan.md) | How is HumemDB measured against other systems? | [#20](https://github.com/humemai/humemdb/issues/20) |
-| [CypherGlot prior art](research/cypherglot-prior-art.md) | What exists for Cypher over tables? | |
+| [Cypher prior art](research/cypherglot-prior-art.md) | What exists for Cypher over tables? | |
 | [Mapping](research/cypher-mapping.md) | How do tables become a graph, and where does the mapping live? | [#32](https://github.com/humemai/humemdb/issues/32), [#33](https://github.com/humemai/humemdb/issues/33), [#34](https://github.com/humemai/humemdb/issues/34), [#15](https://github.com/humemai/humemdb/issues/15) |
 | [First subset](research/cypher-subset.md) | Which Cypher comes first? | [#39](https://github.com/humemai/humemdb/issues/39) |
 | [Semantics and writes](research/cypher-semantics-and-writes.md) | How does Cypher meaning map to SQL, and how do writes translate? | [#36](https://github.com/humemai/humemdb/issues/36), [#35](https://github.com/humemai/humemdb/issues/35) |

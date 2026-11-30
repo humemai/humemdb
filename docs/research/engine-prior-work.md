@@ -9,7 +9,7 @@ Marks: **[source]** I read it in the project's own code, documentation, tracker,
 - I found no project that does the distinctive part of the plan: Cypher reads **and writes** over an application's own SQLite tables through a declared mapping. [inferred from the sources listed here, which is not proof that none exists]
 - Much of the rest is already public. A very young MIT library reads and writes openCypher 9 on SQLite with a path guard, a row budget, and a two-sided shortest path, over its own tables. A Rust translator maps existing tables to ClickHouse and Databricks. LadybugDB released replication from SQLite into its graph store in October 2026.
 - The known hard problem is not the SQL for a simple pattern. It is meaning at clause boundaries: scope after `WITH`, `OPTIONAL MATCH`, variable length, and relationship uniqueness. One active translator found silent wrong results there while reporting a full pass on the TCK read scenarios, and has proposed a new middle layer.
-- Recommendation: keep CypherGlot narrow (the user's tables, writes, SQLite first), design an explicit binding stage before writing the planner, copy other projects' tests and SQL techniques, and do not count on SQL/PGQ or a second engine as a shortcut.
+- Recommendation: keep `humemdb-cypher` narrow (the user's tables, writes, SQLite first), design an explicit binding stage before writing the planner, copy other projects' tests and SQL techniques, and do not count on SQL/PGQ or a second engine as a shortcut.
 
 ## Comparison
 
@@ -27,7 +27,7 @@ What exists, from each project's readme or documentation:
 | [cyphersql](https://github.com/MahmoudHassanen99/cyphersql#readme) | existing tables, YAML mapping | ClickHouse, Trino, PostgreSQL, MySQL, DuckDB, Databricks | not stated |
 | [openCypherTranspiler](https://github.com/microsoft/openCypherTranspiler#readme) (archived) | existing tables | T-SQL | no |
 | [Cytosm](https://github.com/cytosm/cytosm#readme) (stopped) | existing tables, mapping file | SQL | not mentioned |
-| CypherGlot (planned) | existing tables, declared mapping | SQLite first | SQLite |
+| `humemdb-cypher` (planned) | existing tables, declared mapping | SQLite first | SQLite |
 
 How the active ones handle the hard points. All cells are [source] unless marked.
 
@@ -63,7 +63,7 @@ For the vendors' SQL property graphs (Oracle takes no DML on them, Spanner write
 - [source] SQLite has no `LATERAL`, so the recursion cannot refer to the outer row. It is seeded by a sub-query of every node the start can be. [claim] One case fell from 10 seconds to 30 to 40 ms.
 - [claim] In its [benchmark](https://github.com/joeferner/cypher-to-sql#performance) (100,000 nodes, 450,000 relationships), `*1..3` from a named node takes 72 ms on SQLite and 2.3 ms on PostgreSQL, and `MERGE` of nodes is 12 to 140 times slower than Neo4j and ArcadeDB.
 - [source] Writes run one clause for all rows before the next clause starts. Reads and writes of one query share one transaction.
-- [source] A library that cannot register functions on the caller's connection raises Cypher errors by making the SQL fail on purpose with a marker. CypherGlot does no I/O, so it has the same constraint.
+- [source] A library that cannot register functions on the caller's connection raises Cypher errors by making the SQL fail on purpose with a marker. `humemdb-cypher` does no I/O, so it has the same constraint.
 
 **ClickGraph** is Rust, Apache-2.0, maps existing tables, and is very active.
 
@@ -226,7 +226,7 @@ Nothing here is decided. Each point has a recommendation.
 2. **Parser ([#40](https://github.com/humemai/humemdb/issues/40), [#46](https://github.com/humemai/humemdb/issues/46)).** Recommendation: keep `decypher` behind the `syntax` module, run the existing harness once on `opencypher`, and do not vendor ClickGraph's planner, which is built around another database and has a replacement of its middle layer proposed. Read its design and its bug list instead.
 3. **Tests ([#38](https://github.com/humemai/humemdb/issues/38), [#43](https://github.com/humemai/humemdb/issues/43)).** Recommendation: commit Neo4j results as expected files so that pull requests compare without a Neo4j server, refresh them nightly, and mark known differences as expected failures that must be removed when fixed. Add property tests taken from the bugs above: rows of `*m..n` equal the sum of rows of `*k..k`; undirected paths of two hops and more; zero hops with a filter; an optional fixed length; an aggregate over no rows. Never report a TCK count without the differential result.
 4. **Paths ([#37](https://github.com/humemai/humemdb/issues/37)).** Recommendation: adopt start-node seeding, keep the row budget of the [paths check](cypher-paths-checked.md) and add a test that a filter on the end node cannot make the budget cut silently, and search many start and end pairs in one level step. Ask for DuckDB 2.0 only where recursion speed matters.
-5. **Errors ([#42](https://github.com/humemai/humemdb/issues/42), [#44](https://github.com/humemai/humemdb/issues/44)).** The semantics note raises on division by zero through a registered function. Recommendation: let `cypherglot` also offer the failing-SQL form for connections without registered functions.
+5. **Errors ([#42](https://github.com/humemai/humemdb/issues/42), [#44](https://github.com/humemai/humemdb/issues/44)).** The semantics note raises on division by zero through a registered function. Recommendation: let `humemdb-cypher` also offer the failing-SQL form for connections without registered functions.
 6. **Writes ([#35](https://github.com/humemai/humemdb/issues/35), [#48](https://github.com/humemai/humemdb/issues/48)).** Recommendation: keep clause-by-clause execution, expect `MERGE` to be the slow statement, measure it early, and leave a keyed bulk upsert to the `humemdb` API rather than to Cypher.
 7. **SQL/PGQ renderer ([#50](https://github.com/humemai/humemdb/issues/50)).** Recommendation: not now, and close the issue unless a user asks. PostgreSQL removed the feature and DuckPGQ's default differs from Cypher.
 8. **GQL ([#39](https://github.com/humemai/humemdb/issues/39)).** Recommendation: state the match mode in the subset definition, keep Cypher's, and refuse any later GQL spelling that would silently mean repeatable elements.

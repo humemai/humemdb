@@ -5,7 +5,7 @@ Research note, 2026-11-30, for issues #42 and #44. Nothing here is implemented y
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - If the open graph of [graph first use](graph-first-use.md) is accepted, an open node can have several labels, so its element id would name the open graph and the node id. Whether moving a name into a typed table may change ids has to be decided before ids are public. Unknown names, refused below, would be allowed there.
-- [Engine prior work](engine-prior-work.md) recommends that `cypherglot` also raise errors by making the SQL fail on purpose, for connections without registered functions.
+- [Engine prior work](engine-prior-work.md) recommends that `humemdb-cypher` also raise errors by making the SQL fail on purpose, for connections without registered functions.
 
 ## The value type
 

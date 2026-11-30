@@ -45,7 +45,7 @@ The analytical engine (DuckDB) is **not** in the recommended first promise. It i
 PostgreSQL with pgvector, Apache AGE, and pg_duckdb covers SQL, vectors, graph queries, and analytics, with many concurrent writers. For a shared service it is the better answer, and HumemDB should say so on its front page. What it does not give:
 
 - **It is a server.** Someone installs, upgrades, and backs it up, and extensions must match the server version. On 2026-11-30 the newest Apache AGE release I found on GitHub targets PostgreSQL 18 and is marked as a release candidate (`PG18/v1.8.0-rc0`), while PostgreSQL 19 is released.
-- **AGE keeps the graph in its own tables.** Its documentation describes one schema per graph with label tables, queried through a `cypher()` function with declared result columns. It does not map the user's existing tables ([CypherGlot prior art](cypherglot-prior-art.md)).
+- **AGE keeps the graph in its own tables.** Its documentation describes one schema per graph with label tables, queried through a `cypher()` function with declared result columns. It does not map the user's existing tables ([Cypher prior art](cypherglot-prior-art.md)).
 - **pg_duckdb is opt-in per query shape.** Its settings page says `duckdb.force_execution` is off by default and DuckDB runs automatically only for DuckDB-only features.
 
 ## Closest projects

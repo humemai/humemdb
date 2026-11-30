@@ -87,7 +87,7 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 - The mapping is **data**: a list of node sources and relationship sources over the user's tables. No special tables.
 - **Inference proposes, a declaration decides.** Inference reads the catalog once and returns a mapping in the same format a user writes. Queries never infer anything by themselves.
 - The declaration is a small format of our own. SQL/PGQ can be a second front end later.
-- `cypherglot` takes a mapping value and does no I/O. `humemdb` reads the SQLite catalog, stores the mapping in one metadata table, and checks it when the file is opened.
+- `humemdb-cypher` takes a mapping value and does no I/O. `humemdb` reads the SQLite catalog, stores the mapping in one metadata table, and checks it when the file is opened.
 
 ## The model
 
@@ -182,10 +182,10 @@ to = { node = "person", columns = ["b"] }
 | step | owner |
 |---|---|
 | read the catalog (tables, columns, types, keys, foreign keys) into a plain `Catalog` value | `humemdb`, from SQLite |
-| `Mapping::infer(&Catalog)`, overrides, validation against the catalog | `cypherglot` |
+| `Mapping::infer(&Catalog)`, overrides, validation against the catalog | `humemdb-cypher` |
 | store the mapping and a fingerprint of the columns it uses, in one table inside the SQLite file | `humemdb` |
 | refuse to run Cypher when the fingerprint no longer matches, and say which column changed | `humemdb` |
-| `compile(query, &mapping, dialect, &options) -> Program` | `cypherglot` |
+| `compile(query, &mapping, dialect, &options) -> Program` | `humemdb-cypher` |
 | run the program, bind parameters, decode values | `humemdb` |
 
 One metadata table keeps "one database file" true and travels with a copy of the file. It is not a graph table: dropping it loses the mapping and no data.
@@ -420,7 +420,7 @@ Research note, 2026-11-30, for issues #41 and #37.
 | DuckDB | 1.4 | needs nothing newer for the read forms; `USING KEY` (not in 1.1.3) is optional | 1.1.3, 1.4.5, 2.0.1 |
 | PostgreSQL | 14 | nothing in the read forms needs more | 14, 18, 19 |
 
-HumemDB bundles its engines (#16), so the floors matter for users of `cypherglot` alone.
+HumemDB bundles its engines (#16), so the floors matter for users of `humemdb-cypher` alone.
 
 ## Where the renderer branches
 
@@ -505,7 +505,7 @@ Research note, 2026-11-30, for issues #42 and #44. Nothing here is implemented y
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - If the open graph of [graph first use](graph-first-use.md) is accepted, an open node can have several labels, so its element id would name the open graph and the node id. Whether moving a name into a typed table may change ids has to be decided before ids are public. Unknown names, refused below, would be allowed there.
-- [Engine prior work](engine-prior-work.md) recommends that `cypherglot` also raise errors by making the SQL fail on purpose, for connections without registered functions.
+- [Engine prior work](engine-prior-work.md) recommends that `humemdb-cypher` also raise errors by making the SQL fail on purpose, for connections without registered functions.
 
 ## The value type
 
@@ -685,7 +685,7 @@ comments = {
     32: f"Written model in {link('cypher-mapping.md')}: node tables need a key, junction tables become relationships, each foreign key is a relationship type, ambiguous tables stay nodes and are reported. Known gaps are listed there.\n\n**To decide:** infer junction tables as relationships with a reported, guessed direction (recommended), or require a declaration?",
     33: f"Proposal in {link('cypher-mapping.md')}: inference proposes a mapping, a declaration in our own small format overrides it, name guesses are only hints. PostgreSQL 19.0, SQLite 3.54.1, and DuckDB 2.0.1 all reject `CREATE PROPERTY GRAPH`.\n\n**To decide:** this, or SQL/PGQ syntax from the start? I recommend our own format first.",
     34: f"Results per schema and the rule changes are in {link('cypher-mapping.md')}. Short version: with declared keys, inference maps these schemas well; DuckDB's TPC-H generator declares no keys, so {len(fk0['no_key'])} of {fk0['tables']} tables cannot be mapped; a SQLite file seen through DuckDB shows no foreign keys; name guessing recovered {tot_guess} missed relationships and proposed {tot_other} others.",
-    15: f"Contract and routing table in {link('cypher-mapping.md')}: `humemdb` reads the SQLite catalog and runs the program, `cypherglot` infers, validates, and compiles without I/O, and in version 0 every Cypher statement runs on SQLite.\n\n**To decide:** store the mapping in one metadata table inside the SQLite file (recommended), or beside it? DuckDB routing waits for #11.",
+    15: f"Contract and routing table in {link('cypher-mapping.md')}: `humemdb` reads the SQLite catalog and runs the program, `humemdb-cypher` infers, validates, and compiles without I/O, and in version 0 every Cypher statement runs on SQLite.\n\n**To decide:** store the mapping in one metadata table inside the SQLite file (recommended), or beside it? DuckDB routing waits for #11.",
     35: f"Table of write forms, SQL, and refusals in {link('cypher-semantics-and-writes.md')}. {w_ok['sqlite'][0]} of {w_ok['sqlite'][1]} write statements gave the same graph as Neo4j on each of the three databases (hand-written SQL). DuckDB fails to delete relationship rows and then the node in one transaction when foreign keys exist.\n\n**To decide:** writes on SQLite only, and `MERGE` only for a node covered by a unique constraint? I recommend both for version 0.",
     36: f"Rules, SQL per database, and refusals are in {link('cypher-semantics-and-writes.md')}. Against Neo4j the proposed SQL agreed on {r_ok['sqlite'][0]} of {r_ok['sqlite'][1]} rules on SQLite, {r_ok['duckdb'][0]} on DuckDB, and {r_ok['postgres'][0]} on PostgreSQL; the simple translation differed on {r_ok['sqlite'][2]}, {r_ok['duckdb'][2]}, and {r_ok['postgres'][2]} of the cases that have one. The SQLite exception is division by zero, discussed in #35.",
     37: f"Measured curves and proposed limits are in {link('cypher-dialects-and-paths.md')}. At 100,000 persons and 6 hops, trails take {b('sqlite','trails',6)} ms on SQLite, {b('duckdb','trails',6)} on DuckDB, and {b('postgres','trails',6)} on PostgreSQL (laptop with other load, orders of magnitude only). For shortest paths a two-sided host search stays flat.\n\n**To decide:** default cap 6 for bounded paths, and unbounded paths later with a cap that raises an error? I recommend both.",

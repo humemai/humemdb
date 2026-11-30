@@ -21,7 +21,15 @@ pub mod stub;
 pub mod tck;
 
 /// The suites under `fixtures/`, in report order.
-pub const SUITES: [&str; 2] = ["agent-corpus", "graph-ab"];
+pub const SUITES: [&str; 3] = ["agent-corpus", "graph-ab", "schema"];
+
+/// The suite whose fixtures a suite uses: `schema` runs on the fixtures of `agent-corpus`.
+fn fixtures_of(suite: &str) -> &str {
+    match suite {
+        "schema" => "agent-corpus",
+        other => other,
+    }
+}
 
 /// The folder that holds the suites.
 pub fn fixtures_dir() -> PathBuf {
@@ -74,6 +82,9 @@ pub struct Case {
     pub group: String,
     pub fixture: String,
     pub statement: String,
+    /// Statements run before `statement`, on the same database, without parameters (schema
+    /// commands that must exist already). Neo4j answered each of them without an error.
+    pub setup: Vec<String>,
     /// A JSON object, values in the tagged form of the README.
     pub params: Value,
     /// The statement ends with `ORDER BY`, so rows are compared in order.
@@ -195,6 +206,10 @@ fn parse_case(line: &str) -> Result<Case, String> {
         group: text(&v, "group")?,
         fixture: text(&v, "fixture")?,
         statement: text(&v, "statement")?,
+        setup: match v.get("setup") {
+            Some(s) => strings(s)?,
+            None => Vec::new(),
+        },
         params: v
             .get("params")
             .cloned()
@@ -219,7 +234,7 @@ impl Suite {
             if fixtures.contains_key(&case.fixture) {
                 continue;
             }
-            let f = dir.join(&case.fixture);
+            let f = fixtures_dir().join(fixtures_of(name)).join(&case.fixture);
             let mapping = serde_json::from_str(&read(&f.join("mapping.json"))?)
                 .map_err(|e| format!("{}: {e}", f.display()))?;
             fixtures.insert(
@@ -385,7 +400,22 @@ pub fn run(suite: &Suite, subject: &mut dyn Subject) -> Result<Vec<CaseResult>, 
                 suite.name, fixture.name
             )
         })?;
-        let response = catch_unwind(AssertUnwindSafe(|| subject.run(case, fixture, &db)));
+        let response = catch_unwind(AssertUnwindSafe(|| {
+            for s in &case.setup {
+                let step = Case {
+                    statement: s.clone(),
+                    setup: Vec::new(),
+                    params: Value::Object(Default::default()),
+                    ..case.clone()
+                };
+                match subject.run(&step, fixture, &db) {
+                    Response::Rows { .. } => {}
+                    // the setup did not run here as it did on Neo4j: that is the answer
+                    other => return other,
+                }
+            }
+            subject.run(case, fixture, &db)
+        }));
         let (outcome, detail) = match response {
             Ok(mut r) => {
                 if let Response::Rows { rows, .. } = &mut r {

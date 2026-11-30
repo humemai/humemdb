@@ -10,6 +10,7 @@ pub mod mapping;
 pub mod plan;
 pub mod render;
 pub mod resolve;
+mod schema;
 pub mod syntax;
 
 use std::fmt;
@@ -74,16 +75,35 @@ pub struct Options {
     pub limits: syntax::Limits,
 }
 
-/// One statement to run. Version 0 reads, so there is one `Query`.
+/// One statement to run. A runner runs the steps of a program in order, inside one savepoint
+/// that it releases when every step succeeded and rolls back otherwise. New kinds of step will
+/// come (writes, searches), so a runner refuses a step it does not know.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Step {
-    /// Run `sql` with one value per placeholder, `?1` being `binds[0]`.
+    /// Run `sql` with one value per placeholder, `?1` being `binds[0]`; its rows are the result,
+    /// read with [`Program::columns`]. In a program with [`Access::Schema`] a `Query` is a check
+    /// instead: when it returns a row, the runner stops, rolls back, and raises the error of that
+    /// row, its first column the Neo4j code and its second the message. A uniqueness constraint
+    /// starts with one, since Neo4j refuses it where a range index has the same keys.
     Query { sql: String, binds: Vec<plan::Bind> },
+    /// Run `sql`, which returns no rows, with one value per placeholder. A schema command is one
+    /// `Execute` per table: `CREATE INDEX IF NOT EXISTS` or `CREATE UNIQUE INDEX IF NOT EXISTS`.
+    /// SQLite's `IF NOT EXISTS` is silent, so no notice says that the index was there already.
+    /// A unique index over values that repeat fails with SQLite's `UNIQUE constraint failed`,
+    /// which is where Neo4j raises `Neo.ClientError.Schema.ConstraintCreationFailed`.
+    Execute { sql: String, binds: Vec<plan::Bind> },
 }
 
+/// What a program does to the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Access {
+    /// Reads only: every step is a `Query`.
     ReadOnly,
+    /// Creates indexes: `Execute` steps, after the checks (`Query` steps) that may stop them, and
+    /// no rows come back.
+    Schema,
 }
 
 /// A parameter the query reads, and whether it is sent as JSON text (a list or a map).
@@ -115,14 +135,18 @@ pub struct Program {
     pub notes: Vec<resolve::Notice>,
 }
 
-/// Compile one Cypher read against a mapping.
+/// Compile one Cypher read, or one schema command (`CREATE INDEX ... IF NOT EXISTS`,
+/// `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE`), against a mapping.
 pub fn compile(
     query: &str,
     mapping: &mapping::Mapping,
     dialect: Dialect,
     options: &Options,
 ) -> Result<Program, Error> {
-    let tree = syntax::parse_with(&syntax::Decypher, query, &options.limits)?;
+    let tree = match syntax::parse_statement_with(&syntax::Decypher, query, &options.limits)? {
+        syntax::ast::Statement::Query(tree) => tree,
+        syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
+    };
     let bound = resolve::resolve(query, &tree, mapping)?;
     let planned = plan::plan(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
@@ -179,7 +203,9 @@ mod tests {
                 json: true
             }]
         );
-        let Step::Query { sql, binds } = &p.steps[0];
+        let Step::Query { sql, binds } = &p.steps[0] else {
+            panic!("{:?}", p.steps)
+        };
         assert!(sql.contains("json_each(?1)"), "{sql}");
         assert_eq!(binds.len(), 1);
         assert_eq!(p.access, Access::ReadOnly);

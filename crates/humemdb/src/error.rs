@@ -1,0 +1,89 @@
+//! The error of every call.
+
+use std::fmt;
+
+/// What went wrong. A refusal carries the fix that `humemdb-cypher` names: the table, mapping
+/// entry, or option that would make the statement work. Unstable: #19 settles the error kinds
+/// that the bindings share.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// SQLite raised it, for SQL or for the SQL a Cypher statement compiled to.
+    Sqlite(rusqlite::Error),
+    /// A Cypher statement that does not parse, or whose names or meaning are wrong.
+    Cypher(humemdb_cypher::Error),
+    /// Not supported yet: `feature` is the row of the support matrix
+    /// (`docs/research/cypher-support-matrix.csv`) and `fix` what would make it work.
+    Refused { feature: String, fix: String },
+    /// The statement raised the error Neo4j raises for it: `code` is Neo4j's code
+    /// (`Neo.ClientError.Statement.SyntaxError`), and `message` says why.
+    Statement { code: String, message: String },
+    /// The statement reads a parameter that was not given.
+    ParameterMissing(String),
+    /// The SQLite library is older than the floor ([`crate::SQLITE_FLOOR`]).
+    SqliteTooOld { version: String },
+    /// The file could not be set up as a HumemDB database.
+    Open(String),
+    /// A compiled program with a step or check this version cannot run.
+    Program(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Sqlite(e) => write!(f, "SQLite: {e}"),
+            Error::Cypher(e) => write!(f, "Cypher: {e}"),
+            Error::Refused { feature, fix } if fix.is_empty() => {
+                write!(f, "not supported yet ({feature})")
+            }
+            Error::Refused { feature, fix } => write!(f, "not supported yet ({feature}): {fix}"),
+            Error::Statement { code, message } => write!(f, "{code}: {message}"),
+            Error::ParameterMissing(name) => {
+                write!(
+                    f,
+                    "Neo.ClientError.Statement.ParameterMissing: expected parameter ${name}"
+                )
+            }
+            Error::SqliteTooOld { version } => write!(
+                f,
+                "SQLite {version} is older than 3.51.3, whose WAL-reset fix HumemDB needs"
+            ),
+            Error::Open(e) => write!(f, "open: {e}"),
+            Error::Program(e) => write!(f, "program: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Sqlite(e) => Some(e),
+            Error::Cypher(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Error::Sqlite(e)
+    }
+}
+
+impl From<humemdb_cypher::Error> for Error {
+    fn from(e: humemdb_cypher::Error) -> Self {
+        match e {
+            humemdb_cypher::Error::Unsupported(u) => Error::Refused {
+                feature: u.feature.to_owned(),
+                fix: u.fix.unwrap_or_default().to_owned(),
+            },
+            e => Error::Cypher(e),
+        }
+    }
+}
+
+impl From<humemdb_cypher::mapping::MappingError> for Error {
+    fn from(e: humemdb_cypher::mapping::MappingError) -> Self {
+        Error::Cypher(e.into())
+    }
+}

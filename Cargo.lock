@@ -92,6 +92,14 @@ dependencies = [
 [[package]]
 name = "humemdb"
 version = "0.0.0"
+dependencies = [
+ "cc",
+ "humemdb-conformance",
+ "humemdb-cypher",
+ "libsqlite3-sys",
+ "rusqlite",
+ "serde_json",
+]
 
 [[package]]
 name = "humemdb-conformance"

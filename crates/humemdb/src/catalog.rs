@@ -1,0 +1,170 @@
+//! The mapping of a database, read from the database: its tables as a catalog, the mapping
+//! that `humemdb-cypher` infers from them (or the one declared at open), and the record of what
+//! HumemDB's schema commands created (#112).
+
+use humemdb_cypher::mapping::{
+    Catalog, Column, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded, Table,
+};
+use rusqlite::Connection;
+
+use crate::Result;
+
+/// The shadow tables that `vec1` creates beside each of its virtual tables. `vec1` does not
+/// name them to SQLite (no `xShadowName`), so `pragma_table_list` lists them as tables.
+const VEC1_SHADOW: [&str; 5] = ["config", "base", "idx", "model", "meta"];
+
+/// The user's tables, in the order they were created: no internal, virtual, or shadow table.
+pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
+    let mut names = Vec::new();
+    let mut vec1_tables = Vec::new();
+    {
+        let mut st = db.prepare(
+            "SELECT s.name, t.type, coalesce(s.sql, '') FROM sqlite_schema s \
+             JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
+             WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             ORDER BY s.rowid",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let (name, kind, sql): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            match kind.as_str() {
+                "table" => names.push(name),
+                "virtual" if is_vec1(&sql) => vec1_tables.push(name),
+                _ => {}
+            }
+        }
+    }
+    names.retain(|n| {
+        !vec1_tables.iter().any(|v| {
+            n.strip_prefix(v.as_str())
+                .and_then(|rest| rest.strip_prefix('_'))
+                .is_some_and(|suffix| VEC1_SHADOW.contains(&suffix))
+        })
+    });
+    let enforced: bool = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+    let mut tables = Vec::with_capacity(names.len());
+    for name in names {
+        let mut table = Table {
+            name: name.clone(),
+            ..Table::default()
+        };
+        let mut pk: Vec<(i64, String)> = Vec::new();
+        let mut st = db.prepare("SELECT name, type, pk FROM pragma_table_info(?1) ORDER BY cid")?;
+        let mut rows = st.query([&name])?;
+        while let Some(r) = rows.next()? {
+            let column: String = r.get(0)?;
+            let position: i64 = r.get(2)?;
+            if position > 0 {
+                pk.push((position, column.clone()));
+            }
+            table.columns.push(Column {
+                name: column,
+                declared_type: r.get(1)?,
+            });
+        }
+        pk.sort();
+        table.primary_key = pk.into_iter().map(|(_, c)| c).collect();
+        let indexes: Vec<String> = db
+            .prepare(
+                "SELECT name FROM pragma_index_list(?1) WHERE \"unique\" = 1 AND origin = 'u' \
+                 ORDER BY seq DESC",
+            )?
+            .query_map([&name], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for index in indexes {
+            let columns: Vec<String> = db
+                .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")?
+                .query_map([&index], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            table.unique.push(columns);
+        }
+        let mut st = db.prepare(
+            "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1) \
+             ORDER BY id, seq",
+        )?;
+        let mut rows = st.query([&name])?;
+        let mut last = None;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            if last != Some(id) {
+                table.foreign_keys.push(ForeignKey {
+                    table: r.get(1)?,
+                    enforced,
+                    ..ForeignKey::default()
+                });
+                last = Some(id);
+            }
+            let fk = table.foreign_keys.last_mut().expect("pushed above");
+            fk.columns.push(r.get(2)?);
+            // a reference without columns names the primary key of the table it references
+            if let Some(to) = r.get::<_, Option<String>>(3)? {
+                fk.referenced.push(to);
+            }
+        }
+        tables.push(table);
+    }
+    // fill in the references to a primary key
+    let keys: Vec<(String, Vec<String>)> = tables
+        .iter()
+        .map(|t| (t.name.clone(), t.primary_key.clone()))
+        .collect();
+    for t in &mut tables {
+        for fk in &mut t.foreign_keys {
+            if fk.referenced.is_empty()
+                && let Some((_, key)) = keys.iter().find(|(n, _)| n.eq_ignore_ascii_case(&fk.table))
+            {
+                fk.referenced = key.clone();
+            }
+        }
+    }
+    Ok(Catalog { tables })
+}
+
+fn is_vec1(sql: &str) -> bool {
+    let lower = sql.to_ascii_lowercase();
+    lower
+        .split_once(" using ")
+        .is_some_and(|(_, module)| module.trim_start().starts_with("vec1"))
+}
+
+/// The record of #112, empty when no schema command has run yet.
+pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [RECORD_TABLE],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut st = db.prepare(RECORD_READ)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok(Recorded {
+                name: r.get(0)?,
+                kind: r.get(1)?,
+                entity: r.get(2)?,
+                table: r.get(3)?,
+                columns: r.get(4)?,
+                similarity: r.get(5)?,
+                dimensions: r.get(6)?,
+                tokenizer: r.get(7)?,
+                object_type: r.get(8)?,
+                object: r.get(9)?,
+                sql: r.get(10)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The mapping to compile against: the declared one, or the one inferred from the catalog,
+/// with the record added.
+pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+    let mut mapping = match declared {
+        Some(m) => m.clone(),
+        None => Mapping::infer(&read_catalog(db)?)?.mapping,
+    };
+    mapping.record(read_record(db)?);
+    Ok(mapping)
+}

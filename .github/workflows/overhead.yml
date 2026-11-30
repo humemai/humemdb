@@ -30,8 +30,8 @@ jobs:
         part: [conformance, tpch-small, tpch-large, ldbc-small, ldbc-large, labels-small, labels-large]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
       - name: Build
         run: cargo build --release --locked -p humemdb-overhead
       - name: Measure

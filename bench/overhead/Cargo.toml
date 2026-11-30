@@ -11,5 +11,12 @@ publish = false
 [dependencies]
 humemdb-cypher = { path = "../../crates/humemdb-cypher" }
 humemdb-conformance = { path = "../../crates/humemdb-conformance" }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+# Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it.
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
 serde_json = "1.0.154"
+
+# The target condition under which rusqlite uses libsqlite3-sys (wasm32-unknown-unknown uses
+# sqlite-wasm-rs instead).
+[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
+# Pinned exactly: its bundled amalgamation is the SQLite that runs. It moves only with rusqlite.
+libsqlite3-sys = "=0.40.0"

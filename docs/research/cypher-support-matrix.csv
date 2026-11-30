@@ -55,3 +55,6 @@ write.duckdb_postgres,writes on DuckDB or PostgreSQL,refused,,,,version 0 writes
 schema.index.create,CREATE INDEX ... IF NOT EXISTS on a property of a mapped label,v0,,,,creates the SQLite index; a no-op with a notice when the index exists
 schema.constraint.unique,CREATE CONSTRAINT for uniqueness on a property of a mapped label,v0,,,,creates a unique index; fails as Neo4j does on duplicate values
 schema.index.vector_fulltext,vector and full-text index forms of CREATE INDEX,later,,,,with the search scope
+schema.drop.own,DROP INDEX and DROP CONSTRAINT on what HumemDB created,v0,,,,"only indexes and constraints made by CREATE INDEX or CREATE CONSTRAINT, recorded in the mapping table"
+schema.drop.user,DROP INDEX and DROP CONSTRAINT on the user's own SQLite indexes,refused,,,,the refusal names the fix: drop the index in SQL
+schema.show,SHOW INDEXES and SHOW CONSTRAINTS,later,,,,"read-only, answered from the SQLite catalog in Neo4j's column shape; no framework in the corpus sends them before CREATE"

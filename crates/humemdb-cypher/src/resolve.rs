@@ -518,6 +518,8 @@ const INDEX_NAME_FIX: &str = "write the index name as a string literal, as in db
 const CORRELATED_FIX: &str = "pass the query, the number of results, and the vector as parameters or literals; a search that reads a variable of an earlier clause is not built yet";
 const SEARCH_OPTIONS_FIX: &str =
     "write the options as a map literal with limit only, as in {limit: $limit}";
+const SKIP_LIMIT_FIX: &str =
+    "compute the value in your code and pass it as one parameter, as in LIMIT $limit";
 
 /// Whether an expression reads a variable (and so would need a search per row).
 fn reads_variable(e: &ast::Expr) -> bool {
@@ -1276,11 +1278,14 @@ impl Resolver<'_> {
         }
         let skip = p.skip.as_ref().map(|e| self.expr(e, false)).transpose()?;
         let limit = p.limit.as_ref().map(|e| self.expr(e, false)).transpose()?;
-        for e in skip.iter().chain(limit.iter()) {
-            if let Expr::Param(name) = e {
-                // SQL cannot raise the error of a negative or float value: SQLite reads a
-                // negative LIMIT as no limit, so the runner checks the value first
-                self.count_params.insert(name.clone());
+        let skips = p.skip.iter().zip(skip.iter());
+        for (written, e) in skips.chain(p.limit.iter().zip(limit.iter())) {
+            if reads_variable(written) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "SKIP and LIMIT cannot read a variable: the value is fixed before any row is read".into(),
+                    written.span,
+                ));
             }
             let negative = match e {
                 Expr::Int(n) => *n < 0,
@@ -1288,12 +1293,25 @@ impl Resolver<'_> {
                 _ => false,
             };
             let t = type_of(self.m, &self.vars, e);
-            if negative || !matches!(t, Type::Integer | Type::Any | Type::Null) {
+            // Neo4j 2026.10.2 raises SyntaxError for `LIMIT null` too
+            if negative || *e == Expr::Null || !matches!(t, Type::Integer | Type::Any | Type::Null)
+            {
                 return Err(self.semantic(
                     "SyntaxError",
                     format!("SKIP and LIMIT take an integer of 0 or more, not a {t:?} value"),
                     p.span,
                 ));
+            }
+            match e {
+                // SQL cannot raise the error of a negative or float value: SQLite reads a
+                // negative LIMIT as no limit, so the runner checks the value first
+                Expr::Param(name) => {
+                    self.count_params.insert(name.clone());
+                }
+                Expr::Int(_) => {}
+                // a value computed in SQL has no check: `LIMIT $n + 1` with $n = -5 would read
+                // as no limit (#125)
+                _ => return Err(self.refuse("read.order", written.span, SKIP_LIMIT_FIX)),
             }
         }
         self.scope = scope;
@@ -2242,6 +2260,32 @@ pub(crate) mod tests {
         };
         assert!(p.aggregating && !p.items[0].aggregate && p.items[1].aggregate);
         assert_eq!(p.order_by[0].0, Expr::Var(p.items[1].var));
+    }
+
+    /// #125: SKIP and LIMIT take a literal or one parameter (which the runner checks); a value
+    /// computed in SQL would have no check, and one that reads a variable is Neo4j's error.
+    #[test]
+    fn skip_and_limit_take_a_literal_or_one_parameter() {
+        for q in [
+            "MATCH (p:Person) RETURN p.name LIMIT $n + 1",
+            "MATCH (p:Person) RETURN p.name SKIP $n - 1",
+            "MATCH (p:Person) WITH p LIMIT toInteger($n) RETURN p.name",
+            "MATCH (p:Person) RETURN p.name LIMIT -$n",
+        ] {
+            assert_eq!(refused(q), ("read.order", SKIP_LIMIT_FIX), "{q}");
+        }
+        let b = bind("MATCH (p:Person) RETURN p.name SKIP 1 LIMIT $n").unwrap();
+        assert_eq!(b.count_parameters, ["n"]);
+        // Neo4j 2026.10.2: SyntaxError at compile time for both
+        for q in [
+            "MATCH (p:Person) RETURN p.name SKIP p.age",
+            "MATCH (p:Person) RETURN p.name LIMIT null",
+        ] {
+            match bind(q) {
+                Err(Error::Semantic(s)) => assert_eq!(s.code, "SyntaxError", "{q}"),
+                other => panic!("{q}: expected SyntaxError, got {other:?}"),
+            }
+        }
     }
 
     /// The openCypher TCK cases of #120: each raises Neo4j's error class or is refused.

@@ -6,6 +6,7 @@ Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-11-3
 
 - The [landscape](landscape.md) and [engine prior work](engine-prior-work.md) notes place the narrow gap in Cypher on the application's own connection and inside its transaction. That conflicts with the recommendation below that callers never get a raw SQLite connection ([#58](https://github.com/humemai/humemdb/issues/58)).
 - The landscape note also puts keyword search (FTS5) in the first scope, and says to add Node to the plan if agent developers are the first user. This draft has neither.
+- Late on 2026-11-30 the owner settled the first bullet the other way: HumemDB is an independent database with its own bundled SQLite, users open a file through it (the owner's example is `humemdb.connect("memory.db")`, where this draft has `humemdb.open`), and there is no option to hand in an outside SQLite connection. This issue moved to M2, the first HumemDB release. Whether a raw connection is ever handed out (point 1) and the connection model are still open in [#19](https://github.com/humemai/humemdb/issues/19).
 
 ## Recommendation
 

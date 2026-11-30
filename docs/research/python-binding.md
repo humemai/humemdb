@@ -120,7 +120,7 @@ What the figures say (measured here, one machine):
 - **The stable ABI cost up to 9 percent** on the bulk measures, and one of the twelve bulk comparisons came out faster (DuckDB reports 13 to 17 percent for its own move, own claim), and nothing that stands out of the noise on lookups.
 - **Arrow from SQLite is a row-by-row build**, so the probe's Arrow output is several times DuckDB's, whose columns are already columnar; it is still faster than any tuple path and needs no Python object per value.
 - **The fixed cost per query differs by two orders of magnitude**: under a microsecond for the SQLite bindings, 6 to 20 µs for the graph engines and `pyturso`, 44 µs through FalkorDBLite's socket, and 119 µs for DuckDB. `pyturso`'s 6.6 µs is not PyO3's cost, since the probe's is 0.26 µs (inferred: its engine or its Python layer, not checked).
-- **DuckDB's tuples are cheaper here than in the #51 baseline** (58.5 ms against 193.6 ms) because this run casts `b` to `DOUBLE`; the baseline's `range * 0.5` is a `DECIMAL` column, whose values come back as Python `Decimal` objects (inferred from DuckDB's typing of a decimal literal, not run). Its lookup took 294 µs here against 343 µs there.
+- **DuckDB's tuples are cheaper here than in the #51 baseline** (58.5 ms against 193.6 ms) because this run casts `b` to `DOUBLE`; the baseline's `range * 0.5` is a `DECIMAL` column, whose values come back as Python `Decimal` objects (checked once on the same machine: `typeof(b)` is `DECIMAL(21,1)`, and the same rows took 200.4 ms that way and 60.0 ms with `b::double`). Its lookup took 294 µs here against 343 µs there.
 
 ## Evidence by binding
 

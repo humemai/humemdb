@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.csv`, one row per feature. Nothing here is implemented yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** version 0 stays as listed, and unbounded paths, `shortestPath`, and the `Message` label alias come next. The grammar stays standard openCypher with no extensions of its own, and search is exposed as `CALL` procedures named as in Neo4j. The matrix refuses `CALL` until the search scope is built. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 ## Recommendation
 
 1. Support openCypher syntax as the TCK tests it, in two steps. The **first slice** is what the parser and planner issues (#46, #47) build. **Version 0** adds the rest of the read core and writes on SQLite (#48).

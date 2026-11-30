@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for issues #36 and #35. The SQL here is written by hand: there is no translator yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** version 0 writes are SQLite only, `MERGE` is for one node covered by a unique constraint, and division by zero and overflow raise an error. Refusals name the fix, and names that the schema does not have may be written into generic tables made on request. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - Deciding type mismatches at compile time is not enough on SQLite, where one column can hold values of several types. In [graph storage designs](graph-storage-designs.md), after one property held `0.9`, `'certain'`, and `'0.95'`, the plain filter `confidence > 0.5` returned facts [1, 2, 3] in all four designs, where Cypher returns [3]. A compiler has to add a type test (`typeof` or `json_type`).

@@ -76,6 +76,8 @@ MAPPING = """# How tables become a graph, how the mapping is declared, and where
 
 Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is implemented yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** inference proposes and a format of `humemdb-cypher` overrides it, with no SQL/PGQ front end yet. Junction tables become relationships, and the mapping is stored in one table inside the SQLite file. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - [Graph storage designs](graph-storage-designs.md) ran this mapping (its design A) on SQLite, with plain SQL writes and foreign keys off. Deleting a person left 10 relationships pointing nowhere, a reused id inherited the old label, and the text `'0.95'` written to a `REAL` column became a number, which changed a later filter. Today's plan adds no triggers on the user's tables.
@@ -260,6 +262,8 @@ SEM = """# Cypher semantics over SQL, and how writes translate
 
 Research note, 2026-11-30, for issues #36 and #35. The SQL here is written by hand: there is no translator yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** version 0 writes are SQLite only, `MERGE` is for one node covered by a unique constraint, and division by zero and overflow raise an error. Refusals name the fix, and names that the schema does not have may be written into generic tables made on request. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - Deciding type mismatches at compile time is not enough on SQLite, where one column can hold values of several types. In [graph storage designs](graph-storage-designs.md), after one property held `0.9`, `'certain'`, and `'0.95'`, the plain filter `confidence > 0.5` returned facts [1, 2, 3] in all four designs, where Cypher returns [3]. A compiler has to add a type test (`typeof` or `json_type`).
@@ -400,6 +404,8 @@ DIA = """# SQLite, DuckDB, and PostgreSQL for a Cypher translator, and the cost 
 
 Research note, 2026-11-30, for issues #41 and #37.
 
+**Decided, 2026-11-30 (the current decision, open to change):** bounded paths are capped at 6 by default, and unbounded paths come later with an error at the cap. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged. The path proposals are extended by [the paths check](cypher-paths-checked.md) ([#37](https://github.com/humemai/humemdb/issues/37)):
 
 - A cap of 6 does not bound the work: from a leaf of a hub of degree 1,000, `*1..4` already builds 1,000,001 trails. The check recommends a budget of 10 million rows of the recursion per statement, with an error when it is exceeded.
@@ -501,6 +507,8 @@ VAL = table(["check", "observed"], val_rows)
 VS = """# Result values, explain, and safety
 
 Research note, 2026-11-30, for issues #42 and #44. Nothing here is implemented yet.
+
+**Decided, 2026-11-30 (the current decision, open to change):** result values carry an opaque `id()`, `explain` is an API call and not a query prefix, read-only mode comes per connection first, and refusals name the fix. See the [state of the research](../README.md#decided-on-2026-11-30).
 
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
@@ -608,6 +616,8 @@ quant = census["by_group"]["expressions/quantifier"]
 CT = """# Conformance on a fixed schema, and how translations are tested
 
 Research note, 2026-11-30, for issues #38 and #43.
+
+**Decided, 2026-11-30 (the current decision, open to change):** four outcomes per TCK group and no single percentage, and Neo4j runs nightly in CI as the reference. See the [state of the research](../README.md#decided-on-2026-11-30).
 
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 

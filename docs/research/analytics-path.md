@@ -1,6 +1,6 @@
 # Analytics path: attaching the SQLite file in DuckDB, or keeping a copy
 
-Research note, 2026-11-30, for [#10](https://github.com/humemai/humemdb/issues/10). It tests the position of the [prior-art note](prior-art.md), "version 1 of the analytics path can be DuckDB attached to the SQLite file". **That position does not hold for an embedded library.**
+Research note, 2026-11-30, for [#10](https://github.com/humemai/humemdb/issues/10). Follow-up the same day: the [DuckDB integration note](duckdb-integration.md) measures the copy's apply cost on a six-million-row table, its memory, its freshness under writes, a Parquet snapshot, and routing. It tests the position of the [prior-art note](prior-art.md), "version 1 of the analytics path can be DuckDB attached to the SQLite file". **That position does not hold for an embedded library.**
 
 Versions: DuckDB 2.0.1 (LTS, 2026-11-20) with its `sqlite` extension `ce0987fda4`; SQLite 3.54.1. Experiments ran on GitHub Actions runners (Ubuntu: 4 virtual CPUs, 16 GB). Times are indicative; wrong answers and lock results are not a matter of speed.
 

@@ -1,0 +1,7 @@
+total 1948188
+drwxr-xr-x 2 runner runner       4096 Nov 30 09:36 .
+drwxr-xr-x 8 runner runner       4096 Nov 30 09:28 ..
+-rw-r--r-- 1 runner runner        614 Nov 30 09:29 build.json
+-rw-r--r-- 1 runner runner  378810368 Nov 30 09:36 copy.duckdb
+-rw-r--r-- 1 runner runner      44547 Nov 30 09:36 oracle.json
+-rw-r--r-- 1 runner runner 1616072704 Nov 30 09:36 store.sqlite

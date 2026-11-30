@@ -14,7 +14,7 @@ cp "$work/build.json" "$out/build-$job.json"
 if [ "$job" = oracle ]; then
   step oracle "${py[@]}" oracle.py "$work"
   cp "$work/oracle.json" "$out/"
-  uv run --no-project --python 3.13 python route_eval.py "$out" 2000 400 | tee "$out/route_eval.txt"
+  uv run --no-project --python 3.13 python route_eval.py "$out" 1000 600 | tee "$out/route_eval.txt"
 else
   step attach "${py[@]}" attach_arm.py "$work"
   cp "$work/attach.json" "$out/"

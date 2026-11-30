@@ -1,0 +1,1719 @@
+{
+ "duckdb_memory_mib": 170.8,
+ "rss_mib_end": 976,
+ "rss_mib_start": 126,
+ "short_transactions": {
+  "duckdb_file": {
+   "median_ms": 1.9236,
+   "p99_ms": 3.5074
+  },
+  "sqlite_wal_full": {
+   "median_ms": 0.1137,
+   "p99_ms": 0.2718
+  },
+  "sqlite_wal_normal": {
+   "median_ms": 0.0207,
+   "p99_ms": 0.0673
+  }
+ },
+ "statements": [
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 665167060991.053,
+     "rows": 4,
+     "text_md5": "0fc0a6f21be1629634a1142a82f79ea5"
+    },
+    "first_ms": 76.889,
+    "median_ms": 61.342393999993305,
+    "peak_rss_delta_mib": 0.9,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     65.269,
+     60.523,
+     61.342,
+     61.359,
+     60.307
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q1",
+   "loop_rows": 6001215,
+   "note": "",
+   "plan": [
+    "SCAN lineitem",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.0488,
+   "same_answer": true,
+   "scan_rows": 6001215,
+   "sql": "SELECT l_returnflag, l_linestatus, sum(l_quantity), sum(l_extendedprice), sum(l_extendedprice*(1-l_discount)), sum(l_extendedprice*(1-l_discount)*(1+l_tax)), avg(l_quantity), avg(l_extendedprice), avg(l_discount), count(*) FROM lineitem WHERE l_shipdate <= '1998-09-02' GROUP BY l_returnflag, l_linestatus ORDER BY l_returnflag, l_linestatus",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 665167060991.0513,
+     "rows": 4,
+     "text_md5": "0fc0a6f21be1629634a1142a82f79ea5"
+    },
+    "first_ms": 5112.488,
+    "median_ms": 5097.547119999987,
+    "peak_rss_delta_mib": 2.8,
+    "rchar_mib_per_run": 1242.63,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     5097.547,
+     5137.066,
+     5076.421
+    ],
+    "sqlite_heap_high_water_mib": 4.9
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 30185038.3935,
+     "rows": 10,
+     "text_md5": "1bae387b2e888d5f40193a73b17fad10"
+    },
+    "first_ms": 43.019,
+    "median_ms": 34.071385000004284,
+    "peak_rss_delta_mib": 11.2,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     36.32,
+     33.629,
+     34.071,
+     34.036,
+     36.24
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q3",
+   "loop_rows": 14550000,
+   "note": "",
+   "plan": [
+    "SCAN customer",
+    "SEARCH orders USING INDEX orders_cust (o_custkey=?)",
+    "SEARCH lineitem USING INDEX lineitem_order (l_orderkey=?)",
+    "USE TEMP B-TREE FOR GROUP BY",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0729,
+   "same_answer": true,
+   "scan_rows": 150000,
+   "sql": "SELECT l_orderkey, sum(l_extendedprice*(1-l_discount)) AS revenue, o_orderdate, o_shippriority FROM customer, orders, lineitem WHERE c_mktsegment = 'BUILDING' AND c_custkey = o_custkey AND l_orderkey = o_orderkey AND o_orderdate < '1995-03-15' AND l_shipdate > '1995-03-15' GROUP BY l_orderkey, o_orderdate, o_shippriority ORDER BY revenue DESC, o_orderdate, l_orderkey LIMIT 10",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 30185038.3935,
+     "rows": 10,
+     "text_md5": "1bae387b2e888d5f40193a73b17fad10"
+    },
+    "first_ms": 1463.618,
+    "median_ms": 1473.1915889999955,
+    "peak_rss_delta_mib": 0.3,
+    "rchar_mib_per_run": 3498.83,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     1464.864,
+     1487.564,
+     1473.192,
+     1479.16,
+     1472.788
+    ],
+    "sqlite_heap_high_water_mib": 4.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 52523.0,
+     "rows": 5,
+     "text_md5": "2481076761c095ccf72f988d0f5fa6d3"
+    },
+    "first_ms": 34.026,
+    "median_ms": 26.12290199999734,
+    "peak_rss_delta_mib": 3.1,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     26.336,
+     26.123,
+     26.079,
+     26.426,
+     25.504
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q4",
+   "loop_rows": 9000000,
+   "note": "",
+   "plan": [
+    "SCAN orders",
+    "SEARCH lineitem EXISTS USING INDEX lineitem_order (l_orderkey=?)",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.0532,
+   "same_answer": true,
+   "scan_rows": 1500000,
+   "sql": "SELECT o_orderpriority, count(*) FROM orders WHERE o_orderdate >= '1993-07-01' AND o_orderdate < '1993-10-01' AND EXISTS (SELECT 1 FROM lineitem WHERE l_orderkey = o_orderkey AND l_commitdate < l_receiptdate) GROUP BY o_orderpriority ORDER BY o_orderpriority",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 52523.0,
+     "rows": 5,
+     "text_md5": "2481076761c095ccf72f988d0f5fa6d3"
+    },
+    "first_ms": 282.263,
+    "median_ms": 282.2300579999961,
+    "peak_rss_delta_mib": 0.3,
+    "rchar_mib_per_run": 428.74,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     290.608,
+     286.468,
+     281.666,
+     282.23,
+     279.87
+    ],
+    "sqlite_heap_high_water_mib": 4.1
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 261967310.1186,
+     "rows": 5,
+     "text_md5": "448e635c55820a7dcaba00e2ea46249e"
+    },
+    "first_ms": 36.683,
+    "median_ms": 33.492015000007314,
+    "peak_rss_delta_mib": 6.9,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     35.911,
+     33.168,
+     33.492,
+     37.755,
+     32.824
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q5",
+   "loop_rows": 33000000,
+   "note": "",
+   "plan": [
+    "SCAN orders",
+    "SEARCH customer USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH lineitem USING INDEX lineitem_order (l_orderkey=?)",
+    "SEARCH supplier USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH nation USING INTEGER PRIMARY KEY (rowid=?)",
+    "BLOOM FILTER ON region (r_regionkey=?)",
+    "SEARCH region USING INTEGER PRIMARY KEY (rowid=?)",
+    "USE TEMP B-TREE FOR GROUP BY",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0745,
+   "same_answer": true,
+   "scan_rows": 1500000,
+   "sql": "SELECT n_name, sum(l_extendedprice*(1-l_discount)) AS revenue FROM customer, orders, lineitem, supplier, nation, region WHERE c_custkey = o_custkey AND l_orderkey = o_orderkey AND l_suppkey = s_suppkey AND c_nationkey = s_nationkey AND s_nationkey = n_nationkey AND n_regionkey = r_regionkey AND r_name = 'ASIA' AND o_orderdate >= '1994-01-01' AND o_orderdate < '1995-01-01' GROUP BY n_name ORDER BY revenue DESC",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 261967310.11859998,
+     "rows": 5,
+     "text_md5": "448e635c55820a7dcaba00e2ea46249e"
+    },
+    "first_ms": 1425.83,
+    "median_ms": 1428.8922519999971,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 2751.09,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     1417.352,
+     1447.472,
+     1428.892,
+     1429.368,
+     1417.025
+    ],
+    "sqlite_heap_high_water_mib": 2.7
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 123141078.22829932,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 18.605,
+    "median_ms": 17.09992799999327,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     17.1,
+     17.321,
+     17.319,
+     16.945,
+     17.008
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q6",
+   "loop_rows": 6001215,
+   "note": "",
+   "plan": [
+    "SCAN lineitem"
+   ],
+   "plan_ms": 0.0312,
+   "same_answer": true,
+   "scan_rows": 6001215,
+   "sql": "SELECT sum(l_extendedprice*l_discount) FROM lineitem WHERE l_shipdate >= '1994-01-01' AND l_shipdate < '1995-01-01' AND l_discount BETWEEN 0.05 AND 0.07 AND l_quantity < 24",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 123141078.2283,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 703.712,
+    "median_ms": 698.6906980000072,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 768.59,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     698.105,
+     698.526,
+     699.418,
+     705.706,
+     698.691
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 13756556.860599998,
+     "rows": 20,
+     "text_md5": "566affdb609b3ba0591386d00785f615"
+    },
+    "first_ms": 67.697,
+    "median_ms": 60.69287899998699,
+    "peak_rss_delta_mib": 17.6,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     60.693,
+     62.465,
+     55.15,
+     62.369,
+     54.749
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q10",
+   "loop_rows": 14700000,
+   "note": "",
+   "plan": [
+    "SCAN customer",
+    "SEARCH nation USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH orders USING INDEX orders_cust (o_custkey=?)",
+    "SEARCH lineitem USING INDEX lineitem_order (l_orderkey=?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0701,
+   "same_answer": true,
+   "scan_rows": 150000,
+   "sql": "SELECT c_custkey, c_name, sum(l_extendedprice*(1-l_discount)) AS revenue, c_acctbal, n_name FROM customer, orders, lineitem, nation WHERE c_custkey = o_custkey AND l_orderkey = o_orderkey AND o_orderdate >= '1993-10-01' AND o_orderdate < '1994-01-01' AND l_returnflag = 'R' AND c_nationkey = n_nationkey GROUP BY c_custkey, c_name, c_acctbal, n_name ORDER BY revenue DESC, c_custkey LIMIT 20",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 13756556.860599998,
+     "rows": 20,
+     "text_md5": "566affdb609b3ba0591386d00785f615"
+    },
+    "first_ms": 3094.384,
+    "median_ms": 3187.5218790000017,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 7078.78,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     3174.037,
+     3187.522,
+     3209.203
+    ],
+    "sqlite_heap_high_water_mib": 2.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 30988.0,
+     "rows": 2,
+     "text_md5": "d7bc86ec4b6632e1c7660a61de2acb7f"
+    },
+    "first_ms": 46.275,
+    "median_ms": 41.2395399999923,
+    "peak_rss_delta_mib": 3.5,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     41.64,
+     40.476,
+     42.839,
+     41.24,
+     40.881
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q12",
+   "loop_rows": 9000000,
+   "note": "",
+   "plan": [
+    "SCAN orders",
+    "SEARCH lineitem USING INDEX lineitem_order (l_orderkey=?)",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.1203,
+   "same_answer": true,
+   "scan_rows": 1500000,
+   "sql": "SELECT l_shipmode, sum(CASE WHEN o_orderpriority = '1-URGENT' OR o_orderpriority = '2-HIGH' THEN 1 ELSE 0 END), sum(CASE WHEN o_orderpriority <> '1-URGENT' AND o_orderpriority <> '2-HIGH' THEN 1 ELSE 0 END) FROM orders, lineitem WHERE o_orderkey = l_orderkey AND l_shipmode IN ('MAIL', 'SHIP') AND l_commitdate < l_receiptdate AND l_shipdate < l_commitdate AND l_receiptdate >= '1994-01-01' AND l_receiptdate < '1995-01-01' GROUP BY l_shipmode ORDER BY l_shipmode",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 30988.0,
+     "rows": 2,
+     "text_md5": "d7bc86ec4b6632e1c7660a61de2acb7f"
+    },
+    "first_ms": 1439.899,
+    "median_ms": 1458.4035909999784,
+    "peak_rss_delta_mib": 0.1,
+    "rchar_mib_per_run": 998.96,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     1455.59,
+     1462.513,
+     1447.955,
+     1458.404,
+     1460.318
+    ],
+    "sqlite_heap_high_water_mib": 3.1
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 150861.0,
+     "rows": 42,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 104.403,
+    "median_ms": 94.18862300000796,
+    "peak_rss_delta_mib": 7.8,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     93.356,
+     94.56,
+     92.969,
+     94.735,
+     94.189
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q13",
+   "loop_rows": 2550000,
+   "note": "",
+   "plan": [
+    "CO-ROUTINE c_orders",
+    "SCAN customer",
+    "SEARCH orders USING INDEX orders_cust (o_custkey=?) LEFT-JOIN",
+    "SCAN c_orders",
+    "USE TEMP B-TREE FOR GROUP BY",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0547,
+   "same_answer": true,
+   "scan_rows": 150000,
+   "sql": "SELECT c_count, count(*) AS custdist FROM (SELECT c_custkey, count(o_orderkey) AS c_count FROM customer LEFT OUTER JOIN orders ON c_custkey = o_custkey AND o_comment NOT LIKE '%special%requests%' GROUP BY c_custkey) AS c_orders GROUP BY c_count ORDER BY custdist DESC, c_count DESC",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 150861.0,
+     "rows": 42,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 3117.216,
+    "median_ms": 3121.227849000007,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 6064.32,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     3126.657,
+     3121.228,
+     3088.851
+    ],
+    "sqlite_heap_high_water_mib": 4.1
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 16.38077862639553,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 34.592,
+    "median_ms": 27.47281399999224,
+    "peak_rss_delta_mib": 9.3,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     29.123,
+     27.473,
+     25.578,
+     25.881,
+     28.272
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q14",
+   "loop_rows": 12002430,
+   "note": "",
+   "plan": [
+    "SCAN lineitem",
+    "SEARCH part USING INTEGER PRIMARY KEY (rowid=?)"
+   ],
+   "plan_ms": 0.0392,
+   "same_answer": true,
+   "scan_rows": 6001215,
+   "sql": "SELECT 100.0 * sum(CASE WHEN p_type LIKE 'PROMO%' THEN l_extendedprice*(1-l_discount) ELSE 0 END) / sum(l_extendedprice*(1-l_discount)) FROM lineitem, part WHERE l_partkey = p_partkey AND l_shipdate >= '1995-09-01' AND l_shipdate < '1995-10-01'",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 16.38077862639554,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 759.113,
+    "median_ms": 762.845513000002,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 1059.28,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     759.681,
+     757.603,
+     762.846,
+     776.992,
+     763.518
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 208705616.34000003,
+     "rows": 57,
+     "text_md5": "ccefceec0dfd2a980ad9913dc1d896b8"
+    },
+    "first_ms": 86.711,
+    "median_ms": 77.67015600001059,
+    "peak_rss_delta_mib": 20.1,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     79.766,
+     77.171,
+     77.67,
+     78.738,
+     76.291
+    ]
+   },
+   "family": "olap",
+   "id": "tpch-q18",
+   "loop_rows": 6001222,
+   "note": "",
+   "plan": [
+    "SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)",
+    "LIST SUBQUERY 1",
+    "SCAN lineitem USING INDEX lineitem_order",
+    "SEARCH customer USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH lineitem USING INDEX lineitem_order (l_orderkey=?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0692,
+   "same_answer": true,
+   "scan_rows": 6001215,
+   "sql": "SELECT c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice, sum(l_quantity) FROM customer, orders, lineitem WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem GROUP BY l_orderkey HAVING sum(l_quantity) > 300) AND c_custkey = o_custkey AND o_orderkey = l_orderkey GROUP BY c_name, c_custkey, o_orderkey, o_orderdate, o_totalprice ORDER BY o_totalprice DESC, o_orderdate, o_orderkey LIMIT 100",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 208705616.34000003,
+     "rows": 57,
+     "text_md5": "ccefceec0dfd2a980ad9913dc1d896b8"
+    },
+    "first_ms": 973.823,
+    "median_ms": 973.9519820000169,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 839.08,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     959.428,
+     979.608,
+     975.04,
+     973.952,
+     962.935
+    ],
+    "sqlite_heap_high_water_mib": 2.3
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 1000199.9,
+     "rows": 20,
+     "text_md5": "92afdf7ff28e0e982bb7765b4d03cdbe"
+    },
+    "first_ms": 8.112,
+    "median_ms": 7.363533000017242,
+    "peak_rss_delta_mib": 0.1,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     7.274,
+     7.398,
+     7.364,
+     7.33,
+     10.001
+    ]
+   },
+   "family": "memory",
+   "id": "mem-agent-kind",
+   "loop_rows": 1000000,
+   "note": "",
+   "plan": [
+    "SCAN memories",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.026,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT agent_id, kind, count(*), avg(importance) FROM memories GROUP BY agent_id, kind ORDER BY agent_id, kind",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 1000199.9,
+     "rows": 20,
+     "text_md5": "92afdf7ff28e0e982bb7765b4d03cdbe"
+    },
+    "first_ms": 520.706,
+    "median_ms": 521.0627399999908,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 258.84,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     516.451,
+     521.063,
+     524.646,
+     523.291,
+     514.303
+    ],
+    "sqlite_heap_high_water_mib": 4.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 170042670059.35986,
+     "rows": 100,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 8.96,
+    "median_ms": 7.751155999983439,
+    "peak_rss_delta_mib": 0.6,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     7.644,
+     7.751,
+     7.651,
+     7.783,
+     7.865
+    ]
+   },
+   "family": "memory",
+   "id": "mem-daily",
+   "loop_rows": 1000000,
+   "note": "",
+   "plan": [
+    "SCAN memories",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.0284,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT agent_id, ts - ts % 86400 AS day, count(*), avg(importance) FROM memories GROUP BY agent_id, day ORDER BY agent_id, day LIMIT 100",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 170042670059.35986,
+     "rows": 100,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 362.515,
+    "median_ms": 363.07438299999717,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 242.38,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     367.641,
+     361.572,
+     361.317,
+     363.984,
+     363.074
+    ],
+    "sqlite_heap_high_water_mib": 4.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 90035.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 15.164,
+    "median_ms": 13.544310000014548,
+    "peak_rss_delta_mib": 3.9,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     15.768,
+     15.241,
+     13.544,
+     13.479,
+     12.754
+    ]
+   },
+   "family": "memory",
+   "id": "mem-top-sessions",
+   "loop_rows": 1000000,
+   "note": "",
+   "plan": [
+    "CO-ROUTINE (subquery-3)",
+    "CO-ROUTINE (subquery-1)",
+    "SCAN memories USING COVERING INDEX memories_session",
+    "SCAN (subquery-1)",
+    "USE TEMP B-TREE FOR ORDER BY",
+    "SCAN (subquery-3)",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.037,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT session_id, n, rank() OVER (ORDER BY n DESC) FROM (SELECT session_id, count(*) AS n FROM memories GROUP BY session_id) ORDER BY n DESC, session_id LIMIT 10",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 90035.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 55.482,
+    "median_ms": 54.77137699998025,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 15.29,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     54.755,
+     54.751,
+     55.054,
+     56.438,
+     54.771
+    ],
+    "sqlite_heap_high_water_mib": 2.9
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 1000000.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 0.854,
+    "median_ms": 0.5086590000189517,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.545,
+     0.509,
+     0.511,
+     0.48,
+     0.472
+    ]
+   },
+   "family": "memory",
+   "id": "mem-count",
+   "loop_rows": 1000000,
+   "note": "",
+   "plan": [
+    "SCAN memories USING COVERING INDEX memories_session"
+   ],
+   "plan_ms": 0.0258,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT count(*) FROM memories",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 1000000.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 4.398,
+    "median_ms": 4.109704000001102,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 15.29,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     4.14,
+     4.141,
+     4.094,
+     4.057,
+     4.11
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 34029055054.0,
+     "rows": 20,
+     "text_md5": "41d6f5bb9544768e2b34904b777912d1"
+    },
+    "first_ms": 3.567,
+    "median_ms": 2.786987000007457,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     2.733,
+     2.878,
+     3.789,
+     2.787,
+     2.739
+    ]
+   },
+   "family": "memory",
+   "id": "mem-session-newest",
+   "loop_rows": 50,
+   "note": "",
+   "plan": [
+    "SEARCH memories USING INDEX memories_session (session_id=?)"
+   ],
+   "plan_ms": 0.0265,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "SELECT id, ts, kind FROM memories WHERE session_id = 4242 ORDER BY ts DESC LIMIT 20",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 34029055054.0,
+     "rows": 20,
+     "text_md5": "41d6f5bb9544768e2b34904b777912d1"
+    },
+    "first_ms": 0.144,
+    "median_ms": 0.09781299999644943,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.1,
+     0.098,
+     0.093,
+     0.083,
+     0.107
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 0.0,
+     "rows": 1,
+     "text_md5": "eeda7b1d9cdccfe327e46defe9aa3669"
+    },
+    "first_ms": 1.544,
+    "median_ms": 0.6977419999998347,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.746,
+     0.726,
+     0.698,
+     0.663,
+     0.638
+    ]
+   },
+   "family": "memory",
+   "id": "mem-by-id",
+   "loop_rows": 1,
+   "note": "",
+   "plan": [
+    "SEARCH memories USING INTEGER PRIMARY KEY (rowid=?)"
+   ],
+   "plan_ms": 0.0172,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "SELECT body FROM memories WHERE id = 7777",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 0.0,
+     "rows": 1,
+     "text_md5": "eeda7b1d9cdccfe327e46defe9aa3669"
+    },
+    "first_ms": 0.04,
+    "median_ms": 0.025768000000425673,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.047,
+     0.031,
+     0.026,
+     0.026,
+     0.024
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 5010.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 2.338,
+    "median_ms": 1.6567899999984093,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     1.748,
+     1.683,
+     1.657,
+     1.63,
+     1.627
+    ]
+   },
+   "family": "memory",
+   "id": "mem-session-range",
+   "loop_rows": 250000,
+   "note": "",
+   "plan": [
+    "SEARCH memories USING COVERING INDEX memories_session (session_id>? AND session_id<?)"
+   ],
+   "plan_ms": 0.022,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "SELECT count(*) FROM memories WHERE session_id BETWEEN 100 AND 199",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 5010.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 0.218,
+    "median_ms": 0.1578349999817874,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.161,
+     0.158,
+     0.153,
+     0.151,
+     0.191
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": null,
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 34039991720.0,
+     "rows": 20,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 3.061,
+    "median_ms": 2.0583380000118723,
+    "peak_rss_delta_mib": 0.1,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     2.091,
+     2.058,
+     1.983,
+     2.207,
+     2.023
+    ]
+   },
+   "family": "memory",
+   "id": "mem-agent-newest",
+   "loop_rows": 1000000,
+   "note": "looks like a lookup, but no index covers agent_id",
+   "plan": [
+    "SCAN memories",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0212,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT id, ts FROM memories WHERE agent_id = 3 ORDER BY ts DESC LIMIT 20",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 34039991720.0,
+     "rows": 20,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 104.004,
+    "median_ms": 103.34596699999565,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 224.22,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     103.279,
+     103.846,
+     104.162,
+     103.346,
+     103.327
+    ],
+    "sqlite_heap_high_water_mib": 2.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN b.id, count(*) AS followers ORDER BY followers DESC, b.id LIMIT 10",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 107848.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 149.857,
+    "median_ms": 124.45900799997389,
+    "peak_rss_delta_mib": 79.3,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     142.171,
+     118.075,
+     125.77,
+     118.051,
+     124.459
+    ]
+   },
+   "family": "graph",
+   "id": "g-top-followed",
+   "loop_rows": 19000000,
+   "note": "",
+   "plan": [
+    "SCAN b",
+    "SEARCH k USING INDEX knows_dst (dst=?)",
+    "SEARCH a USING INTEGER PRIMARY KEY (rowid=?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0373,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT b.id, count(*) AS followers FROM person a JOIN knows k ON k.src = a.id JOIN person b ON b.id = k.dst GROUP BY b.id ORDER BY followers DESC, b.id LIMIT 10",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 107848.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 16323.377,
+    "median_ms": 16442.551624999993,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 38449.04,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     16529.007,
+     16442.552,
+     16026.279
+    ],
+    "sqlite_heap_high_water_mib": 2.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.region, b.region, count(*) ORDER BY a.region, b.region",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 5000900.0,
+     "rows": 100,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 59.698,
+    "median_ms": 70.8586490000016,
+    "peak_rss_delta_mib": 31.2,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     58.483,
+     71.114,
+     67.287,
+     70.859,
+     73.453
+    ]
+   },
+   "family": "graph",
+   "id": "g-region-pairs",
+   "loop_rows": 11000000,
+   "note": "",
+   "plan": [
+    "SCAN a",
+    "SEARCH k USING COVERING INDEX knows_src (src=?)",
+    "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.0457,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT a.region, b.region, count(*) FROM person a JOIN knows k ON k.src = a.id JOIN person b ON b.id = k.dst GROUP BY a.region, b.region ORDER BY a.region, b.region",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 5000900.0,
+     "rows": 100,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 8063.47,
+    "median_ms": 8118.52829999998,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 13270.11,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     8178.033,
+     8118.528,
+     8083.261
+    ],
+    "sqlite_heap_high_water_mib": 4.3
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.region, avg(b.age), count(*) ORDER BY a.region",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 5000521.002595919,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 69.152,
+    "median_ms": 64.00462499999549,
+    "peak_rss_delta_mib": 44.9,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     74.476,
+     59.485,
+     64.005,
+     59.766,
+     76.46
+    ]
+   },
+   "family": "graph",
+   "id": "g-friend-age",
+   "loop_rows": 11000000,
+   "note": "",
+   "plan": [
+    "SCAN a",
+    "SEARCH k USING COVERING INDEX knows_src (src=?)",
+    "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.0367,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT a.region, avg(b.age), count(*) FROM person a JOIN knows k ON k.src = a.id JOIN person b ON b.id = k.dst GROUP BY a.region ORDER BY a.region",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 5000521.002595919,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 7081.259,
+    "median_ms": 7216.588083000033,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 13272.06,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     7216.588,
+     7132.436,
+     7328.998
+    ],
+    "sqlite_heap_high_water_mib": 4.3
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person {region: 3})-[:KNOWS]->(:Person)-[:KNOWS]->(c:Person) RETURN count(DISTINCT c)",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 486818.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 141.317,
+    "median_ms": 136.87282199998663,
+    "peak_rss_delta_mib": 34.2,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     147.688,
+     136.71,
+     141.963,
+     135.891,
+     136.873
+    ]
+   },
+   "family": "graph",
+   "id": "g-two-hop-region",
+   "loop_rows": 61000000,
+   "note": "",
+   "plan": [
+    "USE TEMP B-TREE FOR count(DISTINCT)",
+    "SCAN a",
+    "SEARCH k1 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH k2 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"
+   ],
+   "plan_ms": 0.0448,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT count(DISTINCT c.id) FROM person a JOIN knows k1 ON k1.src = a.id JOIN person b ON b.id = k1.dst JOIN knows k2 ON k2.src = b.id JOIN person c ON c.id = k2.dst WHERE a.region = 3",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 486818.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 6948.611,
+    "median_ms": 6907.021007000026,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 13284.65,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     6899.32,
+     6907.021,
+     6963.914
+    ],
+    "sqlite_heap_high_water_mib": 4.2
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person)-[:KNOWS]->(:Person)-[:KNOWS]->(c:Person) RETURN a.region, count(*) ORDER BY a.region",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 25000045.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 522.718,
+    "median_ms": 527.6481850000323,
+    "peak_rss_delta_mib": 228.1,
+    "rchar_mib_per_run": 0.01,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     547.977,
+     531.516,
+     527.648,
+     514.11,
+     522.085
+    ]
+   },
+   "family": "graph",
+   "id": "g-two-hop-all",
+   "loop_rows": 61000000,
+   "note": "the heaviest: every two-hop path",
+   "plan": [
+    "SCAN a",
+    "SEARCH k1 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH k2 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
+    "USE TEMP B-TREE FOR GROUP BY"
+   ],
+   "plan_ms": 0.0489,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT a.region, count(*) FROM person a JOIN knows k1 ON k1.src = a.id JOIN person b ON b.id = k1.dst JOIN knows k2 ON k2.src = b.id JOIN person c ON c.id = k2.dst GROUP BY a.region ORDER BY a.region",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 25000045.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 51289.812,
+    "median_ms": 52256.62245000001,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 108195.39,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     52256.622
+    ],
+    "sqlite_heap_high_water_mib": 5.4
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person {region: 1})-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person)-[:KNOWS]->(a) RETURN count(*)",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 16.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 233.682,
+    "median_ms": 230.46140700000706,
+    "peak_rss_delta_mib": 57.9,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     240.094,
+     230.395,
+     230.461,
+     232.924,
+     223.062
+    ]
+   },
+   "family": "graph",
+   "id": "g-triangles-region",
+   "loop_rows": 286000000,
+   "note": "",
+   "plan": [
+    "SCAN a",
+    "SEARCH k1 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH k2 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH k3 USING COVERING INDEX knows_src (src=? AND dst=?)",
+    "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"
+   ],
+   "plan_ms": 0.0549,
+   "same_answer": true,
+   "scan_rows": 1000000,
+   "sql": "SELECT count(*) FROM person a JOIN knows k1 ON k1.src = a.id JOIN person b ON b.id = k1.dst JOIN knows k2 ON k2.src = b.id JOIN person c ON c.id = k2.dst JOIN knows k3 ON k3.src = c.id AND k3.dst = a.id WHERE a.region = 1",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 16.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 5574.241,
+    "median_ms": 5640.159377000032,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 12501.62,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     5685.189,
+     5611.404,
+     5640.159
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": "analytics",
+   "cypher": "MATCH (a:Person {id: 4242})-[:KNOWS*0..]->(b:Person) RETURN count(DISTINCT b)",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 588216.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 174.92,
+    "median_ms": 158.1771529999969,
+    "peak_rss_delta_mib": 128.3,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     168.17,
+     158.177,
+     155.87,
+     160.09,
+     157.157
+    ]
+   },
+   "family": "graph",
+   "id": "g-reach-all",
+   "loop_rows": 5,
+   "note": "unbounded variable length: everything reachable from one person",
+   "plan": [
+    "CO-ROUTINE r",
+    "SETUP",
+    "SCAN CONSTANT ROW",
+    "RECURSIVE STEP",
+    "SCAN r",
+    "SEARCH k USING COVERING INDEX knows_src (src=?)",
+    "SCAN r"
+   ],
+   "plan_ms": 0.0357,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "WITH RECURSIVE r(n) AS (SELECT 4242 UNION SELECT k.dst FROM r JOIN knows k ON k.src = r.n) SELECT count(*) FROM r",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 588216.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 4534.992,
+    "median_ms": 4508.856519999995,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 6587.14,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     4629.214,
+     4386.658,
+     4508.857
+    ],
+    "sqlite_heap_high_water_mib": 6.2
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": "MATCH (a:Person {id: 4242})-[:KNOWS]->()-[:KNOWS]->(c:Person) WHERE c <> a AND NOT (a)-[:KNOWS]->(c) RETURN c.id, count(*) AS mutual ORDER BY mutual DESC, c.id LIMIT 10",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 107402.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 6.476,
+    "median_ms": 5.850153999972463,
+    "peak_rss_delta_mib": 0.2,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     5.845,
+     5.901,
+     6.136,
+     5.81,
+     5.85
+    ]
+   },
+   "family": "graph",
+   "id": "g-recommend",
+   "loop_rows": 60,
+   "note": "",
+   "plan": [
+    "SEARCH k1 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH k2 USING COVERING INDEX knows_src (src=?)",
+    "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)",
+    "CORRELATED SCALAR SUBQUERY 1",
+    "SEARCH k3 USING COVERING INDEX knows_src (src=? AND dst=?)",
+    "USE TEMP B-TREE FOR GROUP BY",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.059,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "SELECT c.id, count(*) AS mutual FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person c ON c.id = k2.dst WHERE k1.src = 4242 AND c.id <> 4242 AND NOT EXISTS (SELECT 1 FROM knows k3 WHERE k3.src = 4242 AND k3.dst = c.id) GROUP BY c.id ORDER BY mutual DESC, c.id LIMIT 10",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 107402.0,
+     "rows": 10,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 0.207,
+    "median_ms": 0.07249499998351894,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.089,
+     0.058,
+     0.085,
+     0.061,
+     0.072
+    ],
+    "sqlite_heap_high_water_mib": 2.2
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": "MATCH (a:Person {id: 4242})-[:KNOWS]->(b:Person) RETURN b.id, b.name ORDER BY b.id",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 909438.0,
+     "rows": 5,
+     "text_md5": "133468ac3d71a9445529bacd3210a124"
+    },
+    "first_ms": 3.435,
+    "median_ms": 2.803067000002102,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     2.805,
+     2.704,
+     2.79,
+     3.276,
+     2.803
+    ]
+   },
+   "family": "graph",
+   "id": "g-neighbours",
+   "loop_rows": 11,
+   "note": "",
+   "plan": [
+    "SEARCH a USING INTEGER PRIMARY KEY (rowid=?)",
+    "SEARCH k USING COVERING INDEX knows_src (src=?)",
+    "SEARCH b USING INTEGER PRIMARY KEY (rowid=?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+   ],
+   "plan_ms": 0.0354,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "SELECT b.id, b.name FROM person a JOIN knows k ON k.src = a.id JOIN person b ON b.id = k.dst WHERE a.id = 4242 ORDER BY b.id",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 909438.0,
+     "rows": 5,
+     "text_md5": "133468ac3d71a9445529bacd3210a124"
+    },
+    "first_ms": 0.077,
+    "median_ms": 0.060393000012481934,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.039,
+     0.06,
+     0.063,
+     0.031,
+     0.061
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": "MATCH (p:Person {id: 4242}) RETURN p.name, p.region, p.age",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 61.0,
+     "rows": 1,
+     "text_md5": "c75399b7730edb9a5fc2e7891e79ef37"
+    },
+    "first_ms": 1.285,
+    "median_ms": 0.8199989999866375,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.831,
+     0.832,
+     0.778,
+     0.807,
+     0.82
+    ]
+   },
+   "family": "graph",
+   "id": "g-node",
+   "loop_rows": 1,
+   "note": "",
+   "plan": [
+    "SEARCH person USING INTEGER PRIMARY KEY (rowid=?)"
+   ],
+   "plan_ms": 0.0177,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "SELECT name, region, age FROM person WHERE id = 4242",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 61.0,
+     "rows": 1,
+     "text_md5": "c75399b7730edb9a5fc2e7891e79ef37"
+    },
+    "first_ms": 0.034,
+    "median_ms": 0.025346999962039263,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.028,
+     0.029,
+     0.025,
+     0.023,
+     0.022
+    ],
+    "sqlite_heap_high_water_mib": 2.1
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": "MATCH (a:Person {id: 4242})-[:KNOWS*1..3]->(b:Person) RETURN count(DISTINCT b)",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 153.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 94.353,
+    "median_ms": 71.16420299996662,
+    "peak_rss_delta_mib": 221.8,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     105.678,
+     70.916,
+     102.758,
+     69.262,
+     71.164
+    ]
+   },
+   "family": "graph",
+   "id": "g-var-1-3",
+   "loop_rows": 10,
+   "note": "",
+   "plan": [
+    "CO-ROUTINE r",
+    "SETUP",
+    "SEARCH knows USING COVERING INDEX knows_src (src=?)",
+    "RECURSIVE STEP",
+    "SCAN r",
+    "SEARCH k USING COVERING INDEX knows_src (src=?)",
+    "USE TEMP B-TREE FOR count(DISTINCT)",
+    "SCAN r"
+   ],
+   "plan_ms": 0.0816,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "WITH RECURSIVE r(n, d) AS (SELECT dst, 1 FROM knows WHERE src = 4242 UNION SELECT k.dst, r.d + 1 FROM r JOIN knows k ON k.src = r.n WHERE r.d < 3) SELECT count(DISTINCT n) FROM r",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 153.0,
+     "rows": 1,
+     "text_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    "first_ms": 0.326,
+    "median_ms": 0.1511520000008204,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.162,
+     0.155,
+     0.151,
+     0.145,
+     0.14
+    ],
+    "sqlite_heap_high_water_mib": 2.4
+   }
+  },
+  {
+   "caller_hint": null,
+   "cypher": "MATCH p = shortestPath((a:Person {id: 4242})-[:KNOWS*..4]->(b:Person {id: 77})) RETURN length(p)",
+   "duckdb": {
+    "checksum": {
+     "numeric_sum": 0.0,
+     "rows": 1,
+     "text_md5": "6adf97f83acf6453d4a6a4b1070f3754"
+    },
+    "first_ms": 60.041,
+    "median_ms": 58.49532999997109,
+    "peak_rss_delta_mib": 128.3,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     60.841,
+     57.511,
+     59.698,
+     58.495,
+     56.976
+    ]
+   },
+   "family": "graph",
+   "id": "g-shortest",
+   "loop_rows": 5,
+   "note": "",
+   "plan": [
+    "CO-ROUTINE r",
+    "SETUP",
+    "SCAN CONSTANT ROW",
+    "RECURSIVE STEP",
+    "SCAN r",
+    "SEARCH k USING COVERING INDEX knows_src (src=?)",
+    "SEARCH r"
+   ],
+   "plan_ms": 0.0411,
+   "same_answer": true,
+   "scan_rows": 0,
+   "sql": "WITH RECURSIVE r(n, d) AS (SELECT 4242, 0 UNION SELECT k.dst, r.d + 1 FROM r JOIN knows k ON k.src = r.n WHERE r.d < 4) SELECT min(d) FROM r WHERE n = 77",
+   "sqlite": {
+    "checksum": {
+     "numeric_sum": 0.0,
+     "rows": 1,
+     "text_md5": "6adf97f83acf6453d4a6a4b1070f3754"
+    },
+    "first_ms": 0.975,
+    "median_ms": 0.6136339999898155,
+    "peak_rss_delta_mib": 0.0,
+    "rchar_mib_per_run": 0.0,
+    "read_bytes_mib_per_run": 0.0,
+    "samples_ms": [
+     0.709,
+     0.642,
+     0.614,
+     0.588,
+     0.607
+    ],
+    "sqlite_heap_high_water_mib": 2.3
+   }
+  }
+ ],
+ "threads": 4,
+ "versions": {
+  "apsw": "3.54.1.0",
+  "duckdb": "2.0.1",
+  "pyarrow": "26.0.1",
+  "sqlite": "3.54.1"
+ }
+}

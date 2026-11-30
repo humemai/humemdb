@@ -1,0 +1,9 @@
+# GitHub Actions run 46389719428, job oracle, ubuntu26 20261122.9.1, 2026-11-30 UTC
+7.0.0-1020-azure
+4
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       928Mi        13Gi        43Mi       1.2Gi        14Gi
+Swap:          3.0Gi          0B       3.0Gi
+Filesystem     Type 1K-blocks     Used Available Use% Mounted on
+/dev/root      ext4 151361008 60466668  90877956  40% /
+Model name:                              AMD EPYC 7763 64-Core Processor

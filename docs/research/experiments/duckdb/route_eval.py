@@ -141,8 +141,10 @@ def main(res, llm_ms):
     for name, (pick, kind) in approaches.items():
         if kind == "plan":
             dec = "%.3f ms median (EXPLAIN QUERY PLAN + estimate)" % sorted(st["plan_ms"] for st in sts)[len(sts) // 2]
-        elif name.startswith("b"):
-            dec = "%.0f us (Python regex; plan already known for b2)" % max(decision_us(lambda s: pick(s), st) for st in sts)
+        elif name.startswith("b1"):
+            dec = "%.0f us (Python regular expressions)" % max(decision_us(lambda s: pick(s), st) for st in sts)
+        elif name.startswith("b2"):
+            dec = "%.0f us + the plan (see c)" % max(decision_us(lambda s: pick(s), st) for st in sts)
         else:
             dec = "0"
         score(name, pick, dec)
@@ -155,19 +157,35 @@ def main(res, llm_ms):
 
     # d. feedback: per statement fingerprint, K executions; first on SQLite (or on b2's pick), the other engine once,
     # then the faster one. Time lost is summed over the K executions; agreement is the pick at the last execution.
+    def feedback(st, k, seed, explore_ms, bounded):
+        t = {e: st[e]["median_ms"] for e in ("sqlite", "duckdb")}
+        best = min(t.values())
+        first = "duckdb" if seed(st) else "sqlite"
+        other = "sqlite" if first == "duckdb" else "duckdb"
+        losses, last = [t[first] - best], first
+        if k >= 2 and t[first] >= explore_ms:
+            if bounded and t[other] >= t[first]:
+                losses.append(t[first])  # the other engine is stopped at the first one's time, then the first reruns
+            else:
+                losses.append(t[other] - best)
+                last = min(t, key=t.get)
+            losses += [t[last] - best] * (k - 2)
+        else:
+            losses += [t[first] - best] * (k - 1)
+        return sum(losses), last
+
+    variants = (("SQLite first", lambda st: False, 0, False),
+                ("b2 first, explore at 10 ms+", shape_plan, 10, False),
+                ("b2 first, explore at 10 ms+, the other engine stopped at the first one's time", shape_plan, 10, True))
     for k in (1, 10):
-        for seed_name, seed in (("SQLite first", lambda st: False), ("b2 first, explore at 10 ms+", shape_plan)):
+        for seed_name, seed, explore_ms, bounded in variants:
+            if k == 1 and seed_name != "SQLite first" and bounded:
+                continue
             lost, agree, worst = 0.0, 0, (0.0, "")
             for st in sts:
-                best = min(st["sqlite"]["median_ms"], st["duckdb"]["median_ms"])
-                first = "duckdb" if seed(st) else "sqlite"
-                other = "sqlite" if first == "duckdb" else "duckdb"
-                # SQLite first always tries the other engine once; b2 first tries it only when its pick took 10 ms+.
-                explore = seed_name == "SQLite first" or st[first]["median_ms"] >= 10
-                seq = ([first, other] + [st["best"]] * k)[:k] if explore else [first] * k
-                loss = sum(st[e]["median_ms"] - best for e in seq)
+                loss, last = feedback(st, k, seed, explore_ms, bounded)
                 lost += loss
-                agree += seq[-1] == st["best"]
+                agree += last == st["best"]
                 if loss > worst[0]:
                     worst = (loss, st["id"])
             score_rows.append([f"d. feedback, {seed_name}, {k} run{'s' if k > 1 else ''} per statement",

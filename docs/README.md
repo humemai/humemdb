@@ -93,6 +93,7 @@ Smaller choices that the newest notes do not move (mapping format, result values
 | [State and consistency](research/state-and-consistency.md) | What is the source of truth, what can fail, and what does a query see? | [#9](https://github.com/humemai/humemdb/issues/9), [#12](https://github.com/humemai/humemdb/issues/12) |
 | [Analytics path](research/analytics-path.md) | Should DuckDB attach to the SQLite file or keep a copy? | [#10](https://github.com/humemai/humemdb/issues/10) |
 | [Routing and dialect](research/routing-and-dialect.md) | Which engine runs a query, and which SQL do users write? | [#11](https://github.com/humemai/humemdb/issues/11) |
+| [DuckDB integration](research/duckdb-integration.md) | How should DuckDB be connected, and how is a query routed to it? | [#22](https://github.com/humemai/humemdb/issues/22), [#11](https://github.com/humemai/humemdb/issues/11) |
 | [Concurrency and durability](research/concurrency-and-durability.md) | How do writers and readers share the file, and what does a commit survive? | [#13](https://github.com/humemai/humemdb/issues/13), [#17](https://github.com/humemai/humemdb/issues/17) |
 | [Vector path](research/vector-path.md) | `vec1`, tiervec, or both? | [#14](https://github.com/humemai/humemdb/issues/14) |
 | [Embedding the engines](research/embedding-engines.md) | How are the engines built into the library, at what size and licence? | [#16](https://github.com/humemai/humemdb/issues/16) |

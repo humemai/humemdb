@@ -1,0 +1,620 @@
+//! The overhead of `humemdb-cypher` against hand-written SQL for the same question on the same
+//! SQLite tables (issue #96). For each statement it measures the compile time and its peak
+//! allocation, and for each side (compiled, hand-written) the SQLite plan, the program length,
+//! the run-time counters, the memory high-water mark, the pages read cold and warm, and the
+//! execution time, both sides interleaved on one connection. One JSON object per line.
+//!
+//! Usage: `humemdb-overhead --part <part> --out <file.jsonl> [--budget-ms N] [--dir D]
+//! [--commit SHA]`, with part one of conformance, tpch-small, tpch-large, ldbc-small,
+//! ldbc-large, labels-small, labels-large, or the same with `-tiny` for a smoke run.
+//! The rules, the method, and the results are in docs/research/cypher-overhead.md.
+
+mod workloads;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Instant;
+
+use humemdb_conformance::Suite;
+use humemdb_conformance::cypher::{Adapted, adapt};
+use humemdb_cypher::{Dialect, Options, Step, compile};
+use rusqlite::types::{Value as Sql, ValueRef};
+use rusqlite::{Connection, Statement, StatementStatus, ffi};
+use serde_json::{Value, json};
+
+use workloads::{Pair, Workload};
+
+// Every Rust allocation is counted, so the peak of one `compile` call can be read. SQLite
+// allocates through its own allocator and is read through `sqlite3_status64` instead.
+struct Counting;
+
+static CUR: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(by: usize) {
+    let now = CUR.fetch_add(by, Relaxed) + by;
+    PEAK.fetch_max(now, Relaxed);
+    TOTAL.fetch_add(by, Relaxed);
+    COUNT.fetch_add(1, Relaxed);
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc(l) };
+        if !p.is_null() {
+            grew(l.size());
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe { System.dealloc(p, l) };
+        CUR.fetch_sub(l.size(), Relaxed);
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        let q = unsafe { System.realloc(p, l, new) };
+        if !q.is_null() {
+            if new >= l.size() {
+                grew(new - l.size());
+            } else {
+                CUR.fetch_sub(l.size() - new, Relaxed);
+                COUNT.fetch_add(1, Relaxed);
+            }
+        }
+        q
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+struct Config {
+    part: String,
+    out: PathBuf,
+    dir: PathBuf,
+    budget_ns: u64,
+    commit: String,
+    /// The A/A check of a timed study: the hand-written SQL stands in for the compiled side.
+    aa: bool,
+}
+
+fn args() -> Result<Config, String> {
+    let mut c = Config {
+        part: String::new(),
+        out: PathBuf::from("overhead.jsonl"),
+        dir: std::env::temp_dir(),
+        budget_ns: 300_000_000,
+        commit: String::new(),
+        aa: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        let v = it.next().ok_or(format!("{a} needs a value"))?;
+        match a.as_str() {
+            "--part" => c.part = v,
+            "--out" => c.out = v.into(),
+            "--dir" => c.dir = v.into(),
+            "--budget-ms" => c.budget_ns = v.parse::<u64>().map_err(|e| e.to_string())? * 1_000_000,
+            "--commit" => c.commit = v,
+            "--aa" => c.aa = v == "1",
+            _ => return Err(format!("unknown argument {a}")),
+        }
+    }
+    if c.part.is_empty() {
+        return Err("--part is required".into());
+    }
+    Ok(c)
+}
+
+fn summary(mut ns: Vec<u64>) -> Value {
+    if ns.is_empty() {
+        return Value::Null;
+    }
+    ns.sort_unstable();
+    let q = |p: f64| ns[((ns.len() - 1) as f64 * p).round() as usize];
+    json!({"n": ns.len(), "median": q(0.5), "p10": q(0.1), "p90": q(0.9), "min": ns[0], "max": ns[ns.len() - 1]})
+}
+
+fn to_sql(v: &Value, as_json: bool) -> Sql {
+    if as_json {
+        return Sql::Text(v.to_string());
+    }
+    match v {
+        Value::Null => Sql::Null,
+        Value::Bool(b) => Sql::Integer(i64::from(*b)),
+        Value::Number(n) => n
+            .as_i64()
+            .map_or_else(|| Sql::Real(n.as_f64().unwrap_or(f64::NAN)), Sql::Integer),
+        Value::String(s) => Sql::Text(s.clone()),
+        v => Sql::Text(v.to_string()),
+    }
+}
+
+/// How a side gets its values: by position (the compiled program) or by `$name` (hand SQL).
+enum Binds {
+    Positional(Vec<Sql>),
+    Named(Value),
+}
+
+fn bind(st: &mut Statement<'_>, b: &Binds) -> rusqlite::Result<()> {
+    match b {
+        Binds::Positional(v) => {
+            for (i, x) in v.iter().enumerate() {
+                st.raw_bind_parameter(i + 1, x)?;
+            }
+        }
+        Binds::Named(p) => {
+            for i in 1..=st.parameter_count() {
+                let name = st
+                    .parameter_name(i)
+                    .map(|n| n[1..].to_owned())
+                    .unwrap_or_default();
+                let v = to_sql(p.get(&name).unwrap_or(&Value::Null), false);
+                st.raw_bind_parameter(i, v)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn render(v: ValueRef<'_>) -> String {
+    match v {
+        ValueRef::Null => "null".into(),
+        ValueRef::Integer(i) => i.to_string(),
+        // 1 and 1.0 are the same row here; the conformance suite judges types
+        ValueRef::Real(f) if f.fract() == 0.0 && f.abs() < 1e15 => (f as i64).to_string(),
+        ValueRef::Real(f) => format!("{f:.9e}"),
+        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+        ValueRef::Blob(b) => format!("{b:?}"),
+    }
+}
+
+/// Run to the end. With `keep`, return the rows rendered as text, sorted (a multiset).
+fn drain(st: &mut Statement<'_>, keep: bool) -> rusqlite::Result<(usize, Vec<String>)> {
+    let cols = st.column_count();
+    let mut rows = st.raw_query();
+    let (mut n, mut out) = (0, Vec::new());
+    while let Some(row) = rows.next()? {
+        n += 1;
+        let mut line = Vec::with_capacity(cols);
+        for i in 0..cols {
+            let v = row.get_ref(i)?;
+            if keep {
+                line.push(render(v));
+            } else {
+                std::hint::black_box(v);
+            }
+        }
+        if keep {
+            out.push(line.join("\u{1f}"));
+        }
+    }
+    out.sort();
+    Ok((n, out))
+}
+
+fn digest(rows: &[String]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for r in rows {
+        for b in r.bytes().chain(*b"\n") {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// Page cache hits and misses of a connection since the last reset.
+fn pages(db: &Connection, reset: bool) -> (i64, i64) {
+    let mut out = [0i64; 2];
+    for (i, op) in [
+        ffi::SQLITE_DBSTATUS_CACHE_HIT,
+        ffi::SQLITE_DBSTATUS_CACHE_MISS,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut cur, mut hi) = (0, 0);
+        // SAFETY: the handle is live for the borrow of `db`, and the out-pointers are locals.
+        unsafe { ffi::sqlite3_db_status(db.handle(), op, &mut cur, &mut hi, i32::from(reset)) };
+        out[i] = i64::from(cur);
+    }
+    (out[0], out[1])
+}
+
+/// SQLite's memory in use, and its high-water mark (reset to the current value on request).
+fn memory(reset: bool) -> (i64, i64) {
+    let (mut cur, mut hi) = (0i64, 0i64);
+    // SAFETY: the out-pointers are locals.
+    unsafe {
+        ffi::sqlite3_status64(
+            ffi::SQLITE_STATUS_MEMORY_USED,
+            &mut cur,
+            &mut hi,
+            i32::from(reset),
+        )
+    };
+    (cur, hi)
+}
+
+fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.execute_batch("PRAGMA foreign_keys = ON;")?;
+    Ok(db)
+}
+
+fn build(dir: &Path, w: &Workload) -> rusqlite::Result<PathBuf> {
+    let path = dir.join(format!("humemdb-overhead-{}.sqlite", w.name));
+    let _ = std::fs::remove_file(&path);
+    let db = Connection::open(&path)?;
+    // loaded in any order, then checked as a whole
+    db.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    db.execute_batch(&w.schema)?;
+    workloads::fill(&db, &w.fill)?;
+    let broken: i64 = db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get(0)
+    })?;
+    if broken > 0 {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "{}: {broken} rows break a foreign key",
+            w.name
+        )));
+    }
+    Ok(path)
+}
+
+/// Everything about one side except its execution time.
+fn side(db: &Connection, file: &Path, sql: &str, b: &Binds) -> rusqlite::Result<Value> {
+    let mut prep = Vec::new();
+    let t0 = Instant::now();
+    while prep.len() < 20 || (prep.len() < 500 && t0.elapsed().as_millis() < 50) {
+        let t = Instant::now();
+        let st = db.prepare(sql)?;
+        prep.push(t.elapsed().as_nanos() as u64);
+        drop(st);
+    }
+    let mut plan = Vec::new();
+    {
+        let mut st = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        bind(&mut st, b)?;
+        let mut rows = st.raw_query();
+        while let Some(r) = rows.next()? {
+            let (id, parent, detail): (i64, i64, String) = (r.get(0)?, r.get(1)?, r.get(3)?);
+            plan.push(format!("{id}|{parent}|{detail}"));
+        }
+    }
+    let ops = {
+        let mut st = db.prepare(&format!("EXPLAIN {sql}"))?;
+        bind(&mut st, b)?;
+        drain(&mut st, false)?.0
+    };
+    let cold = {
+        let c = open(file)?;
+        let mut st = c.prepare(sql)?;
+        bind(&mut st, b)?;
+        pages(&c, true);
+        drain(&mut st, false)?;
+        pages(&c, true)
+    };
+    let mut st = db.prepare(sql)?;
+    bind(&mut st, b)?;
+    drain(&mut st, false)?;
+    drain(&mut st, false)?;
+    let counters = [
+        StatementStatus::VmStep,
+        StatementStatus::FullscanStep,
+        StatementStatus::Sort,
+        StatementStatus::AutoIndex,
+    ];
+    for s in counters {
+        st.reset_status(s);
+    }
+    pages(db, true);
+    let (base, _) = memory(true);
+    let (rows, kept) = drain(&mut st, true)?;
+    let (_, high) = memory(false);
+    let warm = pages(db, true);
+    Ok(json!({
+        "sql": sql,
+        "prepare_ns": summary(prep),
+        "plan": plan,
+        "program_ops": ops,
+        "vm_steps": st.get_status(StatementStatus::VmStep),
+        "fullscan_steps": st.get_status(StatementStatus::FullscanStep),
+        "sorts": st.get_status(StatementStatus::Sort),
+        "autoindexes": st.get_status(StatementStatus::AutoIndex),
+        "statement_bytes": st.get_status(StatementStatus::MemUsed),
+        "memory_peak_bytes": high - base,
+        "pages_warm": warm.0 + warm.1,
+        "pages_cold_read": cold.1,
+        "pages_cold_total": cold.0 + cold.1,
+        "rows": rows,
+        "digest": digest(&kept),
+    }))
+}
+
+fn time_one(st: &mut Statement<'_>) -> rusqlite::Result<u64> {
+    let t = Instant::now();
+    drain(st, false)?;
+    Ok(t.elapsed().as_nanos() as u64)
+}
+
+/// Execution times of both sides, interleaved (ABAB, then BABA) within the budget.
+fn timing(
+    db: &Connection,
+    a: (&str, &Binds),
+    b: Option<(&str, &Binds)>,
+    budget_ns: u64,
+) -> rusqlite::Result<(Vec<u64>, Vec<u64>)> {
+    let mut sa = db.prepare(a.0)?;
+    bind(&mut sa, a.1)?;
+    let mut sb = match b {
+        Some((sql, bb)) => {
+            let mut s = db.prepare(sql)?;
+            bind(&mut s, bb)?;
+            Some(s)
+        }
+        None => None,
+    };
+    let mut one = time_one(&mut sa)?;
+    if let Some(s) = sb.as_mut() {
+        one += time_one(s)?;
+    }
+    let n = (budget_ns / one.max(1)).clamp(5, 1000);
+    let (mut ta, mut tb) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let hand_first = i % 2 == 1;
+        if hand_first && let Some(s) = sb.as_mut() {
+            tb.push(time_one(s)?);
+        }
+        ta.push(time_one(&mut sa)?);
+        if !hand_first && let Some(s) = sb.as_mut() {
+            tb.push(time_one(s)?);
+        }
+    }
+    Ok((ta, tb))
+}
+
+struct Compiled {
+    sql: String,
+    binds: Binds,
+    record: Value,
+}
+
+fn compile_side(q: &str, ad: &Adapted, params: &Value, budget_ns: u64) -> Result<Compiled, Value> {
+    let opts = Options::default();
+    let go = || compile(q, &ad.mapping, Dialect::Sqlite, &opts);
+    let program = match go() {
+        Ok(p) => p,
+        Err(e) => return Err(json!({"ok": false, "error": e.to_string()})),
+    };
+    let Some(Step::Query { sql, binds }) = program.steps.first() else {
+        return Err(json!({"ok": false, "error": "no step"}));
+    };
+    for _ in 0..3 {
+        std::hint::black_box(go().ok());
+    }
+    let (mut times, t0) = (Vec::new(), Instant::now());
+    while times.len() < 20
+        || (times.len() < 2000 && (t0.elapsed().as_nanos() as u64) < budget_ns / 2)
+    {
+        let t = Instant::now();
+        let p = go();
+        times.push(t.elapsed().as_nanos() as u64);
+        drop(std::hint::black_box(p));
+    }
+    let base = CUR.load(Relaxed);
+    PEAK.store(base, Relaxed);
+    let (total0, count0) = (TOTAL.load(Relaxed), COUNT.load(Relaxed));
+    let p = go();
+    let (peak, total, count) = (
+        PEAK.load(Relaxed) - base,
+        TOTAL.load(Relaxed) - total0,
+        COUNT.load(Relaxed) - count0,
+    );
+    drop(p);
+    let values = binds
+        .iter()
+        .map(|b| to_sql(params.get(&b.parameter).unwrap_or(&Value::Null), b.json))
+        .collect();
+    Ok(Compiled {
+        sql: sql.clone(),
+        binds: Binds::Positional(values),
+        record: json!({
+            "ok": true,
+            "compile_ns": summary(times),
+            "compile_peak_bytes": peak,
+            "compile_alloc_bytes": total,
+            "compile_allocs": count,
+            "steps": program.steps.len(),
+            "notes": program.notes.len(),
+        }),
+    })
+}
+
+struct Ctx<'a> {
+    cfg: &'a Config,
+    out: BufWriter<File>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure(
+    cx: &mut Ctx<'_>,
+    workload: &str,
+    db: &Connection,
+    file: &Path,
+    ad: &Adapted,
+    p: &Pair,
+    execute: bool,
+    group: &str,
+) -> Result<(), String> {
+    let budget = cx.cfg.budget_ns;
+    let mut rec = json!({
+        "kind": "statement", "part": cx.cfg.part, "workload": workload, "group": group,
+        "id": p.id, "cypher": p.cypher, "params": p.params,
+    });
+    let hand_binds = Binds::Named(p.params.clone());
+    let compiled = compile_side(&p.cypher, ad, &p.params, budget);
+    let err = |e: rusqlite::Error| e.to_string();
+    match compiled {
+        Err(r) => rec["compiled"] = r,
+        Ok(c) if !execute => rec["compiled"] = c.record,
+        Ok(mut c) => {
+            if cx.cfg.aa
+                && let Some(h) = &p.hand
+            {
+                c.sql = h.clone();
+                c.binds = Binds::Named(p.params.clone());
+                rec["aa"] = json!(true);
+            }
+            let mut r = c.record;
+            match side(db, file, &c.sql, &c.binds) {
+                Ok(s) => r["run"] = s,
+                Err(e) => r["run_error"] = json!(format!("{e} in {}", c.sql)),
+            }
+            let hand = p
+                .hand
+                .as_deref()
+                .and_then(|sql| match side(db, file, sql, &hand_binds) {
+                    Ok(s) => Some((sql, s)),
+                    Err(e) => {
+                        rec["hand"] = json!({"sql": sql, "run_error": e.to_string()});
+                        None
+                    }
+                });
+            if r.get("run").is_some() {
+                let other = hand.as_ref().map(|(sql, _)| (*sql, &hand_binds));
+                let (ta, tb) = timing(db, (&c.sql, &c.binds), other, budget).map_err(err)?;
+                r["exec_ns"] = summary(ta);
+                if let Some((_, mut h)) = hand {
+                    h["exec_ns"] = summary(tb);
+                    rec["rows_match"] = json!(h["digest"] == r["run"]["digest"]);
+                    rec["hand"] = h;
+                }
+            }
+            rec["compiled"] = r;
+        }
+    }
+    writeln!(cx.out, "{rec}").map_err(|e| e.to_string())
+}
+
+fn run_workload(cx: &mut Ctx<'_>, w: &Workload) -> Result<(), String> {
+    let t = Instant::now();
+    let file = build(&cx.cfg.dir, w).map_err(|e| format!("{}: {e}", w.name))?;
+    let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    eprintln!("{}: built {bytes} bytes in {:?}", w.name, t.elapsed());
+    let db = open(&file).map_err(|e| e.to_string())?;
+    let ad = adapt(&w.mapping);
+    writeln!(
+        cx.out,
+        "{}",
+        json!({"kind": "workload", "part": cx.cfg.part, "workload": w.name, "file_bytes": bytes,
+               "left_out_labels": ad.left_out_labels, "left_out_types": ad.left_out_types})
+    )
+    .map_err(|e| e.to_string())?;
+    for p in &w.pairs {
+        measure(cx, &w.name, &db, &file, &ad, p, true, "")?;
+    }
+    drop(db);
+    let _ = std::fs::remove_file(&file);
+    Ok(())
+}
+
+/// The conformance cases: every statement is compiled and timed; a statement that Neo4j
+/// answered is also run, and paired with hand-written SQL where there is one.
+fn run_conformance(cx: &mut Ctx<'_>) -> Result<(), String> {
+    let ab_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/research/experiments/graph-ab/results/raw/cases.json");
+    let ab: Value =
+        serde_json::from_str(&std::fs::read_to_string(ab_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let ab_sql = |id: &str| -> Option<String> {
+        ab["cases"].as_array()?.iter().find(|c| c["id"] == id)?["sql"][0][0]
+            .as_str()
+            .map(str::to_owned)
+    };
+    for suite in Suite::all()? {
+        for (name, fx) in &suite.fixtures {
+            let w = Workload {
+                name: format!("{}-{name}", suite.name),
+                schema: fx.schema.clone(),
+                fill: workloads::Fill::Sql(fx.data.clone()),
+                mapping: fx.mapping.clone(),
+                pairs: Vec::new(),
+            };
+            let file = build(&cx.cfg.dir, &w).map_err(|e| e.to_string())?;
+            let db = open(&file).map_err(|e| e.to_string())?;
+            let ad = adapt(&fx.mapping);
+            for case in suite.cases.iter().filter(|c| &c.fixture == name) {
+                let hand = if suite.name == "graph-ab" {
+                    ab_sql(&case.id)
+                } else {
+                    workloads::agent_hand(&case.id).map(str::to_owned)
+                };
+                let p = Pair {
+                    id: case.id.clone(),
+                    cypher: case.statement.clone(),
+                    params: case.params.clone(),
+                    hand,
+                };
+                let answered = matches!(case.expected, humemdb_conformance::Expected::Rows { .. });
+                let workload = format!("{}/{name}", suite.name);
+                measure(cx, &workload, &db, &file, &ad, &p, answered, &case.group)?;
+            }
+            drop(db);
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), String> {
+    let cfg = args()?;
+    let out = BufWriter::new(File::create(&cfg.out).map_err(|e| e.to_string())?);
+    let mut cx = Ctx { cfg: &cfg, out };
+    let probe = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    let version: String = probe
+        .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("model name"))
+                .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_owned())
+        })
+        .unwrap_or_default();
+    writeln!(
+        cx.out,
+        "{}",
+        json!({"kind": "run", "part": cfg.part, "commit": cfg.commit, "sqlite_version": version,
+               "humemdb_cypher": env!("CARGO_PKG_VERSION"), "cpu": cpu,
+               "threads": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+               "budget_ms": cfg.budget_ns / 1_000_000,
+               "profile": if cfg!(debug_assertions) { "debug" } else { "release" }})
+    )
+    .map_err(|e| e.to_string())?;
+    let (kind, size) = cfg.part.split_once('-').unwrap_or((cfg.part.as_str(), ""));
+    let scale = match size {
+        "tiny" => 0.05,
+        "small" => 1.0,
+        "large" => 10.0,
+        _ => 0.0,
+    };
+    match kind {
+        "conformance" => run_conformance(&mut cx)?,
+        "tpch" if scale > 0.0 => run_workload(&mut cx, &workloads::tpch(size, scale))?,
+        "ldbc" if scale > 0.0 => run_workload(&mut cx, &workloads::ldbc(size, scale))?,
+        "labels" if scale > 0.0 => {
+            let rows = (20_000.0 * scale) as usize;
+            for n in [1, 2, 4, 8] {
+                run_workload(&mut cx, &workloads::labels(size, n, rows))?;
+            }
+        }
+        _ => return Err(format!("unknown part {}", cfg.part)),
+    }
+    cx.out.flush().map_err(|e| e.to_string())
+}

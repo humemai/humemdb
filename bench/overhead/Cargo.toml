@@ -1,0 +1,15 @@
+[package]
+name = "humemdb-overhead"
+version = "0.0.0"
+description = "Overhead of humemdb-cypher against hand-written SQL on the same SQLite tables (issue #96); research harness, not published"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+humemdb-cypher = { path = "../../crates/humemdb-cypher" }
+humemdb-conformance = { path = "../../crates/humemdb-conformance" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde_json = "1.0.154"

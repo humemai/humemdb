@@ -111,6 +111,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "humemdb-overhead"
+version = "0.0.0"
+dependencies = [
+ "humemdb-conformance",
+ "humemdb-cypher",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

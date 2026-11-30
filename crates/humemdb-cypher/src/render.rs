@@ -497,6 +497,8 @@ mod tests {
         // the label literal and the age are not read
         let s = sql("MATCH (p:Person) WHERE p.age > 3 RETURN p.name ORDER BY p.name LIMIT 2");
         assert!(!s.contains(r#"'["Person"]'"#), "{s}");
+        // the last projection only renamed the one below it, so that one is the statement
+        assert!(!s.contains("AS \"w"), "{s}");
         assert_eq!(s.matches("\"age\"").count(), 1, "{s}");
         // a DISTINCT projection keeps its columns, since they decide its rows
         let s = sql("MATCH (a:Person) WITH DISTINCT a.name AS n, a.age AS g RETURN n");

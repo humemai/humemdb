@@ -202,6 +202,48 @@ fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<St
     }
 }
 
+/// The names of the columns at the top of a projection, through its sort and limit.
+fn top_names(p: &Plan) -> Option<Vec<&str>> {
+    match p {
+        Plan::Limit { input, .. } | Plan::Sort { input, .. } => top_names(input),
+        Plan::Project { items, .. } | Plan::Aggregate { items, .. } => {
+            Some(items.iter().map(|(_, n)| n.as_str()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// When the last projection returns the columns of the one below it, in the same order (it
+/// returns values, no node or relationship), the one below is the statement. As its own
+/// level, SQLite runs it as a co-routine and cannot merge a `UNION ALL` under `ORDER BY ...
+/// LIMIT` (`labels.top10`). Results are read by position, so the names do not matter.
+pub(crate) fn last(plan: &mut Plan) {
+    let Plan::Project {
+        input,
+        items,
+        distinct: false,
+    } = plan
+    else {
+        return;
+    };
+    let Plan::Derived {
+        input: inner,
+        alias,
+    } = input.as_mut()
+    else {
+        return;
+    };
+    let same = top_names(inner).is_some_and(|names| {
+        names.len() == items.len()
+            && items.iter().zip(&names).all(|((e, _), n)| {
+                matches!(e, SExpr::Column { alias: a, name } if a == alias && name == n)
+            })
+    });
+    if same {
+        *plan = std::mem::replace(inner.as_mut(), Plan::Unit);
+    }
+}
+
 /// Drops the columns of derived tables that nothing reads, until none is left to drop (a
 /// column dropped outside may leave one inside unread).
 pub(crate) fn columns(plan: &mut Plan) {
@@ -219,38 +261,74 @@ pub(crate) fn columns(plan: &mut Plan) {
     }
 }
 
-/// Takes the table `alias` out of a chain of tables joined without conditions of their own
-/// (the conditions are in a filter above), and says whether it did. When it starts the chain,
-/// the table after it starts it instead; a table alone is left where it is.
-fn take_out(p: &mut Plan, alias: &str) -> bool {
-    let mut done = false;
+/// Takes the tables in `gone` out of chains of tables joined without conditions of their own
+/// (the conditions are in a filter above), and says how many it took out. When one starts its
+/// chain, the table after it starts it instead; a table alone is left where it is.
+fn take_out<V>(p: &mut Plan, gone: &BTreeMap<String, V>) -> usize {
+    // a pass runs outer tables first, so a table that comes to start its chain is taken out by
+    // the next pass
+    let mut total = 0;
+    loop {
+        let n = take_out_once(p, gone);
+        total += n;
+        if n == 0 {
+            return total;
+        }
+    }
+}
+
+fn take_out_once<V>(p: &mut Plan, gone: &BTreeMap<String, V>) -> usize {
+    let mut n = 0;
     each_plan(p, &mut |q| {
-        let next = match q {
-            Plan::Expand {
-                input,
-                alias: a,
-                on: SExpr::Bool(true),
-                ..
-            } if a == alias => Some(std::mem::replace(input.as_mut(), Plan::Unit)),
-            Plan::Expand {
-                input,
-                table,
-                alias: a,
-                on: SExpr::Bool(true),
-            } if matches!(input.as_ref(), Plan::Scan { alias: s, .. } if s == alias) => {
-                Some(Plan::Scan {
-                    table: std::mem::take(table),
-                    alias: std::mem::take(a),
-                })
-            }
-            _ => None,
-        };
-        if let Some(n) = next {
-            *q = n;
-            done = true;
+        loop {
+            let next = match q {
+                Plan::Expand {
+                    input,
+                    alias,
+                    on: SExpr::Bool(true),
+                    ..
+                } if gone.contains_key(alias.as_str()) => {
+                    std::mem::replace(input.as_mut(), Plan::Unit)
+                }
+                Plan::Expand {
+                    input,
+                    table,
+                    alias,
+                    on: SExpr::Bool(true),
+                } if matches!(input.as_ref(), Plan::Scan { alias: s, .. } if gone.contains_key(s.as_str())) => {
+                    Plan::Scan {
+                        table: std::mem::take(table),
+                        alias: std::mem::take(alias),
+                    }
+                }
+                _ => break,
+            };
+            *q = next;
+            n += 1;
         }
     });
-    done
+    n
+}
+
+/// The columns an expression reads.
+fn read_by(e: &SExpr) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    expr_each(&mut e.clone(), &mut |x| {
+        if let SExpr::Column { alias, name } = x {
+            out.push((alias.clone(), name.clone()));
+        }
+    });
+    out
+}
+
+/// Replaces a column of a dropped table by what stands in for it.
+fn stand_in(e: &mut SExpr, alias: &str, by: &BTreeMap<String, SExpr>) {
+    if let SExpr::Column { alias: a, name } = e
+        && a == alias
+        && let Some(s) = by.get(name)
+    {
+        *e = s.clone();
+    }
 }
 
 /// `x = x` as a condition of a filter holds exactly when `x` is not null.
@@ -273,7 +351,16 @@ fn not_null(e: &mut SExpr) {
 /// that the column is not null. The database guarantees that exactly one node row matches, so
 /// the rows are the same. (A reference column declared with another type than the key it
 /// references would return its own stored value; the mapping assumes the same type.)
+///
+/// The tables to drop are decided first, on the columns read, kept up to date as each one
+/// goes; then the plan is rewritten once, so the cost stays linear in the size of the plan.
 pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
+    if stand_ins.is_empty() {
+        return;
+    }
+    let mut read = refs(plan);
+    // each dropped table, with what stands in for its columns, in terms of the tables kept
+    let mut gone: BTreeMap<String, BTreeMap<String, SExpr>> = BTreeMap::new();
     let aliases: Vec<String> = stand_ins.keys().cloned().collect();
     for alias in aliases {
         let Some(cands) = stand_ins.remove(&alias) else {
@@ -283,30 +370,55 @@ pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
         for (c, e) in cands {
             by.entry(c).or_insert(e);
         }
-        let r = refs(plan);
-        let read = r.get(&alias);
-        if !read.is_some_and(|cs| cs.iter().all(|c| by.contains_key(c))) || !take_out(plan, &alias)
-        {
+        let Some(cols) = read.get(&alias) else {
+            continue;
+        };
+        let covered = cols.iter().all(|c| {
+            by.get(c)
+                .is_some_and(|e| read_by(e).iter().all(|(a, _)| *a != alias))
+        });
+        if !covered {
             continue;
         }
-        let mut subst = |e: &mut SExpr| {
-            if let SExpr::Column { alias: a, name } = e
-                && *a == alias
-                && let Some(s) = by.get(name)
-            {
-                *e = s.clone();
-            }
-        };
-        each_expr(plan, &mut subst);
-        for other in stand_ins.values_mut() {
-            for (_, e) in other.iter_mut() {
-                expr_each(e, &mut subst);
-            }
+        let mut now = Vec::new();
+        for c in cols {
+            now.extend(read_by(&by[c]));
         }
-        each_plan(plan, &mut |p| {
-            if let Plan::Filter { predicate, .. } = p {
-                not_null(predicate);
-            }
-        });
+        read.remove(&alias);
+        for (a, n) in now {
+            read.entry(a).or_default().insert(n);
+        }
+        for e in stand_ins
+            .values_mut()
+            .flat_map(|v| v.iter_mut().map(|(_, e)| e))
+            .chain(gone.values_mut().flat_map(|m| m.values_mut()))
+        {
+            expr_each(e, &mut |x| stand_in(x, &alias, &by));
+        }
+        gone.insert(alias, by);
     }
+    if gone.is_empty() {
+        return;
+    }
+    let before = plan.clone();
+    if take_out(plan, &gone) != gone.len() {
+        // a table that is alone in its chain, which the planner does not build: keep the joins
+        *plan = before;
+        return;
+    }
+    each_expr(plan, &mut |e| {
+        let dropped = match e {
+            SExpr::Column { alias, .. } => gone.get_key_value(alias.as_str()),
+            _ => None,
+        };
+        if let Some((a, by)) = dropped {
+            let a = a.clone();
+            stand_in(e, &a, by);
+        }
+    });
+    each_plan(plan, &mut |p| {
+        if let Plan::Filter { predicate, .. } = p {
+            not_null(predicate);
+        }
+    });
 }

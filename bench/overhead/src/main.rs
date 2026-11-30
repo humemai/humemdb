@@ -538,6 +538,14 @@ fn run_conformance(cx: &mut Ctx<'_>) -> Result<(), String> {
     };
     for suite in Suite::all()? {
         for (name, fx) in &suite.fixtures {
+            // the search fixtures need vec1, which the harness's own connections do not load,
+            // and search is not a version 0 read with a hand-written pair
+            if fx.mapping["needs"]
+                .as_array()
+                .is_some_and(|n| n.iter().any(|x| x == "vec1"))
+            {
+                continue;
+            }
             let w = Workload {
                 name: format!("{}-{name}", suite.name),
                 schema: fx.schema.clone(),

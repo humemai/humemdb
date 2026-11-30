@@ -334,6 +334,7 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         stand_ins: BTreeMap::new(),
     };
     let mut plan = p.run()?;
+    crate::prune::last(&mut plan);
     crate::prune::columns(&mut plan);
     crate::prune::joins(&mut plan, std::mem::take(&mut p.stand_ins));
     let mut checks = Vec::new();

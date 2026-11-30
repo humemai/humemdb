@@ -12,7 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use humemdb_cypher::mapping::{
-    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, SearchIndex,
+    SearchKind, Similarity, ValueType,
 };
 use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
@@ -141,6 +142,22 @@ pub fn adapt(m: &Value) -> Adapted {
     }
     sources.retain(|s| !out.left_out_types.contains(&s.rel_type));
     out.mapping.relationships = sources;
+    for s in m["search"].as_array().into_iter().flatten() {
+        let text = |k: &str| s[k].as_str().unwrap_or_default().to_owned();
+        let kind = match (s["kind"].as_str(), s["similarity"].as_str()) {
+            (Some("fulltext"), _) => SearchKind::FullText,
+            (Some("vector"), Some("euclidean")) => SearchKind::Vector(Similarity::Euclidean),
+            (Some("vector"), _) => SearchKind::Vector(Similarity::Cosine),
+            _ => continue,
+        };
+        out.mapping.search.push(SearchIndex {
+            name: text("name"),
+            kind,
+            table: text("table"),
+            search_table: text("search_table"),
+            columns: strings(&s["columns"]),
+        });
+    }
     out
 }
 
@@ -219,6 +236,10 @@ impl Uses {
                     m.where_clause.iter().for_each(|w| u.expr(w));
                 }
                 ast::Clause::Unwind(w) => u.expr(&w.expression),
+                ast::Clause::Call(c) => {
+                    c.arguments.iter().for_each(|a| u.expr(a));
+                    c.where_clause.iter().for_each(|w| u.expr(w));
+                }
                 ast::Clause::With(p) | ast::Clause::Return(p) => {
                     p.items.iter().for_each(|i| u.expr(&i.expression));
                     p.order_by.iter().for_each(|s| u.expr(&s.expression));
@@ -534,7 +555,63 @@ impl Compiler {
         if program.access == Access::Schema {
             return execute(db, &program.steps);
         }
-        let Some(Step::Query { sql, binds }) = program.steps.first() else {
+        // a search starts with checks, run inside the savepoint a runner opens (which also makes
+        // a vec1 search see the rows its own transaction wrote)
+        let _ = db.execute_batch("SAVEPOINT humemdb_program");
+        let release = || {
+            let _ = db.execute_batch("RELEASE humemdb_program");
+        };
+        for s in &program.steps {
+            let Step::Check { sql, binds } = s else {
+                continue;
+            };
+            let values: Vec<Sql> = binds
+                .iter()
+                .map(|b| bind(&params[&b.parameter], b.json))
+                .collect();
+            let row = db.prepare(sql).and_then(|mut st| {
+                st.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .next()
+                .transpose()
+            });
+            match row {
+                Ok(None) => {}
+                Ok(Some((code, message))) => {
+                    release();
+                    return Response::Error {
+                        class: code.rsplit('.').next().unwrap_or_default().into(),
+                        message,
+                    };
+                }
+                Err(e) => {
+                    release();
+                    return Response::Error {
+                        class: "SQLite".into(),
+                        message: format!("{e} in {sql}"),
+                    };
+                }
+            }
+        }
+        let response = self.query(&program, params, ad, db, &id_columns);
+        release();
+        response
+    }
+
+    fn query(
+        &self,
+        program: &humemdb_cypher::Program,
+        params: &Value,
+        ad: &Adapted,
+        db: &Connection,
+        id_columns: &[usize],
+    ) -> Response {
+        let Some(Step::Query { sql, binds }) = program
+            .steps
+            .iter()
+            .find(|s| matches!(s, Step::Query { .. }))
+        else {
             return Response::Error {
                 class: "Program".into(),
                 message: "no step".into(),
@@ -560,7 +637,7 @@ impl Compiler {
         match run() {
             Ok(mut rows) => {
                 for r in &mut rows {
-                    for &i in &id_columns {
+                    for &i in id_columns {
                         r[i] = ad.fixture_id(std::mem::take(&mut r[i]));
                     }
                 }

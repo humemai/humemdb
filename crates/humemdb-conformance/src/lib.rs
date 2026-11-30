@@ -21,7 +21,7 @@ pub mod stub;
 pub mod tck;
 
 /// The suites under `fixtures/`, in report order.
-pub const SUITES: [&str; 3] = ["agent-corpus", "graph-ab", "schema"];
+pub const SUITES: [&str; 4] = ["agent-corpus", "graph-ab", "schema", "search"];
 
 /// The suite whose fixtures a suite uses: `schema` runs on the fixtures of `agent-corpus`.
 fn fixtures_of(suite: &str) -> &str {
@@ -54,10 +54,64 @@ impl Fixture {
     pub fn open(&self) -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let needs = self.mapping["needs"].as_array();
+        if needs.is_some_and(|n| n.iter().any(|x| x == "vec1")) {
+            load_vec1(&db)?;
+        }
         db.execute_batch(&self.schema)?;
         db.execute_batch(&self.data)?;
         Ok(db)
     }
+}
+
+/// Where `tools/vec1.sh` builds SQLite's `vec1` extension: `HUMEMDB_VEC1`, or
+/// `target/vec1/vec1.so` of the workspace.
+pub fn vec1_path() -> PathBuf {
+    std::env::var_os("HUMEMDB_VEC1").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vec1/vec1.so"),
+        PathBuf::from,
+    )
+}
+
+/// Load `vec1` on a connection, as a user of a vector index does on theirs. `rusqlite` keeps
+/// `load_extension` behind a feature, so this calls SQLite's own functions on the handle.
+pub fn load_vec1(db: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::ffi;
+    let path = vec1_path();
+    let fail =
+        |msg: String| rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_ERROR), Some(msg));
+    if !path.exists() {
+        return Err(fail(format!(
+            "{} does not exist: build vec1 with crates/humemdb-conformance/tools/vec1.sh",
+            path.display()
+        )));
+    }
+    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|e| fail(e.to_string()))?;
+    let mut err: *mut std::os::raw::c_char = std::ptr::null_mut();
+    // SAFETY: the handle is open for the life of `db`; the error text is SQLite's and is freed
+    // with sqlite3_free.
+    let rc = unsafe {
+        let h = db.handle();
+        ffi::sqlite3_enable_load_extension(h, 1);
+        let rc = ffi::sqlite3_load_extension(h, c.as_ptr(), std::ptr::null(), &mut err);
+        ffi::sqlite3_enable_load_extension(h, 0);
+        rc
+    };
+    if rc != ffi::SQLITE_OK {
+        let msg = if err.is_null() {
+            format!("loading {} failed with code {rc}", path.display())
+        } else {
+            // SAFETY: SQLite wrote a NUL-terminated message
+            let m = unsafe { std::ffi::CStr::from_ptr(err) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { ffi::sqlite3_free(err.cast()) };
+            m
+        };
+        return Err(fail(msg));
+    }
+    Ok(())
 }
 
 /// What Neo4j answered.
@@ -89,6 +143,9 @@ pub struct Case {
     pub params: Value,
     /// The statement ends with `ORDER BY`, so rows are compared in order.
     pub ordered: bool,
+    /// Columns that hold a search score: their values are not compared, only the order of the
+    /// rows they sort (README, "Search procedures").
+    pub scores: Vec<String>,
     pub expected: Expected,
 }
 
@@ -215,6 +272,10 @@ fn parse_case(line: &str) -> Result<Case, String> {
             .cloned()
             .unwrap_or(Value::Object(Default::default())),
         ordered: v.get("ordered").and_then(Value::as_bool).unwrap_or(false),
+        scores: match v.get("scores") {
+            Some(s) => strings(s)?,
+            None => Vec::new(),
+        },
         expected,
     })
 }
@@ -377,6 +438,19 @@ pub fn judge(expected: &Expected, response: &Response, ordered: bool) -> (Outcom
     }
 }
 
+/// Put null in the score columns, so that rows compare without them.
+fn mask(columns: &[String], rows: &mut [Vec<Value>], scores: &[String]) {
+    for (i, c) in columns.iter().enumerate() {
+        if scores.contains(c) {
+            for r in rows.iter_mut() {
+                if let Some(v) = r.get_mut(i) {
+                    *v = Value::Null;
+                }
+            }
+        }
+    }
+}
+
 /// The result of one case.
 #[derive(Debug, Clone)]
 pub struct CaseResult {
@@ -424,7 +498,22 @@ pub fn run(suite: &Suite, subject: &mut dyn Subject) -> Result<Vec<CaseResult>, 
                         .flatten()
                         .for_each(|v| sort_label_lists(v, &sets));
                 }
-                judge(&case.expected, &r, case.ordered)
+                let mut expected = case.expected.clone();
+                if let (
+                    Expected::Rows {
+                        columns,
+                        rows: want,
+                    },
+                    Response::Rows {
+                        columns: c,
+                        rows: got,
+                    },
+                ) = (&mut expected, &mut r)
+                {
+                    mask(columns, want, &case.scores);
+                    mask(c, got, &case.scores);
+                }
+                judge(&expected, &r, case.ordered)
             }
             Err(_) => (Outcome::Wrong, "the subject panicked".into()),
         };

@@ -218,7 +218,7 @@ schema	agent-memory.module.1849	refused with a named fix	schema.show: read the S
 schema	agent-memory.module.1850	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
 schema	agent-memory.module.1852	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
 schema	cognee.initialize.221	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
-schema	graphiti.delete_all_indexes.73	refused with a named fix	read.call: procedures are refused; search procedures come with the search scope
+schema	graphiti.delete_all_indexes.73	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 schema	graphiti.get_range_indices.45	same answer	0 rows
 schema	graphiti.get_range_indices.46	same answer	0 rows
 schema	graphiti.get_range_indices.47	same answer	0 rows
@@ -258,3 +258,20 @@ schema	llama-index.__init__.212	refused with a named fix	schema.index.vector_ful
 schema	mcp-neo4j.create_fulltext_index.122	refused with a named fix	schema.index.vector_fulltext: full-text indexes come with the search scope
 schema	mem0.__init__.48	same answer	0 rows
 schema	mem0.__init__.53	same answer	0 rows
+search	ft.alone	same answer	3 rows
+search	ft.limit_node	same answer	2 rows
+search	ft.filter	same answer	2 rows
+search	ft.standalone	same answer	2 rows
+search	ft.match_after	same answer	2 rows
+search	ft.with_count	same answer	2 rows
+search	ft.no_index	same error	ProcedureCallFailed
+search	ft.cjk_zh2	same answer	2 rows
+search	ft.cjk_zh3	same answer	2 rows
+search	ft.cjk_ja	same answer	1 rows
+search	ft.cjk_ko2	same answer	2 rows
+search	vec.alone	same answer	3 rows
+search	vec.threshold_filter	same answer	4 rows
+search	vec.match_after	same answer	4 rows
+search	vec.round	refused with a named fix	read.functions.scalar: round to a whole number with round(x), or round to a precision in the host
+search	vec.standalone	same answer	2 rows
+search	vec.no_index	same error	IndexNotFound

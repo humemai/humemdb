@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mapping::{Mapping, RelationshipOrigin, ValueType};
+use crate::mapping::{Mapping, RelationshipOrigin, SearchKind, ValueType};
 use crate::syntax::{self, Span, ast};
 use crate::{Error, Semantic};
 
@@ -151,6 +151,23 @@ pub enum Clause {
     },
     /// `WITH`, or the final `RETURN`.
     Project(Projection),
+    /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`.
+    Search(Search),
+}
+
+/// A search procedure: the index of `Mapping::search`, its arguments, and the variables it binds
+/// (hidden ones for the fields that the statement does not yield).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Search {
+    pub index: usize,
+    /// The query text of a full-text search, or the query vector of a vector search.
+    pub query: Expr,
+    /// `k` of a vector search, or the `limit` option of a full-text search.
+    pub limit: Option<Expr>,
+    pub node: VarId,
+    pub score: VarId,
+    /// The `WHERE` after `YIELD`.
+    pub filter: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -460,6 +477,7 @@ pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Boun
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
+            ast::Clause::Call(c) => r.call_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
             ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
         });
@@ -477,6 +495,35 @@ const TEMPORAL_FIX: &str =
     "pass the time as a parameter; mapped date and datetime columns compare as ISO-8601 text";
 const VECTOR_FIX: &str = "use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
+const RELATIONSHIP_SEARCH_FIX: &str = "relationship search is not built yet: search the node table with db.index.fulltext.queryNodes or db.index.vector.queryNodes";
+const INDEX_NAME_FIX: &str = "write the index name as a string literal, as in db.index.vector.queryNodes('memory_embedding', $k, $vector); the mapping's search list names the indexes";
+const CORRELATED_FIX: &str = "pass the query, the number of results, and the vector as parameters or literals; a search that reads a variable of an earlier clause is not built yet";
+const SEARCH_OPTIONS_FIX: &str =
+    "write the options as a map literal with limit only, as in {limit: $limit}";
+
+/// Whether an expression reads a variable (and so would need a search per row).
+fn reads_variable(e: &ast::Expr) -> bool {
+    use ast::ExprKind as K;
+    match &e.kind {
+        K::Variable(_) | K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => reads_variable(b),
+        K::Index(a, b) | K::Binary(_, a, b) => reads_variable(a) || reads_variable(b),
+        K::List(xs) | K::Function { arguments: xs, .. } => xs.iter().any(reads_variable),
+        K::Map(es) => es.iter().any(|(_, x)| reads_variable(x)),
+        K::Case {
+            subject,
+            branches,
+            otherwise,
+        } => {
+            subject.as_deref().is_some_and(reads_variable)
+                || branches
+                    .iter()
+                    .any(|(a, b)| reads_variable(a) || reads_variable(b))
+                || otherwise.as_deref().is_some_and(reads_variable)
+        }
+        _ => false,
+    }
+}
 const ROUND_FIX: &str =
     "round to a whole number with round(x), or round to a precision in the host";
 const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
@@ -562,6 +609,159 @@ impl Resolver<'_> {
             (&s.to.table, &s.from.table)
         };
         (self.node_index(l), self.node_index(r))
+    }
+
+    /// A search procedure over an index of the mapping: the node it yields is a row of the
+    /// index's node table, and the score a float.
+    fn call_clause(&mut self, c: &ast::Call) -> Result<Clause, Error> {
+        let p = c.procedure.text.as_str();
+        let fulltext = p == "db.index.fulltext.queryNodes";
+        if !fulltext && p != "db.index.vector.queryNodes" {
+            return Err(self.refuse(
+                "read.call.search",
+                c.procedure.span,
+                RELATIONSHIP_SEARCH_FIX,
+            ));
+        }
+        let (least, most) = if fulltext { (2, 3) } else { (3, 3) };
+        if c.arguments.len() < least || c.arguments.len() > most {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!(
+                    "Procedure call does not provide the required number of arguments: {p} takes {least} to {most}, given {}",
+                    c.arguments.len()
+                ),
+                c.span,
+            ));
+        }
+        if let Some(a) = c.arguments.iter().find(|a| reads_variable(a)) {
+            return Err(self.refuse("read.call.search", a.span, CORRELATED_FIX));
+        }
+        let ast::ExprKind::String(name) = &c.arguments[0].kind else {
+            return Err(self.refuse("read.call.search", c.arguments[0].span, INDEX_NAME_FIX));
+        };
+        let kind_ok = |k: SearchKind| matches!(k, SearchKind::FullText) == fulltext;
+        let Some(index) = self
+            .m
+            .search_index(name)
+            .filter(|&i| kind_ok(self.m.search[i].kind))
+        else {
+            // Neo4j's two procedures raise different errors for a missing index
+            let (code, message) = if fulltext {
+                (
+                    "ProcedureCallFailed",
+                    format!("There is no such fulltext schema index: {name}"),
+                )
+            } else {
+                ("IndexNotFound", format!("No such index '{name}'"))
+            };
+            return Err(self.semantic(
+                code,
+                format!(
+                    "{message}. Declare it in the mapping's search list, with the FTS5 or vec1 table that holds it"
+                ),
+                c.arguments[0].span,
+            ));
+        };
+        let (query, limit) = if fulltext {
+            let limit = match c.arguments.get(2).map(|o| &o.kind) {
+                None => None,
+                Some(ast::ExprKind::Map(es)) => {
+                    let mut limit = None;
+                    for (k, v) in es {
+                        if k.text != "limit" {
+                            return Err(self.refuse(
+                                "read.call.search",
+                                k.span,
+                                SEARCH_OPTIONS_FIX,
+                            ));
+                        }
+                        limit = Some(self.expr(v, false)?);
+                    }
+                    limit
+                }
+                Some(_) => {
+                    return Err(self.refuse(
+                        "read.call.search",
+                        c.arguments[2].span,
+                        SEARCH_OPTIONS_FIX,
+                    ));
+                }
+            };
+            (self.expr(&c.arguments[1], false)?, limit)
+        } else {
+            let k = self.expr(&c.arguments[1], false)?;
+            (self.expr(&c.arguments[2], false)?, Some(k))
+        };
+        if c.yields.is_empty() {
+            return Err(self.semantic(
+                "SyntaxError",
+                "Procedure call inside a query does not support naming results implicitly (name explicitly using `YIELD` instead)".into(),
+                c.span,
+            ));
+        }
+        let table = self
+            .m
+            .node_of(&self.m.search[index].table)
+            .unwrap_or(usize::MAX);
+        let mut node = None;
+        let mut score = None;
+        for (field, v) in &c.yields {
+            let kind = match field.text.as_str() {
+                "node" if node.is_none() => VarKind::Node {
+                    labels: vec![table],
+                },
+                "score" if score.is_none() => VarKind::Value(Type::Float),
+                other => {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        format!("Unknown procedure output: `{other}`"),
+                        field.span,
+                    ));
+                }
+            };
+            if self.scope.contains_key(&v.text) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Variable `{}` already declared", v.text),
+                    v.span,
+                ));
+            }
+            let id = self.push(&v.text, kind, false);
+            self.scope.insert(v.text.clone(), id);
+            if field.text == "node" {
+                node = Some(id);
+            } else {
+                score = Some(id);
+            }
+        }
+        let node = match node {
+            Some(n) => n,
+            None => self.push(
+                " node",
+                VarKind::Node {
+                    labels: vec![table],
+                },
+                true,
+            ),
+        };
+        let score = match score {
+            Some(s) => s,
+            None => self.push(" score", VarKind::Value(Type::Float), true),
+        };
+        let filter = c
+            .where_clause
+            .as_ref()
+            .map(|w| self.expr(w, false))
+            .transpose()?;
+        Ok(Clause::Search(Search {
+            index,
+            query,
+            limit,
+            node,
+            score,
+            filter,
+        }))
     }
 
     fn match_clause(&mut self, mc: &ast::Match) -> Result<Clause, Error> {

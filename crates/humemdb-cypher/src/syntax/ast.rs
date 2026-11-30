@@ -28,6 +28,23 @@ pub enum Clause {
     Unwind(Unwind),
     With(Projection),
     Return(Projection),
+    /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`; other
+    /// procedures are refused while lowering.
+    Call(Call),
+}
+
+/// `CALL procedure(arguments) YIELD field [AS variable], .. [WHERE predicate]`. A standalone
+/// call is lowered to this clause and a `RETURN` of what it yields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    /// The name with its namespace joined by `.`.
+    pub procedure: Name,
+    pub arguments: Vec<Expr>,
+    /// The fields and the variables they bind (the field's name when there is no alias).
+    /// Empty when the statement yields nothing: only a standalone call may do that.
+    pub yields: Vec<(Name, Name)>,
+    pub where_clause: Option<Expr>,
+    pub span: Span,
 }
 
 /// `MATCH` or `OPTIONAL MATCH`, with its comma-separated patterns and its `WHERE`.

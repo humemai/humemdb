@@ -11,10 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::mapping::{Mapping, RelationshipOrigin, ValueType};
+use crate::mapping::{Mapping, RelationshipOrigin, SearchIndex, SearchKind, Similarity, ValueType};
 use crate::resolve::{
-    Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Step, Type, UnaryOp,
-    VarId, VarKind,
+    Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
+    UnaryOp, VarId, VarKind,
 };
 use crate::syntax::{self, Span};
 
@@ -81,6 +81,34 @@ pub enum Plan {
     Derived {
         input: Box<Plan>,
         alias: String,
+    },
+    /// The hits of a search index, as a table with the columns `key` (the node key) and
+    /// `score`.
+    Search {
+        search: SearchPlan,
+        alias: String,
+    },
+}
+
+/// One search over an FTS5 or `vec1` table.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SearchPlan {
+    /// `MATCH` ranked by `bm25()`, the score `-bm25()`; on a `trigram` table a query shorter than
+    /// three characters reads `columns` with `LIKE` instead, with the score 0.
+    FullText {
+        table: String,
+        columns: Vec<String>,
+        query: SExpr,
+        limit: Option<SExpr>,
+    },
+    /// The `k` nearest rows by the `vec1` table's own index, the score computed from `column`
+    /// as Neo4j computes it for `similarity`. `query` is JSON text.
+    Vector {
+        table: String,
+        column: String,
+        similarity: Similarity,
+        query: SExpr,
+        k: SExpr,
     },
 }
 
@@ -206,6 +234,87 @@ pub struct Planned {
     pub plan: Plan,
     pub binds: Vec<Bind>,
     pub columns: Vec<(String, Type)>,
+    /// Checks to run before the query, without binds: a row is the Neo4j code and the message
+    /// of the error to raise (a search index whose table or extension is missing).
+    pub checks: Vec<String>,
+}
+
+/// The Neo4j code of a search whose index cannot be read.
+const SEARCH_FAILED: &str = "Neo.ClientError.Procedure.ProcedureCallFailed";
+
+fn sql_text(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// A check that raises `message` unless `condition` holds.
+fn check(condition: &str, message: &str) -> String {
+    format!(
+        "SELECT {}, {} WHERE NOT ({condition})",
+        sql_text(SEARCH_FAILED),
+        sql_text(message)
+    )
+}
+
+/// What must hold before a search reads its index: the extension and the table.
+fn search_checks(s: &SearchIndex) -> Vec<String> {
+    let table = |using: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {} AND sql LIKE {})",
+            sql_text(&s.search_table),
+            sql_text(&format!("%{using}%"))
+        )
+    };
+    let module = |m: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM pragma_module_list WHERE name = {})",
+            sql_text(m)
+        )
+    };
+    match s.kind {
+        SearchKind::FullText => vec![
+            check(
+                &module("fts5"),
+                "this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite's bundled feature has it)",
+            ),
+            check(
+                &table("fts5"),
+                &format!(
+                    "the full-text index `{}` reads the FTS5 table `{}`, which this database does not have: create it, as in CREATE VIRTUAL TABLE {} USING fts5({}, content='{}', content_rowid='<key column>', tokenize='trigram'), and fill it with INSERT INTO {}({}) VALUES('rebuild')",
+                    s.name,
+                    s.search_table,
+                    s.search_table,
+                    s.columns.join(", "),
+                    s.table,
+                    s.search_table,
+                    s.search_table
+                ),
+            ),
+        ],
+        SearchKind::Vector(sim) => vec![
+            check(
+                &module("vec1"),
+                &format!(
+                    "the vector index `{}` needs SQLite's vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension('./vec1'))",
+                    s.name
+                ),
+            ),
+            check(
+                &table("vec1"),
+                &format!(
+                    "the vector index `{}` reads the vec1 table `{}`, which this database does not have: create it with CREATE VIRTUAL TABLE {} USING vec1({}), insert each vector with the node key as its rowid, and build it with INSERT INTO {}(cmd, arg) VALUES('rebuild', '{{index:\"flat\", distance:\"{}\"}}')",
+                    s.name,
+                    s.search_table,
+                    s.search_table,
+                    s.columns.join(", "),
+                    s.search_table,
+                    match sim {
+                        Similarity::Cosine => "cos",
+                        Similarity::Euclidean => "l2",
+                    }
+                ),
+            ),
+        ],
+    }
 }
 
 /// The most ways one `MATCH` may be matched before it is refused.
@@ -222,10 +331,21 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         tagged: BTreeSet::new(),
     };
     let plan = p.run()?;
+    let mut checks = Vec::new();
+    for c in &bound.clauses {
+        if let Clause::Search(s) = c {
+            for sql in search_checks(&mapping.search[s.index]) {
+                if !checks.contains(&sql) {
+                    checks.push(sql);
+                }
+            }
+        }
+    }
     Ok(Planned {
         plan,
         binds: p.binds,
         columns: bound.columns(mapping),
+        checks,
     })
 }
 
@@ -587,6 +707,7 @@ impl Planner<'_> {
                         alias,
                     }
                 }
+                Clause::Search(s) => self.search_clause(rel, s)?,
                 Clause::Project(p) => {
                     for it in &p.items {
                         if self.tagged_inside(&it.expr) {
@@ -598,6 +719,64 @@ impl Planner<'_> {
             };
         }
         Ok(rel)
+    }
+
+    /// The hits of a search joined to its node table, then to what came before (the arguments
+    /// read no variable, so the search runs once).
+    fn search_clause(&mut self, rel: Plan, s: &Search) -> Result<Plan, Error> {
+        let idx = &self.m.search[s.index];
+        let label = self.m.node_of(&idx.table).unwrap_or(usize::MAX);
+        let search = match idx.kind {
+            SearchKind::FullText => SearchPlan::FullText {
+                table: idx.search_table.clone(),
+                columns: idx.columns.clone(),
+                query: self.value(&s.query)?,
+                limit: s.limit.as_ref().map(|e| self.value(e)).transpose()?,
+            },
+            SearchKind::Vector(similarity) => SearchPlan::Vector {
+                table: idx.search_table.clone(),
+                column: idx.columns[0].clone(),
+                similarity,
+                query: self.list(&s.query)?,
+                k: match &s.limit {
+                    Some(k) => self.value(k)?,
+                    None => SExpr::Null,
+                },
+            },
+        };
+        let (q, t) = (self.name("q"), self.name("t"));
+        let n = &self.m.nodes[label];
+        let joined = Plan::Expand {
+            input: Box::new(Plan::Search {
+                search,
+                alias: q.clone(),
+            }),
+            table: n.table.clone(),
+            alias: t.clone(),
+            on: eq(col(&t, &n.key[0]), col(&q, "key")),
+        };
+        let lay = self.node_layout(s.node, &t, label);
+        self.cols.insert(s.node, lay);
+        self.cols.insert(s.score, Layout::value(col(&q, "score")));
+        let rel = if matches!(rel, Plan::Unit) {
+            joined
+        } else {
+            Plan::Join {
+                left: Box::new(rel),
+                right: Box::new(joined),
+                outer: false,
+                on: SExpr::Bool(true),
+            }
+        };
+        Ok(
+            match s.filter.as_ref().map(|f| self.value(f)).transpose()? {
+                Some(predicate) => Plan::Filter {
+                    input: Box::new(rel),
+                    predicate,
+                },
+                None => rel,
+            },
+        )
     }
 
     fn match_clause(

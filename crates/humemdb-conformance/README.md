@@ -6,6 +6,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 |---|---|
 | `fixtures/agent-corpus/` | the 158 statements of the [agent Cypher corpus](../../docs/research/experiments/agent-cypher/README.md) that version 0 runs, over that note's 8 fixtures |
 | `fixtures/graph-ab/` | the 35 read cases of the [graph engines A/B](../../docs/research/graph-engines-ab.md) (awkward and own), over that experiment's application tables |
+| `fixtures/search/` | the 17 search cases (#85) on one fixture with an FTS5 table, a `trigram` FTS5 table, and a `vec1` table; written with Neo4j's answers by `tools/record_search.sh` |
 | `fixtures/schema/` | the 67 schema commands: the 55 that the corpus sends on the fixtures above (`CREATE`, `DROP`, and `SHOW` for indexes and constraints), and 12 written by hand in `tools/record_neo4j.py`; they run on the fixtures of `agent-corpus` |
 | `fixtures/<suite>/cases.jsonl` | one case per line: statement, parameters, fixture, whether order counts, Neo4j's answer; in `schema` also the statements that run first (`setup`) and the notifications Neo4j sent |
 | `fixtures/<suite>/<fixture>/` | `schema.sql`, `data.sql`, and `mapping.json` |
@@ -16,10 +17,13 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `src/stub.rs` | the stub compiler, `RefuseAll` |
 | `tests/compiler-outcomes.tsv` | the outcome each case must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test compiler` writes it again) |
 | `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
+| `tools/vec1.sh` | build SQLite's `vec1` extension from the pinned 3.54.1 release, checked by hash, into `target/vec1/vec1.so` (CI runs it; `HUMEMDB_VEC1` names another path) |
+| `tools/record_search.sh`, `tools/record_search.py` | write the search fixture and record its answers once from a throwaway Neo4j |
+| `tests/search.rs` | Chinese, Japanese, and Korean text, a search inside an open transaction, the errors that name the fix, and the recall of `vec1` after data drift |
 | `tools/tck_scope.py` | write the TCK listing from an openCypher checkout |
 | `../../.github/workflows/conformance-neo4j.yml` | the nightly comparison with the pinned Neo4j, scheduled in `humemai/humemdb` only (forks skip it), and by hand |
 
-Run `cargo run -p humemdb-conformance` for the tables below, `cargo test -p humemdb-conformance` for the checks.
+Run `bash tools/vec1.sh` once, then `cargo run -p humemdb-conformance` for the tables below and `cargo test -p humemdb-conformance` for the checks.
 
 ## Outcomes
 
@@ -88,18 +92,35 @@ Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's ma
 
 Known differences that no case shows yet: SQLite's `IF NOT EXISTS` looks at the name only, so an index of another name on the same keys is created beside it (Neo4j does nothing), and a constraint whose name is taken by an index on other keys does nothing here. Answers do not change in either case. The check before a constraint looks at every plain index of the table, the user's own too.
 
+## Search procedures
+
+`db.index.fulltext.queryNodes` and `db.index.vector.queryNodes` (#85) read the indexes that the mapping declares under `search`: the index name, `kind` (`fulltext` or `vector`), `similarity` (`cosine` or `euclidean`), the node `table`, and the FTS5 or `vec1` table (`search_table`, whose `rowid` is the node's key) with its `columns`. The search runs once, joined to its node table, and `YIELD`, its `WHERE`, and the clauses after it work on the rows as they do on a `MATCH`. A standalone `CALL` returns what it yields. Before the query, `Check` steps raise `ProcedureCallFailed` with the fix when the FTS5 table, the `vec1` table, or the `vec1` extension is missing on the connection, since `compile` cannot see the database. Inside the savepoint that the runner opens, a `vec1` search sees the rows of the caller's open transaction.
+
+| | Neo4j | here |
+|---|---|---|
+| full-text score | Lucene BM25 over the analyzer's tokens | `-bm25()` of FTS5, so higher is better; the values differ, since the IDF and the length norms differ |
+| full-text query | Lucene query syntax | FTS5 query syntax (`AND`, `OR`, `NOT`, phrases, prefixes); `field:value` is not understood |
+| Chinese, Japanese, Korean | the `cjk` analyzer, bigrams | a `trigram` table finds substrings of three characters or more; a shorter query reads the columns with `LIKE`, score 0. On the fixture both find the same rows; they differ where a bigram of the query stands without the whole word |
+| vector score | `(1 + cos) / 2` (cosine), `1 / (1 + d²)` (euclidean) | the same formulas, from the stored float32 vector |
+| vector candidates | HNSW | the `vec1` table's own index: exact without an index or with a flat one; IVF with vec1's default `nprobe` (0.05, by its source) |
+
+So a case lists its score columns under `scores`: their values are not compared, only the order of the rows they sort. `tests/search.rs` measures the recall of an IVF index after inserts, updates, and deletes on every run and writes the table to the CI job summary.
+
+Not built yet: the relationship forms (refused, `read.call.search`), an index name passed as a parameter, a search whose arguments read a variable of an earlier clause, the `skip` option, and `CREATE FULLTEXT INDEX` or `CREATE VECTOR INDEX` (`schema.index.vector_fulltext`). No check reads the distance a `vec1` table was built with, so it must match the declared similarity.
+
 ## Today
 
 <!-- counts:start -->
 Generated by `cargo run -p humemdb-conformance` (the full tables, per group, are in the CI job summary).
 
-Subject: `humemdb-cypher`. Cases: 260.
+Subject: `humemdb-cypher`. Cases: 277.
 
 | suite | group | cases | same answer | same error | refused with a named fix | wrong |
 |---|---|---:|---:|---:|---:|---:|
 | **agent-corpus** | all | 158 | 149 | 0 | 9 | 0 |
 | **graph-ab** | all | 35 | 29 | 2 | 4 | 0 |
 | **schema** | all | 67 | 35 | 3 | 29 | 0 |
+| **search** | all | 17 | 14 | 2 | 1 | 0 |
 
 openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
 

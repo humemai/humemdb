@@ -232,6 +232,7 @@ mod tests {
                     assert!(sql.starts_with("SELECT 'Neo.ClientError.Schema.IndexAlreadyExists'"));
                     None
                 }
+                other => panic!("{q}: a schema program with {other:?}"),
             })
             .collect()
     }

@@ -12,6 +12,7 @@ use decypher::ast::clause as dc;
 use decypher::ast::expr as de;
 use decypher::ast::names as dn;
 use decypher::ast::pattern as dp;
+use decypher::ast::procedure as dpr;
 use decypher::ast::query as dq;
 
 /// Why a construct was not lowered.
@@ -437,11 +438,50 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
                 Some("run each part as its own query"),
             )),
         },
-        dq::QueryBody::Standalone(_) => Err(Refusal::Feature(
-            "read.call",
-            Span::default(),
-            Some("procedures are refused; search procedures come with the search scope"),
-        )),
+        dq::QueryBody::Standalone(c) => {
+            let items = match &c.yield_items {
+                Some(dpr::YieldSpec::Items(i)) => Some(i),
+                _ => None,
+            };
+            let mut call = call(&c.call, items, sp(c.span))?;
+            if call.yields.is_empty() {
+                // `YIELD *` or no `YIELD`: every field, in the procedure's order
+                call.yields = ["node", "score"]
+                    .map(|f| {
+                        let n = Name {
+                            text: f.into(),
+                            span: call.span,
+                        };
+                        (n.clone(), n)
+                    })
+                    .to_vec();
+            }
+            let items = call
+                .yields
+                .iter()
+                .map(|(_, v)| ProjectionItem {
+                    expression: Expr {
+                        kind: ExprKind::Variable(v.text.clone()),
+                        span: v.span,
+                    },
+                    alias: None,
+                    text: v.text.clone(),
+                })
+                .collect();
+            let span = call.span;
+            out.push(Clause::Call(call));
+            out.push(Clause::Return(Projection {
+                distinct: false,
+                star: false,
+                items,
+                order_by: Vec::new(),
+                skip: None,
+                limit: None,
+                where_clause: None,
+                span,
+            }));
+            Ok(())
+        }
         dq::QueryBody::SchemaCommand(_) => Err(Refusal::Feature(
             "ext.schema",
             Span::default(),
@@ -585,6 +625,62 @@ fn updating(u: &dq::UpdatingClause) -> Refusal {
     Refusal::Feature(id, sp(span), WRITE_FIX)
 }
 
+/// The search procedures, by Neo4j's names. Every other procedure is refused.
+const SEARCH_PROCEDURES: [&str; 4] = [
+    "db.index.fulltext.queryNodes",
+    "db.index.vector.queryNodes",
+    "db.index.fulltext.queryRelationships",
+    "db.index.vector.queryRelationships",
+];
+
+fn call(p: &dpr::ProcedureInvocation, items: Option<&dpr::YieldItems>, span: Span) -> R<Call> {
+    let f = &p.name;
+    let procedure = Name {
+        text: f
+            .name
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>()
+            .join("."),
+        span: sp(f.span),
+    };
+    if !SEARCH_PROCEDURES.contains(&procedure.text.as_str()) {
+        return Err(Refusal::Feature(
+            "read.call",
+            span,
+            Some(
+                "only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL",
+            ),
+        ));
+    }
+    if p.implicit_arguments {
+        return Err(Refusal::Feature(
+            "read.call.search",
+            span,
+            Some(
+                "write the arguments in parentheses, as in CALL db.index.vector.queryNodes('index', $k, $vector)",
+            ),
+        ));
+    }
+    let mut yields = Vec::new();
+    let mut where_clause = None;
+    if let Some(i) = items {
+        for it in &i.items {
+            let field = name(&it.procedure_field);
+            let v = it.alias.as_ref().map_or_else(|| field.clone(), var);
+            yields.push((field, v));
+        }
+        where_clause = i.where_clause.as_ref().map(expr).transpose()?;
+    }
+    Ok(Call {
+        procedure,
+        arguments: f.arguments.iter().map(expr).collect::<R<Vec<_>>>()?,
+        yields,
+        where_clause,
+        span,
+    })
+}
+
 fn has_chain(e: &dp::PatternElement) -> bool {
     match e {
         dp::PatternElement::Path { chains, .. } => !chains.is_empty(),
@@ -613,11 +709,11 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
             variable: var(&u.variable),
             span: sp(u.span),
         })),
-        dq::ReadingClause::InQueryCall(c) => Err(Refusal::Feature(
-            "read.call",
+        dq::ReadingClause::InQueryCall(c) => Ok(Clause::Call(call(
+            &c.call,
+            c.yield_items.as_ref(),
             sp(c.span),
-            Some("procedures are refused; search procedures come with the search scope"),
-        )),
+        )?)),
         dq::ReadingClause::CallSubquery(c) => Err(match &c.in_transactions {
             Some(t) => Refusal::Feature(
                 "ext.in_transactions",

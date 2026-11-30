@@ -1,5 +1,7 @@
 //! Plan to SQL text, one dialect at a time. Identifiers go through one function, [`quote`].
 
+use std::collections::BTreeSet;
+
 use crate::mapping::Similarity;
 use crate::plan::{Plan, SExpr, SearchPlan, SqlAgg, SqlFn, SqlOp};
 
@@ -90,10 +92,25 @@ impl Renderer {
                 return format!("SELECT * FROM ({}) AS {}", self.select(other), quote("s"));
             }
         };
+        if group_by.is_empty()
+            && !distinct
+            && keys.is_empty()
+            && skip.is_none()
+            && limit.is_none()
+            && let Some(s) = self.count_over_union(input, items)
+        {
+            return s;
+        }
+        let grouped = match p {
+            Plan::Project { distinct: true, .. } if !keys.is_empty() => {
+                self.distinct_as_group(items, keys)
+            }
+            _ => None,
+        };
         let mut w = Vec::new();
         let f = self.from(input, &mut w);
         let mut s = String::from("SELECT ");
-        if distinct {
+        if distinct && grouped.is_none() {
             s.push_str("DISTINCT ");
         }
         if items.is_empty() {
@@ -111,7 +128,12 @@ impl Renderer {
             s.push_str(" GROUP BY ");
             s.push_str(&g.join(", "));
         }
-        if !keys.is_empty() {
+        if let Some((group, order)) = grouped {
+            s.push_str(" GROUP BY ");
+            s.push_str(&group.join(", "));
+            s.push_str(" ORDER BY ");
+            s.push_str(&order.join(", "));
+        } else if !keys.is_empty() {
             let k: Vec<String> = keys
                 .iter()
                 .map(|(e, desc)| match self.dialect {
@@ -133,6 +155,148 @@ impl Renderer {
             )),
         }
         s
+    }
+
+    /// `DISTINCT` under `ORDER BY` as a `GROUP BY` of the same terms as the `ORDER BY`: each
+    /// sort key after a test for null, so that nulls go where Cypher puts them, then the other
+    /// columns. Grouping by every column keeps the rows of `DISTINCT`, and one sort serves both.
+    /// SQLite turns `SELECT DISTINCT x ... ORDER BY x` into such a `GROUP BY` itself, but not
+    /// under `NULLS LAST`: then it keeps the rows in a temporary B-tree and sorts them again.
+    /// `None` when a key is not a column of the projection, or when a column is a literal,
+    /// which `GROUP BY` would read as a column number.
+    fn distinct_as_group(
+        &self,
+        items: &[(SExpr, String)],
+        keys: &[(SExpr, bool)],
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let literal = |e: &SExpr| {
+            matches!(
+                e,
+                SExpr::Null
+                    | SExpr::Int(_)
+                    | SExpr::Float(_)
+                    | SExpr::Str(_)
+                    | SExpr::Bool(_)
+                    | SExpr::Neg(_)
+            )
+        };
+        if items.iter().any(|(e, _)| literal(e)) {
+            return None;
+        }
+        let mut used = vec![false; items.len()];
+        let (mut group, mut order) = (Vec::new(), Vec::new());
+        for (k, desc) in keys {
+            let i = items.iter().position(|(e, n)| match k {
+                SExpr::Out(o) => o == n,
+                k => k == e,
+            })?;
+            if used[i] {
+                // a key sorted on already decides nothing more
+                continue;
+            }
+            used[i] = true;
+            let e = self.expr(&items[i].0);
+            let dir = if *desc { " DESC" } else { "" };
+            group.push(format!("({e} IS NULL)"));
+            order.push(format!("({e} IS NULL){dir}"));
+            order.push(format!("{e}{dir}"));
+            group.push(e);
+        }
+        for (i, (e, _)) in items.iter().enumerate() {
+            if !used[i] {
+                group.push(self.expr(e));
+            }
+        }
+        Some((group, order))
+    }
+
+    /// `count(DISTINCT x)` alone over a `UNION ALL` (the lengths of a variable-length path) as
+    /// `count(x)` over a `UNION` of the same branches, the form written by hand: SQLite merges
+    /// the sorted branches instead of keeping every row in a temporary B-tree. The same count
+    /// when the branches carry `x` and only the columns that the filters fix to one value (an
+    /// equality with a parameter or a literal): the filtered rows then differ only in `x`, a
+    /// `UNION` keeps each value of `x` once, and `count` leaves out null as `count(DISTINCT)`
+    /// does.
+    fn count_over_union(&self, input: &Plan, items: &[(SExpr, String)]) -> Option<String> {
+        let [(item, name)] = items else {
+            return None;
+        };
+        let SExpr::Agg {
+            func: SqlAgg::Count,
+            distinct: true,
+            arg: Some(arg),
+            filter: None,
+        } = item
+        else {
+            return None;
+        };
+        let SExpr::Column { alias, name: x } = arg.as_ref() else {
+            return None;
+        };
+        let mut preds = Vec::new();
+        let mut at = input;
+        while let Plan::Filter { input, predicate } = at {
+            preds.push(predicate);
+            at = input;
+        }
+        let Plan::Derived { input: u, alias: m } = at else {
+            return None;
+        };
+        let Plan::Union { inputs } = u.as_ref() else {
+            return None;
+        };
+        if m != alias {
+            return None;
+        }
+        let mut fixed = BTreeSet::from([x.as_str()]);
+        let mut stack: Vec<&SExpr> = preds.clone();
+        while let Some(e) = stack.pop() {
+            match e {
+                SExpr::Binary(SqlOp::And, a, b) => stack.extend([a.as_ref(), b.as_ref()]),
+                SExpr::Binary(SqlOp::Eq, a, b) => {
+                    let constant = |e: &SExpr| {
+                        matches!(
+                            e,
+                            SExpr::Param(_) | SExpr::Int(_) | SExpr::Str(_) | SExpr::Float(_)
+                        )
+                    };
+                    let c = match (a.as_ref(), b.as_ref()) {
+                        (SExpr::Column { alias: a, name }, v) if a == m && constant(v) => name,
+                        (v, SExpr::Column { alias: a, name }) if a == m && constant(v) => name,
+                        _ => return None,
+                    };
+                    fixed.insert(c.as_str());
+                }
+                _ => return None,
+            }
+        }
+        let carries_only_fixed = inputs.iter().all(|b| match b {
+            Plan::Project {
+                items,
+                distinct: false,
+                ..
+            } => {
+                items.len() == fixed.len() && items.iter().all(|(_, n)| fixed.contains(n.as_str()))
+            }
+            _ => false,
+        });
+        if !carries_only_fixed || inputs.len() < 2 {
+            return None;
+        }
+        let branches: Vec<String> = inputs.iter().map(|b| self.select(b)).collect();
+        let wheres: Vec<String> = preds.iter().map(|e| self.expr(e)).collect();
+        Some(format!(
+            "SELECT count({}) AS {} FROM ({}) AS {}{}",
+            self.expr(arg),
+            quote(name),
+            branches.join(" UNION "),
+            quote(m),
+            if wheres.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", wheres.join(" AND "))
+            }
+        ))
     }
 
     /// The `FROM` part of a relation; filters are pushed into `wheres`.
@@ -520,6 +684,57 @@ mod tests {
         }
         let s = sql_over("MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN b.id", &m);
         assert_eq!(s.matches("\"Person\" AS").count(), 2, "{s}");
+    }
+
+    #[test]
+    fn distinct_under_order_by_is_one_group_by_with_nulls_where_cypher_puts_them() {
+        let s = sql("MATCH (p:Person) RETURN DISTINCT p.name AS n, p.age AS a ORDER BY n DESC");
+        assert!(!s.contains("DISTINCT"), "{s}");
+        let order = s.split(" ORDER BY ").nth(1).unwrap();
+        let group = s
+            .split(" GROUP BY ")
+            .nth(1)
+            .unwrap()
+            .split(" ORDER BY ")
+            .next();
+        // the GROUP BY leads with the terms of the ORDER BY, then the other column
+        assert!(
+            order.contains(" IS NULL) DESC, ") && order.ends_with(" DESC"),
+            "{s}"
+        );
+        let group = group.unwrap();
+        assert!(
+            group.starts_with("(") && group.matches(", ").count() == 2,
+            "{s}"
+        );
+        // a literal column keeps DISTINCT, since GROUP BY would read it as a column number
+        let s = sql("MATCH (p:Person) RETURN DISTINCT 1 AS one, p.name AS n ORDER BY n");
+        assert!(s.contains("SELECT DISTINCT"), "{s}");
+    }
+
+    #[test]
+    fn count_distinct_over_the_lengths_of_a_path_is_a_count_over_a_union() {
+        let s =
+            sql("MATCH (a:Person {id: 1})-[:KNOWS*1..2]->(b:Person) RETURN count(DISTINCT b) AS n");
+        assert!(
+            s.contains(" UNION SELECT ") && !s.contains("DISTINCT"),
+            "{s}"
+        );
+        // a filter that does not fix a column to one value keeps count(DISTINCT)
+        let s = sql(
+            "MATCH (a:Person)-[:KNOWS*1..2]->(b:Person) WHERE a.id > 1 RETURN count(DISTINCT b) AS n",
+        );
+        assert!(s.contains("count(DISTINCT"), "{s}");
+    }
+
+    #[test]
+    fn a_pattern_predicate_over_a_foreign_key_of_the_node_reads_the_column() {
+        // `city` is a foreign key of Person: the row the subquery finds by key is p's own
+        let s = sql("MATCH (p:Person) WHERE NOT (p)-[:city]->() RETURN p.name");
+        assert!(!s.contains("EXISTS"), "{s}");
+        // a property of the end node keeps the subquery
+        let s = sql("MATCH (p:Person) WHERE NOT (p)-[:city]->({name: 'x'}) RETURN p.name");
+        assert!(s.contains("NOT EXISTS"), "{s}");
     }
 
     #[test]

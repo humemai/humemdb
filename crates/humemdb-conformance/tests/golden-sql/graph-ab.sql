@@ -119,7 +119,7 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") A
 
 -- case own.s12 (fixture memory0)
 -- query
-SELECT "m15"."c11" AS "c31", "m15"."c12" AS "c32" FROM (SELECT "n13"."name" AS "c4", "n14"."id" AS "c8", "n14"."predicate" AS "c11", "n14"."object" AS "c12" FROM "person" AS "n13" JOIN "fact" AS "n14" WHERE ("n14"."subject_id" = "n13"."id")) AS "m15" WHERE (("m15"."c4" = 'Ada') AND (NOT EXISTS (SELECT * FROM (SELECT "n28"."id" AS "c16" FROM "fact" AS "n28" WHERE ("n28"."superseded_by" IS NOT NULL)) AS "m30" WHERE ("m15"."c8" = "m30"."c16")))) ORDER BY "c31" ASC NULLS LAST, "c32" ASC NULLS LAST;
+SELECT "m15"."c11" AS "c31", "m15"."c12" AS "c32" FROM (SELECT "n13"."name" AS "c4", "n14"."id" AS "c8", "n14"."predicate" AS "c11", "n14"."object" AS "c12", "n14"."superseded_by" AS "c8_superseded_by" FROM "person" AS "n13" JOIN "fact" AS "n14" WHERE ("n14"."subject_id" = "n13"."id")) AS "m15" WHERE (("m15"."c4" = 'Ada') AND (NOT (("m15"."c8" IS NOT NULL) AND ("m15"."c8_superseded_by" IS NOT NULL)))) ORDER BY "c31" ASC NULLS LAST, "c32" ASC NULLS LAST;
 
 -- case own.s13 (fixture memory0)
 -- query

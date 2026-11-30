@@ -12,7 +12,7 @@ SELECT "m23"."c18" AS "c24", "m23"."c7" AS "c25" FROM (SELECT "n20"."id" AS "c3"
 
 -- case agent.friends_of_friends (fixture agent)
 -- query
-SELECT DISTINCT "m23"."c16" AS "c39" FROM (SELECT "n18"."_key" AS "c1", "n18"."id" AS "c3", "n20"."_key" AS "c14", "n20"."name" AS "c16" FROM "user" AS "n18" JOIN "person" AS "n20" JOIN "knows__user__person" AS "r21" JOIN "knows__person__person" AS "r22" WHERE (((("r21"."_from" = "n18"."_key") AND ("r21"."_to" IS NOT NULL)) AND ("r22"."_from" = "r21"."_to")) AND ("r22"."_to" = "n20"."_key"))) AS "m23" WHERE (("m23"."c3" = 'u1') AND (NOT EXISTS (SELECT * FROM (SELECT "r37"."_from" AS "c24", "r37"."_to" AS "c31" FROM "knows__user__person" AS "r37" WHERE (("r37"."_from" IS NOT NULL) AND ("r37"."_to" IS NOT NULL))) AS "m38" WHERE (("m23"."c1" = "m38"."c24") AND ("m23"."c14" = "m38"."c31"))))) ORDER BY "c39" ASC NULLS LAST;
+SELECT "m23"."c16" AS "c39" FROM (SELECT "n18"."_key" AS "c1", "n18"."id" AS "c3", "n20"."_key" AS "c14", "n20"."name" AS "c16" FROM "user" AS "n18" JOIN "person" AS "n20" JOIN "knows__user__person" AS "r21" JOIN "knows__person__person" AS "r22" WHERE (((("r21"."_from" = "n18"."_key") AND ("r21"."_to" IS NOT NULL)) AND ("r22"."_from" = "r21"."_to")) AND ("r22"."_to" = "n20"."_key"))) AS "m23" WHERE (("m23"."c3" = 'u1') AND (NOT EXISTS (SELECT * FROM (SELECT "r37"."_from" AS "c24", "r37"."_to" AS "c31" FROM "knows__user__person" AS "r37" WHERE (("r37"."_from" IS NOT NULL) AND ("r37"."_to" IS NOT NULL))) AS "m38" WHERE (("m23"."c1" = "m38"."c24") AND ("m23"."c14" = "m38"."c31"))))) GROUP BY ("m23"."c16" IS NULL), "m23"."c16" ORDER BY ("m23"."c16" IS NULL), "m23"."c16";
 
 -- case agent.people_on_topic (fixture agent)
 -- query, binds ?1=$topic
@@ -471,7 +471,7 @@ SELECT DISTINCT "m13"."c10" AS "c14", "m13"."c7" AS "c15", "m13"."c6" AS "c16", 
 
 -- case graphiti.get_by_group_ids.184 (fixture graphiti)
 -- query, binds ?1=$group_ids (json), ?2=$limit
-SELECT DISTINCT "m13"."c10" AS "c14", "m13"."c7" AS "c15", "m13"."c6" AS "c16", "m13"."c4" AS "c17", "m13"."c8" AS "c18", "m13"."c9" AS "c19", "m13"."c3" AS "c20", "m13"."c11" AS "c21", "m13"."c5" AS "c22" FROM (SELECT "n12"."content" AS "c3", "n12"."created_at" AS "c4", "n12"."entity_edges" AS "c5", "n12"."group_id" AS "c6", "n12"."name" AS "c7", "n12"."source" AS "c8", "n12"."source_description" AS "c9", "n12"."uuid" AS "c10", "n12"."valid_at" AS "c11" FROM "episodic" AS "n12") AS "m13" WHERE ("m13"."c6" IN (SELECT value FROM json_each(?1))) ORDER BY "c14" DESC NULLS FIRST LIMIT ?2;
+SELECT "m13"."c10" AS "c14", "m13"."c7" AS "c15", "m13"."c6" AS "c16", "m13"."c4" AS "c17", "m13"."c8" AS "c18", "m13"."c9" AS "c19", "m13"."c3" AS "c20", "m13"."c11" AS "c21", "m13"."c5" AS "c22" FROM (SELECT "n12"."content" AS "c3", "n12"."created_at" AS "c4", "n12"."entity_edges" AS "c5", "n12"."group_id" AS "c6", "n12"."name" AS "c7", "n12"."source" AS "c8", "n12"."source_description" AS "c9", "n12"."uuid" AS "c10", "n12"."valid_at" AS "c11" FROM "episodic" AS "n12") AS "m13" WHERE ("m13"."c6" IN (SELECT value FROM json_each(?1))) GROUP BY ("m13"."c10" IS NULL), "m13"."c10", "m13"."c7", "m13"."c6", "m13"."c4", "m13"."c8", "m13"."c9", "m13"."c3", "m13"."c11", "m13"."c5" ORDER BY ("m13"."c10" IS NULL) DESC, "m13"."c10" DESC LIMIT ?2;
 
 -- case graphiti.get_by_entity_node_uuid.213 (fixture graphiti)
 -- query, binds ?1=$entity_node_uuid

@@ -422,3 +422,181 @@ pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
         }
     });
 }
+
+/// A pattern predicate that asks for a row of the outer node's own table, matched on that
+/// table's key, as a test on the outer row (item 3 of #115). `NOT (f)-[:R]->()` over a foreign
+/// key `R` of `f`'s table, the end node dropped by [`joins`], is `NOT EXISTS (SELECT ... FROM t
+/// WHERE key = f.key AND r IS NOT NULL)`; the key is unique, so that row is `f`'s own and the
+/// test reads `f`'s column `r` without a correlated subquery. Only when the inner filter is
+/// made of null tests, which are never null themselves, so the test is true or false as
+/// `EXISTS` is; and the test keeps that the outer key is not null, as the equality does.
+/// `keys` holds each table with a key of one column, as `(table, column)`.
+pub(crate) fn same_row(plan: &mut Plan, keys: &BTreeSet<(String, String)>) {
+    if keys.is_empty() {
+        return;
+    }
+    each_plan(plan, &mut |p| {
+        if let Plan::Filter { input, predicate } = p {
+            expr_each(predicate, &mut |e| {
+                if let Some(t) = same_row_test(e, input, keys) {
+                    *e = t;
+                }
+            });
+        }
+    });
+}
+
+fn same_row_test(e: &SExpr, outer: &mut Plan, keys: &BTreeSet<(String, String)>) -> Option<SExpr> {
+    let SExpr::Exists(sub) = e else {
+        return None;
+    };
+    let Plan::Filter { input, predicate } = sub.as_ref() else {
+        return None;
+    };
+    let Plan::Derived {
+        input: inner,
+        alias: mi,
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    let Plan::Project {
+        input: q,
+        items,
+        distinct: false,
+    } = inner.as_ref()
+    else {
+        return None;
+    };
+    let [(SExpr::Column { alias: t, name: k }, ci)] = items.as_slice() else {
+        return None;
+    };
+    let SExpr::Binary(SqlOp::Eq, a, b) = predicate else {
+        return None;
+    };
+    let (mo, co) = match (a.as_ref(), b.as_ref()) {
+        (SExpr::Column { alias: x, name: n }, SExpr::Column { alias: y, name: o })
+        | (SExpr::Column { alias: y, name: o }, SExpr::Column { alias: x, name: n })
+            if y == mi && o == ci && x != mi =>
+        {
+            (x.clone(), n.clone())
+        }
+        _ => return None,
+    };
+    // the inner rows: one table, filtered by null tests of its own columns
+    let mut tests: Vec<&SExpr> = Vec::new();
+    let mut at = q.as_ref();
+    let table = loop {
+        match at {
+            Plan::Filter { input, predicate } => {
+                tests.push(predicate);
+                at = input;
+            }
+            Plan::Scan { table, alias } if alias == t => break table,
+            _ => return None,
+        }
+    };
+    if !keys.contains(&(table.clone(), k.clone())) {
+        return None;
+    }
+    let mut read = BTreeSet::new();
+    let mut stack = tests.clone();
+    while let Some(x) = stack.pop() {
+        match x {
+            SExpr::Binary(SqlOp::And, a, b) => stack.extend([a.as_ref(), b.as_ref()]),
+            SExpr::IsNull(_, c) => match c.as_ref() {
+                SExpr::Column { alias, name } if alias == t => {
+                    read.insert(name.clone());
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    // the outer row: the same table under the same key, in a derived table of the input
+    let Some(Plan::Derived { input: dp, .. }) = find_derived(outer, &mo) else {
+        return None;
+    };
+    let Plan::Project {
+        input: from,
+        items: outs,
+        distinct: false,
+    } = dp.as_mut()
+    else {
+        return None;
+    };
+    let s = match outs.iter().find(|(_, n)| *n == co) {
+        Some((SExpr::Column { alias, name }, _)) if name == k => alias.clone(),
+        _ => return None,
+    };
+    if table_of(from, &s) != Some(table.as_str()) {
+        return None;
+    }
+    let mut by = BTreeMap::new();
+    for c in &read {
+        let own = SExpr::Column {
+            alias: s.clone(),
+            name: c.clone(),
+        };
+        let name = match outs.iter().find(|(e, _)| *e == own) {
+            Some((_, n)) => n.clone(),
+            None => {
+                let n = format!("{co}_{c}");
+                outs.push((own, n.clone()));
+                n
+            }
+        };
+        by.insert(
+            c.clone(),
+            SExpr::Column {
+                alias: mo.clone(),
+                name,
+            },
+        );
+    }
+    let mut test = SExpr::IsNull(
+        true,
+        Box::new(SExpr::Column {
+            alias: mo.clone(),
+            name: co.clone(),
+        }),
+    );
+    for x in tests {
+        let mut x = x.clone();
+        expr_each(&mut x, &mut |y| stand_in(y, t, &by));
+        test = SExpr::Binary(SqlOp::And, Box::new(test), Box::new(x));
+    }
+    Some(test)
+}
+
+/// The derived table `alias` in the `FROM` part of a relation.
+fn find_derived<'a>(p: &'a mut Plan, alias: &str) -> Option<&'a mut Plan> {
+    if matches!(p, Plan::Derived { alias: a, .. } if a == alias) {
+        return Some(p);
+    }
+    match p {
+        Plan::Expand { input, .. } | Plan::Filter { input, .. } | Plan::Unwind { input, .. } => {
+            find_derived(input, alias)
+        }
+        Plan::Join { left, right, .. } => match find_derived(left, alias) {
+            Some(x) => Some(x),
+            None => find_derived(right, alias),
+        },
+        _ => None,
+    }
+}
+
+/// The table under `alias` in the `FROM` part of a relation.
+fn table_of<'a>(p: &'a Plan, alias: &str) -> Option<&'a str> {
+    match p {
+        Plan::Scan { table, alias: a }
+        | Plan::Expand {
+            table, alias: a, ..
+        } if a == alias => Some(table),
+        Plan::Expand { input, .. } | Plan::Filter { input, .. } | Plan::Unwind { input, .. } => {
+            table_of(input, alias)
+        }
+        Plan::Join { left, right, .. } => table_of(left, alias).or_else(|| table_of(right, alias)),
+        _ => None,
+    }
+}

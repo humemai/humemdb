@@ -337,6 +337,13 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
     crate::prune::last(&mut plan);
     crate::prune::columns(&mut plan);
     crate::prune::joins(&mut plan, std::mem::take(&mut p.stand_ins));
+    let keys: BTreeSet<(String, String)> = mapping
+        .nodes
+        .iter()
+        .filter(|n| n.key.len() == 1)
+        .map(|n| (n.table.clone(), n.key[0].clone()))
+        .collect();
+    crate::prune::same_row(&mut plan, &keys);
     let mut checks = Vec::new();
     for c in &bound.clauses {
         if let Clause::Search(s) = c {

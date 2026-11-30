@@ -333,19 +333,85 @@ def mwu_p(a, b):
     return math.erfc(max(z, 0) / math.sqrt(2))
 
 
+def med(xs):
+    return sorted(xs)[len(xs) // 2]
+
+
+def ratio_rows(by, key, rng):
+    """Per pair: ratio of the medians over the repetitions, bootstrap 95%, Mann-Whitney p."""
+    rows = []
+    for (w, pid), rs in sorted(by.items()):
+        rs = [r for r in rs if r["compiled"].get(key) and r["hand"].get(key)]
+        if not rs:
+            continue
+        c = [r["compiled"][key]["median"] for r in rs]
+        h = [r["hand"][key]["median"] for r in rs]
+        boot = sorted(med([rng.choice(c) for _ in c]) / max(med([rng.choice(h) for _ in h]), 1) for _ in range(2000))
+        rows.append([w, pid, len(rs), us(med(c)), us(med(h)), f"{med(c) / max(med(h), 1):.3f}",
+                     f"{boot[50]:.3f} to {boot[1949]:.3f}", f"{mwu_p(c, h):.3g}"])
+    return rows
+
+
+def part_rows(by):
+    """Per pair: the parts of the end-to-end time, median over the repetitions of each run's median."""
+    rows = []
+    for (w, pid), rs in sorted(by.items()):
+        rs = [r for r in rs if r["compiled"].get("e2e_ns") and r["hand"].get("e2e_ns")]
+        if not rs:
+            continue
+        def m(side, key):
+            xs = [r[side][key]["median"] for r in rs if r[side].get(key)]
+            return us(med(xs)) if xs else "n/a"
+        def results(side):
+            xs = [r[side]["e2e_run_ns"]["median"] - r[side]["exec_ns"]["median"] for r in rs]
+            return us(med(xs))
+        rows.append([w, pid, m("compiled", "e2e_compile_ns"), m("compiled", "e2e_prepare_ns"),
+                     m("compiled", "exec_ns"), results("compiled"), m("hand", "e2e_prepare_ns"),
+                     m("hand", "exec_ns"), results("hand"),
+                     str(med([r["compiled"]["run"]["pages_warm"] for r in rs])),
+                     str(med([r["hand"]["pages_warm"] for r in rs]))])
+    return rows
+
+
+def process_rows(dirs):
+    """Per part: peak RSS (largest over the repetitions); per workload: load time and file size."""
+    rss, loads = {}, {}
+    for d in dirs:
+        for f in sorted(glob.glob(os.path.join(d, "*.jsonl"))):
+            for line in open(f, encoding="utf-8"):
+                r = json.loads(line)
+                if r["kind"] == "process" and r.get("peak_rss_kib"):
+                    rss[r["part"]] = max(rss.get(r["part"], 0), r["peak_rss_kib"])
+                elif r["kind"] == "workload" and "load_ns" in r:
+                    loads.setdefault(r["workload"], []).append((r["load_ns"], r["file_bytes"]))
+    a = [[p, f"{k / 1024:.1f}"] for p, k in sorted(rss.items())]
+    b = [[w, len(v), f"{med([x[0] for x in v]) / 1e6:.1f}", str(med([x[1] for x in v]))] for w, v in sorted(loads.items())]
+    return a, b
+
+
 def study(dirs):
+    """End to end first (owner rule of 2026-12-01 on #96), then its parts, then the rule's execution ratio."""
     _, recs = load(dirs)
     by = {}
     for r in paired(recs):
         by.setdefault((r["workload"], r["id"]), []).append(r)
-    rng, rows = random.Random(96), []
-    for (w, pid), rs in sorted(by.items()):
-        c = [r["compiled"]["exec_ns"]["median"] for r in rs]
-        h = [r["hand"]["exec_ns"]["median"] for r in rs]
-        med = lambda xs: sorted(xs)[len(xs) // 2]
-        boot = sorted(med([rng.choice(c) for _ in c]) / med([rng.choice(h) for _ in h]) for _ in range(2000))
-        rows.append([w, pid, len(rs), f"{med(c) / med(h):.3f}", f"{boot[50]:.3f} to {boot[1949]:.3f}", f"{mwu_p(c, h):.3g}"])
-    return table(["workload", "pair", "reps", "ratio of medians", "bootstrap 95%", "Mann-Whitney p"], rows)
+    head = ["workload", "pair", "reps", "compiled µs", "hand µs", "ratio of medians", "bootstrap 95%", "Mann-Whitney p"]
+    rss, loads = process_rows(dirs)
+    out = [
+        "End to end, query in and results out (compile, prepare and bind, step, rows to owned values):", "",
+        table(head, ratio_rows(by, "e2e_ns", random.Random(96))), "",
+        "Its parts, µs, median over the repetitions (results = end-to-end step and results minus step alone; "
+        "routing and the DuckDB copy are not on this path); pages = warm page reads:", "",
+        table(["workload", "pair", "c compile", "c prepare", "c execute", "c results", "h prepare", "h execute",
+               "h results", "c pages", "h pages"], part_rows(by)), "",
+        "Execution alone, the figure rule R3 decides on (step every row, prepared statement):", "",
+        table(head, ratio_rows(by, "exec_ns", random.Random(96))), "",
+        "Peak RSS of each part's process, MiB (largest over the repetitions):", "",
+        table(["part", "peak RSS MiB"], rss), "",
+        "Load time and file size of each workload (median over the repetitions):", "",
+        table(["workload", "loads", "load ms", "file bytes"], loads),
+    ]
+    return "\n".join(out)
 
 
 def main():

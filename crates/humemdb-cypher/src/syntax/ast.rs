@@ -246,16 +246,23 @@ pub enum Statement {
 }
 
 /// `CREATE INDEX [name] IF NOT EXISTS FOR (n:Label) ON (n.a, n.b)`, the same on a relationship
-/// type (`FOR ()-[r:TYPE]-()`), or `CREATE CONSTRAINT [name] IF NOT EXISTS FOR (n:Label)
-/// REQUIRE n.a IS UNIQUE`. Every other schema command is refused while lowering.
+/// type (`FOR ()-[r:TYPE]-()`), `CREATE CONSTRAINT [name] IF NOT EXISTS FOR (n:Label) REQUIRE
+/// n.a IS UNIQUE`, `CREATE FULLTEXT INDEX [name] IF NOT EXISTS FOR (n:Label) ON EACH [n.a, n.b]`,
+/// `CREATE VECTOR INDEX [name] IF NOT EXISTS FOR (n:Label) ON n.a`, or `DROP INDEX name [IF
+/// EXISTS]` and `DROP CONSTRAINT name [IF EXISTS]`. Every other schema command is refused while
+/// lowering.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schema {
     pub kind: SchemaKind,
-    /// The name given in the statement, if any.
+    /// The name given in the statement, if any (always one for a `DROP`).
     pub name: Option<Name>,
+    /// The label or type of a `CREATE`; for a `DROP`, the name again, as a label.
     pub target: SchemaTarget,
-    /// The property keys, in the order written.
+    /// The property keys, in the order written (none for a `DROP`).
     pub properties: Vec<Name>,
+    /// The entries of `OPTIONS {indexConfig: {...}}` of a full-text or vector index, keys as
+    /// written (`vector.dimensions`).
+    pub options: Vec<(Name, SchemaValue)>,
     pub span: Span,
 }
 
@@ -265,6 +272,22 @@ pub enum SchemaKind {
     Index,
     /// A uniqueness constraint.
     Unique,
+    /// A full-text index.
+    FullText,
+    /// A vector index.
+    Vector,
+    /// `DROP INDEX`, with whether `IF EXISTS` was written.
+    DropIndex { if_exists: bool },
+    /// `DROP CONSTRAINT`, with whether `IF EXISTS` was written.
+    DropConstraint { if_exists: bool },
+}
+
+/// A value in the `OPTIONS` of a schema command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchemaValue {
+    Integer(i64),
+    String(String),
+    Boolean(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -50,6 +50,7 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - CREATE INDEX ... IF NOT EXISTS on a property of a mapped label (`schema.index.create`)
 - CREATE CONSTRAINT for uniqueness on a property of a mapped label (`schema.constraint.unique`)
 - DROP INDEX and DROP CONSTRAINT on what HumemDB created (`schema.drop.own`)
+- vector and full-text index forms of CREATE INDEX (`schema.index.vector_fulltext`), moved from later on 2026-11-30 (#119)
 
 ## Later
 
@@ -69,7 +70,6 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - SET n = map (`write.set.replace`)
 - MERGE of relationships and longer patterns (`write.merge.rel`)
 - several writing parts joined by WITH (`write.multipart`)
-- vector and full-text index forms of CREATE INDEX (`schema.index.vector_fulltext`)
 - SHOW INDEXES and SHOW CONSTRAINTS (`schema.show`)
 
 ## Refused

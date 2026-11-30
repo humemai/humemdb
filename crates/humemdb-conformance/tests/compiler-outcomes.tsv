@@ -202,16 +202,33 @@ schema	schema.constraint_composite	same answer	0 rows
 schema	schema.constraint_twice	same answer	0 rows
 schema	schema.constraint_then_index	same answer	0 rows
 schema	schema.index_then_constraint	same error	IndexAlreadyExists
-schema	schema.drop_if_exists	refused with a named fix	schema.drop.own: DROP INDEX and DROP CONSTRAINT wait for the record of what HumemDB created; drop the index in SQL
+schema	schema.drop_if_exists	same answer	0 rows
+schema	schema.drop_index	same answer	0 rows
+schema	schema.drop_index_if_exists_created	same answer	0 rows
+schema	schema.drop_index_missing	same error	IndexDropFailed
+schema	schema.drop_constraint	same answer	0 rows
+schema	schema.drop_constraint_missing	same error	ConstraintDropFailed
+schema	schema.drop_constraint_if_exists	same answer	0 rows
+schema	schema.drop_index_of_constraint	same error	IndexDropFailed
+schema	schema.drop_constraint_of_index	same error	ConstraintDropFailed
+schema	schema.drop_then_create	same answer	0 rows
+schema	schema.fulltext	same answer	0 rows
+schema	schema.fulltext_twice	same answer	0 rows
+schema	schema.fulltext_cjk	same answer	0 rows
+schema	schema.drop_fulltext	same answer	0 rows
+schema	schema.drop_constraint_of_fulltext	same error	ConstraintDropFailed
+schema	schema.vector	same answer	0 rows
+schema	schema.vector_twice	same answer	0 rows
+schema	schema.drop_vector	same answer	0 rows
 schema	agent-memory.module.1703	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first
 schema	agent-memory.module.1709	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first
 schema	agent-memory.create_constraint_query.1734	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
 schema	agent-memory.create_index_query.1752	same answer	0 rows
 schema	agent-memory.create_text_index_query.1770	refused with a named fix	ext.schema: SQLite has one index kind; send CREATE INDEX (a range index)
-schema	agent-memory.create_vector_index_query.1791	refused with a named fix	schema.index.vector_fulltext: vector indexes come with the search scope
+schema	agent-memory.create_vector_index_query.1791	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
 schema	agent-memory.create_point_index_query.1815	refused with a named fix	ext.schema: point values are later; send CREATE INDEX on other properties
-schema	agent-memory.drop_constraint_query.1831	refused with a named fix	schema.drop.own: DROP INDEX and DROP CONSTRAINT wait for the record of what HumemDB created; drop the index in SQL
-schema	agent-memory.drop_index_query.1843	refused with a named fix	schema.drop.own: DROP INDEX and DROP CONSTRAINT wait for the record of what HumemDB created; drop the index in SQL
+schema	agent-memory.drop_constraint_query.1831	same answer	0 rows
+schema	agent-memory.drop_index_query.1843	same answer	0 rows
 schema	agent-memory.module.1847	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
 schema	agent-memory.module.1848	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
 schema	agent-memory.module.1849	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
@@ -246,16 +263,16 @@ schema	graphiti.get_range_indices.68	same answer	0 rows
 schema	graphiti.get_range_indices.69	refused with a named fix	schema.index.create: a key of the command is not a property of the mapping; map its column first
 schema	graphiti.get_range_indices.70	same answer	0 rows
 schema	graphiti.get_range_indices.71	refused with a named fix	schema.index.create: a key of the command is not a property of the mapping; map its column first
-schema	graphiti.get_fulltext_indices.102	refused with a named fix	schema.index.vector_fulltext: full-text indexes come with the search scope
-schema	graphiti.get_fulltext_indices.104	refused with a named fix	schema.index.vector_fulltext: full-text indexes come with the search scope
-schema	graphiti.get_fulltext_indices.106	refused with a named fix	schema.index.vector_fulltext: full-text indexes come with the search scope
-schema	graphiti.get_fulltext_indices.108	refused with a named fix	schema.index.vector_fulltext: full-text indexes come with the search scope
+schema	graphiti.get_fulltext_indices.102	same answer	0 rows
+schema	graphiti.get_fulltext_indices.104	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
+schema	graphiti.get_fulltext_indices.106	same answer	0 rows
+schema	graphiti.get_fulltext_indices.108	refused with a named fix	schema.index.vector_fulltext: a full-text or vector index on a relationship type is not built, since db.index.fulltext.queryRelationships and db.index.vector.queryRelationships are not (#119); index a node label
 schema	llama-index.__init__.93	refused with a named fix	schema.constraint.unique: no table of the mapping carries this label or type; map a table to it first
 schema	llama-index.__init__.100	same error	SyntaxError
 schema	llama-index.__init__.202	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
 schema	llama-index.__init__.206	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
-schema	llama-index.__init__.212	refused with a named fix	schema.index.vector_fulltext: vector indexes come with the search scope
-schema	mcp-neo4j.create_fulltext_index.122	refused with a named fix	schema.index.vector_fulltext: full-text indexes come with the search scope
+schema	llama-index.__init__.212	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
+schema	mcp-neo4j.create_fulltext_index.122	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
 schema	mem0.__init__.48	same answer	0 rows
 schema	mem0.__init__.53	same answer	0 rows
 search	ft.alone	same answer	3 rows
@@ -275,3 +292,12 @@ search	vec.match_after	same answer	4 rows
 search	vec.round	refused with a named fix	read.functions.scalar: round to a whole number with round(x), or round to a precision in the host
 search	vec.standalone	same answer	2 rows
 search	vec.no_index	same error	IndexNotFound
+search	created.ft	same answer	3 rows
+search	created.ft_filter	same answer	2 rows
+search	created.cjk_zh3	same answer	2 rows
+search	created.cjk_ko2	same answer	2 rows
+search	created.vec	same answer	3 rows
+search	created.vec_match_after	same answer	4 rows
+search	created.vec_euclidean	same answer	3 rows
+search	created.dropped	same error	ProcedureCallFailed
+search	created.drop	same answer	0 rows

@@ -240,7 +240,7 @@ pub struct Planned {
 }
 
 /// The Neo4j code of a search whose index cannot be read.
-const SEARCH_FAILED: &str = "Neo.ClientError.Procedure.ProcedureCallFailed";
+pub(crate) const SEARCH_FAILED: &str = "Neo.ClientError.Procedure.ProcedureCallFailed";
 
 fn sql_text(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -256,7 +256,7 @@ fn check(condition: &str, message: &str) -> String {
 }
 
 /// What must hold before a search reads its index: the extension and the table.
-fn search_checks(s: &SearchIndex) -> Vec<String> {
+pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
     let table = |using: &str| {
         format!(
             "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {} AND sql LIKE {})",

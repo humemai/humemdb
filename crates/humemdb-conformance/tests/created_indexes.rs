@@ -1,0 +1,451 @@
+//! What the schema commands create (#112, #119): the record of HumemDB's own objects, `DROP` of
+//! exactly those, full-text and vector indexes that `CREATE FULLTEXT INDEX` and `CREATE VECTOR
+//! INDEX` build over the mapped table and keep in sync with triggers, and what those triggers
+//! cost on inserts. Needs vec1: `tools/vec1.sh` builds it, as CI does.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::time::Instant;
+
+use humemdb_conformance::cypher::{Compiler, adapt, read_record};
+use humemdb_conformance::{Response, Suite, load_vec1};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+fn fixture() -> (Connection, Value) {
+    let suite = Suite::load("search").unwrap();
+    let f = &suite.fixtures["memory"];
+    (f.open().unwrap(), f.mapping.clone())
+}
+
+/// Compile and run `q` as a caller does: the record read into the mapping first.
+fn run(db: &Connection, m: &Value, q: &str, params: Value) -> Response {
+    let mut ad = adapt(m);
+    ad.mapping.record(read_record(db).unwrap());
+    Compiler.answer(q, &params, &ad, db)
+}
+
+fn ok(r: Response) {
+    assert!(
+        matches!(&r, Response::Rows { rows, .. } if rows.is_empty()),
+        "{r:?}"
+    );
+}
+
+fn rows(r: &Response) -> Vec<Vec<Value>> {
+    match r {
+        Response::Rows { rows, .. } => rows.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn ids(r: &Response) -> Vec<i64> {
+    rows(r).iter().map(|r| r[0].as_i64().unwrap()).collect()
+}
+
+fn objects(db: &Connection, like: &str) -> BTreeSet<String> {
+    let mut st = db
+        .prepare("SELECT name FROM sqlite_schema WHERE name LIKE ?1 ESCAPE '\\' AND name NOT LIKE '%\\_data' ESCAPE '\\' AND name NOT LIKE '%\\_idx' ESCAPE '\\' AND name NOT LIKE '%\\_docsize' ESCAPE '\\' AND name NOT LIKE '%\\_config' ESCAPE '\\'")
+        .unwrap();
+    st.query_map([like], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+const CREATE_FT: &str =
+    "CREATE FULLTEXT INDEX created_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text]";
+const FT: &str = "CALL db.index.fulltext.queryNodes($i, $q) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC";
+
+/// The hand-made FTS5 table of the fixture, rebuilt from the table: what the created index must
+/// hold after any writes.
+fn reference_ft(db: &Connection, m: &Value, q: &str) -> Vec<Vec<Value>> {
+    db.execute_batch("INSERT INTO memory_text(memory_text) VALUES('rebuild')")
+        .unwrap();
+    let ft = FT.replace("$i", "'memory_text'");
+    rows(&run(db, m, &ft, json!({ "q": q })))
+}
+
+#[test]
+fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
+    let (db, m) = fixture();
+    ok(run(&db, &m, CREATE_FT, json!({})));
+    let ft = FT.replace("$i", "'created_text'");
+    for q in ["database", "sqlite", "train"] {
+        assert_eq!(
+            rows(&run(&db, &m, &ft, json!({ "q": q }))),
+            reference_ft(&db, &m, q),
+            "{q}"
+        );
+    }
+    db.execute_batch(
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'a database of trains', 'fact', 1, '[0, 0, 0, 1]');
+         UPDATE memory SET text = 'nothing here' WHERE id = 1;
+         DELETE FROM memory WHERE id = 2;",
+    )
+    .unwrap();
+    for q in ["database", "sqlite", "train"] {
+        assert_eq!(
+            rows(&run(&db, &m, &ft, json!({ "q": q }))),
+            reference_ft(&db, &m, q),
+            "{q}"
+        );
+    }
+    assert!(ids(&run(&db, &m, &ft, json!({"q": "trains"}))).contains(&40));
+    // a second CREATE changes nothing and does not fill the table again
+    ok(run(&db, &m, CREATE_FT, json!({})));
+    assert_eq!(
+        rows(&run(&db, &m, &ft, json!({"q": "database"}))),
+        reference_ft(&db, &m, "database")
+    );
+    // the CJK analyzer is FTS5's trigram tokenizer
+    ok(run(
+        &db,
+        &m,
+        "CREATE FULLTEXT INDEX created_cjk IF NOT EXISTS FOR (m:Memory) ON EACH [m.text, m.kind] OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
+        json!({}),
+    ));
+    let cjk =
+        "CALL db.index.fulltext.queryNodes('created_cjk', $q) YIELD node RETURN node.id AS id";
+    let got: BTreeSet<i64> = ids(&run(&db, &m, cjk, json!({"q": "北京"})))
+        .into_iter()
+        .collect();
+    assert_eq!(got, BTreeSet::from([8, 9]));
+}
+
+#[test]
+fn a_created_vector_index_follows_writes_and_skips_other_dimensions() {
+    let (db, m) = fixture();
+    let create = "CREATE VECTOR INDEX created_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}";
+    ok(run(&db, &m, create, json!({})));
+    let q = "CALL db.index.vector.queryNodes('created_embedding', $k, $e) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC, id";
+    let exact = |db: &Connection, e: &str, k: i64| -> Vec<i64> {
+        let mut st = db
+            .prepare(
+                "SELECT id FROM memory WHERE CASE WHEN json_valid(embedding) THEN json_array_length(embedding) = 4 ELSE 0 END ORDER BY vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?1)), id LIMIT ?2",
+            )
+            .unwrap();
+        st.query_map(rusqlite::params![e, k], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let e = "[1.0, 0.5, 0.0, 0.25]";
+    let e_json: Value = serde_json::from_str(e).unwrap();
+    assert_eq!(
+        ids(&run(&db, &m, q, json!({"k": 5, "e": e_json}))),
+        exact(&db, e, 5)
+    );
+    db.execute_batch(
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'new', 'fact', 1, '[1.0, 0.5, 0.0, 0.26]');
+         INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (41, 'three dimensions', 'fact', 1, '[1.0, 0.5, 0.0]');
+         INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (42, 'not a vector', 'fact', 1, 'none');
+         UPDATE memory SET embedding = '[-1.0, -0.5, 0.0, -0.25]' WHERE id = 1;
+         DELETE FROM memory WHERE id = 2;",
+    )
+    .unwrap();
+    let got = ids(&run(&db, &m, q, json!({"k": 20, "e": e_json})));
+    assert_eq!(got, exact(&db, e, 20));
+    assert_eq!(got[0], 40);
+    assert!(!got.contains(&41) && !got.contains(&42) && !got.contains(&2));
+    // euclidean: the vec1 table is built with the l2 distance
+    ok(run(
+        &db,
+        &m,
+        "CREATE VECTOR INDEX created_l2 IF NOT EXISTS FOR (m:Memory) ON (m.embedding) OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'euclidean'}}",
+        json!({}),
+    ));
+    let rec = read_record(&db).unwrap();
+    let l2 = rec
+        .iter()
+        .find(|r| r.name == "created_l2" && r.object_type == "table")
+        .unwrap();
+    assert_eq!(l2.similarity.as_deref(), Some("euclidean"));
+    assert!(l2.sql.contains("vec1(vector)"), "{}", l2.sql);
+    let q2 = "CALL db.index.vector.queryNodes('created_l2', 3, $e) YIELD node, score RETURN node.id AS id ORDER BY score DESC, id";
+    let mut st = db
+        .prepare("SELECT id FROM memory WHERE CASE WHEN json_valid(embedding) THEN json_array_length(embedding) = 4 ELSE 0 END ORDER BY vec1_l2_distance(vec1_from_json(embedding), vec1_from_json(?1)), id LIMIT 3")
+        .unwrap();
+    let want: Vec<i64> = st
+        .query_map([e], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(ids(&run(&db, &m, q2, json!({"e": e_json}))), want);
+}
+
+#[test]
+fn drop_removes_exactly_what_was_recorded() {
+    let (db, m) = fixture();
+    ok(run(&db, &m, CREATE_FT, json!({})));
+    ok(run(
+        &db,
+        &m,
+        "CREATE VECTOR INDEX created_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding",
+        json!({}),
+    ));
+    ok(run(
+        &db,
+        &m,
+        "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)",
+        json!({}),
+    ));
+    assert_eq!(
+        objects(&db, "humemdb\\_fts\\_created\\_text%"),
+        BTreeSet::from([
+            "humemdb_fts_created_text".to_owned(),
+            "humemdb_fts_created_text_delete".to_owned(),
+            "humemdb_fts_created_text_insert".to_owned(),
+            "humemdb_fts_created_text_update".to_owned(),
+        ])
+    );
+    assert_eq!(read_record(&db).unwrap().len(), 9);
+    ok(run(&db, &m, "DROP INDEX created_text", json!({})));
+    assert!(objects(&db, "humemdb\\_fts%").is_empty());
+    ok(run(
+        &db,
+        &m,
+        "DROP INDEX created_embedding IF EXISTS",
+        json!({}),
+    ));
+    assert!(objects(&db, "humemdb\\_vec%").is_empty());
+    ok(run(&db, &m, "DROP INDEX memory_kind", json!({})));
+    assert!(objects(&db, "memory\\_kind").is_empty());
+    assert!(read_record(&db).unwrap().is_empty());
+    // writes work without the triggers, and a search of a dropped index fails as in Neo4j
+    db.execute_batch("INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'x', 'fact', 1, '[0, 0, 0, 1]')")
+        .unwrap();
+    let r = run(
+        &db,
+        &m,
+        &FT.replace("$i", "'created_text'"),
+        json!({"q": "x"}),
+    );
+    assert!(
+        matches!(&r, Response::Error { class, .. } if class == "ProcedureCallFailed"),
+        "{r:?}"
+    );
+    // missing names: Neo4j's error, or nothing with IF EXISTS
+    let r = run(&db, &m, "DROP INDEX created_text", json!({}));
+    assert!(
+        matches!(&r, Response::Error { class, .. } if class == "IndexDropFailed"),
+        "{r:?}"
+    );
+    let r = run(&db, &m, "DROP CONSTRAINT created_text", json!({}));
+    assert!(
+        matches!(&r, Response::Error { class, .. } if class == "ConstraintDropFailed"),
+        "{r:?}"
+    );
+    ok(run(
+        &db,
+        &m,
+        "DROP CONSTRAINT created_text IF EXISTS",
+        json!({}),
+    ));
+    // an index and a constraint are dropped by their own command only
+    ok(run(
+        &db,
+        &m,
+        "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE",
+        json!({}),
+    ));
+    let r = run(&db, &m, "DROP INDEX memory_id", json!({}));
+    assert!(
+        matches!(&r, Response::Error { class, .. } if class == "IndexDropFailed"),
+        "{r:?}"
+    );
+    ok(run(&db, &m, "DROP CONSTRAINT memory_id", json!({})));
+    assert!(objects(&db, "memory\\_id").is_empty());
+}
+
+#[test]
+fn the_users_own_indexes_are_never_dropped_or_recorded() {
+    let (db, m) = fixture();
+    db.execute_batch("CREATE INDEX memory_kind ON memory(kind)")
+        .unwrap();
+    // the same name in a CREATE: SQLite's IF NOT EXISTS keeps the user's index, unrecorded
+    ok(run(
+        &db,
+        &m,
+        "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)",
+        json!({}),
+    ));
+    assert!(read_record(&db).unwrap().is_empty());
+    for q in [
+        "DROP INDEX memory_kind",
+        "DROP INDEX memory_kind IF EXISTS",
+        "DROP CONSTRAINT memory_kind",
+    ] {
+        let r = run(&db, &m, q, json!({}));
+        assert!(
+            matches!(&r, Response::Refused { feature, fix } if feature == "schema.drop.user" && fix.contains("drop it in SQL")),
+            "{q}: {r:?}"
+        );
+    }
+    // the fixture's own FTS5 table is the user's too
+    let r = run(&db, &m, "DROP INDEX memory_text", json!({}));
+    assert!(
+        matches!(&r, Response::Refused { feature, .. } if feature == "schema.drop.user"),
+        "{r:?}"
+    );
+    assert_eq!(objects(&db, "memory\\_kind").len(), 1);
+}
+
+#[test]
+fn a_vector_index_without_vec1_names_the_fix() {
+    let db = Connection::open_in_memory().unwrap();
+    let (_, m) = fixture();
+    db.execute_batch(
+        "CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+         CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL, topic_id INTEGER NOT NULL REFERENCES topic(id), embedding TEXT NOT NULL);",
+    )
+    .unwrap();
+    let r = run(
+        &db,
+        &m,
+        "CREATE VECTOR INDEX v IF NOT EXISTS FOR (m:Memory) ON m.embedding",
+        json!({}),
+    );
+    assert!(
+        matches!(&r, Response::Refused { feature, fix } if feature == "schema.index.vector_fulltext" && fix.contains("load_extension")),
+        "{r:?}"
+    );
+    assert!(read_record(&db).unwrap().is_empty());
+    // on an empty table both kinds are created, and the first rows are found
+    load_vec1(&db).unwrap();
+    ok(run(
+        &db,
+        &m,
+        "CREATE VECTOR INDEX v IF NOT EXISTS FOR (m:Memory) ON m.embedding OPTIONS {indexConfig: {`vector.dimensions`: 2}}",
+        json!({}),
+    ));
+    ok(run(
+        &db,
+        &m,
+        "CREATE FULLTEXT INDEX f IF NOT EXISTS FOR (m:Memory) ON EACH [m.text]",
+        json!({}),
+    ));
+    db.execute_batch(
+        "INSERT INTO topic VALUES (1, 't');
+         INSERT INTO memory VALUES (1, 'first row', 'fact', 1, '[1, 0]'), (2, 'second row', 'fact', 1, '[0, 1]');",
+    )
+    .unwrap();
+    let r = run(
+        &db,
+        &m,
+        "CALL db.index.vector.queryNodes('v', 1, [0.1, 0.9]) YIELD node RETURN node.id AS id",
+        json!({}),
+    );
+    assert_eq!(ids(&r), [2]);
+    let r = run(
+        &db,
+        &m,
+        "CALL db.index.fulltext.queryNodes('f', 'first') YIELD node RETURN node.id AS id",
+        json!({}),
+    );
+    assert_eq!(ids(&r), [1]);
+}
+
+/// Inserts per second into a table of 4 columns with no index, a full-text index on one text
+/// column, a vector index of 32 dimensions, and both: what the triggers cost. Indicative only:
+/// one run, in memory, on the machine that runs the test.
+#[test]
+fn what_the_triggers_cost_on_inserts() {
+    const N: i64 = 20_000;
+    let mut table = format!(
+        "\n### Trigger cost on inserts (#119)\n\n{N} inserts in one transaction into an in-memory table (`id INTEGER PRIMARY KEY, text, kind, embedding`), text of 12 words, vectors of 32 dimensions as JSON text; one run, indicative.\n\n| indexes | inserts per second | time per insert (µs) | against none |\n|---|---:|---:|---:|\n"
+    );
+    let mut base = 0.0;
+    for (label, fulltext, vector) in [
+        ("none", false, false),
+        ("full-text", true, false),
+        ("vector", false, true),
+        ("full-text and vector", true, true),
+    ] {
+        let db = Connection::open_in_memory().unwrap();
+        load_vec1(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE doc(id INTEGER PRIMARY KEY, text TEXT, kind TEXT, embedding TEXT)",
+        )
+        .unwrap();
+        let m = json!({"nodes": [{"table": "doc", "labels": ["Doc"], "key": ["id"], "properties": [
+            {"name": "id", "column": "id", "type": "integer"},
+            {"name": "text", "column": "text", "type": "string"},
+            {"name": "kind", "column": "kind", "type": "string"},
+            {"name": "embedding", "column": "embedding", "type": "list"}]}], "relationships": []});
+        if fulltext {
+            ok(run(
+                &db,
+                &m,
+                "CREATE FULLTEXT INDEX t IF NOT EXISTS FOR (d:Doc) ON EACH [d.text]",
+                json!({}),
+            ));
+        }
+        if vector {
+            ok(run(
+                &db,
+                &m,
+                "CREATE VECTOR INDEX v IF NOT EXISTS FOR (d:Doc) ON d.embedding OPTIONS {indexConfig: {`vector.dimensions`: 32}}",
+                json!({}),
+            ));
+        }
+        let words = [
+            "agent", "memory", "graph", "sqlite", "vector", "search", "keyword", "index", "table",
+            "query", "row", "fact",
+        ];
+        let rows: Vec<(String, String)> = (0..N)
+            .map(|i| {
+                let text = (0..12)
+                    .map(|j| words[((i * 7 + j * 5) % 12) as usize])
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let v: Vec<String> = (0..32)
+                    .map(|j| format!("{:.4}", (((i * 31 + j * 17) % 97) as f64) / 97.0))
+                    .collect();
+                (text, format!("[{}]", v.join(", ")))
+            })
+            .collect();
+        let start = Instant::now();
+        db.execute_batch("BEGIN").unwrap();
+        {
+            let mut st = db
+                .prepare("INSERT INTO doc(id, text, kind, embedding) VALUES (?1, ?2, 'fact', ?3)")
+                .unwrap();
+            for (i, (text, e)) in rows.iter().enumerate() {
+                st.execute(rusqlite::params![i as i64 + 1, text, e])
+                    .unwrap();
+            }
+        }
+        db.execute_batch("COMMIT").unwrap();
+        let secs = start.elapsed().as_secs_f64();
+        let per = secs * 1e6 / N as f64;
+        if label == "none" {
+            base = per;
+        }
+        writeln!(
+            table,
+            "| {label} | {:.0} | {per:.1} | {:.1}x |",
+            N as f64 / secs,
+            per / base
+        )
+        .unwrap();
+        let n: i64 = db
+            .query_row(
+                if vector {
+                    "SELECT count(*) FROM humemdb_vec_v"
+                } else {
+                    "SELECT count(*) FROM doc"
+                },
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, N, "{label}");
+    }
+    println!("{table}");
+    if let Some(p) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();
+        f.write_all(table.as_bytes()).unwrap();
+    }
+}

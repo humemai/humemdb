@@ -178,7 +178,10 @@ impl Frontend for Decypher {
     }
 
     fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
-        let tree = decypher_tree(text).map_err(|e| from_decypher::unparsed(text).unwrap_or(e))?;
+        let tree = match decypher_tree(text) {
+            Ok(tree) => tree,
+            Err(e) => return from_decypher::unparsed(text).unwrap_or(Err(e)),
+        };
         from_decypher::lower_statement(text, &tree).map_err(|r| from_decypher::to_error(text, r))
     }
 }
@@ -504,12 +507,52 @@ mod tests {
             }
             other => panic!("{q}: expected a refusal, got {other:?}"),
         };
-        for (q, id) in [
-            ("DROP INDEX entity_id IF EXISTS", "schema.drop.own"),
-            ("DROP CONSTRAINT entity_id IF EXISTS", "schema.drop.own"),
-            ("DROP INDEX vector", "schema.drop.own"),
+        for (q, kind) in [
+            (
+                "DROP INDEX entity_id IF EXISTS",
+                SchemaKind::DropIndex { if_exists: true },
+            ),
+            (
+                "DROP CONSTRAINT entity_id IF EXISTS",
+                SchemaKind::DropConstraint { if_exists: true },
+            ),
+            (
+                "DROP INDEX vector",
+                SchemaKind::DropIndex { if_exists: false },
+            ),
             (
                 "CREATE VECTOR INDEX entity IF NOT EXISTS FOR (m:__Entity__) ON m.embedding",
+                SchemaKind::Vector,
+            ),
+            (
+                "CREATE FULLTEXT INDEX s IF NOT EXISTS FOR (m:Memory) ON EACH [m.name, m.type]",
+                SchemaKind::FullText,
+            ),
+        ] {
+            assert_eq!(schema(q).kind, kind, "{q}");
+        }
+        let v = schema(
+            "CREATE VECTOR INDEX e IF NOT EXISTS FOR (n:Entity) ON (n.embedding) OPTIONS \
+             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+        );
+        assert_eq!(keys(&v), ["embedding"]);
+        assert_eq!(
+            v.options
+                .iter()
+                .map(|(k, v)| (k.text.as_str(), v.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("vector.dimensions", SchemaValue::Integer(4)),
+                (
+                    "vector.similarity_function",
+                    SchemaValue::String("cosine".into())
+                )
+            ]
+        );
+        for (q, id) in [
+            ("DROP INDEX $name", "schema.drop.own"),
+            (
+                "CREATE VECTOR INDEX e IF NOT EXISTS FOR (n:E) ON n.v OPTIONS {indexConfig: {`vector.dimensions`: toInteger($d)}}",
                 "schema.index.vector_fulltext",
             ),
             (
@@ -517,10 +560,6 @@ mod tests {
                 "schema.show",
             ),
             ("SHOW INDEXES YIELD name RETURN name", "schema.show"),
-            (
-                "CREATE FULLTEXT INDEX s IF NOT EXISTS FOR (m:Memory) ON EACH [m.name, m.type]",
-                "schema.index.vector_fulltext",
-            ),
             (
                 "CREATE TEXT INDEX t IF NOT EXISTS FOR (n:Entity) ON (n.id)",
                 "ext.schema",

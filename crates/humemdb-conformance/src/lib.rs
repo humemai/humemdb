@@ -57,6 +57,9 @@ impl Fixture {
         let needs = self.mapping["needs"].as_array();
         if needs.is_some_and(|n| n.iter().any(|x| x == "vec1")) {
             load_vec1(&db)?;
+        } else if vec1_path().exists() {
+            // a user who sends CREATE VECTOR INDEX has vec1 loaded; without it that is refused
+            load_vec1(&db)?;
         }
         db.execute_batch(&self.schema)?;
         db.execute_batch(&self.data)?;

@@ -55,7 +55,7 @@ write.multipart,several writing parts joined by WITH,later,,,,
 write.duckdb_postgres,writes on DuckDB or PostgreSQL,refused,,,,version 0 writes on SQLite only
 schema.index.create,CREATE INDEX ... IF NOT EXISTS on a property of a mapped label,v0,,,,"compiles to CREATE INDEX IF NOT EXISTS (#113); SQLite's IF NOT EXISTS is silent, so no notice says that the index was there"
 schema.constraint.unique,CREATE CONSTRAINT for uniqueness on a property of a mapped label,v0,,,,compiles to a check and CREATE UNIQUE INDEX IF NOT EXISTS (#113); fails as Neo4j does on duplicate values
-schema.index.vector_fulltext,vector and full-text index forms of CREATE INDEX,later,,,,with the search scope
-schema.drop.own,DROP INDEX and DROP CONSTRAINT on what HumemDB created,v0,,,,"only indexes and constraints made by CREATE INDEX or CREATE CONSTRAINT, recorded in the mapping table"
+schema.index.vector_fulltext,vector and full-text index forms of CREATE INDEX,v0,,,,"an FTS5 or vec1 table over one node table, kept in sync by triggers and recorded in humemdb_objects; relationship types and a label on several tables are refused"
+schema.drop.own,DROP INDEX and DROP CONSTRAINT on what HumemDB created,v0,,,,"only what the schema commands created, recorded in humemdb_objects in the caller's database"
 schema.drop.user,DROP INDEX and DROP CONSTRAINT on the user's own SQLite indexes,refused,,,,the refusal names the fix: drop the index in SQL
 schema.show,SHOW INDEXES and SHOW CONSTRAINTS,later,,,,"read-only, answered from the SQLite catalog in Neo4j's column shape; no framework in the corpus sends them before CREATE"

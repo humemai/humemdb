@@ -482,6 +482,12 @@ def graph_ab(driver, out):
     return cases
 
 
+MEMORY_KIND = "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"
+MEMORY_ID = "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"
+MEMORY_TEXT = "CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text, m.kind]"
+MEMORY_EMBEDDING = ("CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding "
+                    "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}")
+
 SCHEMA_CASES = [  # (id, fixture, setup, statement), on top of the corpus's own schema statements
     ("schema.index_twice", "agent", ["CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"],
      "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"),
@@ -509,6 +515,26 @@ SCHEMA_CASES = [  # (id, fixture, setup, statement), on top of the corpus's own 
      ["CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)"],
      "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"),
     ("schema.drop_if_exists", "agent", [], "DROP INDEX memory_kind IF EXISTS"),
+    # DROP on what the schema commands created (#112), and the full-text and vector forms (#119)
+    ("schema.drop_index", "agent", [MEMORY_KIND], "DROP INDEX memory_kind"),
+    ("schema.drop_index_if_exists_created", "agent", [MEMORY_KIND], "DROP INDEX memory_kind IF EXISTS"),
+    ("schema.drop_index_missing", "agent", [], "DROP INDEX memory_kind"),
+    ("schema.drop_constraint", "agent", [MEMORY_ID], "DROP CONSTRAINT memory_id"),
+    ("schema.drop_constraint_missing", "agent", [], "DROP CONSTRAINT memory_id"),
+    ("schema.drop_constraint_if_exists", "agent", [], "DROP CONSTRAINT memory_id IF EXISTS"),
+    ("schema.drop_index_of_constraint", "agent", [MEMORY_ID], "DROP INDEX memory_id"),
+    ("schema.drop_constraint_of_index", "agent", [MEMORY_KIND], "DROP CONSTRAINT memory_kind"),
+    ("schema.drop_then_create", "agent", [MEMORY_KIND, "DROP INDEX memory_kind"], MEMORY_KIND),
+    ("schema.fulltext", "agent", [], MEMORY_TEXT),
+    ("schema.fulltext_twice", "agent", [MEMORY_TEXT], MEMORY_TEXT),
+    ("schema.fulltext_cjk", "agent", [],
+     "CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text] "
+     "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}"),
+    ("schema.drop_fulltext", "agent", [MEMORY_TEXT], "DROP INDEX memory_text"),
+    ("schema.drop_constraint_of_fulltext", "agent", [MEMORY_TEXT], "DROP CONSTRAINT memory_text"),
+    ("schema.vector", "agent", [], MEMORY_EMBEDDING),
+    ("schema.vector_twice", "agent", [MEMORY_EMBEDDING], MEMORY_EMBEDDING),
+    ("schema.drop_vector", "agent", [MEMORY_EMBEDDING], "DROP INDEX memory_embedding"),
 ]
 
 

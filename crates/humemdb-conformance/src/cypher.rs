@@ -12,12 +12,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use humemdb_cypher::mapping::{
-    End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, SearchIndex,
-    SearchKind, Similarity, ValueType,
+    End, Mapping, NodeSource, Property, RECORD_READ, RECORD_TABLE, Recorded, RelationshipOrigin,
+    RelationshipSource, SearchIndex, SearchKind, Similarity, ValueType,
 };
 use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
-use humemdb_cypher::{Access, Dialect, Error, Options, Step, compile};
+use humemdb_cypher::{Access, Dialect, Error, Options, REFUSAL_PREFIX, Step, compile};
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
 use serde_json::{Map, Value};
@@ -425,16 +425,61 @@ fn tag_list(v: Value, tag: &str) -> Value {
     }
 }
 
-/// Run the steps of a schema command inside one savepoint, as a runner does: a check (`Query`)
-/// that returns a row stops it with the Neo4j code and message of that row, and a unique index
-/// over values that repeat is where Neo4j raises `ConstraintCreationFailed`.
+/// The record of what HumemDB's schema commands created in `db`, as a caller reads it before it
+/// compiles: empty when the record table does not exist yet.
+pub fn read_record(db: &Connection) -> rusqlite::Result<Vec<Recorded>> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [RECORD_TABLE],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut st = db.prepare(RECORD_READ)?;
+    st.query_map([], |r| {
+        Ok(Recorded {
+            name: r.get(0)?,
+            kind: r.get(1)?,
+            entity: r.get(2)?,
+            table: r.get(3)?,
+            columns: r.get(4)?,
+            similarity: r.get(5)?,
+            dimensions: r.get(6)?,
+            tokenizer: r.get(7)?,
+            object_type: r.get(8)?,
+            object: r.get(9)?,
+            sql: r.get(10)?,
+        })
+    })?
+    .collect()
+}
+
+/// The response for the row a check returned: Neo4j's error, or a refusal when the code starts
+/// with `REFUSAL_PREFIX`.
+fn stopped_by(code: String, message: String) -> Response {
+    match code.strip_prefix(REFUSAL_PREFIX) {
+        Some(feature) => Response::Refused {
+            feature: feature.into(),
+            fix: message,
+        },
+        None => Response::Error {
+            class: code.rsplit('.').next().unwrap_or_default().into(),
+            message,
+        },
+    }
+}
+
+/// Run the steps of a schema command inside one savepoint, as a runner does: a check that
+/// returns a row stops it with the Neo4j code and message of that row (or the refusal), and a
+/// unique index over values that repeat is where Neo4j raises `ConstraintCreationFailed`.
 fn execute(db: &Connection, steps: &[Step]) -> Response {
     let mut stopped: Option<(String, String)> = None;
     let mut run = || -> rusqlite::Result<()> {
         db.execute_batch("SAVEPOINT humemdb_program")?;
         for s in steps {
             match s {
-                Step::Query { sql, binds } if binds.is_empty() => {
+                Step::Check { sql, binds } if binds.is_empty() => {
                     let row = db
                         .prepare(sql)?
                         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -463,10 +508,7 @@ fn execute(db: &Connection, steps: &[Step]) -> Response {
         Err(e) => {
             let _ = db.execute_batch("ROLLBACK TO humemdb_program; RELEASE humemdb_program");
             if let Some((code, message)) = stopped {
-                return Response::Error {
-                    class: code.rsplit('.').next().unwrap_or_default().into(),
-                    message,
-                };
+                return stopped_by(code, message);
             }
             let unique = matches!(&e, rusqlite::Error::SqliteFailure(f, _)
                 if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
@@ -580,10 +622,7 @@ impl Compiler {
                 Ok(None) => {}
                 Ok(Some((code, message))) => {
                     release();
-                    return Response::Error {
-                        class: code.rsplit('.').next().unwrap_or_default().into(),
-                        message,
-                    };
+                    return stopped_by(code, message);
                 }
                 Err(e) => {
                     release();
@@ -660,7 +699,16 @@ impl Subject for Compiler {
     }
 
     fn run(&mut self, case: &Case, fixture: &Fixture, db: &Connection) -> Response {
-        let ad = adapt(&fixture.mapping);
+        let mut ad = adapt(&fixture.mapping);
+        match read_record(db) {
+            Ok(rows) => ad.mapping.record(rows),
+            Err(e) => {
+                return Response::Error {
+                    class: "SQLite".into(),
+                    message: format!("{e} in {RECORD_READ}"),
+                };
+            }
+        }
         self.answer(&case.statement, &case.params, &ad, db)
     }
 }

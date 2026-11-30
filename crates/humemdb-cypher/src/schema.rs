@@ -1,6 +1,7 @@
-//! Schema commands bound against the mapping and rendered: `CREATE INDEX ... IF NOT EXISTS` and
-//! `CREATE CONSTRAINT ... IS UNIQUE` (support matrix rows `schema.index.create` and
-//! `schema.constraint.unique`).
+//! Schema commands bound against the mapping and rendered: `CREATE INDEX ... IF NOT EXISTS`,
+//! `CREATE CONSTRAINT ... IS UNIQUE`, `CREATE FULLTEXT INDEX`, `CREATE VECTOR INDEX`, and `DROP
+//! INDEX` and `DROP CONSTRAINT` on what they created (support matrix rows `schema.index.create`,
+//! `schema.constraint.unique`, `schema.index.vector_fulltext`, and `schema.drop.own`).
 //!
 //! An index becomes one SQLite index per table that carries the label (or the relationship type)
 //! and maps every key, named as the statement names it (`<name>_<table>` when there are several
@@ -8,12 +9,30 @@
 //! one unique index, so it needs the label on exactly one table: a unique index on each of
 //! several tables would not hold across them. SQLite's `IF NOT EXISTS` is silent, so the caller
 //! gets no notice where Neo4j notifies that the index or constraint exists already.
+//!
+//! A full-text index becomes an FTS5 table over the mapped table (`content=`, so the text is not
+//! copied), a vector index a `vec1` table filled from the mapped column, each kept in sync by an
+//! insert, a delete, and an update trigger on the mapped table. Every object a command creates
+//! is written to the record ([`RECORD_TABLE`]) in the same program, and a `DROP` reads the
+//! record, through [`Mapping::record`], to drop exactly those objects.
 
-use crate::mapping::{Mapping, RelationshipOrigin};
+use crate::mapping::{
+    Mapping, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin, SearchIndex, SearchKind,
+    Similarity, ValueType, json_strings,
+};
 use crate::render::{Dialect, quote};
-use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget};
+use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget, SchemaValue};
 use crate::syntax::{self, Span};
-use crate::{Access, Error, Program, Step};
+use crate::{Access, Error, Program, REFUSAL_PREFIX, Step};
+
+/// The prefix of the FTS5 table of a full-text index: `humemdb_fts_<index name>`.
+pub(crate) const FTS_PREFIX: &str = "humemdb_fts_";
+/// The prefix of the `vec1` table of a vector index: `humemdb_vec_<index name>`.
+pub(crate) const VEC_PREFIX: &str = "humemdb_vec_";
+/// The one column of the `vec1` table of a vector index.
+pub(crate) const VECTOR_COLUMN: &str = "vector";
+
+const SEARCH_ROW: &str = "schema.index.vector_fulltext";
 
 fn refuse(query: &str, feature: &'static str, span: Span, fix: &'static str) -> Error {
     match syntax::refuse(query, feature, span, Some(fix)) {
@@ -80,6 +99,29 @@ fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+fn check(sql: String) -> Step {
+    Step::Check {
+        sql,
+        binds: Vec::new(),
+    }
+}
+
+fn exec(sql: String) -> Step {
+    Step::Execute {
+        sql,
+        binds: Vec::new(),
+    }
+}
+
+/// A check that always stops the program with Neo4j's error.
+fn fail(code: &str, message: &str) -> Step {
+    check(format!(
+        "SELECT {} AS code, {} AS message",
+        literal(code),
+        literal(message)
+    ))
+}
+
 /// The check before a uniqueness constraint: a row when a plain (not unique, not partial) index
 /// of `table` has exactly `columns`, in order. Neo4j 2026.10.2 refuses the constraint then, even
 /// with `IF NOT EXISTS` (`Neo.ClientError.Schema.IndexAlreadyExists`, recorded in the `schema`
@@ -116,11 +158,58 @@ fn index_name(
         Some(n) => n.text.clone(),
         None => {
             let mut name = format!("humemdb_{table}_{}", columns.join("_"));
-            if kind == SchemaKind::Unique {
-                name.push_str("_unique");
-            }
+            name.push_str(match kind {
+                SchemaKind::Unique => "_unique",
+                SchemaKind::FullText => "_fulltext",
+                SchemaKind::Vector => "_vector",
+                _ => "",
+            });
             name
         }
+    }
+}
+
+/// What the record says about one Cypher index or constraint.
+struct Entry<'a> {
+    name: &'a str,
+    kind: &'a str,
+    entity: &'a str,
+    table: &'a str,
+    columns: &'a [String],
+    similarity: Option<&'a str>,
+    dimensions: Option<i64>,
+    tokenizer: Option<&'a str>,
+}
+
+impl Entry<'_> {
+    /// The record's row for one object. With `if_new`, the row is written only when no object of
+    /// that name exists yet, so that an index the user made under the same name never becomes
+    /// HumemDB's (the step then runs before the `CREATE ... IF NOT EXISTS`).
+    fn insert(&self, object_type: &str, object: &str, sql: &str, if_new: bool) -> Step {
+        let opt = |s: Option<&str>| s.map_or("NULL".to_owned(), literal);
+        let mut q = format!(
+            "INSERT OR IGNORE INTO {RECORD_TABLE} (name, kind, entity, tbl, columns, similarity, \
+             dimensions, tokenizer, type, object, sql) SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, \
+             {}, {}",
+            literal(self.name),
+            literal(self.kind),
+            literal(self.entity),
+            literal(self.table),
+            literal(&json_strings(self.columns)),
+            opt(self.similarity),
+            self.dimensions.map_or("NULL".to_owned(), |d| d.to_string()),
+            opt(self.tokenizer),
+            literal(object_type),
+            literal(object),
+            literal(sql)
+        );
+        if if_new {
+            q.push_str(&format!(
+                " WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = {})",
+                literal(object)
+            ));
+        }
+        exec(q)
     }
 }
 
@@ -131,18 +220,34 @@ pub(crate) fn compile(
     dialect: Dialect,
 ) -> Result<Program, Error> {
     let Dialect::Sqlite = dialect;
-    let row = match s.kind {
-        SchemaKind::Index => "schema.index.create",
-        SchemaKind::Unique => "schema.constraint.unique",
+    let steps = match s.kind {
+        SchemaKind::DropIndex { if_exists } => drop(s, mapping, false, if_exists),
+        SchemaKind::DropConstraint { if_exists } => drop(s, mapping, true, if_exists),
+        SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping)?,
+        SchemaKind::Index | SchemaKind::Unique => range(query, s, mapping)?,
     };
-    let target_span = match &s.target {
-        SchemaTarget::Label(n) | SchemaTarget::RelationshipType(n) => n.span,
+    Ok(Program {
+        steps,
+        parameters: Vec::new(),
+        columns: Vec::new(),
+        access: Access::Schema,
+        notes: Vec::new(),
+    })
+}
+
+fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
+    let row = match s.kind {
+        SchemaKind::Unique => "schema.constraint.unique",
+        _ => "schema.index.create",
+    };
+    let target = match &s.target {
+        SchemaTarget::Label(n) | SchemaTarget::RelationshipType(n) => n,
     };
     if s.kind == SchemaKind::Unique && matches!(s.target, SchemaTarget::RelationshipType(_)) {
         return Err(refuse(
             query,
             row,
-            target_span,
+            target.span,
             "uniqueness on a relationship type is not built; create a unique index in SQL on the \
              relationship's table",
         ));
@@ -152,7 +257,7 @@ pub(crate) fn compile(
         return Err(refuse(
             query,
             row,
-            target_span,
+            target.span,
             "no table of the mapping carries this label or type; map a table to it first",
         ));
     }
@@ -168,45 +273,404 @@ pub(crate) fn compile(
         return Err(refuse(
             query,
             row,
-            target_span,
+            target.span,
             "the label is on several tables, and a unique index on each would not hold across \
              them; create the unique indexes in SQL",
         ));
     }
     let several = tables.len() > 1;
-    let unique = if s.kind == SchemaKind::Unique {
-        "UNIQUE "
+    let (unique, kind) = if s.kind == SchemaKind::Unique {
+        ("UNIQUE ", "UNIQUENESS")
     } else {
-        ""
+        ("", "RANGE")
     };
     let mut steps: Vec<Step> = Vec::new();
     if s.kind == SchemaKind::Unique {
         let (table, columns) = &tables[0];
-        steps.push(Step::Query {
-            sql: index_check(table, columns),
-            binds: Vec::new(),
-        });
+        steps.push(check(index_check(table, columns)));
     }
-    steps.extend(tables.iter().map(|(table, columns)| {
+    steps.push(exec(RECORD_DDL.to_owned()));
+    for (table, columns) in &tables {
         let name = index_name(s.name.as_ref(), s.kind, table, columns, several);
         let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
-        Step::Execute {
-            sql: format!(
-                "CREATE {unique}INDEX IF NOT EXISTS {} ON {} ({})",
-                quote(&name),
-                quote(table),
-                cols.join(", ")
-            ),
-            binds: Vec::new(),
+        let sql = format!(
+            "CREATE {unique}INDEX IF NOT EXISTS {} ON {} ({})",
+            quote(&name),
+            quote(table),
+            cols.join(", ")
+        );
+        let entry = Entry {
+            name: s.name.as_ref().map_or(&name, |n| &n.text),
+            kind,
+            entity: &target.text,
+            table,
+            columns,
+            similarity: None,
+            dimensions: None,
+            tokenizer: None,
+        };
+        steps.push(entry.insert("index", &name, &sql, true));
+        steps.push(exec(sql));
+    }
+    Ok(steps)
+}
+
+const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` ('cjk' becomes \
+     FTS5's trigram tokenizer, 'standard-no-stop-words' and 'standard' its unicode61 tokenizer) \
+     and `fulltext.eventually_consistent`; send the command without the other options";
+
+const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096) and \
+     `vector.similarity_function` ('cosine' or 'euclidean'), and ignores the vector.hnsw and \
+     vector.quantization settings; send the command without the other options";
+
+/// `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX`: the FTS5 or `vec1` table, filled once, the
+/// three triggers that keep it in sync with the mapped table, and the record of all four.
+fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
+    let fulltext = s.kind == SchemaKind::FullText;
+    let label = match &s.target {
+        SchemaTarget::Label(l) => l,
+        SchemaTarget::RelationshipType(t) => {
+            return Err(refuse(
+                query,
+                SEARCH_ROW,
+                t.span,
+                "a full-text or vector index on a relationship type is not built, since \
+                 db.index.fulltext.queryRelationships and db.index.vector.queryRelationships are \
+                 not (#119); index a node label",
+            ));
         }
-    }));
-    Ok(Program {
-        steps,
-        parameters: Vec::new(),
-        columns: Vec::new(),
-        access: Access::Schema,
-        notes: Vec::new(),
-    })
+    };
+    let mut similarity = Similarity::Cosine;
+    let mut dimensions = None;
+    let mut tokenizer = "unicode61";
+    for (k, v) in &s.options {
+        let ok = match (fulltext, k.text.as_str(), v) {
+            (true, "fulltext.analyzer", SchemaValue::String(a)) => {
+                match a.to_ascii_lowercase().as_str() {
+                    "cjk" => tokenizer = "trigram",
+                    "standard-no-stop-words" | "standard" => tokenizer = "unicode61",
+                    _ => return Err(refuse(query, SEARCH_ROW, k.span, FULLTEXT_OPTIONS_FIX)),
+                }
+                true
+            }
+            (true, "fulltext.eventually_consistent", SchemaValue::Boolean(_)) => true,
+            (false, "vector.dimensions", SchemaValue::Integer(d)) if (1..=4096).contains(d) => {
+                dimensions = Some(*d);
+                true
+            }
+            (false, "vector.similarity_function", SchemaValue::String(f)) => {
+                match f.to_ascii_lowercase().as_str() {
+                    "cosine" => similarity = Similarity::Cosine,
+                    "euclidean" => similarity = Similarity::Euclidean,
+                    _ => return Err(refuse(query, SEARCH_ROW, k.span, VECTOR_OPTIONS_FIX)),
+                }
+                true
+            }
+            (false, key, _) => {
+                key.starts_with("vector.hnsw.") || key.starts_with("vector.quantization.")
+            }
+            _ => false,
+        };
+        if !ok {
+            let fix = if fulltext {
+                FULLTEXT_OPTIONS_FIX
+            } else {
+                VECTOR_OPTIONS_FIX
+            };
+            return Err(refuse(query, SEARCH_ROW, k.span, fix));
+        }
+    }
+    let sources: Vec<usize> = mapping.sources_of(&label.text).collect();
+    let n = match sources.as_slice() {
+        [] => {
+            return Err(refuse(
+                query,
+                SEARCH_ROW,
+                label.span,
+                "no table of the mapping carries this label; map a table to it first",
+            ));
+        }
+        [one] => &mapping.nodes[*one],
+        _ => {
+            return Err(refuse(
+                query,
+                SEARCH_ROW,
+                label.span,
+                "the label is on several tables, and a search index ranks the rows of one table; \
+                 give the rows to search a label of their own",
+            ));
+        }
+    };
+    let key_ok = n.key.len() == 1
+        && n.properties
+            .iter()
+            .find(|p| p.column == n.key[0])
+            .is_none_or(|p| matches!(p.value_type, ValueType::Integer | ValueType::Any));
+    if !key_ok {
+        return Err(refuse(
+            query,
+            SEARCH_ROW,
+            label.span,
+            "a search index needs a node table whose key is one integer column, the rowid of its \
+             FTS5 or vec1 table; map such a key (an INTEGER PRIMARY KEY)",
+        ));
+    }
+    let mut columns: Vec<String> = Vec::new();
+    for k in &s.properties {
+        let Some(p) = n.properties.iter().find(|p| p.name == k.text) else {
+            return Err(refuse(
+                query,
+                SEARCH_ROW,
+                k.span,
+                "a key of the command is not a property of the mapping; map its column first",
+            ));
+        };
+        if !fulltext
+            && !matches!(
+                p.value_type,
+                ValueType::Json | ValueType::Any | ValueType::String
+            )
+        {
+            return Err(refuse(
+                query,
+                SEARCH_ROW,
+                k.span,
+                "a vector index reads a list of numbers stored as JSON text; map the column as a \
+                 list",
+            ));
+        }
+        if !columns.contains(&p.column) {
+            columns.push(p.column.clone());
+        }
+    }
+    let kind = if fulltext { "FULLTEXT" } else { "VECTOR" };
+    let name = index_name(s.name.as_ref(), s.kind, &n.table, &columns, false);
+    let search_table = format!("{}{name}", if fulltext { FTS_PREFIX } else { VEC_PREFIX });
+    let index = SearchIndex {
+        name: name.clone(),
+        kind: if fulltext {
+            SearchKind::FullText
+        } else {
+            SearchKind::Vector(similarity)
+        },
+        table: n.table.clone(),
+        search_table: search_table.clone(),
+        columns: if fulltext {
+            columns.clone()
+        } else {
+            vec![VECTOR_COLUMN.to_owned()]
+        },
+    };
+    let (t, key, st) = (quote(&n.table), quote(&n.key[0]), quote(&search_table));
+    let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+    let mut watched = vec![key.clone()];
+    watched.extend(cols.iter().filter(|c| **c != key).cloned());
+    let watched = watched.join(", ");
+    let not_recorded = format!(
+        "NOT EXISTS (SELECT 1 FROM {RECORD_TABLE} WHERE name = {} AND object = {})",
+        literal(&name),
+        literal(&search_table)
+    );
+    let trigger = |suffix: &str| format!("{search_table}_{suffix}");
+    let (create, fill, insert, delete) = if fulltext {
+        let list = cols.join(", ");
+        let vals = |row: &str| {
+            cols.iter()
+                .map(|c| format!("{row}.{c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        (
+            vec![format!(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS {st} USING fts5({list}, content={}, \
+                     content_rowid={}, tokenize={})",
+                literal(&n.table),
+                literal(&n.key[0]),
+                literal(tokenizer)
+            )],
+            vec![format!(
+                "INSERT INTO {st}({st}) SELECT 'rebuild' WHERE {not_recorded}"
+            )],
+            format!(
+                "INSERT INTO {st}(rowid, {list}) VALUES (new.{key}, {});",
+                vals("new")
+            ),
+            format!(
+                "INSERT INTO {st}({st}, rowid, {list}) VALUES ('delete', old.{key}, {});",
+                vals("old")
+            ),
+        )
+    } else {
+        let c = &cols[0];
+        let valid = |v: &str| {
+            let len = dimensions.map_or(String::new(), |d| {
+                format!(" AND json_array_length({v}) = {d}")
+            });
+            format!("CASE WHEN json_valid({v}) THEN json_type({v}) = 'array'{len} ELSE 0 END")
+        };
+        let distance = match similarity {
+            Similarity::Cosine => "cos",
+            Similarity::Euclidean => "l2",
+        };
+        (
+            vec![format!(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS {st} USING vec1({VECTOR_COLUMN})"
+            )],
+            vec![
+                format!(
+                    "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {key}, vec1_from_json({c}) \
+                     FROM {t} WHERE {} AND {not_recorded}",
+                    valid(c)
+                ),
+                format!(
+                    "INSERT INTO {st}(cmd, arg) SELECT 'rebuild', '{{index:\"flat\", \
+                     distance:\"{distance}\"}}' WHERE {not_recorded}"
+                ),
+            ],
+            format!(
+                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT new.{key}, \
+                 vec1_from_json(new.{c}) WHERE {};",
+                valid(&format!("new.{c}"))
+            ),
+            format!("DELETE FROM {st} WHERE rowid = old.{key};"),
+        )
+    };
+    let triggers = [
+        (
+            trigger("insert"),
+            format!(
+                "CREATE TRIGGER IF NOT EXISTS {} AFTER INSERT ON {t} BEGIN {insert} END",
+                quote(&trigger("insert"))
+            ),
+        ),
+        (
+            trigger("delete"),
+            format!(
+                "CREATE TRIGGER IF NOT EXISTS {} AFTER DELETE ON {t} BEGIN {delete} END",
+                quote(&trigger("delete"))
+            ),
+        ),
+        (
+            trigger("update"),
+            format!(
+                "CREATE TRIGGER IF NOT EXISTS {} AFTER UPDATE OF {watched} ON {t} BEGIN {delete} \
+                 {insert} END",
+                quote(&trigger("update"))
+            ),
+        ),
+    ];
+    let sim = match similarity {
+        Similarity::Cosine => "cosine",
+        Similarity::Euclidean => "euclidean",
+    };
+    let entry = Entry {
+        name: &name,
+        kind,
+        entity: &label.text,
+        table: &n.table,
+        columns: &columns,
+        similarity: (!fulltext).then_some(sim),
+        dimensions,
+        tokenizer: fulltext.then_some(tokenizer),
+    };
+    let mut steps = vec![extension_check(&index)];
+    steps.push(exec(RECORD_DDL.to_owned()));
+    steps.extend(create.iter().cloned().map(exec));
+    steps.extend(fill.into_iter().map(exec));
+    steps.extend(triggers.iter().map(|(_, sql)| exec(sql.clone())));
+    steps.push(entry.insert("table", &search_table, &create[0], false));
+    for (object, sql) in &triggers {
+        steps.push(entry.insert("trigger", object, sql, false));
+    }
+    Ok(steps)
+}
+
+/// The check that the extension of a search index (FTS5 or vec1) is on the caller's connection,
+/// with the fix a search names (its first check), as a refusal: the command cannot run there.
+fn extension_check(index: &SearchIndex) -> Step {
+    let search = crate::plan::search_checks(index).remove(0);
+    check(search.replacen(
+        &literal(crate::plan::SEARCH_FAILED),
+        &literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
+        1,
+    ))
+}
+
+const USER_FIX: &str = "HumemDB drops only the indexes and constraints that its own schema \
+     commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL";
+
+/// `DROP INDEX` and `DROP CONSTRAINT`: the objects the record holds under the name, newest
+/// first, and their rows; a refusal for an index or table of that name that the record does not
+/// hold; Neo4j's error for a name that is nowhere, unless `IF EXISTS`.
+fn drop(s: &Schema, mapping: &Mapping, constraint: bool, if_exists: bool) -> Vec<Step> {
+    let name = s.name.as_ref().map_or("", |n| n.text.as_str());
+    let rows: Vec<&Recorded> = mapping.record.iter().filter(|r| r.name == name).collect();
+    let mut steps = Vec::new();
+    let Some(first) = rows.first() else {
+        steps.push(check(format!(
+            "SELECT {} AS code, {} AS message FROM sqlite_schema WHERE type IN ('index', 'table') \
+             AND name = {} LIMIT 1",
+            literal(&format!("{REFUSAL_PREFIX}schema.drop.user")),
+            literal(USER_FIX),
+            literal(name)
+        )));
+        if !if_exists {
+            steps.push(if constraint {
+                fail(
+                    "Neo.DatabaseError.Schema.ConstraintDropFailed",
+                    &format!("Unable to drop constraint `{name}`: No such constraint {name}."),
+                )
+            } else {
+                fail(
+                    "Neo.DatabaseError.Schema.IndexDropFailed",
+                    &format!("Unable to drop index called `{name}`. There is no such index."),
+                )
+            });
+        }
+        return steps;
+    };
+    let is_constraint = first.kind == "UNIQUENESS";
+    if is_constraint != constraint {
+        steps.push(if constraint {
+            fail(
+                "Neo.DatabaseError.Schema.ConstraintDropFailed",
+                &format!("Unable to drop constraint `{name}`: No such constraint {name}."),
+            )
+        } else {
+            fail(
+                "Neo.DatabaseError.Schema.IndexDropFailed",
+                &format!("Unable to drop index: Index belongs to constraint: `{name}`"),
+            )
+        });
+        return steps;
+    }
+    if let Some(v) = rows
+        .iter()
+        .find(|r| r.kind == "VECTOR" && r.object_type == "table")
+    {
+        // dropping a vec1 table needs the extension
+        let index = SearchIndex {
+            name: name.to_owned(),
+            kind: SearchKind::Vector(Similarity::Cosine),
+            table: v.table.clone(),
+            search_table: v.object.clone(),
+            columns: vec![VECTOR_COLUMN.to_owned()],
+        };
+        steps.push(extension_check(&index));
+    }
+    steps.push(exec(format!(
+        "DELETE FROM {RECORD_TABLE} WHERE name = {}",
+        literal(name)
+    )));
+    for r in rows.iter().rev() {
+        let what = match r.object_type.as_str() {
+            "trigger" => "TRIGGER",
+            "table" => "TABLE",
+            _ => "INDEX",
+        };
+        steps.push(exec(format!("DROP {what} IF EXISTS {}", quote(&r.object))));
+    }
+    steps
 }
 
 #[cfg(test)]
@@ -215,6 +679,7 @@ mod tests {
     use crate::resolve::tests::sample;
     use crate::{Access, Dialect, Error, Options, Step, compile};
 
+    /// The statements that create the indexes, without the record's own.
     fn sql(q: &str, m: &crate::mapping::Mapping) -> Vec<String> {
         let p = compile(q, m, Dialect::Sqlite, &Options::default())
             .unwrap_or_else(|e| panic!("{q}: {e}"));
@@ -225,9 +690,9 @@ mod tests {
             .filter_map(|s| match s {
                 Step::Execute { sql, binds } => {
                     assert!(binds.is_empty());
-                    Some(sql)
+                    (!sql.contains("humemdb_objects")).then_some(sql)
                 }
-                Step::Query { sql, .. } => {
+                Step::Check { sql, .. } => {
                     assert!(q.contains("CONSTRAINT"), "{q}: a check before an index");
                     assert!(sql.starts_with("SELECT 'Neo.ClientError.Schema.IndexAlreadyExists'"));
                     None
@@ -247,7 +712,7 @@ mod tests {
             &Options::default(),
         )
         .unwrap();
-        let Step::Query { sql, .. } = &p.steps[0] else {
+        let Step::Check { sql, .. } = &p.steps[0] else {
             panic!("{:?}", p.steps)
         };
         assert!(sql.contains("pragma_index_list('Person')"), "{sql}");
@@ -316,6 +781,37 @@ mod tests {
     }
 
     #[test]
+    fn every_object_is_recorded_before_it_is_created_unless_it_exists() {
+        let m = sample();
+        let p = compile(
+            "CREATE INDEX person_name IF NOT EXISTS FOR (p:Person) ON (p.name)",
+            &m,
+            Dialect::Sqlite,
+            &Options::default(),
+        )
+        .unwrap();
+        let sqls: Vec<&str> = p
+            .steps
+            .iter()
+            .map(|s| match s {
+                Step::Execute { sql, .. } => sql.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(sqls[0].starts_with("CREATE TABLE IF NOT EXISTS humemdb_objects"));
+        assert!(sqls[1].starts_with("INSERT OR IGNORE INTO humemdb_objects"));
+        assert!(
+            sqls[1].contains("'person_name', 'RANGE', 'Person', 'Person', '[\"name\"]'"),
+            "{}",
+            sqls[1]
+        );
+        assert!(sqls[1].ends_with(
+            "WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'person_name')"
+        ));
+        assert!(sqls[2].starts_with("CREATE INDEX"));
+    }
+
+    #[test]
     fn a_label_over_several_tables_gets_one_index_per_table_and_no_constraint() {
         let mut m = sample();
         let mut other = m.nodes.iter().find(|n| n.table == "City").cloned().unwrap();
@@ -348,6 +844,12 @@ mod tests {
         );
         assert_eq!(id, "schema.constraint.unique");
         assert!(fix.contains("several tables"), "{fix}");
+        let (id, fix) = refused(
+            "CREATE FULLTEXT INDEX place_text IF NOT EXISTS FOR (p:Place) ON EACH [p.name]",
+            &m,
+        );
+        assert_eq!(id, "schema.index.vector_fulltext");
+        assert!(fix.contains("several tables"), "{fix}");
     }
 
     #[test]
@@ -368,6 +870,26 @@ mod tests {
                 "CREATE CONSTRAINT c IF NOT EXISTS FOR ()-[k:KNOWS]-() REQUIRE k.since IS UNIQUE",
                 "schema.constraint.unique",
                 "relationship",
+            ),
+            (
+                "CREATE FULLTEXT INDEX f IF NOT EXISTS FOR ()-[k:KNOWS]-() ON EACH [k.since]",
+                "schema.index.vector_fulltext",
+                "#119",
+            ),
+            (
+                "CREATE FULLTEXT INDEX f IF NOT EXISTS FOR (p:Person) ON EACH [p.name] OPTIONS {indexConfig: {`fulltext.analyzer`: 'english'}}",
+                "schema.index.vector_fulltext",
+                "cjk",
+            ),
+            (
+                "CREATE VECTOR INDEX v IF NOT EXISTS FOR (p:Person) ON p.name OPTIONS {indexConfig: {`vector.similarity_function`: 'dot'}}",
+                "schema.index.vector_fulltext",
+                "euclidean",
+            ),
+            (
+                "CREATE VECTOR INDEX v IF NOT EXISTS FOR (p:Person) ON p.age",
+                "schema.index.vector_fulltext",
+                "JSON",
             ),
         ] {
             let (f, fix) = refused(q, &m);

@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for issues #41 and #37.
 
+**Decided, 2026-11-30 (the current decision, open to change):** bounded paths are capped at 6 by default, and unbounded paths come later with an error at the cap. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged. The path proposals are extended by [the paths check](cypher-paths-checked.md) ([#37](https://github.com/humemai/humemdb/issues/37)):
 
 - A cap of 6 does not bound the work: from a leaf of a hub of degree 1,000, `*1..4` already builds 1,000,001 trails. The check recommends a budget of 10 million rows of the recursion per statement, with an error when it is exceeded.

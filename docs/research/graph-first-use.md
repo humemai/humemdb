@@ -1,6 +1,6 @@
 # Thinking in graphs over rows: new labels, the SQL view, and writes
 
-Research note, 2026-11-30, for issue [#62](https://github.com/humemai/humemdb/issues/62). It touches #8, #15, #32, #33, #35, #38, and #42. **Every recommendation here is open.** Nothing described for HumemDB is built.
+Research note, 2026-11-30, for issue [#62](https://github.com/humemai/humemdb/issues/62). It touches #8, #15, #32, #33, #35, #38, and #42. **Every recommendation here is open, except the four open questions near the end, which were decided on 2026-11-30 as recommended (the current decision, open to change; see the [state of the research](../README.md#decided-on-2026-11-30)).** Nothing described for HumemDB is built.
 
 ## The answer
 

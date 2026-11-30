@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for issues #38 and #43.
 
+**Decided, 2026-11-30 (the current decision, open to change):** four outcomes per TCK group and no single percentage, and Neo4j runs nightly in CI as the reference. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - [Engine prior work](engine-prior-work.md): ClickGraph reports 402 of 402 TCK read scenarios passing, yet its own comparison with Neo4j scored 353 correct and 94 wrong or failing. It recommends committing Neo4j results as expected files, so that pull requests compare without a server, and never reporting a TCK count without the differential result.

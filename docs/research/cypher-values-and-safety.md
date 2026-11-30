@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for issues #42 and #44. Nothing here is implemented yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** result values carry an opaque `id()`, `explain` is an API call and not a query prefix, read-only mode comes per connection first, and refusals name the fix. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - If the open graph of [graph first use](graph-first-use.md) is accepted, an open node can have several labels, so its element id would name the open graph and the node id. Whether moving a name into a typed table may change ids has to be decided before ids are public. Unknown names, refused below, would be allowed there.

@@ -2,6 +2,8 @@
 
 Research note, 2026-11-30, for issue #40. Nothing here is implemented yet.
 
+**Decided, 2026-11-30 (the current decision, open to change):** `decypher`, pinned, with `rust-version` raised to 1.94 and `open-cypher` as fallback, and `compile` returning a program of steps. The parser choice is provisional until the credibility audit ([#67](https://github.com/humemai/humemdb/issues/67)) and the A/B test are in. See the [state of the research](../README.md#decided-on-2026-11-30).
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - [Engine prior work](engine-prior-work.md) recommends an explicit binding stage between parser and plan (each name resolved once against its clause, `OPTIONAL MATCH` as one operator, no pass that edits SQL after it is assembled), keeping `decypher`, and running the harness once on the `opencypher` crate, published in July 2026 and not in the table below.

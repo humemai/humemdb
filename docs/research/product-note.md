@@ -7,7 +7,7 @@ Research note, 2026-11-30, for [#8](https://github.com/humemai/humemdb/issues/8)
 - The [landscape note](landscape.md) finds that the promise does not stand as written. It recommends "Query the SQLite tables you already have with Cypher, in your own transaction", a library first, keyword search in the first scope, and outside users before writes or the database layer ([#58](https://github.com/humemai/humemdb/issues/58)).
 - Decision 2 and the ArcadeDB row below use the ordinary SQLite file as the difference from the closest feature match. That still holds against ArcadeDB, but not against Velr or GraphQLite, which also store in a SQLite file (Velr by its own claim), or against Turso, whose files are SQLite-compatible.
 - LadybugDB's latest release on that day was 0.23.1, not 0.23.0 ([landscape note](landscape.md)).
-- [Graph first use](graph-first-use.md) and [graph storage designs](graph-storage-designs.md) recommend generic tables, only on request, for names that a graph user invents. Accepting that changes "not a private node and edge store" and the non-goal on special tables ([#62](https://github.com/humemai/humemdb/issues/62)).
+- [Graph first use](graph-first-use.md) and [graph storage designs](graph-storage-designs.md) recommend generic tables, only on request, for names that a graph user invents. This was decided on 2026-11-30 (the current decision, open to change), so "not a private node and edge store" and the non-goal on special tables now have that exception ([#62](https://github.com/humemai/humemdb/issues/62)).
 
 ## Recommended promise
 

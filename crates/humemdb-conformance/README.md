@@ -82,13 +82,26 @@ Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's ma
 
 ## Schema commands
 
-`compile` builds `CREATE INDEX ... IF NOT EXISTS` and `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE` (#106) into `Execute` steps, and a uniqueness constraint starts with a check (`Query`) whose row stops it. The adapter runs them in one savepoint, reports SQLite's `UNIQUE constraint failed` as `ConstraintCreationFailed`, and a check's row as the code it names. Neo4j sent notifications for 7 of the 67 cases, and the compiler sends none, since SQLite's `IF NOT EXISTS` is silent. The outcome does not look at notifications.
+`compile` builds `CREATE INDEX ... IF NOT EXISTS` and `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE` (#106), `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` (#119), and `DROP INDEX` and `DROP CONSTRAINT` (#112) into `Execute` steps after `Check` steps whose row stops them. The adapter reads the record (below) into the mapping before it compiles, runs the steps in one savepoint, reports SQLite's `UNIQUE constraint failed` as `ConstraintCreationFailed`, a check's row as the code it names, and a row whose code starts with `HumemDB.Unsupported.` as a refusal. Neo4j sent notifications for 10 of the 84 cases, and the compiler sends none, since SQLite's `IF NOT EXISTS` is silent. The outcome does not look at notifications.
 
 | Neo4j notification | cases | here |
 |---|---|---|
-| `Neo.ClientNotification.Schema.IndexOrConstraintAlreadyExists` | `schema.index_twice`, `schema.constraint_twice`, `schema.constraint_then_index` | same answer, no notice |
-| `Neo.ClientNotification.Schema.IndexOrConstraintDoesNotExist` | `schema.drop_if_exists` and the two `DROP ... IF EXISTS` of agent-memory | refused, `schema.drop.own` (#112) |
-| `Neo.ClientNotification.Schema.VectorIndexDimensionsNotSpecified` | `llama-index.__init__.212` | refused, `schema.index.vector_fulltext` |
+| `Neo.ClientNotification.Schema.IndexOrConstraintAlreadyExists` | `schema.index_twice`, `schema.constraint_twice`, `schema.constraint_then_index`, `schema.fulltext_twice`, `schema.vector_twice` | same answer, no notice |
+| `Neo.ClientNotification.Schema.IndexOrConstraintDoesNotExist` | `schema.drop_if_exists`, `schema.drop_constraint_if_exists`, and the two `DROP ... IF EXISTS` of agent-memory | same answer, no notice |
+| `Neo.ClientNotification.Schema.VectorIndexDimensionsNotSpecified` | `llama-index.__init__.212` | refused, `schema.index.vector_fulltext` (its label is on several tables) |
+
+**The record.** Every object a schema command creates is a row of `humemdb_objects` in the caller's database, written in the same savepoint as the object: the Cypher name, the kind (`RANGE`, `UNIQUENESS`, `FULLTEXT`, `VECTOR`), the label, the table and its columns, the similarity and dimensions of a vector index, the tokenizer of a full-text one, the object's type and name in `sqlite_schema`, and the SQL that created it. A range index or constraint is recorded only when no object of its name exists yet, so a user's own index of the same name never becomes HumemDB's. A caller runs `mapping::RECORD_READ` and passes the rows to `Mapping::record` before it compiles. `DROP` drops exactly the objects the record holds under the name and their rows; a name the record does not hold is refused as `schema.drop.user` (with the fix: drop it in SQL) when the database has an index or table of that name, and otherwise fails as Neo4j does, or does nothing with `IF EXISTS`. `DROP INDEX` of a constraint and `DROP CONSTRAINT` of an index fail with Neo4j's errors.
+
+**Full-text and vector indexes.** `CREATE FULLTEXT INDEX name ... ON EACH [n.a, n.b]` creates `humemdb_fts_<name>`, an FTS5 table with `content=` the mapped table (the text is not copied), the `unicode61` tokenizer, or `trigram` when `OPTIONS` asks for the `cjk` analyzer. `CREATE VECTOR INDEX name ... ON n.v` creates `humemdb_vec_<name>`, a `vec1` table filled from the column (JSON text, as `vec1_from_json` reads it) and built with the flat index and the distance of `vector.similarity_function` (`cos` or `l2`); with `vector.dimensions`, only vectors of that length are copied, as Neo4j leaves others out of the index. Each gets an insert, a delete, and an update trigger on the mapped table (the update one fires only when the key or an indexed column changes), and all four objects are recorded. A second `CREATE` does not fill the table again. The search procedures find these indexes through the record, with no `search` entry in the mapping. A vector index needs `vec1` on every connection that writes the table afterwards, since its triggers write the `vec1` table; without `vec1` the `CREATE` is refused with the loading fix. A label on several tables, a key that is not one integer column, and a relationship type are refused with the fix.
+
+Trigger cost on inserts, from `tests/created_indexes.rs` on the laptop (in memory, one transaction, one run, indicative; CI writes its own table to the job summary):
+
+| indexes | inserts per second | time per insert (µs) | against none |
+|---|---:|---:|---:|
+| none | 1937542 | 0.5 | 1.0x |
+| full-text | 84079 | 11.9 | 23.0x |
+| vector | 70269 | 14.2 | 27.6x |
+| full-text and vector | 37665 | 26.5 | 51.4x |
 
 Known differences that no case shows yet: SQLite's `IF NOT EXISTS` looks at the name only, so an index of another name on the same keys is created beside it (Neo4j does nothing), and a constraint whose name is taken by an index on other keys does nothing here. Answers do not change in either case. The check before a constraint looks at every plain index of the table, the user's own too.
 
@@ -106,21 +119,23 @@ Known differences that no case shows yet: SQLite's `IF NOT EXISTS` looks at the 
 
 So a case lists its score columns under `scores`: their values are not compared, only the order of the rows they sort. `tests/search.rs` measures the recall of an IVF index after inserts, updates, and deletes on every run and writes the table to the CI job summary.
 
-Not built yet: the relationship forms (refused, `read.call.search`), an index name passed as a parameter, a search whose arguments read a variable of an earlier clause, the `skip` option, and `CREATE FULLTEXT INDEX` or `CREATE VECTOR INDEX` (`schema.index.vector_fulltext`). No check reads the distance a `vec1` table was built with, so it must match the declared similarity.
+The `created` group of the search suite runs the same searches on indexes that its setup creates with `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX`, and a search of a dropped index.
+
+Not built yet: the relationship forms (refused, `read.call.search`), an index name passed as a parameter, a search whose arguments read a variable of an earlier clause, the `skip` option, and a search index over a label on several tables. No check reads the distance of a `vec1` table that the mapping declares, so it must match the declared similarity; an index that `CREATE VECTOR INDEX` built has the distance of its record.
 
 ## Today
 
 <!-- counts:start -->
 Generated by `cargo run -p humemdb-conformance` (the full tables, per group, are in the CI job summary).
 
-Subject: `humemdb-cypher`. Cases: 277.
+Subject: `humemdb-cypher`. Cases: 303.
 
 | suite | group | cases | same answer | same error | refused with a named fix | wrong |
 |---|---|---:|---:|---:|---:|---:|
 | **agent-corpus** | all | 158 | 149 | 0 | 9 | 0 |
 | **graph-ab** | all | 35 | 29 | 2 | 4 | 0 |
-| **schema** | all | 67 | 35 | 3 | 29 | 0 |
-| **search** | all | 17 | 14 | 2 | 1 | 0 |
+| **schema** | all | 84 | 52 | 8 | 24 | 0 |
+| **search** | all | 26 | 22 | 3 | 1 | 0 |
 
 openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset (reads without a feature kept out of version 0).
 

@@ -60,6 +60,32 @@ CASES = [
     ("vec.standalone", "vector", f"CALL {VQ}('memory_embedding', 2, $e)", {"e": E1}, False, ["score"]),
     ("vec.no_index", "vector", f"CALL {VQ}('memory_text', 2, $e) YIELD node RETURN node.id AS id", {"e": E1}, False, []),
 ]
+# Searches of indexes that the case's setup creates with CREATE FULLTEXT INDEX or CREATE VECTOR
+# INDEX (#119), with the fixture's own indexes dropped first, since Neo4j keeps one full-text index
+# per schema: id, group, setup, statement, params, ordered, score columns
+CREATED_TEXT = "CREATE FULLTEXT INDEX created_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text]"
+CREATED_CJK = ("CREATE FULLTEXT INDEX created_cjk IF NOT EXISTS FOR (m:Memory) ON EACH [m.text, m.kind] "
+               "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}")
+CREATED_COS = ("CREATE VECTOR INDEX created_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding "
+               "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}")
+CREATED_L2 = ("CREATE VECTOR INDEX created_l2 IF NOT EXISTS FOR (m:Memory) ON (m.embedding) "
+              "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'euclidean'}}")
+CREATED = [
+    ("created.ft", "created", [CREATED_TEXT], f"CALL {FT}('created_text', $q) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC", {"q": "database"}, True, ["score"]),
+    ("created.ft_filter", "created", [CREATED_TEXT], f"CALL {FT}('created_text', $q) YIELD node, score WHERE node.kind = $kind RETURN node.text AS text ORDER BY score DESC", {"q": "database", "kind": "fact"}, True, []),
+    ("created.cjk_zh3", "created", [CREATED_CJK], f"CALL {FT}('created_cjk', $q) YIELD node RETURN node.id AS id", {"q": "数据库"}, False, []),
+    ("created.cjk_ko2", "created", [CREATED_CJK], f"CALL {FT}('created_cjk', $q) YIELD node RETURN node.id AS id", {"q": "서울"}, False, []),
+    ("created.vec", "created", [CREATED_COS], f"CALL {VQ}('created_embedding', $k, $e) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC", {"k": 3, "e": E1}, True, ["score"]),
+    ("created.vec_match_after", "created", [CREATED_COS], f"CALL {VQ}('created_embedding', 4, $e) YIELD node AS m, score MATCH (m)-[:ABOUT]->(t:Topic) RETURN m.id AS id, t.name AS topic, score ORDER BY score DESC", {"e": E2}, True, ["score"]),
+    ("created.vec_euclidean", "created", [CREATED_L2], f"CALL {VQ}('created_l2', 3, $e) YIELD node, score RETURN node.id AS id, score ORDER BY score DESC", {"e": E2}, True, ["score"]),
+    ("created.dropped", "created", [CREATED_TEXT, "DROP INDEX created_text"], f"CALL {FT}('created_text', $q) YIELD node RETURN node.id AS id", {"q": "database"}, False, []),
+    ("created.drop", "created", [CREATED_COS], "DROP INDEX created_embedding", {}, False, []),
+]
+
+
+def drop_indexes(s):
+    for rec in s.run("SHOW INDEXES YIELD name, type WHERE type IN ['FULLTEXT', 'VECTOR'] RETURN name").data():
+        s.run(f"DROP INDEX `{rec['name']}`").consume()
 
 
 def enc(v):
@@ -160,6 +186,26 @@ def main():
             case["expected"] = expected
             out.append(json.dumps(case, ensure_ascii=False))
             print(cid, json.dumps(expected, ensure_ascii=False)[:300])
+        for cid, group, setup, stmt, params, ordered, scores in CREATED:
+            drop_indexes(s)
+            for st in setup:
+                s.run(st).consume()
+            s.run("CALL db.awaitIndexes(120)").consume()
+            try:
+                res = s.run(stmt, params)
+                cols = list(res.keys())
+                rows = [[enc(r[c]) for c in cols] for r in res]
+                expected = {"ok": True, "columns": cols, "rows": rows}
+            except Neo4jError as e:
+                expected = {"ok": False, "code": e.code, "class": e.code.rsplit(".", 1)[-1], "message": e.message}
+            case = {"id": cid, "suite": "search", "group": group, "fixture": "memory", "statement": stmt,
+                    "setup": setup, "params": params, "ordered": ordered}
+            if scores:
+                case["scores"] = scores
+            case["expected"] = expected
+            out.append(json.dumps(case, ensure_ascii=False))
+            print(cid, json.dumps(expected, ensure_ascii=False)[:300])
+        drop_indexes(s)
     drv.close()
     (OUT / "cases.jsonl").write_text("\n".join(out) + "\n")
 

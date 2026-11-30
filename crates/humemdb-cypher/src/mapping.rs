@@ -137,8 +137,124 @@ pub struct Mapping {
     pub nodes: Vec<NodeSource>,
     pub relationships: Vec<RelationshipSource>,
     /// The search indexes that `db.index.fulltext.queryNodes` and `db.index.vector.queryNodes`
-    /// read, by the names the statements use. Declared, never inferred.
+    /// read, by the names the statements use. Declared, or added by [`Mapping::record`] for the
+    /// indexes that `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` created; never inferred.
     pub search: Vec<SearchIndex>,
+    /// What the schema commands of HumemDB created in this database, as [`RECORD_READ`] reads
+    /// it from [`RECORD_TABLE`]. `DROP INDEX` and `DROP CONSTRAINT` drop only what it holds.
+    pub record: Vec<Recorded>,
+}
+
+/// The table in the caller's database where the schema commands record each index, constraint,
+/// search table, and trigger they create, in the same transaction as the object itself.
+pub const RECORD_TABLE: &str = "humemdb_objects";
+
+/// What a schema command runs first, so that the record exists. One row per SQLite object.
+pub const RECORD_DDL: &str = "CREATE TABLE IF NOT EXISTS humemdb_objects (\
+name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, \
+columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, \
+type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object))";
+
+/// The query that reads the record, in the order of the fields of [`Recorded`]. A caller runs
+/// it when [`RECORD_TABLE`] exists (`SELECT 1 FROM sqlite_schema WHERE name = 'humemdb_objects'`)
+/// and passes the rows to [`Mapping::record`] before it compiles.
+pub const RECORD_READ: &str = "SELECT name, kind, entity, tbl, columns, similarity, dimensions, \
+tokenizer, type, object, sql FROM humemdb_objects ORDER BY rowid";
+
+/// One row of the record: one SQLite object that a schema command created.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Recorded {
+    /// The name of the index or constraint in Cypher.
+    pub name: String,
+    /// `RANGE`, `UNIQUENESS`, `FULLTEXT`, or `VECTOR`, as Neo4j names them.
+    pub kind: String,
+    /// The label or relationship type.
+    pub entity: String,
+    /// The table of the mapping it covers.
+    pub table: String,
+    /// The columns of `table` it covers, as a JSON array of strings.
+    pub columns: String,
+    /// `cosine` or `euclidean`, for a vector index.
+    pub similarity: Option<String>,
+    /// The declared dimensions of a vector index.
+    pub dimensions: Option<i64>,
+    /// `trigram` or `unicode61`, for a full-text index.
+    pub tokenizer: Option<String>,
+    /// The object's type in `sqlite_schema`: `index`, `table`, or `trigger`.
+    pub object_type: String,
+    /// The object's name in `sqlite_schema`.
+    pub object: String,
+    /// The statement that created it.
+    pub sql: String,
+}
+
+/// A JSON array of strings, as the record keeps columns.
+pub(crate) fn json_strings(items: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+/// The strings of a JSON array of strings; `None` for anything else.
+pub(crate) fn parse_json_strings(text: &str) -> Option<Vec<String>> {
+    let mut chars = text.trim().chars().peekable();
+    let mut out = Vec::new();
+    if chars.next()? != '[' {
+        return None;
+    }
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        match chars.next()? {
+            ']' if out.is_empty() => return Some(out),
+            '"' => {}
+            _ => return None,
+        }
+        let mut s = String::new();
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => match chars.next()? {
+                    'u' => {
+                        let hex: String = (0..4).filter_map(|_| chars.next()).collect();
+                        s.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                    }
+                    'n' => s.push('\n'),
+                    't' => s.push('\t'),
+                    'r' => s.push('\r'),
+                    'b' => s.push('\u{8}'),
+                    'f' => s.push('\u{c}'),
+                    c => s.push(c),
+                },
+                c => s.push(c),
+            }
+        }
+        out.push(s);
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        match chars.next()? {
+            ',' => {}
+            ']' => return Some(out),
+            _ => return None,
+        }
+    }
 }
 
 /// The kind of a search index, and how its score is computed.
@@ -341,6 +457,14 @@ impl Mapping {
         let mut out = Inference::default();
         let mut node_tables = Vec::new();
         for t in &catalog.tables {
+            // the record and the search tables (with their FTS5 and vec1 shadow tables) that the
+            // schema commands create are HumemDB's own, not the user's data
+            if t.name == RECORD_TABLE
+                || t.name.starts_with(crate::schema::FTS_PREFIX)
+                || t.name.starts_with(crate::schema::VEC_PREFIX)
+            {
+                continue;
+            }
             let Some(key) = key_of(t) else {
                 out.notes.push(Note::NoKey {
                     table: t.name.clone(),
@@ -683,6 +807,35 @@ impl Mapping {
             }
         }
         Ok(())
+    }
+
+    /// Take the rows of the record ([`RECORD_READ`]): `DROP` reads them, and each full-text or
+    /// vector index they hold becomes a search index of the mapping, unless the mapping declares
+    /// one of that name already.
+    pub fn record(&mut self, rows: Vec<Recorded>) {
+        for r in &rows {
+            if r.object_type != "table" || self.search_index(&r.name).is_some() {
+                continue;
+            }
+            let kind = match (r.kind.as_str(), r.similarity.as_deref()) {
+                ("FULLTEXT", _) => SearchKind::FullText,
+                ("VECTOR", Some("euclidean")) => SearchKind::Vector(Similarity::Euclidean),
+                ("VECTOR", _) => SearchKind::Vector(Similarity::Cosine),
+                _ => continue,
+            };
+            let columns = match kind {
+                SearchKind::FullText => parse_json_strings(&r.columns).unwrap_or_default(),
+                SearchKind::Vector(_) => vec![crate::schema::VECTOR_COLUMN.to_owned()],
+            };
+            self.search.push(SearchIndex {
+                name: r.name.clone(),
+                kind,
+                table: r.table.clone(),
+                search_table: r.object.clone(),
+                columns,
+            });
+        }
+        self.record.extend(rows);
     }
 
     /// The search index of a name, as the statement wrote it.

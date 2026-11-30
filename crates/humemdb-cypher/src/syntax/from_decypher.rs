@@ -64,28 +64,31 @@ pub(super) fn lower(q: &decypher::Query) -> R<Query> {
 /// decypher 0.4.1 does not parse `CREATE VECTOR INDEX` or `SHOW VECTOR INDEXES`, which Neo4j
 /// takes. A statement that does not parse and starts so is refused with its matrix row instead of
 /// a syntax error, read from the tokens of the lexer (which the parse error does not stop).
-pub(super) fn unparsed(text: &str) -> Option<super::Error> {
+pub(super) fn unparsed(text: &str) -> Option<Result<Statement, super::Error>> {
     let toks = tokens(text);
     let first = toks.first()?;
-    let refusal = if first.is("SHOW") {
-        Refusal::Feature(
-            "schema.show",
-            first.span,
-            Some("read the SQLite catalog (sqlite_schema) instead"),
-        )
-    } else if first.is("CREATE")
-        && toks.get(1).is_some_and(|t| t.is("VECTOR"))
-        && toks.get(2).is_some_and(|t| t.is("INDEX"))
-    {
-        Refusal::Feature(
-            "schema.index.vector_fulltext",
-            toks[1].span,
-            Some("vector indexes come with the search scope"),
-        )
-    } else {
-        return None;
-    };
-    Some(to_error(text, refusal))
+    if first.is("SHOW") {
+        return Some(Err(to_error(
+            text,
+            Refusal::Feature(
+                "schema.show",
+                first.span,
+                Some("read the SQLite catalog (sqlite_schema) instead"),
+            ),
+        )));
+    }
+    let index_kind = toks
+        .get(1)
+        .is_some_and(|t| t.is("VECTOR") || t.is("FULLTEXT"))
+        && toks.get(2).is_some_and(|t| t.is("INDEX"));
+    if (first.is("CREATE") && index_kind) || first.is("DROP") {
+        return Some(
+            schema(text)
+                .map(Statement::Schema)
+                .map_err(|r| to_error(text, r)),
+        );
+    }
+    None
 }
 
 /// A read, or one of the schema commands that version 0 builds.
@@ -103,9 +106,13 @@ pub(super) fn lower_statement(text: &str, q: &decypher::Query) -> R<Statement> {
 // its tokens, which come from decypher's own lexer: comments, quoting and case are handled there.
 
 const SCHEMA_FIX: Option<&str> = Some(
-    "version 0 builds CREATE INDEX ... IF NOT EXISTS FOR (n:Label) ON (n.key) and CREATE \
-     CONSTRAINT ... IF NOT EXISTS FOR (n:Label) REQUIRE n.key IS UNIQUE; create other indexes in SQL",
+    "version 0 builds CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT EXISTS FOR (n:Label) ON ..., \
+     CREATE CONSTRAINT ... IF NOT EXISTS FOR (n:Label) REQUIRE n.key IS UNIQUE, and DROP INDEX or \
+     DROP CONSTRAINT name [IF EXISTS]; create other indexes in SQL",
 );
+
+const NAME_FIX: &str = "write the name: a schema command takes no parameters, since SQLite \
+                        cannot bind a name in a CREATE or a DROP";
 
 /// A token of a schema command: its text (unquoted for a quoted name), whether it was quoted,
 /// and where it is.
@@ -208,6 +215,41 @@ impl Cursor<'_> {
         }
     }
 
+    /// A literal value of `OPTIONS`: an integer, a string, or a boolean.
+    fn value(&mut self, row: &'static str) -> R<SchemaValue> {
+        let Some(t) = self.peek() else {
+            return Err(Refusal::Feature("ext.schema", self.here(), SCHEMA_FIX));
+        };
+        let raw = t.text.as_str();
+        let v = if let Ok(i) = raw.parse::<i64>() {
+            SchemaValue::Integer(i)
+        } else if !t.quoted
+            && raw.len() >= 2
+            && (raw.starts_with('\'') && raw.ends_with('\'')
+                || raw.starts_with('"') && raw.ends_with('"'))
+        {
+            SchemaValue::String(
+                raw[1..raw.len() - 1]
+                    .replace("\\'", "'")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\"),
+            )
+        } else if t.is("true") || t.is("false") {
+            SchemaValue::Boolean(t.is("true"))
+        } else {
+            return Err(Refusal::Feature(
+                row,
+                t.span,
+                Some(
+                    "write each option as a literal: a schema command takes no parameters or \
+                     expressions, since SQLite cannot bind them in a CREATE",
+                ),
+            ));
+        };
+        self.at += 1;
+        Ok(v)
+    }
+
     /// `v.key`, with `v` the variable of the `FOR` pattern.
     fn property(&mut self, var: &Name) -> R<Name> {
         let v = self.name()?;
@@ -234,29 +276,52 @@ fn schema(text: &str) -> R<Schema> {
         at: 0,
         end,
     };
-    if c.peek().is_some_and(|t| t.is("DROP")) {
-        return Err(Refusal::Feature(
-            "schema.drop.own",
+    if c.eat("DROP") {
+        let constraint = if c.eat("INDEX") {
+            false
+        } else if c.eat("CONSTRAINT") {
+            true
+        } else {
+            return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
+        };
+        if c.peek().is_some_and(|t| t.is("$")) {
+            return Err(Refusal::Feature(
+                "schema.drop.own",
+                c.here(),
+                Some(NAME_FIX),
+            ));
+        }
+        let name = c.name()?;
+        let if_exists = c.eat("IF");
+        if if_exists {
+            c.expect("EXISTS")?;
+        }
+        if c.peek().is_some() {
+            return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
+        }
+        return Ok(Schema {
+            kind: if constraint {
+                SchemaKind::DropConstraint { if_exists }
+            } else {
+                SchemaKind::DropIndex { if_exists }
+            },
+            name: Some(name.clone()),
+            target: SchemaTarget::Label(name),
+            properties: Vec::new(),
+            options: Vec::new(),
             span,
-            Some(
-                "DROP INDEX and DROP CONSTRAINT wait for the record of what HumemDB created; \
-                 drop the index in SQL",
-            ),
-        ));
+        });
     }
     c.expect("CREATE")?;
     let kind_word = c.here();
+    let search_kind = if c.eat("FULLTEXT") {
+        Some(SchemaKind::FullText)
+    } else if c.eat("VECTOR") {
+        Some(SchemaKind::Vector)
+    } else {
+        None
+    };
     for (word, id, fix) in [
-        (
-            "VECTOR",
-            "schema.index.vector_fulltext",
-            "vector indexes come with the search scope",
-        ),
-        (
-            "FULLTEXT",
-            "schema.index.vector_fulltext",
-            "full-text indexes come with the search scope",
-        ),
         (
             "TEXT",
             "ext.schema",
@@ -277,10 +342,12 @@ fn schema(text: &str) -> R<Schema> {
             return Err(Refusal::Feature(id, kind_word, Some(fix)));
         }
     }
-    c.eat("RANGE");
+    if search_kind.is_none() {
+        c.eat("RANGE");
+    }
     let kind = if c.eat("INDEX") {
-        SchemaKind::Index
-    } else if c.eat("CONSTRAINT") {
+        search_kind.unwrap_or(SchemaKind::Index)
+    } else if search_kind.is_none() && c.eat("CONSTRAINT") {
         SchemaKind::Unique
     } else {
         return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
@@ -288,7 +355,11 @@ fn schema(text: &str) -> R<Schema> {
     let row = match kind {
         SchemaKind::Index => "schema.index.create",
         SchemaKind::Unique => "schema.constraint.unique",
+        _ => "schema.index.vector_fulltext",
     };
+    if c.peek().is_some_and(|t| t.is("$")) {
+        return Err(Refusal::Feature(row, c.here(), Some(NAME_FIX)));
+    }
     let name = match c.peek() {
         Some(t) if t.is("IF") || t.is("FOR") || t.is("ON") => None,
         _ => Some(c.name()?),
@@ -382,13 +453,77 @@ fn schema(text: &str) -> R<Schema> {
                 ));
             }
         }
+        SchemaKind::FullText => {
+            c.expect("ON")?;
+            c.expect("EACH")?;
+            c.expect("[")?;
+            loop {
+                properties.push(c.property(&var)?);
+                if !c.eat(",") {
+                    break;
+                }
+            }
+            c.expect("]")?;
+        }
+        SchemaKind::Vector => {
+            c.expect("ON")?;
+            if c.eat("(") {
+                properties.push(c.property(&var)?);
+                c.expect(")")?;
+            } else {
+                properties.push(c.property(&var)?);
+            }
+        }
+        SchemaKind::DropIndex { .. } | SchemaKind::DropConstraint { .. } => {
+            unreachable!("a DROP returned above")
+        }
     }
+    let mut options = Vec::new();
     if c.peek().is_some_and(|t| t.is("OPTIONS")) {
-        return Err(Refusal::Feature(
-            row,
-            c.here(),
-            Some("OPTIONS are not built; send the command without them"),
-        ));
+        if !matches!(kind, SchemaKind::FullText | SchemaKind::Vector) {
+            return Err(Refusal::Feature(
+                row,
+                c.here(),
+                Some("OPTIONS are not built; send the command without them"),
+            ));
+        }
+        c.at += 1;
+        c.expect("{")?;
+        if !c.eat("}") {
+            loop {
+                let key = c.name()?;
+                c.expect(":")?;
+                if key.text == "indexConfig" {
+                    c.expect("{")?;
+                    if !c.eat("}") {
+                        loop {
+                            let k = c.name()?;
+                            c.expect(":")?;
+                            options.push((k, c.value(row)?));
+                            if !c.eat(",") {
+                                break;
+                            }
+                        }
+                        c.expect("}")?;
+                    }
+                } else if key.text == "indexProvider" {
+                    // the version of Neo4j's index; SQLite has one kind of each
+                    c.value(row)?;
+                } else {
+                    return Err(Refusal::Feature(
+                        row,
+                        key.span,
+                        Some(
+                            "OPTIONS reads indexConfig (and ignores indexProvider); send the command without the rest",
+                        ),
+                    ));
+                }
+                if !c.eat(",") {
+                    break;
+                }
+            }
+            c.expect("}")?;
+        }
     }
     if c.peek().is_some() {
         return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
@@ -398,6 +533,7 @@ fn schema(text: &str) -> R<Schema> {
         name,
         target,
         properties,
+        options,
         span,
     })
 }

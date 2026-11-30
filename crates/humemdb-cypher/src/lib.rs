@@ -82,24 +82,30 @@ pub struct Options {
 #[non_exhaustive]
 pub enum Step {
     /// Run `sql` with one value per placeholder, `?1` being `binds[0]`; its rows are the result,
-    /// read with [`Program::columns`]. In a program with [`Access::Schema`] a `Query` is a check
-    /// instead: when it returns a row, the runner stops, rolls back, and raises the error of that
-    /// row, its first column the Neo4j code and its second the message. A uniqueness constraint
-    /// starts with one, since Neo4j refuses it where a range index has the same keys.
+    /// read with [`Program::columns`].
     Query { sql: String, binds: Vec<plan::Bind> },
-    /// Run `sql`, which returns no rows, with one value per placeholder. A schema command is one
-    /// `Execute` per table: `CREATE INDEX IF NOT EXISTS` or `CREATE UNIQUE INDEX IF NOT EXISTS`.
-    /// SQLite's `IF NOT EXISTS` is silent, so no notice says that the index was there already.
-    /// A unique index over values that repeat fails with SQLite's `UNIQUE constraint failed`,
-    /// which is where Neo4j raises `Neo.ClientError.Schema.ConstraintCreationFailed`.
+    /// Run `sql`, which returns no rows, with one value per placeholder. A schema command is
+    /// `Execute` steps: the record table ([`mapping::RECORD_DDL`]), then for each object its row
+    /// of the record and its `CREATE ... IF NOT EXISTS` (or its `DROP ... IF EXISTS`). SQLite's
+    /// `IF NOT EXISTS` is silent, so no notice says that the index was there already. A unique
+    /// index over values that repeat fails with SQLite's `UNIQUE constraint failed`, which is
+    /// where Neo4j raises `Neo.ClientError.Schema.ConstraintCreationFailed`.
     Execute { sql: String, binds: Vec<plan::Bind> },
     /// Run `sql`, with one value per placeholder, before the steps after it. When it returns a
     /// row, the runner stops, rolls back, and raises the error of that row, its first column the
-    /// Neo4j code and its second the message. A read with a search procedure starts with them:
-    /// they name the fix when the FTS5 table, the `vec1` table, or the `vec1` extension is
-    /// missing on the caller's connection, since `compile` cannot see it.
+    /// Neo4j code and its second the message; a code that starts with [`REFUSAL_PREFIX`] is a
+    /// refusal instead, the rest of the code its support matrix id and the message its fix. A
+    /// read with a search procedure starts with them: they name the fix when the FTS5 table, the
+    /// `vec1` table, or the `vec1` extension is missing on the caller's connection, since
+    /// `compile` cannot see it. So do schema commands: a uniqueness constraint where a range index
+    /// has the same keys, a full-text or vector index without its extension, and a `DROP` of
+    /// what the record does not hold.
     Check { sql: String, binds: Vec<plan::Bind> },
 }
+
+/// The start of the code of a [`Step::Check`] row that refuses rather than fails:
+/// `HumemDB.Unsupported.schema.drop.user`.
+pub const REFUSAL_PREFIX: &str = "HumemDB.Unsupported.";
 
 /// What a program does to the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,8 +113,8 @@ pub enum Step {
 pub enum Access {
     /// Reads only: every step is a `Query`, after the `Check` steps of a search.
     ReadOnly,
-    /// Creates indexes: `Execute` steps, after the checks (`Query` steps) that may stop them, and
-    /// no rows come back.
+    /// Creates or drops indexes, search tables, and triggers, and writes the record: `Execute`
+    /// steps, after the `Check` steps that may stop them, and no rows come back.
     Schema,
 }
 
@@ -141,8 +147,11 @@ pub struct Program {
     pub notes: Vec<resolve::Notice>,
 }
 
-/// Compile one Cypher read, or one schema command (`CREATE INDEX ... IF NOT EXISTS`,
-/// `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE`), against a mapping.
+/// Compile one Cypher read, or one schema command (`CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT
+/// EXISTS`, `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE`, `DROP INDEX`, `DROP
+/// CONSTRAINT`), against a mapping. A caller that runs schema commands reads the record into
+/// the mapping first ([`mapping::Mapping::record`]), so that a `DROP` and a search find what the
+/// earlier commands created.
 pub fn compile(
     query: &str,
     mapping: &mapping::Mapping,

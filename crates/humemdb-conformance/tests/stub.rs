@@ -9,8 +9,8 @@ use serde_json::Value;
 const CASES: [(&str, usize); 4] = [
     ("agent-corpus", 158),
     ("graph-ab", 35),
-    ("schema", 67),
-    ("search", 17),
+    ("schema", 84),
+    ("search", 26),
 ];
 
 #[test]

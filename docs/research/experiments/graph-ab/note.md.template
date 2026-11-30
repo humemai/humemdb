@@ -157,6 +157,7 @@ These ran without an error and answered otherwise than Neo4j.
 - The baseline converts `0`/`1` to booleans and JSON text to lists in host code where it knows the column type. A tool that maps tables without that knowledge cannot.
 - Timing is a laptop doing other work, inside containers limited to two CPUs. The medians in `summary.json` are of a few milliseconds on graphs of tens of nodes and say nothing about scale. No claim here rests on them.
 - Not run: graphs of any size, concurrent writers, Windows or macOS, the tools' own test suites, and LadybugDB's change capture from SQLite.
+- **Gaps.** The case results of cypher-to-sql (both arms) and the probes of Neo4j itself were not obtained: the first c2s run had no loader (fixed in `arm_c2s.mjs`), and the reruns were queued behind other agents for the single heavy slot. Run `run.sh OUT c2s probes-neo4j`, then `judge.py` and `render.py` to fill them in. The Neo4j columns of the probe tables are empty for that reason.
 - Weak points of this run: one rewrite per case, written by me after reading the first error; Neo4j's default is `CYPHER 25`, and a different language version may answer a few cases differently.
 
 ## Run it

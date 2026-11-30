@@ -1,0 +1,334 @@
+{
+ "arm": "ladybug",
+ "mistakes": {
+  "syntax": {
+   "ok": false,
+   "error": "RuntimeError: Parser exception: Invalid input <MATCH (p:Person) RETRUN>: expected rule oC_SingleQuery (line: 1, offset: 17)\n\"MATCH (p:Person) RETRUN p.name\"\n                  ^^^^^^",
+   "ms": 1
+  },
+  "unknown label": {
+   "ok": false,
+   "error": "RuntimeError: Binder exception: Table Persn does not exist.",
+   "ms": 2
+  },
+  "unknown relationship type": {
+   "ok": false,
+   "error": "RuntimeError: Binder exception: Table KNOW does not exist.",
+   "ms": 1
+  },
+  "unknown property": {
+   "ok": false,
+   "error": "RuntimeError: Binder exception: Cannot find property agee for p.",
+   "ms": 4
+  },
+  "unknown function": {
+   "ok": false,
+   "error": "RuntimeError: Catalog exception: function LENGHT does not exist.",
+   "ms": 2
+  },
+  "wrong argument type": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1
+     ]
+    ]
+   },
+   "ms": 1
+  },
+  "missing parameter": {
+   "ok": true,
+   "result": {
+    "rows": 0,
+    "first": []
+   },
+   "ms": 1
+  },
+  "later Cypher construct": {
+   "ok": false,
+   "error": "RuntimeError: Parser exception: Invalid input <COUNT { (>: expected rule oC_ProjectionItem (line: 1, offset: 32)\n\"MATCH (p:Person) RETURN COUNT { (p)-[:KNOWS]->() }\"\n                                 ^",
+   "ms": 0
+  }
+ },
+ "schema": {
+  "CALL show_tables() RETURN *": {
+   "ok": true,
+   "result": {
+    "rows": 4,
+    "first": [
+     [
+      0,
+      "City",
+      "NODE",
+      "main(graph)",
+      ""
+     ],
+     [
+      1,
+      "Person",
+      "NODE",
+      "main(graph)",
+      ""
+     ],
+     [
+      3,
+      "LIVES_IN",
+      "REL",
+      "main(graph)",
+      ""
+     ],
+     [
+      5,
+      "KNOWS",
+      "REL",
+      "main(graph)",
+      ""
+     ]
+    ]
+   },
+   "ms": 1
+  },
+  "CALL table_info('Person') RETURN *": {
+   "ok": true,
+   "result": {
+    "rows": 4,
+    "first": [
+     [
+      0,
+      "_pk",
+      "SERIAL",
+      "",
+      true
+     ],
+     [
+      1,
+      "id",
+      "INT64",
+      "NULL",
+      false
+     ],
+     [
+      2,
+      "name",
+      "STRING",
+      "NULL",
+      false
+     ],
+     [
+      3,
+      "age",
+      "INT64",
+      "NULL",
+      false
+     ]
+    ]
+   },
+   "ms": 1
+  }
+ },
+ "parameter_types": {
+  "int": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1
+     ]
+    ]
+   },
+   "ms": 4
+  },
+  "float": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1.5
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "bool": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      true
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "string": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      "s"
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "null": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      null
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "list": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      [
+       1,
+       2
+      ]
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "map": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      {
+       "a": 1
+      }
+     ]
+    ]
+   },
+   "ms": 0
+  }
+ },
+ "limits": {
+  "rows_40000": {
+   "ok": true,
+   "result": {
+    "rows": 40000
+   },
+   "ms": 32
+  },
+  "timeout_1s": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1600000000
+     ]
+    ]
+   },
+   "ms": 3
+  }
+ },
+ "read_only": {
+  "write": {
+   "ok": false,
+   "error": "RuntimeError: Connection exception: Cannot execute write operations in a read-only database!",
+   "ms": 0
+  },
+  "read": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      6
+     ]
+    ]
+   },
+   "ms": 2
+  }
+ },
+ "transactions": {
+  "delete": {
+   "second_process_before_ladybug": "second process refused: database is locked",
+   "attach_while_app_writes": {
+    "ok": true,
+    "result": [
+     "Attached database successfully."
+    ],
+    "ms": 4
+   },
+   "sees_uncommitted_person": {
+    "ok": true,
+    "result": [
+     false
+    ],
+    "ms": 2
+   },
+   "sees_committed_persons": {
+    "ok": true,
+    "result": [
+     [
+      6
+     ]
+    ],
+    "ms": 2
+   },
+   "second_process_with_ladybug_open": "second process wrote",
+   "second_process_after_detach": "second process refused: UNIQUE constraint failed: notes.id",
+   "second_process_after_close": "second process refused: UNIQUE constraint failed: notes.id",
+   "app_still_in_transaction": true,
+   "app_commit": {
+    "ok": false,
+    "error": "IOError: disk I/O error",
+    "ms": 8
+   }
+  },
+  "wal": {
+   "second_process_before_ladybug": "second process refused: database is locked",
+   "attach_while_app_writes": {
+    "ok": true,
+    "result": [
+     "Attached database successfully."
+    ],
+    "ms": 3
+   },
+   "sees_uncommitted_person": {
+    "ok": true,
+    "result": [
+     false
+    ],
+    "ms": 1
+   },
+   "sees_committed_persons": {
+    "ok": true,
+    "result": [
+     [
+      6
+     ]
+    ],
+    "ms": 1
+   },
+   "second_process_with_ladybug_open": "second process wrote",
+   "second_process_after_detach": "second process refused: UNIQUE constraint failed: notes.id",
+   "second_process_after_close": "second process refused: UNIQUE constraint failed: notes.id",
+   "app_still_in_transaction": true,
+   "app_commit": {
+    "ok": true,
+    "result": "<apsw.Cursor (closed) at 0x6fab9c3501e0>",
+    "ms": 5
+   }
+  }
+ }
+}

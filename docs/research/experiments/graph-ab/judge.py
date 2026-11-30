@@ -10,7 +10,7 @@ from pathlib import Path
 
 from rules import graph_difference, judge
 
-SKIP = {"inputs", "cases", "neo4j"}
+SKIP = {"inputs", "cases", "neo4j", "views"}
 
 
 def load(out, name):

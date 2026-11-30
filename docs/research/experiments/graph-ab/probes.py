@@ -76,6 +76,12 @@ class Neo4jP:
         from neo4j import GraphDatabase
 
         self.driver = GraphDatabase.driver(f"bolt://{os.environ['NEO4J_HOST']}:7687", auth=None)
+        for _ in range(300):  # the server needs about a minute to open its port
+            try:
+                self.driver.verify_connectivity()
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(1)
 
     def open(self, graph, **kw):
         self.session = self.driver.session(**kw)

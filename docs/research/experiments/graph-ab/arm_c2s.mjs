@@ -52,6 +52,21 @@ function params(p) {
     [k, Array.isArray(v) ? v.map((x) => (Number.isInteger(x) ? BigInt(x) : x)) : Number.isInteger(v) ? BigInt(v) : v]));
 }
 
+function literal(v) {
+  if (v === null) return 'null';
+  if (typeof v === 'boolean') return String(v);
+  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(v);
+  if (typeof v === 'string') return "'" + v.replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'";
+  return '[' + v.map(literal).join(', ') + ']';
+}
+function createStatement(graph) {
+  const names = new Map(graph.nodes.map((n, i) => [n.id, `v${i}`]));
+  const props = (p) => { const e = Object.entries(p); return e.length ? ' {' + e.map(([k, v]) => `${k}: ${literal(v)}`).join(', ') + '}' : ''; };
+  return 'CREATE ' + [...graph.nodes.map((n) => `(${names.get(n.id)}:${n.labels.join(':')}${props(n.props)})`),
+    ...graph.rels.map((r) => `(${names.get(r.src)})-[:${r.type}${props(r.props)}]->(${names.get(r.dst)})`)].join(', ');
+}
+
+
 const message = (e) => `${e.name}: ${e.message}${e.hint ? ' [hint: ' + e.hint + ']' : ''}`.slice(0, 600);
 
 class Generic {
@@ -99,7 +114,7 @@ async function runCase(Arm, c, graph) {
   const arm = new Arm();
   try {
     try {
-      await arm.load(graph, c.load, c);
+      await arm.load(graph, graph.nodes.length ? createStatement(graph) : null, c);
       out.before = await arm.dump();
     } catch (e) {
       out.load_error = message(e);
@@ -127,7 +142,7 @@ async function runCase(Arm, c, graph) {
 
 const reads = (c) => !/\b(CREATE|MERGE|SET|DELETE|REMOVE)\b/.test(c.statements.join(' '));
 for (const [name, Arm, keep] of [['c2s', Generic, () => true], ['c2s-views', Views, (c) => c.group !== 'memory' && reads(c)]]) {
-  const result = { arm: name, meta: { 'cypher-to-sql': '1.2.0', node: process.version, sqlite: new DatabaseSync(':memory:').prepare('select sqlite_version() v').get().v }, cases: {}, adapted: {} };
+  const result = { arm: name, meta: { compare_graph: name === 'c2s', 'cypher-to-sql': '1.2.0', node: process.version, sqlite: new DatabaseSync(':memory:').prepare('select sqlite_version() v').get().v }, cases: {}, adapted: {} };
   for (const c of inputs.cases.filter(keep)) {
     result.cases[c.id] = await runCase(Arm, c, c.start_graph);
   }

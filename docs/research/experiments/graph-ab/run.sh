@@ -59,6 +59,13 @@ for step in "${steps[@]}"; do
         neo4j_down
         trap - EXIT
         ;;
+    probes-neo4j)
+        neo4j_up
+        trap neo4j_down EXIT
+        NET=hdbab-net py neo4j /exp/graph-ab/probes.py neo4j
+        neo4j_down
+        trap - EXIT
+        ;;
     *) echo "unknown step $step" >&2; exit 2 ;;
     esac
 done

@@ -91,6 +91,8 @@ def trim(value, n=70):
 
 def silent(arm):
     out = []
+    if arm not in arms:
+        return ["| (not obtained) | the case results of this arm were not obtained |"]
     for cid, e in arms[arm]["cases"].items():
         if e["outcome"] != "different":
             continue
@@ -107,6 +109,8 @@ def silent(arm):
 
 def refusals(arm, limit=40):
     seen, lines = set(), []
+    if arm not in arms:
+        return ["| (not obtained) | |"]
     for cid, e in arms[arm]["cases"].items():
         if e["outcome"] == "refused":
             text = re.sub(r"\s+", " ", e["error"])[:170]
@@ -168,6 +172,13 @@ def prose():
     return {k: "\n".join(v).strip() for k, v in out.items()}
 
 
+def figure(arm, group):
+    if arm not in arms:
+        return "(no result)"
+    parts = [(k, count(arm, group, (k,))) for k in ("same", "same-error", "refused", "different", "cannot-load", "no-sql")]
+    return ", ".join(f"{n} {k}" for k, n in parts if n) + f" of {total(arm, group)}"
+
+
 def main():
     text = (here / "note.md.template").read_text()
     fill = {
@@ -191,6 +202,7 @@ def main():
     }
     for key, value in fill.items():
         text = text.replace("{{" + key + "}}", value)
+    text = re.sub(r"\{\{FIG:([\w-]+):(\w+)\}\}", lambda m: figure(m.group(1), m.group(2)), text)
     for key in re.findall(r"\{\{(\w+)\}\}", text):
         if not os.environ.get("DRY"):
             raise SystemExit(f"unfilled {key}")

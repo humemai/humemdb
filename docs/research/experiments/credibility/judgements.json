@@ -134,7 +134,7 @@
    "id": "H2",
    "use": "absence",
    "where": "landscape, answer and #8 row",
-   "text": "Make CypherGlot over plain SQLite the first release and change the promise to that gap",
+   "text": "Make `humemdb-cypher` over plain SQLite the first release and change the promise to that gap",
    "sources": [
     "quotes"
    ],

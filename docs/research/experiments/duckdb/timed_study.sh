@@ -5,8 +5,9 @@
 # lane runs it with 2 threads); HUMEMDB_DUCKDB_THREADS and HUMEMDB_DUCKDB_MEMORY override threads and memory limit.
 # Rules, arms and repetitions: docs/research/duckdb-integration.md, section "Timed study kit".
 # Usage: timed_study.sh WORKDIR OUTDIR [SF] [N] [REPS] [COPY_REPS]
-# The data is built once (build.py, about 4 GB of peak memory at SF1) and kept as WORKDIR.pristine; every copy and
-# freshness repetition starts from a byte copy of it, because those arms change the files.
+# The data is built once (build.py, about 4 GB of peak memory at SF1) and kept as WORKDIR.pristine; every arm of every
+# repetition starts from a byte copy of it, because every arm changes the files (the oracle's short write transactions
+# add a probe table to both, and the copy and freshness arms apply changes).
 set -euo pipefail
 cd "$(dirname "$0")"
 work=$1 out=$2 sf=${3:-1} n=${4:-1000000} reps=${5:-5} creps=${6:-3}
@@ -41,6 +42,7 @@ for r in $(seq 1 "$reps"); do
   # A fresh process per repetition and arm; arms alternate their order between repetitions.
   if [ $((r % 2)) -eq 1 ]; then order="oracle attach"; else order="attach oracle"; fi
   for arm in $order; do
+    fresh
     mark "$arm-$r"
     if [ "$arm" = oracle ]; then
       "${py[@]}" oracle.py "$work" > "$out/oracle-$r.txt"

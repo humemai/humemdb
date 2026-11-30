@@ -1,6 +1,6 @@
 # Cypher semantics over SQL, and how writes translate
 
-Research note, 2026-11-30, for issues #36 and #35. The SQL here is written by hand: there is no translator yet.
+Research note, 2026-11-30, for issues #36 and #35. The SQL here is written by hand: there is no translator yet. The tables, relationship kinds, and node keys that these reads and writes act on are those of the [mapping model](cypher-mapping.md) ([#32](https://github.com/humemai/humemdb/issues/32)).
 
 **Decided, 2026-11-30 (the current decision, open to change):** version 0 writes are SQLite only, `MERGE` is for one node covered by a unique constraint, and division by zero and overflow raise an error. Refusals name the fix, and names that the schema does not have may be written into generic tables made on request. See the [state of the research](../README.md#decided-on-2026-11-30).
 

@@ -123,6 +123,7 @@ dependencies = [
 name = "humemdb-overhead"
 version = "0.0.0"
 dependencies = [
+ "humemdb",
  "humemdb-conformance",
  "humemdb-cypher",
  "libsqlite3-sys",

@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+humemdb = { path = "../../crates/humemdb" }
 humemdb-cypher = { path = "../../crates/humemdb-cypher" }
 humemdb-conformance = { path = "../../crates/humemdb-conformance" }
 # Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it.

@@ -39,8 +39,16 @@ jobs:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           PART: ${{ matrix.part }}
         run: ./target/release/humemdb-overhead --part "$PART" --out "overhead-$PART.jsonl" --commit "$COMMIT" --dir "$RUNNER_TEMP"
+      # the warm arm of the timed study (#131): fails if a timed call misses the program cache
+      - name: Measure, warm cache
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PART: ${{ matrix.part }}
+        run: ./target/release/humemdb-overhead --part "$PART" --out "overhead-$PART-warm.jsonl" --commit "$COMMIT" --dir "$RUNNER_TEMP" --warm 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: overhead-${{ matrix.part }}
-          path: overhead-${{ matrix.part }}.jsonl
+          path: |
+            overhead-${{ matrix.part }}.jsonl
+            overhead-${{ matrix.part }}-warm.jsonl
           if-no-files-found: error

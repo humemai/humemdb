@@ -1,6 +1,6 @@
 {
  "features_files": 220,
- "scenarios": 3878,
+ "scenarios": 3880,
  "by_group": {
   "clauses/call": 52,
   "clauses/create": 78,
@@ -26,7 +26,7 @@
   "expressions/existentialSubqueries": 10,
   "expressions/graph": 61,
   "expressions/list": 185,
-  "expressions/literals": 129,
+  "expressions/literals": 131,
   "expressions/map": 44,
   "expressions/mathematical": 6,
   "expressions/null": 44,
@@ -41,9 +41,9 @@
   "useCases/triadicSelection": 19
  },
  "kinds": {
-  "error expected": 694,
+  "error expected": 695,
   "write query": 318,
-  "read query": 3560,
+  "read query": 3562,
   "with setup": 919,
   "named graph": 19,
   "has side effects table": 250
@@ -99,16 +99,16 @@
   "unwind_or_computed": 20
  },
  "strategies": {
-  "A generate one table per label (setup has no multi-label node, no type conflict, no list/map property, no computed setup)": 3812,
-  "A strict (also no unlabeled node and no multi-label pattern in the query)": 3410,
-  "B single dynamic label column plus JSON properties (no multi-label node or pattern)": 3856,
-  "C read query only (any setup loaded outside the library)": 3560,
-  "A strict and read query": 3167,
+  "A generate one table per label (setup has no multi-label node, no type conflict, no list/map property, no computed setup)": 3814,
+  "A strict (also no unlabeled node and no multi-label pattern in the query)": 3412,
+  "B single dynamic label column plus JSON properties (no multi-label node or pattern)": 3858,
+  "C read query only (any setup loaded outside the library)": 3562,
+  "A strict and read query": 3169,
   "A strict and write query": 243
  },
  "v0_read_candidate": {
-  "scenarios": 1377,
-  "expect_error": 527,
+  "scenarios": 1379,
+  "expect_error": 528,
   "by_group": {
    "clauses/match": 264,
    "clauses/match-where": 24,
@@ -126,7 +126,7 @@
    "expressions/conditional": 12,
    "expressions/graph": 17,
    "expressions/list": 170,
-   "expressions/literals": 129,
+   "expressions/literals": 131,
    "expressions/map": 44,
    "expressions/mathematical": 5,
    "expressions/null": 40,

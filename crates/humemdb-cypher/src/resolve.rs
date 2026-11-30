@@ -365,13 +365,16 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
         Expr::Int(_) => Type::Integer,
         Expr::Float(_) => Type::Float,
         Expr::Str(_) => Type::String,
-        Expr::List(items) => Type::List(Box::new(
-            items
-                .iter()
-                .map(t)
-                .find(|x| *x != Type::Null)
-                .unwrap_or(Type::Any),
-        )),
+        Expr::List(items) => {
+            // the elements' one type; a list that mixes types says nothing of an element
+            let mut known = items.iter().map(t).filter(|x| *x != Type::Null);
+            let first = known.next().unwrap_or(Type::Any);
+            Type::List(Box::new(if known.all(|x| x == first) {
+                first
+            } else {
+                Type::Any
+            }))
+        }
         Expr::Map(_) | Expr::MapProjection(..) => Type::Map,
         Expr::Param(_) => Type::Any,
         Expr::Field(base, key) => key_type(m, vars, base, key),
@@ -457,6 +460,9 @@ pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Boun
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
         notices: Vec::new(),
+        unknown: Vec::new(),
+        in_aggregate: false,
+        mixed_vars: BTreeSet::new(),
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
@@ -465,6 +471,13 @@ pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Boun
             ast::Clause::Match(mc) => r.match_clause(mc)?,
             ast::Clause::Unwind(u) => {
                 let list = r.expr(&u.expression, false)?;
+                if r.mixed(&list) {
+                    return Err(r.refuse(
+                        "read.unwind",
+                        u.expression.span,
+                        "unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
+                    ));
+                }
                 let t = type_of(r.m, &r.vars, &list).element();
                 if r.scope.contains_key(&u.variable.text) {
                     return Err(r.semantic(
@@ -540,6 +553,12 @@ struct Resolver<'a> {
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
     notices: Vec<Notice>,
+    /// Variables whose unknown property (read as null) an expression reads outside aggregates,
+    /// for the grouping-key check, which cannot see them in the null.
+    unknown: Vec<(VarId, String)>,
+    in_aggregate: bool,
+    /// Variables that hold a list whose elements mix types (see `mixed`).
+    mixed_vars: BTreeSet<VarId>,
 }
 
 /// Node label sets while a pattern is narrowed: `None` is any label.
@@ -891,6 +910,13 @@ impl Resolver<'_> {
         let v = match np.variable.as_ref().and_then(|n| self.scope.get(&n.text)) {
             Some(&v) => {
                 let VarKind::Node { labels: have } = &self.vars[v].kind else {
+                    if matches!(self.vars[v].kind, VarKind::Value(Type::Node | Type::Any)) {
+                        return Err(self.refuse(
+                            "read.with",
+                            np.span,
+                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c)",
+                        ));
+                    }
                     return Err(self.semantic(
                         "SyntaxError",
                         format!("variable `{}` is not a node", self.vars[v].name),
@@ -1117,6 +1143,9 @@ impl Resolver<'_> {
         {
             Expr::Prop(v, name.to_string())
         } else {
+            if !self.in_aggregate {
+                self.unknown.push((v, name.to_string()));
+            }
             self.notices.push(Notice::UnknownProperty {
                 variable: self.vars[v].name.clone(),
                 property: name.to_string(),
@@ -1135,33 +1164,27 @@ impl Resolver<'_> {
                 }
             }
         }
+        let mut unknown = Vec::new();
         for it in &p.items {
+            self.unknown.clear();
             let e = self.expr(&it.expression, true)?;
             let name = it
                 .alias
                 .as_ref()
                 .map_or_else(|| it.text.clone(), |a| a.text.clone());
+            unknown.push(std::mem::take(&mut self.unknown));
             written.push((e, name));
         }
+        // `*` comes first in `written` and reads no unknown property
+        let star = written.len() - unknown.len();
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
-            let kind = match &expr {
-                Expr::Var(v) => match self.vars[*v].kind.clone() {
-                    VarKind::Relationship {
-                        sources,
-                        start,
-                        end,
-                    } => VarKind::Relationship {
-                        sources,
-                        start: start.map(|s| self.copy(s)),
-                        end: end.map(|s| self.copy(s)),
-                    },
-                    k => k,
-                },
-                e => VarKind::Value(type_of(self.m, &self.vars, e)),
-            };
+            let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
+            if self.mixed(&expr) {
+                self.mixed_vars.insert(var);
+            }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
                     "SyntaxError",
@@ -1178,25 +1201,122 @@ impl Resolver<'_> {
             });
         }
         let aggregating = items.iter().any(|i| i.aggregate);
-        let mut sort_scope = old;
+        // Neo4j's AmbiguousAggregationExpression: next to an aggregation, an item reads only
+        // grouping keys that are a variable or a property of one
+        let simple = |i: &&Item| !i.aggregate && matches!(i.expr, Expr::Var(_) | Expr::Prop(..));
+        let keys: Vec<Expr> = items
+            .iter()
+            .filter(simple)
+            .map(|i| i.expr.clone())
+            .collect();
+        // a key that is a property the mapping does not have reads as null, so it is matched by
+        // the variable and the name it was written with
+        let reads_of = |i: usize| i.checked_sub(star).map_or(&[][..], |j| &unknown[j][..]);
+        let unknown_keys: Vec<(VarId, String)> = items
+            .iter()
+            .enumerate()
+            .filter(|(i, it)| !it.aggregate && it.expr == Expr::Null && reads_of(*i).len() == 1)
+            .map(|(i, _)| reads_of(i)[0].clone())
+            .collect();
+        let read_key =
+            |r: &(VarId, String)| keys.contains(&Expr::Var(r.0)) || unknown_keys.contains(r);
+        for (i, it) in items.iter().enumerate().filter(|(_, i)| i.aggregate) {
+            if !grouped(&it.expr, &keys) || !reads_of(i).iter().all(read_key) {
+                return Err(self.ambiguous(&it.name, p.span));
+            }
+        }
+        let new: BTreeSet<VarId> = items.iter().map(|i| i.var).collect();
+        let mut sort_scope = old.clone();
         sort_scope.extend(scope.clone());
         self.scope = sort_scope;
         let mut order_by = Vec::new();
         for s in &p.order_by {
+            self.unknown.clear();
             let mut e = self.expr(&s.expression, true)?;
+            let reads = std::mem::take(&mut self.unknown);
             if let Some(it) = items.iter().find(|it| it.expr == e) {
                 e = Expr::Var(it.var);
+            } else if aggregating || p.distinct {
+                // after DISTINCT or an aggregation only the projected columns are in scope
+                if !scoped(&e, &items, &new)
+                    || !reads
+                        .iter()
+                        .all(|r| new.contains(&r.0) || unknown_keys.contains(r))
+                {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        "UndefinedVariable: after DISTINCT or an aggregation, ORDER BY reads only the projected columns".into(),
+                        s.expression.span,
+                    ));
+                }
+                let mut sort_keys = keys.clone();
+                sort_keys.extend(items.iter().map(|i| Expr::Var(i.var)));
+                if aggregating && !grouped(&e, &sort_keys) {
+                    return Err(self.ambiguous("ORDER BY", s.expression.span));
+                }
+            }
+            if matches!(
+                type_of(self.m, &self.vars, &e),
+                Type::List(_) | Type::Map | Type::Json
+            ) {
+                return Err(self.refuse(
+                    "read.order",
+                    s.expression.span,
+                    "sort by numbers, strings, or dates, as in ORDER BY size(l) or l[0]: SQL would order lists and maps by their JSON text",
+                ));
             }
             order_by.push((e, s.descending));
         }
         let skip = p.skip.as_ref().map(|e| self.expr(e, false)).transpose()?;
         let limit = p.limit.as_ref().map(|e| self.expr(e, false)).transpose()?;
+        for e in skip.iter().chain(limit.iter()) {
+            let negative = match e {
+                Expr::Int(n) => *n < 0,
+                Expr::Unary(UnaryOp::Negate, x) => matches!(**x, Expr::Int(n) if n > 0),
+                _ => false,
+            };
+            let t = type_of(self.m, &self.vars, e);
+            if negative || !matches!(t, Type::Integer | Type::Any | Type::Null) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("SKIP and LIMIT take an integer of 0 or more, not a {t:?} value"),
+                    p.span,
+                ));
+            }
+        }
         self.scope = scope;
-        let filter = p
-            .where_clause
-            .as_ref()
-            .map(|e| self.expr(e, false))
-            .transpose()?;
+        let filter = match &p.where_clause {
+            None => None,
+            Some(w) => {
+                // `WITH a WHERE r IS NULL` reads `r` from before the projection: without
+                // DISTINCT or an aggregation each row is still one row of the clause before,
+                // so a variable that the filter reads is carried as a hidden column
+                let mut extra = Vec::new();
+                if !aggregating && !p.distinct {
+                    for (name, &v) in &old {
+                        if !self.scope.contains_key(name) && !self.vars[v].hidden {
+                            let kind = self.carry(&Expr::Var(v));
+                            let h = self.push(name, kind, true);
+                            self.scope.insert(name.clone(), h);
+                            extra.push((v, h, name.clone()));
+                        }
+                    }
+                }
+                let f = self.expr(w, false)?;
+                for (v, h, name) in extra {
+                    self.scope.remove(&name);
+                    if mentions(&f, h) {
+                        items.push(Item {
+                            expr: Expr::Var(v),
+                            name,
+                            var: h,
+                            aggregate: false,
+                        });
+                    }
+                }
+                Some(f)
+            }
+        };
         Ok(Projection {
             items,
             distinct: p.distinct,
@@ -1207,6 +1327,54 @@ impl Resolver<'_> {
             filter,
             last,
         })
+    }
+
+    /// A list literal, or a variable that holds one, whose elements mix types where one of them
+    /// is a boolean, list, or map: its elements cannot come out of SQL as what they are.
+    fn mixed(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(v) => self.mixed_vars.contains(v),
+            Expr::List(xs) => {
+                let ts: Vec<Type> = xs
+                    .iter()
+                    .map(|x| type_of(self.m, &self.vars, x))
+                    .filter(|t| *t != Type::Null)
+                    .collect();
+                let odd =
+                    |t: &Type| matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json);
+                ts.iter().any(|t| *t != ts[0]) && ts.iter().any(odd)
+            }
+            _ => false,
+        }
+    }
+
+    /// The kind of the variable that a projected expression defines.
+    fn carry(&mut self, expr: &Expr) -> VarKind {
+        match expr {
+            Expr::Var(v) => match self.vars[*v].kind.clone() {
+                VarKind::Relationship {
+                    sources,
+                    start,
+                    end,
+                } => VarKind::Relationship {
+                    sources,
+                    start: start.map(|s| self.copy(s)),
+                    end: end.map(|s| self.copy(s)),
+                },
+                k => k,
+            },
+            e => VarKind::Value(type_of(self.m, &self.vars, e)),
+        }
+    }
+
+    fn ambiguous(&self, what: &str, span: Span) -> Error {
+        self.semantic(
+            "SyntaxError",
+            format!(
+                "AmbiguousAggregationExpression: {what} reads a value next to an aggregation that is not a grouping key; project it as a variable or property"
+            ),
+            span,
+        )
     }
 
     fn copy(&mut self, v: VarId) -> VarId {
@@ -1248,14 +1416,39 @@ impl Resolver<'_> {
                 Expr::Var(v) if !matches!(self.vars[v].kind, VarKind::Value(_)) => {
                     self.property(v, &key.text)
                 }
-                b => Expr::Field(Box::new(b), key.text.clone()),
+                b => {
+                    // Neo4j's TypeError (InvalidArgumentType): a key of a value that is no map
+                    let t = type_of(self.m, &self.vars, &b);
+                    if matches!(
+                        t,
+                        Type::Boolean
+                            | Type::Integer
+                            | Type::Float
+                            | Type::String
+                            | Type::Bytes
+                            | Type::List(_)
+                    ) {
+                        return Err(self.semantic(
+                            "TypeError",
+                            format!("InvalidArgumentType: property `{}` of a {t:?}", key.text),
+                            e.span,
+                        ));
+                    }
+                    Expr::Field(Box::new(b), key.text.clone())
+                }
             },
             K::Index(base, index) => Expr::Index(self.boxed(base, agg)?, self.boxed(index, agg)?),
-            K::Unary(op, x) => Expr::Unary(*op, self.boxed(x, agg)?),
+            K::Unary(op, x) => {
+                let x = self.boxed(x, agg)?;
+                if matches!(op, UnaryOp::Not) {
+                    self.boolean_operand(&x, e.span)?;
+                }
+                Expr::Unary(*op, x)
+            }
             K::Binary(op, a, b) => {
                 let (a, b) = (self.boxed(a, agg)?, self.boxed(b, agg)?);
                 self.check_binary(*op, &a, &b, e.span)?;
-                Expr::Binary(*op, a, b)
+                fold_equality(*op, &a, &b).unwrap_or(Expr::Binary(*op, a, b))
             }
             K::IsNull { negated, operand } => Expr::IsNull(*negated, self.boxed(operand, agg)?),
             K::Function {
@@ -1275,11 +1468,24 @@ impl Resolver<'_> {
                 otherwise,
             } => {
                 let subject = subject.as_ref().map(|s| self.boxed(s, agg)).transpose()?;
+                let st = subject.as_ref().map(|s| type_of(self.m, &self.vars, s));
                 let mut bs = Vec::new();
                 for (w, t) in branches {
-                    bs.push((self.expr(w, agg)?, self.expr(t, agg)?));
+                    let (w, t) = (self.expr(w, agg)?, self.expr(t, agg)?);
+                    // Cypher's `CASE x WHEN y` is `x = y`, never true across types, where SQL
+                    // finds true equal to 1
+                    if st
+                        .as_ref()
+                        .is_some_and(|s| s.disjoint(&type_of(self.m, &self.vars, &w)))
+                    {
+                        continue;
+                    }
+                    bs.push((w, t));
                 }
                 let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
+                if subject.is_some() && bs.is_empty() {
+                    return Ok(otherwise.map_or(Expr::Null, |o| *o));
+                }
                 Expr::Case(subject, bs, otherwise)
             }
             K::Pattern(p) => {
@@ -1317,6 +1523,20 @@ impl Resolver<'_> {
         })
     }
 
+    /// `AND`, `OR`, `XOR`, and `NOT` take booleans: an operand whose type is known to be another
+    /// is Neo4j's compile-time SyntaxError (InvalidArgumentType), where SQL would read it as 0 or 1.
+    fn boolean_operand(&self, x: &Expr, span: Span) -> Result<(), Error> {
+        let t = type_of(self.m, &self.vars, x);
+        if matches!(t, Type::Null | Type::Boolean | Type::Any | Type::Json) {
+            return Ok(());
+        }
+        Err(self.semantic(
+            "SyntaxError",
+            format!("InvalidArgumentType: a boolean operator takes booleans, not a {t:?}"),
+            span,
+        ))
+    }
+
     fn no_aggregate(&self, span: Span) -> Error {
         self.semantic(
             "SyntaxError",
@@ -1334,7 +1554,53 @@ impl Resolver<'_> {
             type_of(self.m, &self.vars, a),
             type_of(self.m, &self.vars, b),
         );
+        let container = |t: &Type| matches!(t, Type::List(_) | Type::Map | Type::Json);
+        let text = |t: &Type| matches!(t, Type::String | Type::Null | Type::Any);
         match op {
+            B::And | B::Or | B::Xor => {
+                self.boolean_operand(a, span)?;
+                self.boolean_operand(b, span)
+            }
+            B::In if !matches!(tb, Type::Null | Type::Any | Type::Json | Type::List(_)) => {
+                Err(self.semantic(
+                    "SyntaxError",
+                    format!("InvalidArgumentType: IN takes a list on its right, not a {tb:?}"),
+                    span,
+                ))
+            }
+            B::Lt | B::Le | B::Gt | B::Ge if container(&ta) || container(&tb) => Err(self.refuse(
+                "read.where",
+                span,
+                "order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text",
+            )),
+            B::Eq | B::Ne
+                if (container(&ta) || container(&tb))
+                    && !(constant(a) && constant(b))
+                    && (nested_null(a) || nested_null(b)) =>
+            {
+                Err(self.refuse(
+                    "read.map_list",
+                    span,
+                    "compare lists and maps that hold no null, or test the elements one by one: SQL would compare their JSON text",
+                ))
+            }
+            B::StartsWith | B::EndsWith | B::Contains if !text(&ta) || !text(&tb) => {
+                Err(self.refuse(
+                    "read.where.string",
+                    span,
+                    "pass strings on both sides, converting with toString(): Cypher gives null for other types",
+                ))
+            }
+            B::Divide | B::Modulo
+                if matches!(b, Expr::Float(f) if *f == 0.0)
+                    || (matches!(b, Expr::Int(0)) && ta == Type::Float) =>
+            {
+                Err(self.refuse(
+                    "read.functions.scalar",
+                    span,
+                    "guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity",
+                ))
+            }
             B::Lt | B::Le | B::Gt | B::Ge if ta.disjoint(&tb) => Err(self.refuse(
                 "read.where",
                 span,
@@ -1479,7 +1745,22 @@ impl Resolver<'_> {
                 return Err(self.no_aggregate(span));
             }
             self.arity(name, args, 1, span)?;
-            let arg = self.expr(&args[0], false)?;
+            let outer = std::mem::replace(&mut self.in_aggregate, true);
+            let arg = self.expr(&args[0], false);
+            self.in_aggregate = outer;
+            let arg = arg?;
+            if matches!(a, Agg::Min | Agg::Max)
+                && matches!(
+                    type_of(self.m, &self.vars, &arg),
+                    Type::List(_) | Type::Map | Type::Json
+                )
+            {
+                return Err(self.refuse(
+                    "read.aggregation",
+                    span,
+                    "take min() and max() over numbers, strings, or dates: SQL would order lists and maps by their JSON text",
+                ));
+            }
             return Ok(Expr::Agg(a, distinct, Some(Box::new(arg))));
         }
         if distinct {
@@ -1538,6 +1819,28 @@ impl Resolver<'_> {
             ) && type_of(self.m, &self.vars, &args[0]).is_json()
             {
                 return Err(self.refuse("read.functions.scalar", span, FUNCTION_FIX));
+            }
+            if matches!(f, Func::ToInteger | Func::ToFloat)
+                && type_of(self.m, &self.vars, &args[0]) == Type::String
+            {
+                // SQLite's CAST reads 'foo' as 0 where Cypher gives null: a literal is converted
+                // here, a string from the data is refused
+                let s = match &args[0] {
+                    Expr::Str(s) => s.as_str(),
+                    _ => "1-",
+                };
+                return match (f, s.parse::<i64>(), s.parse::<f64>()) {
+                    (Func::ToInteger, Ok(i), _) => Ok(Expr::Int(i)),
+                    (Func::ToFloat, _, Ok(x)) if s.bytes().all(|b| b"0123456789.-".contains(&b)) => {
+                        Ok(Expr::Float(x))
+                    }
+                    _ if !s.bytes().any(|b| b.is_ascii_digit()) => Ok(Expr::Null),
+                    _ => Err(self.refuse(
+                        "read.functions.scalar",
+                        span,
+                        "convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0",
+                    )),
+                };
             }
             return Ok(Expr::Call(f, args));
         }
@@ -1602,6 +1905,166 @@ fn has_aggregate(e: &Expr) -> bool {
                 || o.as_deref().is_some_and(has_aggregate)
         }
         _ => false,
+    }
+}
+
+/// The expressions directly inside `e` (the filter of a pattern predicate, not its paths).
+fn children(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::List(xs) | Expr::Call(_, xs) => xs.iter().collect(),
+        Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter().map(|(_, x)| x).collect(),
+        Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => vec![&**x],
+        Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref().into_iter().collect(),
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => vec![&**a, &**b],
+        Expr::Case(s, bs, o) => s
+            .as_deref()
+            .into_iter()
+            .chain(bs.iter().flat_map(|(a, b)| [a, b]))
+            .chain(o.as_deref())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `e`, an item next to an aggregation, reads outside its aggregates only `keys` (a
+/// variable, or a property of a variable that is a key), literals, and parameters.
+fn grouped(e: &Expr, keys: &[Expr]) -> bool {
+    if keys.contains(e) {
+        return true;
+    }
+    match e {
+        Expr::Agg(..) | Expr::Exists(..) => true,
+        Expr::Var(_) => false,
+        Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
+        Expr::MapProjection(v, _, es) => {
+            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys))
+        }
+        // as in Neo4j, a map entry without an aggregate is read once per group
+        Expr::Map(es) => es
+            .iter()
+            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys)),
+        _ => children(e).into_iter().all(|x| grouped(x, keys)),
+    }
+}
+
+/// Whether a sort key after DISTINCT or an aggregation reads only projected columns.
+fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
+    if items.iter().any(|i| i.expr == *e) {
+        return true;
+    }
+    match e {
+        Expr::Var(v) | Expr::Prop(v, _) => new.contains(v),
+        Expr::MapProjection(v, _, es) => {
+            new.contains(v) && es.iter().all(|(_, x)| scoped(x, items, new))
+        }
+        Expr::Exists(..) => true,
+        _ => children(e).into_iter().all(|x| scoped(x, items, new)),
+    }
+}
+
+/// Whether `e` reads the variable `v`.
+fn mentions(e: &Expr, v: VarId) -> bool {
+    match e {
+        Expr::Var(x) | Expr::Prop(x, _) => *x == v,
+        Expr::MapProjection(x, _, es) => *x == v || es.iter().any(|(_, y)| mentions(y, v)),
+        Expr::Exists(paths, f) => {
+            paths
+                .iter()
+                .any(|p| p.start == v || p.steps.iter().any(|s| s.rel == v || s.node == v))
+                || f.as_deref().is_some_and(|y| mentions(y, v))
+        }
+        _ => children(e).into_iter().any(|y| mentions(y, v)),
+    }
+}
+
+/// A literal: no variable, parameter, or call anywhere in it.
+fn constant(e: &Expr) -> bool {
+    match e {
+        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) => true,
+        Expr::List(xs) => xs.iter().all(constant),
+        Expr::Map(es) => es.iter().all(|(_, x)| constant(x)),
+        _ => false,
+    }
+}
+
+/// A list or map literal with a null anywhere inside it.
+fn nested_null(e: &Expr) -> bool {
+    match e {
+        Expr::List(xs) => xs.iter().any(|x| *x == Expr::Null || nested_null(x)),
+        Expr::Map(es) => es.iter().any(|(_, x)| *x == Expr::Null || nested_null(x)),
+        _ => false,
+    }
+}
+
+/// `=`, `<>`, and `IN` between literals with a list or map in them, answered here by Cypher's
+/// rules (an element compared with null makes the answer null unless another one differs),
+/// since SQL would compare JSON text.
+fn fold_equality(op: BinaryOp, a: &Expr, b: &Expr) -> Option<Expr> {
+    let container = |e: &Expr| matches!(e, Expr::List(_) | Expr::Map(_));
+    if !constant(a) || !constant(b) {
+        return None;
+    }
+    let r = match op {
+        BinaryOp::Eq if container(a) || container(b) => equal(a, b),
+        BinaryOp::Ne if container(a) || container(b) => equal(a, b).map(|x| !x),
+        BinaryOp::In if container(a) => match b {
+            Expr::List(xs) => {
+                let mut r = Some(false);
+                for x in xs {
+                    match equal(a, x) {
+                        Some(true) => {
+                            r = Some(true);
+                            break;
+                        }
+                        None => r = None,
+                        Some(false) => {}
+                    }
+                }
+                r
+            }
+            Expr::Null => None,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(r.map_or(Expr::Null, Expr::Bool))
+}
+
+/// Cypher's equality of two literals: `None` is null.
+fn equal(a: &Expr, b: &Expr) -> Option<bool> {
+    let all = |pairs: Vec<(&Expr, &Expr)>| {
+        let mut r = Some(true);
+        for (x, y) in pairs {
+            match equal(x, y) {
+                Some(false) => return Some(false),
+                None => r = None,
+                Some(true) => {}
+            }
+        }
+        r
+    };
+    match (a, b) {
+        (Expr::Null, _) | (_, Expr::Null) => None,
+        (Expr::Int(x), Expr::Int(y)) => Some(x == y),
+        (Expr::Int(x), Expr::Float(y)) | (Expr::Float(y), Expr::Int(x)) => Some(*x as f64 == *y),
+        (Expr::Float(x), Expr::Float(y)) => Some(x == y),
+        (Expr::Bool(x), Expr::Bool(y)) => Some(x == y),
+        (Expr::Str(x), Expr::Str(y)) => Some(x == y),
+        (Expr::List(xs), Expr::List(ys)) => {
+            if xs.len() != ys.len() {
+                return Some(false);
+            }
+            all(xs.iter().zip(ys).collect())
+        }
+        (Expr::Map(xs), Expr::Map(ys)) => {
+            let xm: BTreeMap<&String, &Expr> = xs.iter().map(|(k, v)| (k, v)).collect();
+            let ym: BTreeMap<&String, &Expr> = ys.iter().map(|(k, v)| (k, v)).collect();
+            if !xm.keys().eq(ym.keys()) {
+                return Some(false);
+            }
+            all(xm.values().copied().zip(ym.values().copied()).collect())
+        }
+        _ => Some(false),
     }
 }
 
@@ -1767,5 +2230,57 @@ pub(crate) mod tests {
         };
         assert!(p.aggregating && !p.items[0].aggregate && p.items[1].aggregate);
         assert_eq!(p.order_by[0].0, Expr::Var(p.items[1].var));
+    }
+
+    /// The openCypher TCK cases of #120: each raises Neo4j's error class or is refused.
+    #[test]
+    fn tck_wrong_answers_raise_or_are_refused() {
+        let code = |q: &str| match bind(q) {
+            Err(Error::Semantic(s)) => s.code,
+            other => panic!("{q}: expected an error, got {other:?}"),
+        };
+        for q in [
+            "RETURN 123 AND true",
+            "RETURN false XOR [1]",
+            "RETURN NOT 'foo'",
+            "RETURN 1 IN 123",
+            "UNWIND [1] AS x RETURN x LIMIT -1",
+            "UNWIND [1] AS x RETURN x SKIP 1.5",
+            "MATCH (p:Person) RETURN p.name + count(*)",
+            "MATCH (p:Person) RETURN count(*) AS n ORDER BY p.name",
+        ] {
+            assert_eq!(code(q), "SyntaxError", "{q}");
+        }
+        assert_eq!(code("WITH 123 AS x RETURN x.num"), "TypeError");
+        assert_eq!(refused("RETURN 0.0 / 0.0 = 1").0, "read.functions.scalar");
+        assert_eq!(refused("RETURN [1, 0] >= [1]").0, "read.where");
+        assert_eq!(
+            refused("UNWIND [1, 'a', [1]] AS x RETURN x").0,
+            "read.unwind"
+        );
+        assert_eq!(
+            refused("UNWIND [[1]] AS x RETURN max(x)").0,
+            "read.aggregation"
+        );
+        assert_eq!(
+            refused("UNWIND [[1]] AS x RETURN x ORDER BY x").0,
+            "read.order"
+        );
+        let b = bind("RETURN [1, 2] = [null, 2] AS a, {k: 1} = {k: 1.0} AS b, CASE true WHEN 1 THEN 'one' ELSE 'else' END AS c").unwrap();
+        let Some(Clause::Project(p)) = b.clauses.last() else {
+            panic!()
+        };
+        assert_eq!(p.items[0].expr, Expr::Null);
+        assert_eq!(p.items[1].expr, Expr::Bool(true));
+        assert_eq!(p.items[2].expr, Expr::Str("else".into()));
+        // `WITH n WHERE q IS NOT NULL` carries `q` as a hidden column
+        let b =
+            bind("MATCH (p:Person) WITH p.name AS n, p AS q WITH n WHERE q IS NOT NULL RETURN n")
+                .unwrap();
+        let Some(Clause::Project(w)) = b.clauses.iter().rev().nth(1) else {
+            panic!()
+        };
+        assert_eq!(w.items.len(), 2);
+        assert!(b.vars[w.items[1].var].hidden);
     }
 }

@@ -102,6 +102,7 @@ Smaller choices that the newest notes do not move (mapping format, result values
 | [Embedding the engines](research/embedding-engines.md) | How are the engines built into the library, at what size and licence? | [#16](https://github.com/humemai/humemdb/issues/16) |
 | [Crash testing](research/crash-testing.md) | How is behaviour after a crash tested? | [#18](https://github.com/humemai/humemdb/issues/18) |
 | [API surface](research/api-surface.md) | What does the public interface look like? | [#19](https://github.com/humemai/humemdb/issues/19) |
+| [Python binding](research/python-binding.md) | How do established Python bindings work, what do they cost per call and per value, and how should HumemDB's be built? | [#19](https://github.com/humemai/humemdb/issues/19) |
 | [Benchmark plan](research/benchmark-plan.md) | How is HumemDB measured against other systems? | [#20](https://github.com/humemai/humemdb/issues/20) |
 | [Cypher prior art](research/cypherglot-prior-art.md) | What exists for Cypher over tables? | |
 | [Mapping](research/cypher-mapping.md) | How do tables become a graph, and where does the mapping live? | [#32](https://github.com/humemai/humemdb/issues/32), [#33](https://github.com/humemai/humemdb/issues/33), [#34](https://github.com/humemai/humemdb/issues/34), [#15](https://github.com/humemai/humemdb/issues/15) |

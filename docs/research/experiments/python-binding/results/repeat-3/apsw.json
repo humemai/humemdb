@@ -1,0 +1,39 @@
+{
+ "arm": "apsw",
+ "engine": "SQLite 3.54.1",
+ "errors": {},
+ "gil_enabled": true,
+ "implementation": "cpython",
+ "measures": {
+  "fetchall": {
+   "max_s": 0.06248358800075948,
+   "median_s": 0.061342537053860724,
+   "min_s": 0.05989121098536998,
+   "ms": 61.342537053860724,
+   "ns_per_row": 306.7126852693036,
+   "ns_per_value": 76.6781713173259,
+   "reps": 5
+  },
+  "lookup": {
+   "calls": 20000,
+   "max_s": 0.024511097988579422,
+   "median_s": 0.023521556053310633,
+   "min_s": 0.02335907000815496,
+   "per_call_us": 1.1760778026655316,
+   "reps": 7
+  },
+  "trivial": {
+   "calls": 20000,
+   "max_s": 0.010446343047078699,
+   "median_s": 0.010254534019622952,
+   "min_s": 0.009990107035264373,
+   "per_call_us": 0.5127267009811476,
+   "reps": 7
+  }
+ },
+ "package": "apsw",
+ "python": "3.14.5",
+ "reps": 7,
+ "rows": 200000,
+ "version": "3.54.1.0"
+}

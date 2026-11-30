@@ -1,0 +1,39 @@
+{
+ "arm": "turso",
+ "engine": "Turso 0.8.4",
+ "errors": {},
+ "gil_enabled": true,
+ "implementation": "cpython",
+ "measures": {
+  "fetchall": {
+   "max_s": 0.10262452700408176,
+   "median_s": 0.10157474101288244,
+   "min_s": 0.10126492701238021,
+   "ms": 101.57474101288244,
+   "ns_per_row": 507.87370506441226,
+   "ns_per_value": 126.96842626610307,
+   "reps": 5
+  },
+  "lookup": {
+   "calls": 17189,
+   "max_s": 0.2623339329729788,
+   "median_s": 0.25976590800564736,
+   "min_s": 0.25870221300283447,
+   "per_call_us": 15.112333934821535,
+   "reps": 7
+  },
+  "trivial": {
+   "calls": 20000,
+   "max_s": 0.1339498700108379,
+   "median_s": 0.13261471001897007,
+   "min_s": 0.13131249003345147,
+   "per_call_us": 6.630735500948504,
+   "reps": 7
+  }
+ },
+ "package": "pyturso",
+ "python": "3.14.5",
+ "reps": 7,
+ "rows": 200000,
+ "version": "0.8.4"
+}

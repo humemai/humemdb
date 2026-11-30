@@ -1,0 +1,9 @@
+{
+ "date": "2026-11-30 15:39 UTC",
+ "cpu": "Intel(R) Core(TM) Ultra X9 388H",
+ "cores": "4-11",
+ "kernel": "7.0.0-44-generic",
+ "package_temp_c": [
+  62.0
+ ]
+}

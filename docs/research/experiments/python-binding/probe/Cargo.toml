@@ -1,0 +1,29 @@
+# A measurement probe for docs/research/python-binding.md, not the binding: a PyO3 extension over
+# rusqlite that turns SQLite rows into Python values the ways a binding could. Its own workspace so
+# it stays out of the humemdb workspace and its lock file.
+[package]
+name = "humemdb-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "humemdb_probe"
+crate-type = ["cdylib"]
+
+[features]
+# Off: a wheel for one Python version (cp314). On: one stable-ABI wheel for Python 3.12 and later.
+abi3 = ["pyo3/abi3-py312"]
+
+[dependencies]
+pyo3 = "=0.30.1"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+arrow-array = "=60.2.0"
+arrow-schema = "=60.2.0"
+pyo3-arrow = "=0.21.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[workspace]

@@ -36,6 +36,7 @@ HumemDB:
 | [State and consistency](docs/research/state-and-consistency.md) | [#9](https://github.com/humemai/humemdb/issues/9), [#12](https://github.com/humemai/humemdb/issues/12) | Source of truth, failure model, and the consistency contract |
 | [Analytics path](docs/research/analytics-path.md) | [#10](https://github.com/humemai/humemdb/issues/10) | DuckDB attached to the SQLite file, or a maintained copy |
 | [Routing and dialect](docs/research/routing-and-dialect.md) | [#11](https://github.com/humemai/humemdb/issues/11) | Which engine runs a query, and which SQL users write |
+| [DuckDB integration](docs/research/duckdb-integration.md) | [#22](https://github.com/humemai/humemdb/issues/22), [#11](https://github.com/humemai/humemdb/issues/11) | How to connect DuckDB and how to route to it, measured on CI (provisional) |
 | [Concurrency and durability](docs/research/concurrency-and-durability.md) | [#13](https://github.com/humemai/humemdb/issues/13), [#17](https://github.com/humemai/humemdb/issues/17) | Writer, readers, checkpoints, and durability classes |
 | [Vector path](docs/research/vector-path.md) | [#14](https://github.com/humemai/humemdb/issues/14) | `vec1`, tiervec, or both |
 | [Embedding the engines](docs/research/embedding-engines.md) | [#16](https://github.com/humemai/humemdb/issues/16) | Builds, linking, size, minimum Rust version, and licences |

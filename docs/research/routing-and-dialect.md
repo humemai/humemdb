@@ -1,6 +1,6 @@
 # Query routing and the SQL dialect
 
-Research note, 2026-11-30, for [#11](https://github.com/humemai/humemdb/issues/11). A recommendation; the dialect is a product choice that the maintainer confirms.
+Research note, 2026-11-30, for [#11](https://github.com/humemai/humemdb/issues/11). Follow-up the same day: the [DuckDB integration note](duckdb-integration.md) scores six routing approaches against a 30-statement oracle. A recommendation; the dialect is a product choice that the maintainer confirms.
 
 ## Recommendation
 

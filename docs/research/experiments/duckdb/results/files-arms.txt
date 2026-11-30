@@ -1,0 +1,13 @@
+total 2381188
+drwxr-xr-x 3 runner runner       4096 Nov 30 09:43 .
+drwxr-xr-x 8 runner runner       4096 Nov 30 09:36 ..
+-rw-r--r-- 1 runner runner      23404 Nov 30 09:38 attach.json
+-rw-r--r-- 1 runner runner        614 Nov 30 09:37 build.json
+-rw-r--r-- 1 runner runner  379334656 Nov 30 09:36 copy.duckdb
+-rw-r--r-- 1 runner runner       2873 Nov 30 09:40 copy.json
+-rw-r--r-- 1 runner runner       2934 Nov 30 09:41 freshness-file.json
+-rw-r--r-- 1 runner runner       2934 Nov 30 09:43 freshness-memory.json
+-rw-r--r-- 1 runner runner  252981248 Nov 30 09:40 lineitem_copy.duckdb
+-rw-r--r-- 1 runner runner  117977088 Nov 30 09:41 memories_copy.duckdb
+drwxr-xr-x 2 runner runner       4096 Nov 30 09:38 snapshot
+-rw-r--r-- 1 runner runner 1687977984 Nov 30 09:43 store.sqlite

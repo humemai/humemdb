@@ -278,24 +278,55 @@ fn chinook_matches_the_research_counts() {
 }
 
 #[test]
-fn tpch_matches_the_research_counts_except_the_reference_to_partsupp() {
+fn tpch_keeps_partsupp_a_node_because_lineitem_references_it() {
     let inf = Mapping::infer(&tpch()).unwrap();
     let m = &inf.mapping;
-    // infer.json, tpch/sqlite: 7 vertex tables, 1 edge table, 6 foreign key edges, 1 ambiguous.
-    // One of the 6 is LINEITEM -> PARTSUPP, a foreign key to the edge table, which no
-    // relationship can end at; here it is a note.
-    assert_eq!(m.nodes.len(), 7);
-    let tables = m
-        .relationships
-        .iter()
-        .filter(|r| matches!(r.origin, RelationshipOrigin::Table { .. }))
-        .count();
-    assert_eq!((tables, m.relationships.len() - tables), (1, 5));
+    // Rule 2 as changed on 2026-11-30 (docs/research/cypher-mapping.md): PARTSUPP has the shape
+    // of a junction table, but LINEITEM references it, so it stays a node and no relationship is
+    // lost. infer.json (the older rule) has 7 vertex tables, 1 edge table, 6 foreign key edges.
+    assert_eq!(m.nodes.len(), 8);
+    assert!(
+        m.relationships
+            .iter()
+            .all(|r| matches!(r.origin, RelationshipOrigin::ForeignKey { .. }))
+    );
+    assert_eq!(m.relationships.len(), 8);
+    assert!(inf.notes.contains(&Note::ReferencedJunction {
+        table: "PARTSUPP".into(),
+        referenced_by: vec!["LINEITEM".into()],
+    }));
     assert!(inf.notes.contains(&Note::Ambiguous {
         table: "LINEITEM".into()
     }));
-    assert!(inf.notes.iter().any(|n| matches!(n, Note::TargetNotANode { table, target, .. } if table == "LINEITEM" && target == "PARTSUPP")));
-    assert!(types(m).contains(&"PARTSUPP:PART->SUPPLIER".to_string()));
+    assert!(
+        !inf.notes
+            .iter()
+            .any(|n| matches!(n, Note::TargetNotANode { .. }))
+    );
+    let t = types(m);
+    for want in [
+        "PARTSUPP:LINEITEM->PARTSUPP",
+        "PS_PARTKEY:PARTSUPP->PART",
+        "PS_SUPPKEY:PARTSUPP->SUPPLIER",
+    ] {
+        assert!(t.contains(&want.to_string()), "{want} not in {t:?}");
+    }
+}
+
+#[test]
+fn an_override_can_still_make_partsupp_a_relationship() {
+    let o = [Override::AsRelationship {
+        table: "PARTSUPP".into(),
+        rel_type: "SUPPLIES".into(),
+        from_columns: vec!["PS_SUPPKEY".into()],
+    }];
+    let inf = Mapping::infer_with(&tpch(), &o).unwrap();
+    let m = &inf.mapping;
+    assert_eq!(m.nodes.len(), 7);
+    let t = types(m);
+    assert!(t.contains(&"SUPPLIES:SUPPLIER->PART".to_string()), "{t:?}");
+    // the reference from LINEITEM has no node to end at any more, so it goes with the node
+    assert!(!t.iter().any(|x| x.contains("PARTSUPP")), "{t:?}");
 }
 
 #[test]

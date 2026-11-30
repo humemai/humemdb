@@ -28,7 +28,7 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 Rules for inference, applied to each table in this order:
 
 1. **No primary key and no unique constraint:** not mapped. A declaration can name a key.
-2. **Junction table:** a key made of exactly the columns of two foreign keys. It becomes a relationship. The first key column is the source. This direction is a guess, so it is reported and can be changed.
+2. **Junction table:** a key made of exactly the columns of two foreign keys. It becomes a relationship. The first key column is the source. This direction is a guess, so it is reported and can be changed. **Changed on 2026-11-30:** a junction table that another table references (TPC-H `PARTSUPP`, referenced by `LINEITEM`) stays a node, with a note that names the tables that reference it. A relationship cannot be the end of another relationship, so the older rule lost the reference from `LINEITEM`; as a node, every reference stays a relationship. An `AsRelationship` override can still make it a relationship, and then the references to it are dropped from the mapping.
 3. **Two foreign keys but a key of its own, and nothing references it:** ambiguous. It stays a node (the safe choice, nothing is lost) and the report says it could be a relationship.
 4. **Everything else with a key:** a node table.
 5. Every foreign key of a node table becomes a relationship type. A composite foreign key is one relationship. A self reference is a relationship from a label to itself. Two keys to the same table give two types, named by their columns.
@@ -81,6 +81,7 @@ What this shows:
 - **Partitioned tables hide keys.** Pagila declares the foreign keys of `payment` on its partitions only, and misses 4 relationships in total.
 - **Ambiguous tables are real:** chinook/sqlite: InvoiceLine; tpch/sqlite: LINEITEM; chinook/postgres: invoice_line.
 - Composite keys, composite foreign keys (TPC-H `lineitem` to `partsupp`), self references, and two references to one table all occur.
+- The figures above are from `infer.py`, which applies the older rule 2. With the rule of 2026-11-30, the Rust inference (`crates/humemdb-cypher/src/mapping.rs`, test `tpch_keeps_partsupp_a_node_because_lineitem_references_it`) maps TPC-H on SQLite as 8 node tables, no edge table, and 8 foreign key relationships, with `PARTSUPP` reported as a referenced junction.
 
 Rule changes these runs caused: compare and report names rather than guess them (one SQLite file calls a table `Regions` where PostgreSQL calls it `region`); read foreign keys from partitions or ask for a declaration; keep rule 3 as a report and not an automatic relationship.
 

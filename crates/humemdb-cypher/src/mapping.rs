@@ -134,6 +134,12 @@ pub enum Note {
     GuessedDirection { rel_type: String, table: String },
     /// Two foreign keys and a key of its own: kept as a node, could be a relationship.
     Ambiguous { table: String },
+    /// A junction table that other tables reference (TPC-H `PARTSUPP`): kept as a node, so the
+    /// references to it stay relationships. An `AsRelationship` override can still make it one.
+    ReferencedJunction {
+        table: String,
+        referenced_by: Vec<String>,
+    },
     /// A foreign key to a table that is not a node (a relationship table, or not mapped).
     TargetNotANode {
         table: String,
@@ -233,9 +239,10 @@ fn key_of(t: &Table) -> Option<Vec<String>> {
 
 impl Mapping {
     /// Propose a mapping from a catalog, by the rules of the mapping note, in order: no key, not
-    /// mapped; a key of exactly the columns of two foreign keys, a relationship; two foreign keys
-    /// and a key of its own that nothing references, a node with a note; else a node. Every
-    /// foreign key of a node table then becomes a relationship type.
+    /// mapped; a key of exactly the columns of two foreign keys, a relationship, unless another
+    /// table references it, then a node with a note; two foreign keys and a key of its own that
+    /// nothing references, a node with a note; else a node. Every foreign key of a node table
+    /// then becomes a relationship type.
     pub fn infer(catalog: &Catalog) -> Result<Inference, MappingError> {
         Self::infer_with(catalog, &[])
     }
@@ -295,7 +302,20 @@ impl Mapping {
                 .foreign_keys
                 .iter()
                 .all(|f| f.table != t.name && has_key(&f.table));
-            if t.foreign_keys.len() == 2 && set(&key) == fk_cols && ends_are_nodes {
+            let junction = t.foreign_keys.len() == 2 && set(&key) == fk_cols && ends_are_nodes;
+            if junction && referenced.contains(t.name.as_str()) {
+                // a relationship cannot be the end of another one: keep it a node (decided
+                // 2026-11-30, docs/research/cypher-mapping.md, rule 2)
+                out.notes.push(Note::ReferencedJunction {
+                    table: t.name.clone(),
+                    referenced_by: catalog
+                        .tables
+                        .iter()
+                        .filter(|x| x.foreign_keys.iter().any(|f| f.table == t.name))
+                        .map(|x| x.name.clone())
+                        .collect(),
+                });
+            } else if junction {
                 // a junction table; the foreign key holding the first key column is the source
                 let (a, b) = (&t.foreign_keys[0], &t.foreign_keys[1]);
                 let (from, to) = if a.columns.contains(&key[0]) {
@@ -478,12 +498,16 @@ impl Mapping {
                     .position(|n| &n.table == table)
                     .ok_or_else(|| MappingError::UnknownTable(table.clone()))?;
                 let removed = self.nodes.remove(node);
-                // the node's own foreign key relationships go with it
+                // the node's own foreign key relationships go with it, and so do references to
+                // it from other tables (TPC-H LINEITEM to PARTSUPP), since a relationship cannot
+                // end at a relationship
                 self.relationships.retain(|r| {
                     r.origin
                         != RelationshipOrigin::ForeignKey {
                             table: table.clone(),
                         }
+                        && r.from.label != removed.label
+                        && r.to.label != removed.label
                 });
                 let label = |t: &str| {
                     self.nodes

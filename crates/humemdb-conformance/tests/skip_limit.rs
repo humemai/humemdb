@@ -4,6 +4,8 @@
 //! `Neo.ClientError.Statement.ArgumentError`, and `LIMIT $n + 1` with `$n = 1` returns two rows.
 //! SQLite would read the negative limit as no limit and return every row, so the compiler refuses
 //! the expression with the fix: compute the value in the host and pass it as one parameter.
+//! `LIMIT $limit` with `$limit = -4` raises `Neo.ClientError.Statement.ArgumentError` on the same
+//! Neo4j (#126), and so does the runner's parameter check, with the TCK's detail in its message.
 
 use humemdb_conformance::cypher::{Compiler, adapt};
 use humemdb_conformance::{Expected, Outcome, Response, judge};
@@ -51,6 +53,26 @@ fn a_computed_skip_or_limit_is_refused_where_neo4j_raises() {
         assert_eq!(feature, "read.order", "{q}");
         assert!(fix.contains("one parameter"), "{q}: {fix}");
     }
+}
+
+#[test]
+fn a_negative_limit_parameter_raises_the_error_of_neo4j() {
+    // #126 recorded the code only; the judge compares the class
+    let neo4j = Expected::Error {
+        code: "Neo.ClientError.Statement.ArgumentError".into(),
+        class: "ArgumentError".into(),
+        message: String::new(),
+    };
+    let r = answer(
+        "MATCH (n:Memory) RETURN n LIMIT $limit",
+        json!({"limit": -4}),
+    );
+    let (outcome, why) = judge(&neo4j, &r, false);
+    assert_eq!(outcome, Outcome::SameError, "{why}");
+    let Response::Error { message, .. } = r else {
+        unreachable!()
+    };
+    assert!(message.starts_with("NegativeIntegerArgument"), "{message}");
 }
 
 #[test]

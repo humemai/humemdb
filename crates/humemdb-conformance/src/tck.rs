@@ -170,9 +170,26 @@ fn sort_lists(v: &mut Value) {
     }
 }
 
+/// The TCK's detail of an expected error (`NegativeIntegerArgument` of `runtime:
+/// NegativeIntegerArgument`), or `None` when the TCK names none (`*`).
+fn tck_detail(message: &str) -> Option<&str> {
+    let d = message.rsplit_once(':').map_or(message, |(_, d)| d).trim();
+    (!d.is_empty() && d != "*").then_some(d)
+}
+
 /// Judge one response the way the TCK compares: label lists sorted on both sides, lists as
-/// multisets when the scenario says so, and only the rows when it names no columns.
+/// multisets when the scenario says so, and only the rows when it names no columns. An error
+/// that names the TCK's detail is the same error whatever its class, since Neo4j raises some
+/// of them with another code than the TCK's (a negative `LIMIT` parameter is an
+/// `ArgumentError` with `NegativeIntegerArgument`, where the TCK asks for a `SyntaxError`).
 pub fn judge_tck(c: &TckCase, fixture: &Fixture, mut response: Response) -> (Outcome, String) {
+    if let (Expected::Error { message, .. }, Response::Error { message: got, .. }) =
+        (&c.case.expected, &response)
+        && let Some(d) = tck_detail(message)
+        && got.contains(d)
+    {
+        return (Outcome::SameError, d.to_owned());
+    }
     let sets = label_sets(&fixture.mapping);
     let mut expected = c.case.expected.clone();
     let tidy = |rows: &mut Vec<Vec<Value>>| {
@@ -315,4 +332,22 @@ pub fn markdown(l: &Listing, results: &[ScenarioResult]) -> String {
         total[3]
     );
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tck_detail;
+
+    #[test]
+    fn the_detail_is_the_part_after_the_phase() {
+        assert_eq!(
+            tck_detail("runtime: NegativeIntegerArgument"),
+            Some("NegativeIntegerArgument")
+        );
+        assert_eq!(
+            tck_detail("compile time: InvalidArgumentType"),
+            Some("InvalidArgumentType")
+        );
+        assert_eq!(tck_detail("any time: *"), None);
+    }
 }

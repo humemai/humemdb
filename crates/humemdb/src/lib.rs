@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use humemdb_cypher::resolve::{Notice, Type};
-use humemdb_cypher::{Access, Dialect, Program, REFUSAL_PREFIX, Step};
+use humemdb_cypher::{Access, CheckedValue, Dialect, Program, REFUSAL_PREFIX, Step};
 use rusqlite::types::ValueRef;
 
 pub use cache::CacheStats;
@@ -486,11 +486,12 @@ impl Connection {
                 return Err(Error::ParameterMissing(p.name.clone()));
             };
             if let Some(check) = &p.check {
-                let integer = match v {
-                    Value::Integer(i) => Some(*i),
-                    _ => None,
+                let value = match v {
+                    Value::Integer(i) => CheckedValue::Integer(*i),
+                    Value::Null => CheckedValue::Null,
+                    _ => CheckedValue::Other,
                 };
-                if let Some((code, message)) = check.violation(&p.name, integer) {
+                if let Some((code, message)) = check.violation(&p.name, value) {
                     return Err(Error::Statement {
                         code: code.to_owned(),
                         message,

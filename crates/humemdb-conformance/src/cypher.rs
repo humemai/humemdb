@@ -17,7 +17,9 @@ use humemdb_cypher::mapping::{
 };
 use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
-use humemdb_cypher::{Access, Dialect, Error, Options, REFUSAL_PREFIX, Step, compile};
+use humemdb_cypher::{
+    Access, CheckedValue, Dialect, Error, Options, REFUSAL_PREFIX, Step, compile,
+};
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
 use serde_json::{Map, Value};
@@ -597,9 +599,13 @@ impl Compiler {
         // the checks of the parameters come before any step, as the crate docs ask of a runner
         for p in &program.parameters {
             let Some(check) = &p.check else { continue };
-            if let Some((code, message)) =
-                check.violation(&p.name, plain(&params[&p.name]).as_i64())
-            {
+            let v = plain(&params[&p.name]);
+            let value = match v.as_i64() {
+                Some(n) => CheckedValue::Integer(n),
+                None if v.is_null() => CheckedValue::Null,
+                None => CheckedValue::Other,
+            };
+            if let Some((code, message)) = check.violation(&p.name, value) {
                 return Response::Error {
                     class: code.rsplit('.').next().unwrap_or_default().into(),
                     message,

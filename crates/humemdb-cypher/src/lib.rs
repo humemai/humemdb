@@ -151,29 +151,53 @@ impl Parameter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParameterCheck {
-    /// The whole of a `SKIP` or `LIMIT`: an integer of 0 or more. Neo4j raises
-    /// `Neo.ClientError.Statement.SyntaxError` for anything else (the TCK's `InvalidArgumentType`
-    /// for a value that is not an integer, null included, and `NegativeIntegerArgument` for a
-    /// negative one), where SQLite would read a negative `LIMIT` as no limit and fail on a float
-    /// with `datatype mismatch`.
+    /// The whole of a `SKIP` or `LIMIT`: an integer of 0 or more. Neo4j 2026.10.2 raises
+    /// `Neo.ClientError.Statement.ArgumentError` for anything else, and
+    /// `Neo.ClientError.Statement.TypeError` for null, where SQLite would read a negative `LIMIT`
+    /// as no limit and fail on a float with `datatype mismatch`. The message starts with the
+    /// TCK's detail: `NegativeIntegerArgument` for a negative integer, `InvalidArgumentType` for
+    /// any other value (the TCK asks for a `SyntaxError` with that detail).
     NonNegativeInteger,
+}
+
+/// What a runner knows of a parameter's value when it applies a [`ParameterCheck`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckedValue {
+    Integer(i64),
+    Null,
+    /// Any other value: a float (`2.0` too), a string, a boolean, a list, or a map.
+    Other,
 }
 
 impl ParameterCheck {
     /// The Neo4j code and message of the error that the value of parameter `name` raises, or
-    /// `None` when it passes. `integer` is the value when it is an integer, and `None` for any
-    /// other value: a float (`2.0` too), null, a string, a boolean, a list, or a map.
-    pub fn violation(&self, name: &str, integer: Option<i64>) -> Option<(&'static str, String)> {
+    /// `None` when it passes.
+    pub fn violation(&self, name: &str, value: CheckedValue) -> Option<(&'static str, String)> {
         match self {
             ParameterCheck::NonNegativeInteger => {
-                let why = match integer {
-                    Some(n) if n >= 0 => return None,
-                    Some(n) => format!("{n} is negative"),
-                    None => "the value is not an integer".to_owned(),
+                let (code, detail, why) = match value {
+                    CheckedValue::Integer(n) if n >= 0 => return None,
+                    CheckedValue::Integer(n) => (
+                        "Neo.ClientError.Statement.ArgumentError",
+                        "NegativeIntegerArgument",
+                        format!("{n} is negative"),
+                    ),
+                    CheckedValue::Null => (
+                        "Neo.ClientError.Statement.TypeError",
+                        "InvalidArgumentType",
+                        "the value is null".to_owned(),
+                    ),
+                    CheckedValue::Other => (
+                        "Neo.ClientError.Statement.ArgumentError",
+                        "InvalidArgumentType",
+                        "the value is not an integer".to_owned(),
+                    ),
                 };
                 Some((
-                    "Neo.ClientError.Statement.SyntaxError",
-                    format!("${name}: SKIP and LIMIT take an integer of 0 or more, and {why}"),
+                    code,
+                    format!(
+                        "{detail}: ${name}: SKIP and LIMIT take an integer of 0 or more, and {why}"
+                    ),
                 ))
             }
         }
@@ -308,11 +332,20 @@ mod tests {
         let count = Some(ParameterCheck::NonNegativeInteger);
         assert_eq!(checks, [("l", count), ("min", None), ("s", count)]);
         let c = ParameterCheck::NonNegativeInteger;
-        assert_eq!(c.violation("l", Some(0)), None);
-        assert_eq!(c.violation("l", Some(2)), None);
-        for bad in [Some(-1), None] {
-            let (code, _) = c.violation("l", bad).expect("a violation");
-            assert_eq!(code, "Neo.ClientError.Statement.SyntaxError");
+        assert_eq!(c.violation("l", CheckedValue::Integer(0)), None);
+        assert_eq!(c.violation("l", CheckedValue::Integer(2)), None);
+        for (bad, want, detail) in [
+            (
+                CheckedValue::Integer(-1),
+                "ArgumentError",
+                "NegativeIntegerArgument",
+            ),
+            (CheckedValue::Other, "ArgumentError", "InvalidArgumentType"),
+            (CheckedValue::Null, "TypeError", "InvalidArgumentType"),
+        ] {
+            let (code, message) = c.violation("l", bad).expect("a violation");
+            assert_eq!(code, format!("Neo.ClientError.Statement.{want}"), "{bad:?}");
+            assert!(message.starts_with(detail), "{bad:?}: {message}");
         }
         assert_eq!(Parameter::new("x", true).check, None);
     }

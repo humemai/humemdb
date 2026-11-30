@@ -45,7 +45,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 
 ## The TCK runner
 
-`src/tck.rs` runs every scenario of the listing that a table per label set can hold through the subject, on SQLite, and judges it against the scenario's own expected rows or error, never against Neo4j's answer. `tools/tck_record.sh` built the cases once: a throwaway Neo4j runs each scenario's setup (the named graph, then every `having executed` block, as `CYPHER 5`, since Cypher 25 refuses some of the TCK's older setups) on an empty database, and the graph is exported into tables by the rules of the agent corpus (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`). Scenarios with the same setup share one fixture. The scenario's parameters and result table are read from the feature file, in the README's tagged JSON.
+`src/tck.rs` runs every scenario of the listing that a table per label set can hold through the subject, on SQLite, and judges it against the scenario's own expected rows or error, never against Neo4j's answer. `tools/tck_record.sh` built the cases once: a throwaway Neo4j runs each scenario's setup (the named graph, then every `having executed` block, as `CYPHER 5`, since Cypher 25 refuses some of the TCK's older setups) on an empty database, and the graph is exported into tables by the rules of the agent corpus (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`). Scenarios with the same setup share one fixture. The scenario's parameters and result table are read from the feature file, in the README's tagged JSON. A table cell is read as Gherkin reads it (`\\` is one backslash, `\|` a bar), and comment lines outside a query block are skipped, which the census parser of `tools/tck_scope.py` does not do (in `Literals3.feature` and `Literals7.feature` it merges scenario [14] with the commented-out [15] and with [16], so the listing has no [16]). Before any step, the runner applies the parameter checks of the program, as the crate docs of `humemdb-cypher` ask of every runner: a `SKIP` or `LIMIT` parameter that is negative or not an integer raises `SyntaxError`.
 
 The comparison is the TCK's: rows as a multiset, or in order for `in order`; every list as a multiset for `ignoring element order for lists`; only the rows for `the result should be empty`, which names no columns. An expected error is the same error when the subject raises the error type the TCK names (for example `SyntaxError`), whatever the phase (`compile time`, `runtime`) and the detail. `tests/tck.rs` holds every scenario to its outcome in `tests/tck-outcomes.tsv` and fails on a failed scenario whatever the file says.
 
@@ -152,7 +152,7 @@ openCypher at `677cbafabb8c`: 1687 of 3878 scenarios are in the version 0 subset
 
 | group | scenarios | with a graph | passed | failed | unsupported | not representable |
 |---|---:|---:|---:|---:|---:|---:|
-| **all** | 1687 | 611 | 621 | 218 | 543 | 305 |
+| **all** | 1687 | 611 | 812 | 0 | 570 | 305 |
 <!-- counts:end -->
 
 ## Recording again

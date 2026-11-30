@@ -324,8 +324,8 @@ impl Suite {
     }
 }
 
-/// A canonical text for a value: maps by key, floats to 12 significant digits, and an integer
-/// never equal to a float (`1` is not `1.0`, as in Cypher).
+/// A canonical text for a value: maps by key, floats to 12 significant digits with `-0.0` as
+/// `0.0`, and an integer never equal to a float (`1` is not `1.0`, as in Cypher).
 pub fn canonical(v: &Value) -> String {
     let mut out = String::new();
     canon(v, &mut out);
@@ -335,7 +335,10 @@ pub fn canonical(v: &Value) -> String {
 fn canon(v: &Value, out: &mut String) {
     match v {
         Value::Number(n) if n.is_f64() => {
-            let _ = write!(out, "f{:.11e}", n.as_f64().unwrap_or(f64::NAN));
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            // -0.0 = 0.0 in Cypher, so both have one text (Literals5.feature [9], [10])
+            let f = if f == 0.0 { 0.0 } else { f };
+            let _ = write!(out, "f{f:.11e}");
         }
         Value::Number(n) => {
             let _ = write!(out, "i{n}");

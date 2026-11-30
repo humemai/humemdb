@@ -285,7 +285,7 @@ clauses/match/Match7.feature::[16] Optionally matching named paths - null result
 clauses/match/Match7.feature::[17] Optionally matching named paths - existing result	not representable	a node without a label in the setup
 clauses/match/Match7.feature::[18] Named paths inside optional matches with node predicates	unsupported	read.named_path: return the nodes and relationships by their own variables
 clauses/match/Match7.feature::[21] Handling optional matches between nulls	passed	1 rows
-clauses/match/Match7.feature::[22] MATCH after OPTIONAL MATCH	failed	raised SyntaxError (variable `x` is not a node) where Neo4j answered
+clauses/match/Match7.feature::[22] MATCH after OPTIONAL MATCH	unsupported	read.with: carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c)
 clauses/match/Match7.feature::[23] OPTIONAL MATCH with labels on the optional end node	passed	3 rows
 clauses/match/Match7.feature::[24] Optionally matching self-loops	passed	1 rows
 clauses/match/Match7.feature::[25] Optionally matching self-loops without matches	unsupported	ext.label_predicate: put the label in the pattern
@@ -385,8 +385,8 @@ clauses/return/Return6.feature::[16] Aggregation on complex expressions	not repr
 clauses/return/Return6.feature::[17] Handle constants and parameters inside an expression which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return/Return6.feature::[18] Handle returned variables inside an expression which contains an aggregation expression	passed	0 rows
 clauses/return/Return6.feature::[19] Handle returned property accesses inside an expression which contains an aggregation expression	passed	0 rows
-clauses/return/Return6.feature::[20] Fail if not returned variables are used inside an expression which contains an aggregation expression	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/return/Return6.feature::[21] Fail if more complex expressions, even if returned, are used inside expression which contains an aggregation expression	failed	answered 0 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+clauses/return/Return6.feature::[20] Fail if not returned variables are used inside an expression which contains an aggregation expression	passed	SyntaxError
+clauses/return/Return6.feature::[21] Fail if more complex expressions, even if returned, are used inside expression which contains an aggregation expression	passed	SyntaxError
 clauses/return/Return7.feature::[1] Return all variables	not representable	a node without a label in the setup
 clauses/return/Return7.feature::[2] Fail when using RETURN * without variables in scope	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return/Return8.feature::[1] Return aggregation after With filtering	not representable	a node without a label in the setup
@@ -398,8 +398,8 @@ clauses/return-orderby/ReturnOrderBy1.feature::[5] ORDER BY should order ints in
 clauses/return-orderby/ReturnOrderBy1.feature::[6] ORDER BY DESC should order ints in the expected order	passed	3 rows
 clauses/return-orderby/ReturnOrderBy1.feature::[7] ORDER BY should order floats in the expected order	passed	3 rows
 clauses/return-orderby/ReturnOrderBy1.feature::[8] ORDER BY DESC should order floats in the expected order	passed	3 rows
-clauses/return-orderby/ReturnOrderBy1.feature::[9] ORDER BY should order lists in the expected order	failed	8 rows, Neo4j 8; first difference at 0: [["a",i1]] against Neo4j [[]]
-clauses/return-orderby/ReturnOrderBy1.feature::[10] ORDER BY DESC should order lists in the expected order	failed	8 rows, Neo4j 8; first difference at 2: [[]] against Neo4j [[i1,null]]
+clauses/return-orderby/ReturnOrderBy1.feature::[9] ORDER BY should order lists in the expected order	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+clauses/return-orderby/ReturnOrderBy1.feature::[10] ORDER BY DESC should order lists in the expected order	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 clauses/return-orderby/ReturnOrderBy1.feature::[11] ORDER BY should order distinct types in the expected order	not representable	a node without a label in the setup
 clauses/return-orderby/ReturnOrderBy1.feature::[12] ORDER BY DESC should order distinct types in the expected order	not representable	a node without a label in the setup
 clauses/return-orderby/ReturnOrderBy2.feature::[1] ORDER BY should return results in ascending order	not representable	a node without a label in the setup
@@ -422,17 +422,17 @@ clauses/return-orderby/ReturnOrderBy5.feature::[1] Renaming columns before ORDER
 clauses/return-orderby/ReturnOrderBy6.feature::[1] Handle constants and parameters inside an order by item which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-orderby/ReturnOrderBy6.feature::[2] Handle returned aliases inside an order by item which contains an aggregation expression	passed	0 rows
 clauses/return-orderby/ReturnOrderBy6.feature::[3] Handle returned property accesses inside an order by item which contains an aggregation expression	passed	0 rows
-clauses/return-orderby/ReturnOrderBy6.feature::[4] Fail if not returned variables are used inside an order by item which contains an aggregation expression	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/return-orderby/ReturnOrderBy6.feature::[5] Fail if more complex expressions, even if returned, are used inside an order by item which contains an aggregation expression	failed	answered 0 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+clauses/return-orderby/ReturnOrderBy6.feature::[4] Fail if not returned variables are used inside an order by item which contains an aggregation expression	passed	SyntaxError
+clauses/return-orderby/ReturnOrderBy6.feature::[5] Fail if more complex expressions, even if returned, are used inside an order by item which contains an aggregation expression	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[1] Start the result from the second row	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[2] Start the result from the second row by param	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[3] SKIP with an expression that does not depend on variables	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[4] Accept skip zero	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[5] SKIP with an expression that depends on variables should fail	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[6] Negative parameter for SKIP should fail	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[7] Negative SKIP should fail	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[8] Floating point parameter for SKIP should fail	failed	raised SQLite (datatype mismatch in SELECT "w7"."c6" AS "c8" FROM (SELECT "m5"."c3" AS "c6" FROM (SELECT "n4"."_key" AS "c1", '["Person"]' AS "c2", "n4"."name" AS "c3" FROM "person" AS "n4") AS "m5" LIMIT -1 OFFSET ?1) AS "w7"), Neo4j Neo.C
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[9] Floating point SKIP should fail	failed	raised SQLite (datatype mismatch in SELECT "w7"."c6" AS "c8" FROM (SELECT "m5"."c3" AS "c6" FROM (SELECT "n4"."_key" AS "c1", '["Person"]' AS "c2", "n4"."name" AS "c3" FROM "person" AS "n4") AS "m5" LIMIT -1 OFFSET 1.5) AS "w7"), Neo4j Neo.
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[6] Negative parameter for SKIP should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[7] Negative SKIP should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[8] Floating point parameter for SKIP should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[9] Floating point SKIP should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[10] Fail when using non-constants in SKIP	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[11] Fail when using negative value in SKIP	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[1] Limit to two hits	passed	2 rows
@@ -444,14 +444,14 @@ clauses/return-skip-limit/ReturnSkipLimit2.feature::[6] LIMIT with an expression
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[7] Limit to more rows than actual results 1	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[8] Limit to more rows than actual results 2	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[9] Fail when using non-constants in LIMIT	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[10] Negative parameter for LIMIT should fail	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[11] Negative parameter for LIMIT with ORDER BY should fail	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[10] Negative parameter for LIMIT should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[11] Negative parameter for LIMIT with ORDER BY should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[12] Fail when using negative value in LIMIT 1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[13] Fail when using negative value in LIMIT 2	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[14] Floating point parameter for LIMIT should fail	failed	raised SQLite (datatype mismatch in SELECT "w7"."c6" AS "c8" FROM (SELECT "m5"."c3" AS "c6" FROM (SELECT "n4"."_key" AS "c1", '["Person"]' AS "c2", "n4"."name" AS "c3" FROM "person" AS "n4") AS "m5" LIMIT ?1) AS "w7"), Neo4j Neo.ClientError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[15] Floating point parameter for LIMIT with ORDER BY should fail	failed	raised SQLite (datatype mismatch in SELECT "w7"."c6" AS "c8" FROM (SELECT "m5"."c3" AS "c6" FROM (SELECT "n4"."_key" AS "c1", '["Person"]' AS "c2", "n4"."name" AS "c3" FROM "person" AS "n4") AS "m5" ORDER BY "c6" ASC NULLS LAST LIMIT ?1) AS
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[13] Fail when using negative value in LIMIT 2	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[14] Floating point parameter for LIMIT should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[15] Floating point parameter for LIMIT with ORDER BY should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[16] Fail when using floating point in LIMIT 1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[17] Fail when using floating point in LIMIT 2	failed	raised SQLite (datatype mismatch in SELECT "w7"."c6" AS "c8" FROM (SELECT "m5"."c3" AS "c6" FROM (SELECT "n4"."_key" AS "c1", '["Person"]' AS "c2", "n4"."name" AS "c3" FROM "person" AS "n4") AS "m5" LIMIT 1.5) AS "w7"), Neo4j Neo.ClientErro
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[17] Fail when using floating point in LIMIT 2	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit3.feature::[1] Get rows in the middle	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit3.feature::[2] Get rows in the middle by param	not representable	a node without a label in the setup
 clauses/return-skip-limit/ReturnSkipLimit3.feature::[3] Limiting amount of rows when there are fewer left than the LIMIT argument	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
@@ -490,8 +490,8 @@ clauses/with/With6.feature::[3] Implicit grouping with multiple node and relatio
 clauses/with/With6.feature::[5] Handle constants and parameters inside an expression which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/with/With6.feature::[6] Handle projected variables inside an expression which contains an aggregation expression	passed	0 rows
 clauses/with/With6.feature::[7] Handle projected property accesses inside an expression which contains an aggregation expression	passed	0 rows
-clauses/with/With6.feature::[8] Fail if not projected variables are used inside an expression which contains an aggregation expression	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/with/With6.feature::[9] Fail if more complex expression, even if projected, are used inside expression which contains an aggregation expression	failed	answered 0 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+clauses/with/With6.feature::[8] Fail if not projected variables are used inside an expression which contains an aggregation expression	passed	SyntaxError
+clauses/with/With6.feature::[9] Fail if more complex expression, even if projected, are used inside expression which contains an aggregation expression	passed	SyntaxError
 clauses/with/With7.feature::[1] A simple pattern with one bound endpoint	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/with/With7.feature::[2] Multiple WITHs using a predicate and aggregation	not representable	a node without a label in the setup
 clauses/with-orderBy/WithOrderBy1.feature::[1] Sort booleans in ascending order	passed	1 rows
@@ -502,8 +502,8 @@ clauses/with-orderBy/WithOrderBy1.feature::[5] Sort floats in ascending order	pa
 clauses/with-orderBy/WithOrderBy1.feature::[6] Sort floats in descending order	passed	2 rows
 clauses/with-orderBy/WithOrderBy1.feature::[7] Sort strings in ascending order	passed	2 rows
 clauses/with-orderBy/WithOrderBy1.feature::[8] Sort strings in descending order	passed	2 rows
-clauses/with-orderBy/WithOrderBy1.feature::[9] Sort lists in ascending order	failed	4 rows, Neo4j 4; first difference at 0: [["a",i1]] against Neo4j [[]]
-clauses/with-orderBy/WithOrderBy1.feature::[10] Sort lists in descending order	failed	4 rows, Neo4j 4; first difference at 2: [[]] against Neo4j [[i1,null]]
+clauses/with-orderBy/WithOrderBy1.feature::[9] Sort lists in ascending order	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+clauses/with-orderBy/WithOrderBy1.feature::[10] Sort lists in descending order	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 clauses/with-orderBy/WithOrderBy1.feature::[21] Sort distinct types in ascending order	not representable	a node without a label in the setup
 clauses/with-orderBy/WithOrderBy1.feature::[22] Sort distinct types in descending order	not representable	a node without a label in the setup
 clauses/with-orderBy/WithOrderBy1.feature::[23] Sort by a boolean variable projected from a node property in ascending order#1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -733,14 +733,14 @@ clauses/with-orderBy/WithOrderBy4.feature::[9] Sort by an alias of a projected e
 clauses/with-orderBy/WithOrderBy4.feature::[10] Sort by a non-projected expression containing an alias of a projected expression containing the variable shadowed by the alias	passed	3 rows
 clauses/with-orderBy/WithOrderBy4.feature::[11] Sort by an aggregate projection	passed	2 rows
 clauses/with-orderBy/WithOrderBy4.feature::[12] Sort by an aliased aggregate projection	passed	2 rows
-clauses/with-orderBy/WithOrderBy4.feature::[13] Fail on sorting by a non-projected aggregation on a variable	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/with-orderBy/WithOrderBy4.feature::[14] Fail on sorting by a non-projected aggregation on an expression	failed	answered 2 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+clauses/with-orderBy/WithOrderBy4.feature::[13] Fail on sorting by a non-projected aggregation on a variable	passed	SyntaxError
+clauses/with-orderBy/WithOrderBy4.feature::[14] Fail on sorting by a non-projected aggregation on an expression	passed	SyntaxError
 clauses/with-orderBy/WithOrderBy4.feature::[15] Sort by an aliased aggregate projection does allow subsequent matching	not representable	a node without a label in the setup
 clauses/with-orderBy/WithOrderBy4.feature::[16] Handle constants and parameters inside an order by item which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/with-orderBy/WithOrderBy4.feature::[17] Handle projected variables inside an order by item which contains an aggregation expression	passed	0 rows
 clauses/with-orderBy/WithOrderBy4.feature::[18]  Handle projected property accesses inside an order by item which contains an aggregation expression	passed	0 rows
-clauses/with-orderBy/WithOrderBy4.feature::[19] Fail if not projected variables are used inside an order by item which contains an aggregation expression	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-clauses/with-orderBy/WithOrderBy4.feature::[20] Fail if more complex expressions, even if projected, are used inside an order by item which contains an aggregation expression	failed	answered 0 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+clauses/with-orderBy/WithOrderBy4.feature::[19] Fail if not projected variables are used inside an order by item which contains an aggregation expression	passed	SyntaxError
+clauses/with-orderBy/WithOrderBy4.feature::[20] Fail if more complex expressions, even if projected, are used inside an order by item which contains an aggregation expression	passed	SyntaxError
 clauses/with-skip-limit/WithSkipLimit1.feature::[1] Handle dependencies across WITH with SKIP	not representable	a node without a label in the setup
 clauses/with-skip-limit/WithSkipLimit1.feature::[2] Ordering and skipping on aggregate	not representable	a node without a label in the setup
 clauses/with-skip-limit/WithSkipLimit2.feature::[1] ORDER BY and LIMIT can be used	not representable	a node without a label in the setup
@@ -752,8 +752,8 @@ clauses/with-skip-limit/WithSkipLimit3.feature::[2] Get rows in the middle by pa
 clauses/with-skip-limit/WithSkipLimit3.feature::[3] Limiting amount of rows when there are fewer left than the LIMIT argument	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
 clauses/with-where/WithWhere1.feature::[1] Filter node with property predicate on a single variable with multiple bindings	not representable	a node without a label in the setup
 clauses/with-where/WithWhere1.feature::[2] Filter node with property predicate on a single variable with multiple distinct bindings	not representable	a node without a label in the setup
-clauses/with-where/WithWhere1.feature::[3] Filter for an unbound relationship variable	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-clauses/with-where/WithWhere1.feature::[4] Filter for an unbound node variable	failed	raised SyntaxError (variable `a` not defined) where Neo4j answered
+clauses/with-where/WithWhere1.feature::[3] Filter for an unbound relationship variable	passed	1 rows
+clauses/with-where/WithWhere1.feature::[4] Filter for an unbound node variable	passed	1 rows
 clauses/with-where/WithWhere2.feature::[1] Filter nodes with conjunctive two-part property predicate on multi variables with multiple bindings	passed	2 rows
 clauses/with-where/WithWhere2.feature::[2] Filter node with conjunctive multi-part property predicates on multi variables with multiple bindings	not representable	a node without a label in the setup
 clauses/with-where/WithWhere3.feature::[1] Join between node identities	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -778,10 +778,10 @@ expressions/aggregation/Aggregation2.feature::[5] `max()` over mixed numeric val
 expressions/aggregation/Aggregation2.feature::[6] `min()` over mixed numeric values	passed	1 rows
 expressions/aggregation/Aggregation2.feature::[7] `max()` over strings	passed	1 rows
 expressions/aggregation/Aggregation2.feature::[8] `min()` over strings	passed	1 rows
-expressions/aggregation/Aggregation2.feature::[9] `max()` over list values	failed	1 rows, Neo4j 1; first difference at 0: [[i2]] against Neo4j [[i2,i1]]
-expressions/aggregation/Aggregation2.feature::[10] `min()` over list values	passed	1 rows
-expressions/aggregation/Aggregation2.feature::[11] `max()` over mixed values	failed	1 rows, Neo4j 1; first difference at 0: ["b"] against Neo4j [i1]
-expressions/aggregation/Aggregation2.feature::[12] `min()` over mixed values	failed	1 rows, Neo4j 1; first difference at 0: [f2.00000000000e-1] against Neo4j [[i1,i2]]
+expressions/aggregation/Aggregation2.feature::[9] `max()` over list values	unsupported	read.aggregation: take min() and max() over numbers, strings, or dates: SQL would order lists and maps by their JSON text
+expressions/aggregation/Aggregation2.feature::[10] `min()` over list values	unsupported	read.aggregation: take min() and max() over numbers, strings, or dates: SQL would order lists and maps by their JSON text
+expressions/aggregation/Aggregation2.feature::[11] `max()` over mixed values	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+expressions/aggregation/Aggregation2.feature::[12] `min()` over mixed values	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 expressions/aggregation/Aggregation3.feature::[1] Sum only non-null values	not representable	a node without a label in the setup
 expressions/aggregation/Aggregation3.feature::[2] No overflow during summation	unsupported	read.functions.scalar: write the expression in Cypher or in the host
 expressions/aggregation/Aggregation5.feature::[1] `collect()` filtering nulls	not representable	a node without a label in the setup
@@ -809,29 +809,29 @@ expressions/boolean/Boolean1.feature::[4] Conjunction is commutative on non-null
 expressions/boolean/Boolean1.feature::[5] Conjunction is commutative on null	passed	5 rows
 expressions/boolean/Boolean1.feature::[6] Conjunction is associative on non-null	passed	8 rows
 expressions/boolean/Boolean1.feature::[7] Conjunction is associative on null	passed	19 rows
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#4	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#5	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#6	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#7	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#8	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#9	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#10	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#11	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#12	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#13	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#14	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#15	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#16	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#17	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#18	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#19	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#20	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#21	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#22	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#23	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#1	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#2	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#3	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#4	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#5	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#6	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#7	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#8	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#9	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#10	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#11	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#12	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#13	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#14	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#15	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#16	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#17	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#18	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#19	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#20	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#21	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#22	passed	SyntaxError
+expressions/boolean/Boolean1.feature::[8] Fail on conjunction of at least one non-booleans#23	passed	SyntaxError
 expressions/boolean/Boolean2.feature::[1] Disjunction of two truth values	passed	1 rows
 expressions/boolean/Boolean2.feature::[2] Disjunction of three truth values	passed	1 rows
 expressions/boolean/Boolean2.feature::[3] Disjunction of many truth values	passed	1 rows
@@ -839,29 +839,29 @@ expressions/boolean/Boolean2.feature::[4] Disjunction is commutative on non-null
 expressions/boolean/Boolean2.feature::[5] Disjunction is commutative on null	passed	5 rows
 expressions/boolean/Boolean2.feature::[6] Disjunction is associative on non-null	passed	8 rows
 expressions/boolean/Boolean2.feature::[7] Disjunction is associative on null	passed	19 rows
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#4	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#5	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#6	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#7	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#8	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#9	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#10	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#11	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#12	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#13	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#14	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#15	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#16	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#17	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#18	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#19	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#20	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#21	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#22	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#23	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#1	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#2	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#3	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#4	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#5	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#6	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#7	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#8	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#9	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#10	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#11	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#12	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#13	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#14	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#15	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#16	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#17	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#18	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#19	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#20	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#21	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#22	passed	SyntaxError
+expressions/boolean/Boolean2.feature::[8] Fail on disjunction of at least one non-booleans#23	passed	SyntaxError
 expressions/boolean/Boolean3.feature::[1] Exclusive disjunction of two truth values	passed	1 rows
 expressions/boolean/Boolean3.feature::[2] Exclusive disjunction of three truth values	passed	1 rows
 expressions/boolean/Boolean3.feature::[3] Exclusive disjunction of many truth values	passed	1 rows
@@ -869,81 +869,81 @@ expressions/boolean/Boolean3.feature::[4] Exclusive disjunction is commutative o
 expressions/boolean/Boolean3.feature::[5] Exclusive disjunction is commutative on null	passed	5 rows
 expressions/boolean/Boolean3.feature::[6] Exclusive disjunction is associative on non-null	passed	8 rows
 expressions/boolean/Boolean3.feature::[7] Exclusive disjunction is associative on null	passed	19 rows
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#4	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#5	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#6	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#7	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#8	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#9	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#10	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#11	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#12	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#13	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#14	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#15	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#16	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#17	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#18	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#19	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#20	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#21	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#22	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#23	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#1	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#2	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#3	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#4	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#5	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#6	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#7	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#8	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#9	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#10	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#11	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#12	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#13	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#14	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#15	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#16	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#17	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#18	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#19	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#20	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#21	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#22	passed	SyntaxError
+expressions/boolean/Boolean3.feature::[8] Fail on exclusive disjunction of at least one non-booleans#23	passed	SyntaxError
 expressions/boolean/Boolean4.feature::[1] Logical negation of truth values	passed	1 rows
 expressions/boolean/Boolean4.feature::[2] Double logical negation of truth values	passed	1 rows
 expressions/boolean/Boolean4.feature::[3] NOT and false	not representable	a node without a label in the setup
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#4	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#5	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#6	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#7	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#8	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#9	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#10	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#11	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#12	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#13	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#14	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#15	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#16	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#17	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#18	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#19	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#20	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#21	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#22	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#23	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#24	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#25	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#26	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#27	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#28	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#29	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#30	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#31	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#32	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#33	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#34	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#35	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#36	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#37	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#38	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#39	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#40	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#41	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#42	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#43	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#44	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#45	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#46	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#47	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#48	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#49	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#1	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#2	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#3	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#4	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#5	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#6	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#7	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#8	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#9	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#10	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#11	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#12	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#13	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#14	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#15	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#16	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#17	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#18	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#19	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#20	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#21	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#22	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#23	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#24	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#25	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#26	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#27	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#28	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#29	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#30	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#31	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#32	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#33	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#34	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#35	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#36	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#37	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#38	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#39	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#40	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#41	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#42	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#43	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#44	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#45	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#46	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#47	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#48	passed	SyntaxError
+expressions/boolean/Boolean4.feature::[4] Fail when using NOT on a non-boolean literal#49	passed	SyntaxError
 expressions/boolean/Boolean5.feature::[1] Disjunction is distributive over conjunction on non-null	passed	8 rows
 expressions/boolean/Boolean5.feature::[2] Disjunction is distributive over conjunction on null	passed	19 rows
 expressions/boolean/Boolean5.feature::[3] Conjunction is distributive over disjunction on non-null	passed	8 rows
@@ -958,10 +958,10 @@ expressions/comparison/Comparison1.feature::[3] Any-typed string comparison	not 
 expressions/comparison/Comparison1.feature::[4] Comparing nodes to nodes	not representable	a node without a label in the setup
 expressions/comparison/Comparison1.feature::[5] Comparing relationships to relationships	not representable	a node without a label in the setup
 expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#1	passed	1 rows
-expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#2	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
+expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#2	passed	1 rows
 expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#3	passed	1 rows
 expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#4	passed	1 rows
-expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#5	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
+expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#5	passed	1 rows
 expressions/comparison/Comparison1.feature::[6] Comparing lists to lists#6	passed	1 rows
 expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#1	passed	1 rows
 expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#2	passed	1 rows
@@ -974,15 +974,15 @@ expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#8	passed	
 expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#9	passed	1 rows
 expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#10	passed	1 rows
 expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#11	passed	1 rows
-expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#12	failed	1 rows, Neo4j 1; first difference at 0: [true] against Neo4j [null]
-expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#13	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
-expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#14	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
-expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#15	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
-expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#16	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
-expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#1	failed	1 rows, Neo4j 1; first difference at 0: [null,null] against Neo4j [false,true]
-expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#2	failed	1 rows, Neo4j 1; first difference at 0: [null,null] against Neo4j [false,true]
-expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#3	failed	1 rows, Neo4j 1; first difference at 0: [null,null] against Neo4j [false,true]
-expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#4	failed	1 rows, Neo4j 1; first difference at 0: [null,null] against Neo4j [false,true]
+expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#12	passed	1 rows
+expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#13	passed	1 rows
+expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#14	passed	1 rows
+expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#15	passed	1 rows
+expressions/comparison/Comparison1.feature::[7] Comparing maps to maps#16	passed	1 rows
+expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#1	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
+expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#2	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
+expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#3	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
+expressions/comparison/Comparison1.feature::[8] Equality and inequality of NaN#4	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
 expressions/comparison/Comparison1.feature::[9] Equality between strings and numbers#1	passed	1 rows
 expressions/comparison/Comparison1.feature::[9] Equality between strings and numbers#2	passed	1 rows
 expressions/comparison/Comparison1.feature::[9] Equality between strings and numbers#3	passed	1 rows
@@ -1001,15 +1001,15 @@ expressions/comparison/Comparison2.feature::[3] Comparing across types yields nu
 expressions/comparison/Comparison2.feature::[3] Comparing across types yields null, except numbers#2	not representable	a node without a label in the setup
 expressions/comparison/Comparison2.feature::[3] Comparing across types yields null, except numbers#3	not representable	a node without a label in the setup
 expressions/comparison/Comparison2.feature::[3] Comparing across types yields null, except numbers#4	not representable	a node without a label in the setup
-expressions/comparison/Comparison2.feature::[4] Comparing lists#1	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [true]
-expressions/comparison/Comparison2.feature::[4] Comparing lists#2	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [true]
-expressions/comparison/Comparison2.feature::[4] Comparing lists#3	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
-expressions/comparison/Comparison2.feature::[4] Comparing lists#4	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
-expressions/comparison/Comparison2.feature::[4] Comparing lists#5	passed	1 rows
-expressions/comparison/Comparison2.feature::[5] Comparing NaN#1	failed	1 rows, Neo4j 1; first difference at 0: [null,null,null,null] against Neo4j [false,false,false,false]
-expressions/comparison/Comparison2.feature::[5] Comparing NaN#2	failed	1 rows, Neo4j 1; first difference at 0: [null,null,null,null] against Neo4j [false,false,false,false]
-expressions/comparison/Comparison2.feature::[5] Comparing NaN#3	failed	1 rows, Neo4j 1; first difference at 0: [null,null,null,null] against Neo4j [false,false,false,false]
-expressions/comparison/Comparison2.feature::[5] Comparing NaN#4	unsupported	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
+expressions/comparison/Comparison2.feature::[4] Comparing lists#1	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/comparison/Comparison2.feature::[4] Comparing lists#2	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/comparison/Comparison2.feature::[4] Comparing lists#3	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/comparison/Comparison2.feature::[4] Comparing lists#4	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/comparison/Comparison2.feature::[4] Comparing lists#5	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/comparison/Comparison2.feature::[5] Comparing NaN#1	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
+expressions/comparison/Comparison2.feature::[5] Comparing NaN#2	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
+expressions/comparison/Comparison2.feature::[5] Comparing NaN#3	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
+expressions/comparison/Comparison2.feature::[5] Comparing NaN#4	unsupported	read.functions.scalar: guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity
 expressions/comparison/Comparison2.feature::[6] Comparability between numbers and strings#1	passed	1 rows
 expressions/comparison/Comparison2.feature::[6] Comparability between numbers and strings#2	passed	1 rows
 expressions/comparison/Comparison2.feature::[6] Comparability between numbers and strings#3	unsupported	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
@@ -1035,7 +1035,7 @@ expressions/conditional/Conditional2.feature::[1] Simple cases over integers#7	p
 expressions/conditional/Conditional2.feature::[1] Simple cases over integers#8	passed	1 rows
 expressions/conditional/Conditional2.feature::[1] Simple cases over integers#9	passed	1 rows
 expressions/conditional/Conditional2.feature::[1] Simple cases over integers#10	passed	1 rows
-expressions/conditional/Conditional2.feature::[1] Simple cases over integers#11	failed	1 rows, Neo4j 1; first difference at 0: ["one"] against Neo4j ["something else"]
+expressions/conditional/Conditional2.feature::[1] Simple cases over integers#11	passed	1 rows
 expressions/conditional/Conditional2.feature::[1] Simple cases over integers#12	passed	1 rows
 expressions/graph/Graph3.feature::[5] Using `labels()` in return clauses	not representable	a node without a label in the setup
 expressions/graph/Graph3.feature::[6] `labels()` should accept type Any	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1065,12 +1065,12 @@ expressions/graph/Graph6.feature::[5] Statically access a property of a non-null
 expressions/graph/Graph6.feature::[6] Statically access a property of a optional non-null relationship	not representable	a node without a label in the setup
 expressions/graph/Graph6.feature::[7] Statically access a property of a null relationship	passed	1 rows
 expressions/graph/Graph6.feature::[8] Statically access a property of a relationship resulting from an expression	not representable	a node without a label in the setup
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#4	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#5	failed	raised SQLite (malformed JSON in SELECT "w4"."c3" AS "c5" FROM (SELECT json_extract("w2"."c1", '$."num"') AS "c3" FROM (SELECT 'string' AS "c1") AS "w2") AS "w4"), Neo4j Neo.ClientError.Statement.TypeError
-expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#6	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#1	passed	TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#2	passed	TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#3	passed	TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#4	passed	TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#5	passed	TypeError
+expressions/graph/Graph6.feature::[9] Fail when performing property access on a non-graph element#6	passed	TypeError
 expressions/graph/Graph7.feature::[1] Execute n['name'] in read queries	not representable	a node without a label in the setup
 expressions/graph/Graph8.feature::[1] Using `keys()` on a single node, non-empty result	not representable	a node without a label in the setup
 expressions/graph/Graph8.feature::[2] Using `keys()` on multiple nodes, non-empty result	not representable	a node without a label in the setup
@@ -1194,10 +1194,10 @@ expressions/list/List2.feature::[11] List slice with parameterised invalid range
 expressions/list/List3.feature::[1] Equality between list and literal should return false	passed	1 rows
 expressions/list/List3.feature::[2] Equality of lists of different length should return false despite nulls	passed	1 rows
 expressions/list/List3.feature::[3] Equality between different lists with null should return false	passed	1 rows
-expressions/list/List3.feature::[4] Equality between almost equal lists with null should return null	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
+expressions/list/List3.feature::[4] Equality between almost equal lists with null should return null	passed	1 rows
 expressions/list/List3.feature::[5] Equality of nested lists of different length should return false despite nulls	passed	1 rows
 expressions/list/List3.feature::[6] Equality between different nested lists with null should return false	passed	1 rows
-expressions/list/List3.feature::[7] Equality between almost equal nested lists with null should return null	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
+expressions/list/List3.feature::[7] Equality between almost equal nested lists with null should return null	passed	1 rows
 expressions/list/List4.feature::[1] Concatenating lists of same type	unsupported	read.map_list: build the list in the host, or collect() the values
 expressions/list/List4.feature::[2] Concatenating a list with a scalar of same type	unsupported	read.map_list: build the list in the host, or collect() the values
 expressions/list/List5.feature::[1] IN should work with nested list subscripting	passed	1 rows
@@ -1220,7 +1220,7 @@ expressions/list/List5.feature::[17] IN should return true when LHS and RHS cont
 expressions/list/List5.feature::[18] IN should return false when LHS contains a nested list and type mismatch on RHS - singleton version	passed	1 rows
 expressions/list/List5.feature::[19] IN should return false when LHS contains a nested list and type mismatch on RHS	passed	1 rows
 expressions/list/List5.feature::[20] IN should return null if LHS and RHS are null	passed	1 rows
-expressions/list/List5.feature::[21] IN should return null if LHS and RHS are null - list version	failed	1 rows, Neo4j 1; first difference at 0: [true] against Neo4j [null]
+expressions/list/List5.feature::[21] IN should return null if LHS and RHS are null - list version	passed	1 rows
 expressions/list/List5.feature::[22] IN should return null when LHS and RHS both ultimately contain null, even if LHS and RHS are of different types (nested list and flat list)	passed	1 rows
 expressions/list/List5.feature::[23] IN with different length lists should return false despite nulls	passed	1 rows
 expressions/list/List5.feature::[24] IN should return true if match despite nulls	passed	1 rows
@@ -1228,12 +1228,12 @@ expressions/list/List5.feature::[25] IN should return null if comparison with nu
 expressions/list/List5.feature::[26] IN should return true if correct list found despite other lists having nulls	passed	1 rows
 expressions/list/List5.feature::[27] IN should return true if correct list found despite null being another element within containing list	passed	1 rows
 expressions/list/List5.feature::[28] IN should return false if no match can be found, despite nulls	passed	1 rows
-expressions/list/List5.feature::[29] IN should return null if comparison with null is required, list version	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
+expressions/list/List5.feature::[29] IN should return null if comparison with null is required, list version	passed	1 rows
 expressions/list/List5.feature::[30] IN should return false if different length lists compared, even if the extra element is null	passed	1 rows
-expressions/list/List5.feature::[31] IN should return null when comparing two so-called identical lists where one element is null	failed	1 rows, Neo4j 1; first difference at 0: [true] against Neo4j [null]
+expressions/list/List5.feature::[31] IN should return null when comparing two so-called identical lists where one element is null	passed	1 rows
 expressions/list/List5.feature::[32] IN should return true with previous null match, list version	passed	1 rows
 expressions/list/List5.feature::[33] IN should return false if different length lists with nested elements compared, even if the extra element is null	passed	1 rows
-expressions/list/List5.feature::[34] IN should return null if comparison with null is required, list version 2	failed	1 rows, Neo4j 1; first difference at 0: [false] against Neo4j [null]
+expressions/list/List5.feature::[34] IN should return null if comparison with null is required, list version 2	passed	1 rows
 expressions/list/List5.feature::[35] IN should work with an empty list	passed	1 rows
 expressions/list/List5.feature::[36] IN should return false for the empty list if the LHS and RHS types differ	passed	1 rows
 expressions/list/List5.feature::[37] IN should work with an empty list in the presence of other list elements: matching	passed	1 rows
@@ -1241,11 +1241,11 @@ expressions/list/List5.feature::[38] IN should work with an empty list in the pr
 expressions/list/List5.feature::[39] IN should work with an empty list when comparing nested lists	passed	1 rows
 expressions/list/List5.feature::[40] IN should return null if comparison with null is required for empty list	passed	1 rows
 expressions/list/List5.feature::[41] IN should return true when LHS and RHS contain nested list with multiple empty lists	passed	1 rows
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#4	failed	raised SQLite (malformed JSON in SELECT "w2"."c1" AS "c3" FROM (SELECT (1 IN (SELECT value FROM json_each('foo'))) AS "c1") AS "w2"), Neo4j Neo.ClientError.Statement.SyntaxError
-expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#5	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.SyntaxError
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#1	passed	SyntaxError
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#2	passed	SyntaxError
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#3	passed	SyntaxError
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#4	passed	SyntaxError
+expressions/list/List5.feature::[42] Failing when using IN on a non-list literal#5	passed	SyntaxError
 expressions/list/List6.feature::[1] Return list size	passed	1 rows
 expressions/list/List6.feature::[3] Concatenating and returning the size of literal lists	unsupported	read.map_list: build the list in the host, or collect() the values
 expressions/list/List6.feature::[4] `size()` on null list	passed	1 rows
@@ -1309,8 +1309,8 @@ expressions/literals/Literals5.feature::[5] Return a very long positive float	pa
 expressions/literals/Literals5.feature::[6] Return a very long positive float without integer digits	passed	1 rows
 expressions/literals/Literals5.feature::[7] Return a positive zero float	passed	1 rows
 expressions/literals/Literals5.feature::[8] Return a positive zero float without integer digits	passed	1 rows
-expressions/literals/Literals5.feature::[9] Return a negative zero float	failed	1 rows, Neo4j 1; first difference at 0: [f-0.00000000000e0] against Neo4j [f0.00000000000e0]
-expressions/literals/Literals5.feature::[10] Return a negative zero float without integer digits	failed	1 rows, Neo4j 1; first difference at 0: [f-0.00000000000e0] against Neo4j [f0.00000000000e0]
+expressions/literals/Literals5.feature::[9] Return a negative zero float	passed	1 rows
+expressions/literals/Literals5.feature::[10] Return a negative zero float without integer digits	passed	1 rows
 expressions/literals/Literals5.feature::[11] Return a very long negative float	passed	1 rows
 expressions/literals/Literals5.feature::[12] Return a very long negative float without integer digits	passed	1 rows
 expressions/literals/Literals5.feature::[13] Return a positive float with positive lower case exponent	passed	1 rows
@@ -1332,7 +1332,7 @@ expressions/literals/Literals6.feature::[1] Return a single-quoted empty string	
 expressions/literals/Literals6.feature::[2] Return a single-quoted string with one character	passed	1 rows
 expressions/literals/Literals6.feature::[3] Return a single-quoted string with uft-8 characters	passed	1 rows
 expressions/literals/Literals6.feature::[4] Return a single-quoted string with escaped single-quoted	passed	1 rows
-expressions/literals/Literals6.feature::[5] Return a single-quoted string with escaped characters	failed	1 rows, Neo4j 1; first difference at 0: ["a\\bcn5t'\"\\//\\\"'"] against Neo4j ["a\\\\bcn5t'\"\\\\//\\\\\"'"]
+expressions/literals/Literals6.feature::[5] Return a single-quoted string with escaped characters	passed	1 rows
 expressions/literals/Literals6.feature::[6] Return a single-quoted string with 100 characters	passed	1 rows
 expressions/literals/Literals6.feature::[7] Return a single-quoted string with 1000 characters	passed	1 rows
 expressions/literals/Literals6.feature::[8] Return a single-quoted string with 10000 characters	passed	1 rows
@@ -1354,7 +1354,7 @@ expressions/literals/Literals7.feature::[10] Return seven-deep nested empty list
 expressions/literals/Literals7.feature::[11] Return 20-deep nested empty lists	passed	1 rows
 expressions/literals/Literals7.feature::[12] Return 40-deep nested empty lists	passed	1 rows
 expressions/literals/Literals7.feature::[13] Return a list containing an empty map	passed	1 rows
-expressions/literals/Literals7.feature::[14] Return a list containing multiple integer	failed	raised SyntaxError (2:1: unexpected token `#`, expected valid token) where Neo4j answered
+expressions/literals/Literals7.feature::[14] Return a list containing multiple integer	passed	1 rows
 expressions/literals/Literals7.feature::[17] Return a list containing real and fake nested lists	passed	1 rows
 expressions/literals/Literals7.feature::[18] Return a complex list containing multiple mixed and nested values	passed	1 rows
 expressions/literals/Literals7.feature::[19] Fail on a list containing only a comma	passed	SyntaxError
@@ -1400,12 +1400,12 @@ expressions/map/Map1.feature::[5] Statically access a field with a delimited ide
 expressions/map/Map1.feature::[5] Statically access a field with a delimited identifier#4	passed	1 rows
 expressions/map/Map1.feature::[5] Statically access a field with a delimited identifier#5	passed	1 rows
 expressions/map/Map1.feature::[5] Statically access a field with a delimited identifier#6	passed	1 rows
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#1	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#2	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#3	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#4	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#5	failed	raised SQLite (malformed JSON in SELECT "w4"."c3" AS "c5" FROM (SELECT json_extract("w2"."c1", '$."num"') AS "c3" FROM (SELECT 'string' AS "c1") AS "w2") AS "w4"), Neo4j Neo.ClientError.Statement.TypeError
-expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#6	failed	answered 1 rows where Neo4j raised Neo.ClientError.Statement.TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#1	passed	TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#2	passed	TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#3	passed	TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#4	passed	TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#5	passed	TypeError
+expressions/map/Map1.feature::[6] Fail when performing property access on a non-map#6	passed	TypeError
 expressions/map/Map2.feature::[1] Dynamically access a field based on parameters when there is no type information	unsupported	read.map_list: index with a literal integer or string, as in list[0]
 expressions/map/Map2.feature::[2] Dynamically access a field based on parameters when there is rhs type information	unsupported	read.map_list: index with a literal integer or string, as in list[0]
 expressions/map/Map2.feature::[3] Dynamically access a field on null results in null	unsupported	read.map_list: index with a literal integer or string, as in list[0]
@@ -1571,10 +1571,10 @@ expressions/precedence/Precedence3.feature::[4] List appending takes precedence 
 expressions/precedence/Precedence3.feature::[5] List concatenation takes precedence over list element containment	unsupported	read.map_list: build the list in the host, or collect() the values
 expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#1	passed	1 rows
 expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#2	passed	1 rows
-expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#3	unsupported	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
-expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#4	unsupported	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
-expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#5	unsupported	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
-expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#6	unsupported	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
+expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#3	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#4	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#5	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
+expressions/precedence/Precedence3.feature::[6] List element containment takes precedence over comparison operator#6	unsupported	read.where: order lists and maps element by element, as in a[0] < b[0]: SQL would compare their JSON text
 expressions/precedence/Precedence4.feature::[1] Null predicate takes precedence over comparison operator#1	passed	1 rows
 expressions/precedence/Precedence4.feature::[1] Null predicate takes precedence over comparison operator#2	passed	1 rows
 expressions/precedence/Precedence4.feature::[1] Null predicate takes precedence over comparison operator#3	passed	1 rows
@@ -1586,7 +1586,7 @@ expressions/precedence/Precedence4.feature::[3] Null predicate takes precedence 
 expressions/precedence/Precedence4.feature::[3] Null predicate takes precedence over binary boolean operator#5	passed	1 rows
 expressions/precedence/Precedence4.feature::[3] Null predicate takes precedence over binary boolean operator#6	passed	1 rows
 expressions/precedence/Precedence4.feature::[3] Null predicate takes precedence over binary boolean operator#7	passed	1 rows
-expressions/precedence/Precedence4.feature::[4] String predicate takes precedence over binary boolean operator	failed	1 rows, Neo4j 1; first difference at 0: [true,true,true,true] against Neo4j [true,null,true,null]
+expressions/precedence/Precedence4.feature::[4] String predicate takes precedence over binary boolean operator	unsupported	read.where.string: pass strings on both sides, converting with toString(): Cypher gives null for other types
 expressions/string/String1.feature::[1] `substring()` with default second argument	passed	1 rows
 expressions/string/String10.feature::[1] Finding exact matches with non-proper substring	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String10.feature::[2] Finding substring of string	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1595,7 +1595,7 @@ expressions/string/String10.feature::[4] Finding strings containing whitespace	u
 expressions/string/String10.feature::[5] Finding strings containing newline	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String10.feature::[6] No string contains null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String10.feature::[7] No string does not contain null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-expressions/string/String10.feature::[8] Handling non-string operands for CONTAINS	failed	3 rows, Neo4j 1; first difference at 0: [false,i16] against Neo4j [null,i36]
+expressions/string/String10.feature::[8] Handling non-string operands for CONTAINS	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 expressions/string/String10.feature::[9] NOT with CONTAINS	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String11.feature::[1] Combining prefix and suffix search	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String11.feature::[2] Combining prefix, suffix, and substring search	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1608,7 +1608,7 @@ expressions/string/String8.feature::[4] Finding strings starting with whitespace
 expressions/string/String8.feature::[5] Finding strings starting with newline	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String8.feature::[6] No string starts with null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String8.feature::[7] No string does not start with null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-expressions/string/String8.feature::[8] Handling non-string operands for STARTS WITH	failed	3 rows, Neo4j 1; first difference at 0: [false,i23] against Neo4j [null,i36]
+expressions/string/String8.feature::[8] Handling non-string operands for STARTS WITH	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 expressions/string/String8.feature::[9] NOT with STARTS WITH	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String9.feature::[1] Finding exact matches with non-proper suffix	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String9.feature::[2] Finding end of string	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1617,7 +1617,7 @@ expressions/string/String9.feature::[4] Finding strings ending with whitespace	u
 expressions/string/String9.feature::[5] Finding strings ending with newline	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String9.feature::[6] No string ends with null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/string/String9.feature::[7] No string does not end with null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-expressions/string/String9.feature::[8] Handling non-string operands for ENDS WITH	failed	3 rows, Neo4j 1; first difference at 0: [false,i23] against Neo4j [null,i36]
+expressions/string/String9.feature::[8] Handling non-string operands for ENDS WITH	unsupported	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 expressions/string/String9.feature::[9] NOT with ENDS WITH	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/temporal/Temporal5.feature::[1] Should provide accessors for date	not representable	a node without a label in the setup
 expressions/temporal/Temporal5.feature::[2] Should provide accessors for date in last weekYear	not representable	a node without a label in the setup
@@ -1643,10 +1643,10 @@ expressions/typeConversion/TypeConversion1.feature::[2] `toBoolean()` on valid l
 expressions/typeConversion/TypeConversion1.feature::[3] `toBoolean()` on variables with valid string values	unsupported	read.functions.scalar: write the expression in Cypher or in the host
 expressions/typeConversion/TypeConversion1.feature::[4] `toBoolean()` on invalid strings	unsupported	read.functions.scalar: write the expression in Cypher or in the host
 expressions/typeConversion/TypeConversion2.feature::[1] `toInteger()` on float	passed	1 rows
-expressions/typeConversion/TypeConversion2.feature::[2] `toInteger()` returning null on non-numerical string	failed	1 rows, Neo4j 1; first difference at 0: [i0,i0] against Neo4j [null,null]
+expressions/typeConversion/TypeConversion2.feature::[2] `toInteger()` returning null on non-numerical string	unsupported	read.functions.scalar: convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0
 expressions/typeConversion/TypeConversion2.feature::[6] `toInteger()` on a complex-typed expression	passed	1 rows
 expressions/typeConversion/TypeConversion2.feature::[7] `toInteger()` on node property	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-expressions/typeConversion/TypeConversion3.feature::[2] `toFloat()` returning null on non-numerical string	failed	1 rows, Neo4j 1; first difference at 0: [f0.00000000000e0,f0.00000000000e0] against Neo4j [null,null]
+expressions/typeConversion/TypeConversion3.feature::[2] `toFloat()` returning null on non-numerical string	unsupported	read.functions.scalar: convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0
 expressions/typeConversion/TypeConversion3.feature::[5] `toFloat()` on node property	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/typeConversion/TypeConversion4.feature::[1] `toString()` handling integer literal	passed	1 rows
 expressions/typeConversion/TypeConversion4.feature::[2] `toString()` handling boolean literal	passed	1 rows
@@ -1667,21 +1667,21 @@ useCases/countingSubgraphMatches/CountingSubgraphMatches1.feature::[9] Counting 
 useCases/countingSubgraphMatches/CountingSubgraphMatches1.feature::[10] Mixing directed and undirected pattern parts with self-relationship, count	passed	1 rows
 useCases/countingSubgraphMatches/CountingSubgraphMatches1.feature::[11] Mixing directed and undirected pattern parts with self-relationship, undirected count	passed	1 rows
 useCases/triadicSelection/TriadicSelection1.feature::[1] Handling triadic friend of a friend	passed	6 rows
-useCases/triadicSelection/TriadicSelection1.feature::[2] Handling triadic friend of a friend that is not a friend	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[3] Handling triadic friend of a friend that is not a friend with different relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[4] Handling triadic friend of a friend that is not a friend with superset of relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[5] Handling triadic friend of a friend that is not a friend with implicit subset of relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[6] Handling triadic friend of a friend that is not a friend with explicit subset of relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[7] Handling triadic friend of a friend that is not a friend with same labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[8] Handling triadic friend of a friend that is not a friend with different labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[9] Handling triadic friend of a friend that is not a friend with implicit subset of labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[10] Handling triadic friend of a friend that is not a friend with implicit superset of labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[11] Handling triadic friend of a friend that is a friend	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[12] Handling triadic friend of a friend that is a friend with different relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[13] Handling triadic friend of a friend that is a friend with superset of relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[14] Handling triadic friend of a friend that is a friend with implicit subset of relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[15] Handling triadic friend of a friend that is a friend with explicit subset of relationship type	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[16] Handling triadic friend of a friend that is a friend with same labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[17] Handling triadic friend of a friend that is a friend with different labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[18] Handling triadic friend of a friend that is a friend with implicit subset of labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
-useCases/triadicSelection/TriadicSelection1.feature::[19] Handling triadic friend of a friend that is a friend with implicit superset of labels	failed	raised SyntaxError (variable `r` not defined) where Neo4j answered
+useCases/triadicSelection/TriadicSelection1.feature::[2] Handling triadic friend of a friend that is not a friend	passed	5 rows
+useCases/triadicSelection/TriadicSelection1.feature::[3] Handling triadic friend of a friend that is not a friend with different relationship type	passed	5 rows
+useCases/triadicSelection/TriadicSelection1.feature::[4] Handling triadic friend of a friend that is not a friend with superset of relationship type	passed	4 rows
+useCases/triadicSelection/TriadicSelection1.feature::[5] Handling triadic friend of a friend that is not a friend with implicit subset of relationship type	passed	10 rows
+useCases/triadicSelection/TriadicSelection1.feature::[6] Handling triadic friend of a friend that is not a friend with explicit subset of relationship type	passed	10 rows
+useCases/triadicSelection/TriadicSelection1.feature::[7] Handling triadic friend of a friend that is not a friend with same labels	passed	3 rows
+useCases/triadicSelection/TriadicSelection1.feature::[8] Handling triadic friend of a friend that is not a friend with different labels	passed	2 rows
+useCases/triadicSelection/TriadicSelection1.feature::[9] Handling triadic friend of a friend that is not a friend with implicit subset of labels	passed	3 rows
+useCases/triadicSelection/TriadicSelection1.feature::[10] Handling triadic friend of a friend that is not a friend with implicit superset of labels	passed	5 rows
+useCases/triadicSelection/TriadicSelection1.feature::[11] Handling triadic friend of a friend that is a friend	passed	1 rows
+useCases/triadicSelection/TriadicSelection1.feature::[12] Handling triadic friend of a friend that is a friend with different relationship type	passed	1 rows
+useCases/triadicSelection/TriadicSelection1.feature::[13] Handling triadic friend of a friend that is a friend with superset of relationship type	passed	2 rows
+useCases/triadicSelection/TriadicSelection1.feature::[14] Handling triadic friend of a friend that is a friend with implicit subset of relationship type	passed	2 rows
+useCases/triadicSelection/TriadicSelection1.feature::[15] Handling triadic friend of a friend that is a friend with explicit subset of relationship type	passed	2 rows
+useCases/triadicSelection/TriadicSelection1.feature::[16] Handling triadic friend of a friend that is a friend with same labels	passed	1 rows
+useCases/triadicSelection/TriadicSelection1.feature::[17] Handling triadic friend of a friend that is a friend with different labels	passed	0 rows
+useCases/triadicSelection/TriadicSelection1.feature::[18] Handling triadic friend of a friend that is a friend with implicit subset of labels	passed	1 rows
+useCases/triadicSelection/TriadicSelection1.feature::[19] Handling triadic friend of a friend that is a friend with implicit superset of labels	passed	1 rows

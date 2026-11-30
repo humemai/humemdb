@@ -41,12 +41,56 @@ NOT_REPRESENTABLE_NEEDS = {"a property with several types": "a property with two
 
 # -- the steps the census parser does not read ------------------------------------------------------
 
+GHERKIN_CELL_ESCAPES = {"\\": "\\", "|": "|", "n": "\n"}
+
+
+def cells(row):
+    """The cells of a table row as Gherkin reads them: split on the bars that are not escaped, each
+    cell trimmed, then `\\\\` is one backslash, `\\|` a bar, and `\\n` a newline; a backslash before
+    anything else stays (Literals6.feature: "\\\\\\\\ for \\\\")."""
+    out, cur, i = [], [], 0
+    while i < len(row):
+        c = row[i]
+        if c == "\\" and i + 1 < len(row):
+            cur.append(c + row[i + 1])
+            i += 2
+            continue
+        if c == "|":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return [re.sub(r"\\([\\|n])", lambda m: GHERKIN_CELL_ESCAPES[m.group(1)], x.strip()) for x in out]
+
+
 def table_rows(lines, j):
     rows = []
     while j < len(lines) and lines[j].strip().startswith("|"):
-        rows.append([c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", lines[j].strip()[1:-1])])
+        rows.append(cells(lines[j].strip()[1:-1]))
         j += 1
     return rows, j
+
+
+class Uncommented:
+    """A feature file with its comment lines outside docstrings blanked, as Gherkin skips them; it
+    has the `read_text` of a path, for census.parse_feature and extras. The census parser reads a
+    commented-out `When executing query:` as a step, so in Literals3.feature and Literals7.feature
+    scenario [14] took the query of the commented-out [15] and the query and outcome of [16] (the
+    census does not list [16], so it gets no case either way)."""
+
+    def __init__(self, path):
+        lines, inside = path.read_text(encoding="utf-8").split("\n"), False
+        for i, line in enumerate(lines):
+            if line.strip() == '"""':
+                inside = not inside
+            elif not inside and line.lstrip().startswith("#"):
+                lines[i] = ""
+        self.text = "\n".join(lines)
+
+    def read_text(self, encoding="utf-8"):
+        return self.text
 
 
 def extras(path):
@@ -287,9 +331,10 @@ def main():
     for f in sorted(root.rglob("*.feature")):
         rel = f.relative_to(root)
         group = "/".join(rel.parts[:2]) if len(rel.parts) > 2 else rel.parts[0] + "/" + rel.stem
-        parsed, more = census.parse_feature(f), {}
-        scenario_extras, background = extras(f)
-        for m in scenario_extras:  # by name: the census parser skips a scenario of Literals3.feature
+        text = Uncommented(f)
+        parsed, more = census.parse_feature(text), {}
+        scenario_extras, background = extras(text)
+        for m in scenario_extras:  # by name, so that a scenario one parser skips cannot shift the others
             more.setdefault(m["name"], []).append(m)
         for sc in parsed:
             ex = more[sc["name"]].pop(0)

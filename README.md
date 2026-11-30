@@ -13,7 +13,7 @@ The idea to test: an embedded database for agent memory in one process, written 
 | `crates/humemdb-cypher` | Cypher to SQL over ordinary tables. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
-| `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. |
+| `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. [`docs/components.md`](docs/components.md) lists every bundled component (the parser, SQLite and its compile options, and the rest of Cargo.lock) with its version, licence, and pin; `scripts/components.py` writes it and CI fails when it drifts. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. Its crate here was renamed to `humemdb-cypher` on 2026-11-30 and is the Cypher path of HumemDB. At the merge both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.
 

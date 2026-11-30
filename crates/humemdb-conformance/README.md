@@ -20,6 +20,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `src/stub.rs` | the stub compiler, `RefuseAll` |
 | `tests/compiler-outcomes.tsv` | the outcome each case must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test compiler` writes it again) |
 | `tests/tck-outcomes.tsv` | the outcome each TCK scenario must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test tck` writes it again) |
+| `tests/golden-sql/<suite>.sql` | the SQL compiled for every case, so that a change of the planner or the renderer shows as a diff to review (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test golden_sql` writes them again) |
 | `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
 | `tools/vec1.sh` | build SQLite's `vec1` extension from the pinned 3.54.1 release, checked by hash, into `target/vec1/vec1.so` (CI runs it; `HUMEMDB_VEC1` names another path) |
 | `tools/record_search.sh`, `tools/record_search.py` | write the search fixture and record its answers once from a throwaway Neo4j |
@@ -89,7 +90,7 @@ Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's ma
 
 `tests/hand_sql.rs` shows a subject that runs SQL: the hand-written SQLite of the graph A/B, on the same fixtures.
 
-`tests/compiler.rs` fails on any wrong answer, whatever `compiler-outcomes.tsv` says. Beside the recorded cases, `tests/var_length_property.rs` checks bounded paths on a graph with a cycle, a self loop, and parallel relationships: the rows of `*m..n` equal the sum of the rows of `*k..k`, and directed rows equal the trails a search in Rust counts. `tests/scalar_functions.rs` holds what Neo4j answered for `floor`, `round`, `substring`, `replace`, `split`, and `keys` at their edges.
+`tests/compiler.rs` fails on any wrong answer, whatever `compiler-outcomes.tsv` says. `tests/golden_sql.rs` fails when the SQL compiled for a case changes (each step with its parameters, or the refusal or error), until the files are written again and the diff reviewed. Beside the recorded cases, `tests/var_length_property.rs` checks bounded paths on a graph with a cycle, a self loop, and parallel relationships: the rows of `*m..n` equal the sum of the rows of `*k..k`, and directed rows equal the trails a search in Rust counts. `tests/scalar_functions.rs` holds what Neo4j answered for `floor`, `round`, `substring`, `replace`, `split`, and `keys` at their edges.
 
 ## Schema commands
 

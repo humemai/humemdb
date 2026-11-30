@@ -3,14 +3,18 @@
 //! Pre-alpha. The crate does no I/O: it takes text and a mapping and returns SQL. The design is in
 //! `docs/research/cypher-architecture.md`, and the decisions are on the state page, `docs/README.md`.
 //!
-//! The stages so far: [`syntax`] (text to a tree) and [`resolve`] (names bound against the
-//! [`mapping`]).
+//! The stages so far: [`syntax`] (text to a tree), [`resolve`] (names bound against the
+//! [`mapping`]), [`plan`] (relational operators), and [`render`] (SQL text).
 
 pub mod mapping;
+pub mod plan;
+pub mod render;
 pub mod resolve;
 pub mod syntax;
 
 use std::fmt;
+
+pub use render::Dialect;
 
 /// The crate name, so that the workspace has something to build and test.
 pub const NAME: &str = "humemdb-cypher";

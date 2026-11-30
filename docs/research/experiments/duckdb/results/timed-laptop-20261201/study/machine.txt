@@ -1,0 +1,14 @@
+2026-11-30T17:55:26Z
+7.0.0-44-generic
+2
+               total        used        free      shared  buff/cache   available
+Mem:            30Gi        13Gi       4.5Gi       1.6Gi        14Gi        17Gi
+Swap:          8.0Gi       4.7Gi       3.3Gi
+Model name:                              Intel(R) Core(TM) Ultra X9 388H
+Cpus_allowed_list:	6-7
+lane compare1 cpus 6-7
+HUMEMDB_DUCKDB_THREADS=2 HUMEMDB_DUCKDB_MEMORY=3GB
+sf 1 n 1000000 reps 5 copy_reps 5
+turbo_off 0
+governor powersave
+end 2026-11-30T18:46:26Z

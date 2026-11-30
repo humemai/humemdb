@@ -1,0 +1,19 @@
+{
+ "anon_mean_bytes": 391150883,
+ "anon_peak_bytes": 2241654784,
+ "containers": 0,
+ "containers_without_io": 0,
+ "cores_busy": 0.997,
+ "covered_s": 3048.9,
+ "cpu_s": 3040.92,
+ "io_read_bytes": 862646272,
+ "io_source": "proc",
+ "io_write_bytes": 173557288960,
+ "mem_mean_bytes": 4472638103,
+ "mem_peak_bytes": 6374318080,
+ "unit": "humem-job-timed-night1-hdb22-duckdb-20261201-r2_40main-206880a2.service",
+ "unit_mem_peak_bytes": 6432378880,
+ "usage_format": 1,
+ "wakes": 358,
+ "wall_s": 3088.1
+}

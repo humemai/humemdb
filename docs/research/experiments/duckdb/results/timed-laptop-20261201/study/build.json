@@ -1,0 +1,33 @@
+{
+ "duckdb_size_mib": 361.3,
+ "n": 1000000,
+ "rows": {
+  "customer": 150000,
+  "knows": 5000000,
+  "lineitem": 6001215,
+  "memories": 1000000,
+  "nation": 25,
+  "orders": 1500000,
+  "part": 200000,
+  "person": 1000000,
+  "region": 5,
+  "supplier": 10000
+ },
+ "sf": 1.0,
+ "sqlite_cache_size": -2000,
+ "sqlite_size_mib": 1541.0,
+ "sqlite_size_mib_before_indexes": 2082.6,
+ "steps_ms": {
+  "generate": 7061,
+  "load_duckdb": 5618,
+  "load_sqlite": 21277,
+  "sqlite_analyze": 990,
+  "sqlite_indexes": 5154
+ },
+ "versions": {
+  "apsw": "3.54.1.0",
+  "duckdb": "2.0.1",
+  "pyarrow": "26.0.1",
+  "sqlite": "3.54.1"
+ }
+}

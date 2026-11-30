@@ -125,8 +125,11 @@ def main(work, only):
     out["rss_mib_end"] = round(rss_bytes() / 2**20)
     d.close()
 
-    # Short write transactions: insert one row and update one row, then commit.
+    # Short write transactions: insert one row and update one row, then commit. The probe tables are dropped first, so a
+    # second run on the same files measures the same thing instead of failing on DuckDB's key (timed_study.sh also gives
+    # every arm a fresh copy of the files).
     txn = {}
+    s.execute("DROP TABLE IF EXISTS probe")
     for sync in ("NORMAL", "FULL"):
         s.execute(f"PRAGMA synchronous={sync}")
         s.execute("CREATE TABLE IF NOT EXISTS probe(id INTEGER PRIMARY KEY, v INTEGER, body TEXT)")
@@ -140,7 +143,8 @@ def main(work, only):
         txn[f"sqlite_wal_{sync.lower()}"] = {"median_ms": round(statistics.median(times), 4),
                                              "p99_ms": round(sorted(times)[int(0.99 * len(times))], 4)}
     w = duckdb.connect(du, config=duck_config("4GB"))
-    w.execute("CREATE TABLE IF NOT EXISTS probe(id BIGINT PRIMARY KEY, v BIGINT, body VARCHAR)")
+    w.execute("DROP TABLE IF EXISTS probe")
+    w.execute("CREATE TABLE probe(id BIGINT PRIMARY KEY, v BIGINT, body VARCHAR)")
     times = []
     for i in range(500):
         t = time.perf_counter()

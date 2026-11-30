@@ -7,7 +7,7 @@ Research note, 2026-11-30, for issue [#62](https://github.com/humemai/humemdb/is
 - It makes sense, if "think in graphs" includes writing data that has no table yet. The current table-first plan does not give that: `CREATE (:Fact)` on a database with no `Fact` table is refused.
 - Do not create a table for each new label on write.
 - Keep mapped tables as planned, and add an **open graph** that a database must ask for: a few ordinary tables where labels and relationship types are values and properties are JSON. One query can use both. The three mapping features behind it also let people map generic tables they already have.
-- A person who only wants a graph database is already served by [LadybugDB](https://github.com/LadybugDB/ladybug) or [GraphQLite](https://github.com/colliery-io/graphqlite). The reason for HumemDB is graph and tables in one file. If nobody needs that mix, the open graph should not be built.
+- A person who only wants a graph database is already served by [LadybugDB](https://github.com/LadybugDB/ladybug) or [GraphQLite](https://github.com/colliery-io/graphqlite), which is mostly one person's work (changed 2026-11-30, credibility check). The reason for HumemDB is graph and tables in one file. If nobody needs that mix, the open graph should not be built.
 
 ## How to read the evidence
 

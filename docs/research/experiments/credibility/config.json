@@ -1,0 +1,12 @@
+{
+ "root": "../../../..",
+  "as_of": "2026-11-30",
+ "note": "docs/research/credibility.md",
+ "documents": [
+  "docs/research/landscape.md",
+  "docs/research/engine-prior-work.md",
+  "docs/research/graph-first-use.md",
+  "docs/research/graph-storage-designs.md",
+  "docs/research/cypher-paths-checked.md"
+ ]
+}

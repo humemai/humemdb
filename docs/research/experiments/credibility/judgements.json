@@ -1,0 +1,521 @@
+{
+ "names": {
+  "ladybugdb/extensions": "LadybugDB extensions",
+  "ladybugdb/ladybug-docs": "LadybugDB docs",
+  "velr-ai/velr-rust-driver": "Velr Rust driver",
+  "vela-engineering/kuzu": "Vela's Kuzu fork",
+  "opencypher/opencypher": "openCypher",
+  "opengql/grammar": "OpenGQL grammar",
+  "duckdb/duckdb-sqlite": "DuckDB sqlite extension",
+  "powersync-ja/powersync-sqlite-core": "PowerSync core",
+  "rustic-ai/uni-db": "Uni",
+  "drasi-project/drasi-core": "Drasi",
+  "dpapathanasiou/simple-graph": "simple-graph",
+  "neo4j/neo4j": "Neo4j community"
+ },
+ "closed": {
+  "velr-ai/velr": {
+   "note": "the engine ships as a binary; only the drivers have source"
+  },
+  "anthropics/claude-code": {
+   "note": "the repository is a tracker and notes, not the product's source"
+  }
+ },
+ "web": {
+  "own-claim: vendor or project blog, announcement, or press release": [
+   "neo4j.com/blog",
+   "blog.ladybugdb.com",
+   "duckdb.org",
+   "redis.io",
+   "www.aboutamazon.com",
+   "www.geldata.com",
+   "www.prnewswire.com",
+   "www.postgresql.org/about/news"
+  ],
+  "single-voice: press or forum": [
+   "betakit.com",
+   "news.ycombinator.com"
+  ],
+  "official documentation, tracker, or mailing list": [
+   "age.apache.org",
+   "code.claude.com",
+   "colliery-io.github.io",
+   "developers.sap.com",
+   "doc.rust-lang.org",
+   "docs.cloud.google.com",
+   "docs.dgraph.io",
+   "docs.falkordb.com",
+   "docs.helix-db.com",
+   "docs.ladybugdb.com",
+   "docs.letta.com",
+   "docs.openclaw.ai",
+   "docs.oracle.com",
+   "docs.puppygraph.com",
+   "docs.turso.tech",
+   "duckpgq.org",
+   "hermes-agent.nousresearch.com",
+   "issues.apache.org",
+   "learn.chatgpt.com",
+   "learn.microsoft.com",
+   "litestream.io",
+   "memgraph.com",
+   "neo4j.com",
+   "sqlite.org",
+   "surrealdb.com",
+   "typedb.com",
+   "www.postgresql.org"
+  ],
+  "package registry": [
+   "crates.io",
+   "pypi.org"
+  ],
+  "paper (judged in the paper table)": [
+   "event.cwi.nl",
+   "www.vldb.org"
+  ]
+ },
+ "other_sources": {
+  "vec1": {
+   "name": "SQLite vec1",
+   "url": "https://sqlite.org/vec1.html",
+   "flag": "caution (version 0.8, developed outside GitHub, activity and use not measured)"
+  },
+  "neo4j-vg": {
+   "name": "Neo4j Virtual Graph",
+   "url": "https://neo4j.com/blog/news/neo4j-virtual-graph-is-now-generally-available/",
+   "flag": "closed-source, own-claim"
+  },
+  "spanner": {
+   "name": "Spanner Graph",
+   "url": "https://docs.cloud.google.com/spanner/docs/graph/manage-schemaless-data",
+   "flag": "closed-source; official documentation"
+  },
+  "pg-revert": {
+   "name": "PostgreSQL revert commit",
+   "url": "https://github.com/postgres/postgres/commit/b1f106c80cbeb18d3a0219994d98a51a6eca8ede",
+   "flag": "no flag: primary source"
+  },
+  "quotes": {
+   "name": "user quotations",
+   "url": "https://github.com/humemai/humemdb/blob/main/docs/research/credibility.md#user-quotations",
+   "flag": "single-voice: they show that a need exists, not its size"
+  },
+  "downloads": {
+   "name": "registry download counts",
+   "url": "https://github.com/humemai/humemdb/blob/main/docs/research/credibility.md#limits",
+   "flag": "include CI, mirrors, and dependency installs"
+  },
+  "own-sql": {
+   "name": "this repository's own runs",
+   "url": "https://github.com/humemai/humemdb/tree/main/docs/research/experiments",
+   "flag": "own measurement, one machine, not reproduced by others"
+  },
+  "duckdb-blog": {
+   "name": "DuckDB blog on recursive CTEs",
+   "url": "https://duckdb.org/2026/08/25/how-duckdb-runs-recursive-ctes-faster",
+   "flag": "own-claim"
+  }
+ },
+ "conclusions": [
+  {
+   "id": "H1",
+   "use": "absence",
+   "where": "landscape and engine notes, answers",
+   "text": "Nothing found does Cypher over the application's own SQLite tables, on its connection and inside its transaction, with writes",
+   "sources": [
+    "ladybugdb/extensions",
+    "velr-ai/velr",
+    "colliery-io/graphqlite",
+    "joeferner/cypher-to-sql"
+   ],
+   "confirm": "Run LadybugDB's SQLite extension and Velr on a database with an open write transaction; search again before the first release"
+  },
+  {
+   "id": "H2",
+   "use": "absence",
+   "where": "landscape, answer and #8 row",
+   "text": "Make CypherGlot over plain SQLite the first release and change the promise to that gap",
+   "sources": [
+    "quotes"
+   ],
+   "confirm": "The note's own condition: three schemas or users from outside the project who want the Cypher path"
+  },
+  {
+   "id": "H3",
+   "use": "figure",
+   "where": "landscape, closest three",
+   "text": "LadybugDB is the most downloaded maintained embedded graph database found, so it is a close competitor",
+   "sources": [
+    "ladybugdb/ladybug",
+    "downloads"
+   ],
+   "confirm": "A count that separates direct installs from dependency installs, such as dependent projects that import it"
+  },
+  {
+   "id": "H4",
+   "use": "figure",
+   "where": "landscape, alternatives",
+   "text": "Velr has the same shape: embedded, Rust, SQLite file, openCypher, vectors, and BM25",
+   "sources": [
+    "velr-ai/velr"
+   ],
+   "confirm": "Install the published package and run the four tests; its engine cannot be read"
+  },
+  {
+   "id": "H5",
+   "use": "design",
+   "where": "landscape, case against",
+   "text": "Relate went from a new repository to a Graphiti backend within a month, so each part has a faster owner",
+   "sources": [
+    "relatedb/relate",
+    "getzep/graphiti"
+   ],
+   "confirm": "Look again after three months: releases, people, and whether the Graphiti driver stays"
+  },
+  {
+   "id": "H6",
+   "use": "figure",
+   "where": "landscape, bindings row",
+   "text": "Add Node to the plan if agent developers come first, since claude-mem, qmd, and Mem0 have large npm downloads",
+   "sources": [
+    "thedotmack/claude-mem",
+    "tobi/qmd",
+    "mem0ai/mem0",
+    "downloads"
+   ],
+   "confirm": "Ask the first users which language they call from"
+  },
+  {
+   "id": "H7",
+   "use": "depend",
+   "where": "landscape, vectors row; vector note",
+   "text": "Keep `vec1` first and do not build an index for the first release",
+   "sources": [
+    "vec1"
+   ],
+   "confirm": "A released 1.0 or a stated stability promise, and the filtered search and flush tests on the version shipped"
+  },
+  {
+   "id": "H8",
+   "use": "depend",
+   "where": "landscape, benchmarks row",
+   "text": "Compare with hand-written SQL, LadybugDB over attached SQLite, and GraphQLite",
+   "sources": [
+    "ladybugdb/ladybug",
+    "colliery-io/graphqlite"
+   ],
+   "confirm": "Pin the versions and read results with each project's flags beside them"
+  },
+  {
+   "id": "H9",
+   "use": "figure",
+   "where": "landscape, user reports",
+   "text": "The pain one file removes is mostly the second store or process, and SQLite with an extension removes it today",
+   "sources": [
+    "quotes",
+    "asg017/sqlite-vec"
+   ],
+   "confirm": "Several unrelated people saying it; a run of the cited cases on plain SQLite"
+  },
+  {
+   "id": "E1",
+   "use": "design",
+   "where": "engine note, change 1",
+   "text": "Add an explicit binding stage between parser and plan",
+   "sources": [
+    "genezhang/clickgraph"
+   ],
+   "confirm": "The property tests of change 3 on a small planner prototype; the design is ClickGraph's proposal, not its shipped code"
+  },
+  {
+   "id": "E2",
+   "use": "depend",
+   "where": "engine note, change 2",
+   "text": "Keep `decypher` behind the `syntax` module",
+   "sources": [
+    "sunsided/decypher"
+   ],
+   "confirm": "The repository's own harness on each upgrade, and a second maintainer or a plan to fork"
+  },
+  {
+   "id": "E3",
+   "use": "figure",
+   "where": "engine note, change 3 and case against",
+   "text": "Compare with Neo4j and never report a TCK count alone, because one translator passes its read scenarios and still gets 94 corpus queries wrong",
+   "sources": [
+    "genezhang/clickgraph"
+   ],
+   "confirm": "Rerun its differential corpus against a pinned Neo4j"
+  },
+  {
+   "id": "E4",
+   "use": "design",
+   "where": "engine note, change 4",
+   "text": "Adopt start-node seeding for variable length",
+   "sources": [
+    "joeferner/cypher-to-sql",
+    "own-sql"
+   ],
+   "confirm": "Measure seeding in `experiments/paths` against the unseeded form"
+  },
+  {
+   "id": "E5",
+   "use": "figure",
+   "where": "engine note, change 4",
+   "text": "Ask for DuckDB 2.0 only where recursion speed matters",
+   "sources": [
+    "duckdb-blog",
+    "own-sql"
+   ],
+   "confirm": "The paths check extended to larger graphs on DuckDB 1.5 and 2.0"
+  },
+  {
+   "id": "E6",
+   "use": "figure",
+   "where": "engine note, change 6",
+   "text": "Expect `MERGE` to be the slow statement (12 to 140 times slower than two graph databases in one project's benchmark)",
+   "sources": [
+    "joeferner/cypher-to-sql"
+   ],
+   "confirm": "Measure `MERGE` on SQLite here"
+  },
+  {
+   "id": "E7",
+   "use": "design",
+   "where": "engine note, change 7",
+   "text": "No SQL/PGQ renderer now: PostgreSQL removed the feature and DuckPGQ's default differs from Cypher",
+   "sources": [
+    "pg-revert",
+    "cwida/duckpgq-extension"
+   ],
+   "confirm": "A user who asks, or PostgreSQL bringing the feature back"
+  },
+  {
+   "id": "E8",
+   "use": "design",
+   "where": "engine note, change 9",
+   "text": "Use ClickGraph's table layouts as a checklist for the mapping format",
+   "sources": [
+    "genezhang/clickgraph"
+   ],
+   "confirm": "The layouts found in the first users' schemas"
+  },
+  {
+   "id": "E9",
+   "use": "design",
+   "where": "engine note, change 10",
+   "text": "Keep triggers and a random token, and measure a one-row-per-key table",
+   "sources": [
+    "simonw/sqlite-chronicle",
+    "ladybugdb/extensions",
+    "benbjohnson/litestream"
+   ],
+   "confirm": "The fault cases the note lists, run here"
+  },
+  {
+   "id": "E10",
+   "use": "depend",
+   "where": "engine note, change 11",
+   "text": "Re-export `rusqlite`, and tell sqlx users to use 0.9.1 or newer",
+   "sources": [
+    "rusqlite/rusqlite",
+    "transact-rs/sqlx"
+   ],
+   "confirm": "The proposed CI job that resolves both"
+  },
+  {
+   "id": "E11",
+   "use": "absence",
+   "where": "engine note, users",
+   "text": "No user was found who asks for Cypher over their own SQLite tables",
+   "sources": [
+    "quotes"
+   ],
+   "confirm": "A search of forums and chat servers, and a direct question to prospective users"
+  },
+  {
+   "id": "G1",
+   "use": "depend",
+   "where": "graph-first note, answer and recommendation",
+   "text": "A person who only wants a graph database is already served by LadybugDB or GraphQLite, and the open graph should stop if they do the same beside SQLite",
+   "sources": [
+    "ladybugdb/ladybug",
+    "colliery-io/graphqlite"
+   ],
+   "confirm": "Run the note's workload on both, beside a plain SQLite file"
+  },
+  {
+   "id": "G2",
+   "use": "design",
+   "where": "graph-first note, designs",
+   "text": "Do not turn a new label into a new table on write",
+   "sources": [
+    "apache/age",
+    "quotes",
+    "own-sql"
+   ],
+   "confirm": "Already tried in the storage designs note on SQLite"
+  },
+  {
+   "id": "G3",
+   "use": "design",
+   "where": "graph-first note, recommendation",
+   "text": "Add generic tables as a second source; a framework often keeps one fixed relationship type",
+   "sources": [
+    "getzep/graphiti",
+    "topoteretes/cognee",
+    "hkuds/lightrag",
+    "spanner"
+   ],
+   "confirm": "The prototype the note asks for, with a user who writes graph data without a table"
+  },
+  {
+   "id": "G4",
+   "use": "absence",
+   "where": "graph-first note, users",
+   "text": "No system found lets one Cypher writer use both a user's tables and a schemaless area",
+   "sources": [],
+   "confirm": "A second search that includes vendor release notes of the last quarter"
+  },
+  {
+   "id": "S1",
+   "use": "figure",
+   "where": "storage designs note, recommendation",
+   "text": "Keep mapped tables for declared names and add generic tables for invented ones",
+   "sources": [
+    "own-sql",
+    "rogerbinns/apsw"
+   ],
+   "confirm": "Build the combination, which the note says was not built or measured"
+  },
+  {
+   "id": "P1",
+   "use": "figure",
+   "where": "paths note, version 0",
+   "text": "A depth cap does not bound the work, so add a row budget",
+   "sources": [
+    "own-sql"
+   ],
+   "confirm": "Larger graphs and a second machine; row counts already repeat exactly"
+  },
+  {
+   "id": "E12",
+   "use": "figure",
+   "where": "engine note, research and case against",
+   "text": "Translations between Cypher and SQL go wrong often enough to need a checker: 34 benchmark cases with violations in the PLDI 2025 verifier paper",
+   "sources": [
+    "2504.03182"
+   ],
+   "confirm": "Run the note's own differential checks; the paper has no artifact that I could find"
+  },
+  {
+   "id": "E13",
+   "use": "design",
+   "where": "engine note, section 5",
+   "text": "Worst-case optimal joins help cyclic patterns and would need a virtual table in SQLite",
+   "sources": [
+    "pvldb13-p1891",
+    "pvldb15-p3762"
+   ],
+   "confirm": "A prototype; the note marks it inferred"
+  },
+  {
+   "id": "E14",
+   "use": "absence",
+   "where": "engine note, section 2",
+   "text": "The stopped translators (openCypherTranspiler, Cytosm, Morpheus) never reached variable length or writes, which is where the cost is",
+   "sources": [
+    "grades17-cytosm",
+    "microsoft/opencyphertranspiler",
+    "opencypher/morpheus",
+    "cytosm/cytosm"
+   ],
+   "confirm": "Read the code of Cytosm, which the note says it did not"
+  }
+ ],
+ "papers": {
+  "2504.03182": {
+   "name": "Graphiti (PLDI 2025, a query verifier, not Zep's Graphiti)",
+   "reviewed": true
+  },
+  "2508.03978": {
+   "name": "Raqlet",
+   "reviewed": true,
+   "venue": "CIDR 2026"
+  },
+  "grades17-cytosm": {
+   "name": "Cytosm",
+   "code": "https://github.com/cytosm/cytosm",
+   "url": "https://event.cwi.nl/grades/2017/04-Steer.pdf",
+   "reviewed": true,
+   "venue": "GRADES 2017 (workshop)",
+   "light": true,
+   "year": 2017
+  },
+  "pvldb13-p1891": {
+   "name": "Worst-case optimal joins in Umbra",
+   "url": "https://www.vldb.org/pvldb/vol13/p1891-freitag.pdf",
+   "reviewed": true,
+   "venue": "PVLDB 2020",
+   "year": 2020
+  },
+  "pvldb15-p3762": {
+   "name": "Querying graph-structured relations (tutorial)",
+   "url": "https://www.vldb.org/pvldb/vol15/p3762-mhedhbi.pdf",
+   "reviewed": true,
+   "venue": "PVLDB 2022 (tutorial)",
+   "light": true,
+   "year": 2022
+  }
+ },
+ "licences": {
+  "cytosm/cytosm": {
+   "name": "Apache-2.0"
+  },
+  "falkordb/falkordb": {
+   "name": "SSPL-1.0 OR AGPL-3.0"
+  },
+  "falkordb/falkordblite": {
+   "name": "custom (FalkorDBLite licence)"
+  },
+  "hvrcharon1/agentdb": {
+   "name": "custom (AgentDB Licensing)"
+  },
+  "memgraph/memgraph": {
+   "name": "BSL-1.1 and Memgraph Enterprise License"
+  },
+  "postgres/postgres": {
+   "name": "PostgreSQL"
+  },
+  "predictable-labs/ryugraph": {
+   "name": "MIT"
+  },
+  "rogerbinns/apsw": {
+   "name": "custom (APSW licence)"
+  },
+  "surrealdb/surrealdb": {
+   "name": "BSL-1.1"
+  },
+  "jean-pierreboth/hnswlib-rs": {
+   "name": "Apache-2.0 OR MIT"
+  },
+  "meilisearch/meilisearch": {
+   "name": "MIT and BUSL-1.1"
+  },
+  "napi-rs/napi-rs": {
+   "name": "MIT"
+  },
+  "pgvector/pgvector": {
+   "name": "PostgreSQL"
+  },
+  "scylladb/vector-store": {
+   "name": "ScyllaDB source-available licence"
+  },
+  "weaviate/weaviate": {
+   "name": "BSD-3-Clause and Weaviate License"
+  }
+ },
+ "web_failed": {
+  "https://proceedings.neurips.cc/paper_files/paper/2019/file/09853c7fb1d3f8ee67a61b6bf4a7f8e6-Paper.pdf": "timed out from this machine twice; OpenAlex and Semantic Scholar list the paper as NeurIPS 2019"
+ }
+}

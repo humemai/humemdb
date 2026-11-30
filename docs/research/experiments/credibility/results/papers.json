@@ -1,0 +1,481 @@
+{
+ "2504.03182": {
+  "arxiv": "2504.03182",
+  "citing": {
+   "candidates": [
+    {
+     "shared_surname": true,
+     "title": "GRBench: A Comprehensive Benchmark Evaluation for Graph-relational Data Management",
+     "venue": "arXiv.org",
+     "year": 2026
+    },
+    {
+     "shared_surname": false,
+     "title": "Text2GraphQuery-Bench: A Text to Graph Query Benchmark",
+     "venue": "",
+     "year": 2026
+    }
+   ],
+   "citations_read": 8,
+   "status": 200
+  },
+  "documents": [
+   "docs/research/engine-prior-work.md"
+  ],
+  "github_search": {
+   "query": "Graphiti Bridging Graph and Relational Database Queries",
+   "top": [],
+   "total": 0
+  },
+  "meta": {
+   "authors": [
+    "Yang He",
+    "Ruijie Fang",
+    "Isil Dillig",
+    "Yuepeng Wang"
+   ],
+   "code_in_record": [],
+   "comment": "44 pages, 23 figures, 5 tables, PLDI 2025",
+   "doi": null,
+   "journal_ref": null,
+   "published": "2025-04-04",
+   "title": "Graphiti: Bridging Graph and Relational Database Queries",
+   "updated": "2025-04-04",
+   "version": "1"
+  },
+  "openalex": {
+   "status": 200,
+   "works": [
+    {
+     "cited_by": 9,
+     "doi": "https://doi.org/10.1145/3729319",
+     "id": "https://openalex.org/W4411267937",
+     "retracted": false,
+     "sources": [
+      {
+       "name": "Proceedings of the ACM on Programming Languages",
+       "type": "journal",
+       "version": "publishedVersion"
+      },
+      {
+       "name": "arXiv",
+       "type": "repository",
+       "version": "submittedVersion"
+      }
+     ],
+     "type": "article",
+     "year": 2025
+    }
+   ]
+  },
+  "semantic": {
+   "citationCount": 8,
+   "externalIds": {
+    "ArXiv": "2504.03182",
+    "CorpusId": 277595969,
+    "DBLP": "journals/corr/abs-2504-03182",
+    "DOI": "10.1145/3729319"
+   },
+   "journal": {
+    "name": "Proceedings of the ACM on Programming Languages",
+    "pages": "1716 - 1740",
+    "volume": "9"
+   },
+   "openAccessPdf": {
+    "license": "CCBY",
+    "status": "GOLD",
+    "url": "https://dl.acm.org/doi/pdf/10.1145/3729319"
+   },
+   "paperId": "778b9fb9fe2b30e6071d406d3abbbb82491ad070",
+   "publicationDate": "2025-04-04",
+   "publicationTypes": [
+    "JournalArticle",
+    "Review"
+   ],
+   "publicationVenue": null,
+   "title": "Graphiti: Bridging Graph and Relational Database Queries",
+   "venue": "Proc. ACM Program. Lang.",
+   "year": 2025
+  },
+  "text": {
+   "code": [
+    {
+     "before": "oi.org/10.1145/3563336 https://doi.org/10.1145/3563336 Liang (2025) Jerry Liang. 2025. openCypher Transpiler. ",
+     "link": "github.com/microsoft/openCypherTranspiler",
+     "own_wording": false
+    },
+    {
+     "before": "r. Tip: You can select the relevant text first, to include it in your report. Our team has already identified ",
+     "link": "github.com/arXiv/html_feedback/issues",
+     "own_wording": false
+    },
+    {
+     "before": "ibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion , and welcome ",
+     "link": "github.com/brucemiller/LaTeXML/issues",
+     "own_wording": false
+    }
+   ],
+   "kind": "html"
+  },
+  "title": "Graphiti: Bridging Graph and Relational Database Queries"
+ },
+ "2508.03978": {
+  "arxiv": "2508.03978",
+  "citing": {
+   "candidates": [],
+   "citations_read": 1,
+   "status": 200
+  },
+  "documents": [
+   "docs/research/engine-prior-work.md"
+  ],
+  "github_search": {
+   "query": "Raqlet Cross-Paradigm Compilation for Recursive Queries",
+   "top": [],
+   "total": 0
+  },
+  "meta": {
+   "authors": [
+    "Amir Shaikhha",
+    "Youning Xia",
+    "Meisam Tarabkhah",
+    "Jazal Saleem",
+    "Anna Herlihy"
+   ],
+   "code_in_record": [],
+   "comment": null,
+   "doi": null,
+   "journal_ref": null,
+   "published": "2025-08-06",
+   "title": "Raqlet: Cross-Paradigm Compilation for Recursive Queries",
+   "updated": "2025-08-06",
+   "version": "1"
+  },
+  "openalex": {
+   "status": 200,
+   "works": []
+  },
+  "semantic": {
+   "citationCount": 1,
+   "externalIds": {
+    "ArXiv": "2508.03978",
+    "CorpusId": 280536790,
+    "DBLP": "conf/cidr/ShaikhhaXTSH26",
+    "DOI": "10.48550/arXiv.2508.03978"
+   },
+   "journal": {
+    "name": "ArXiv",
+    "volume": "abs/2508.03978"
+   },
+   "openAccessPdf": {
+    "license": null,
+    "status": null,
+    "url": ""
+   },
+   "paperId": "32624c0577b8928991b2086709c12db4110fdf4c",
+   "publicationDate": "2025-08-06",
+   "publicationTypes": [
+    "JournalArticle",
+    "Conference"
+   ],
+   "publicationVenue": {
+    "alternate_names": [
+     "CIDR",
+     "Conf Innov Data Syst Res"
+    ],
+    "id": "528ced1f-e949-4e1a-8fee-2ffbf0be551d",
+    "name": "Conference on Innovative Data Systems Research",
+    "type": "conference",
+    "url": "http://cidrdb.org/"
+   },
+   "title": "Raqlet: Cross-Paradigm Compilation for Recursive Queries",
+   "venue": "Conference on Innovative Data Systems Research",
+   "year": 2025
+  },
+  "text": {
+   "code": [
+    {
+     "before": "r. Tip: You can select the relevant text first, to include it in your report. Our team has already identified ",
+     "link": "github.com/arXiv/html_feedback/issues",
+     "own_wording": false
+    },
+    {
+     "before": "ibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion , and welcome ",
+     "link": "github.com/brucemiller/LaTeXML/issues",
+     "own_wording": false
+    }
+   ],
+   "kind": "html"
+  },
+  "title": "Raqlet: Cross-Paradigm Compilation for Recursive Queries"
+ },
+ "grades17-cytosm": {
+  "citing": {
+   "candidates": [
+    {
+     "shared_surname": false,
+     "title": "The Query Translation Landscape: a Survey",
+     "venue": "arXiv.org",
+     "year": 2019
+    },
+    {
+     "shared_surname": false,
+     "title": "Query, Analysis, and Benchmarking Techniques for Evolving Property Graphs of Software Systems",
+     "venue": "",
+     "year": 2019
+    }
+   ],
+   "citations_read": 21,
+   "status": 200
+  },
+  "documents": [
+   "docs/research/engine-prior-work.md"
+  ],
+  "github_search": {
+   "query": "Cytosm Declarative Property Graph Queries Without Data Migration",
+   "top": [],
+   "total": 0
+  },
+  "openalex": {
+   "status": 200,
+   "works": [
+    {
+     "cited_by": 23,
+     "doi": "https://doi.org/10.1145/3078447.3078451",
+     "id": "https://openalex.org/W2623585354",
+     "retracted": false,
+     "sources": [
+      {
+       "name": null,
+       "type": null,
+       "version": "publishedVersion"
+      },
+      {
+       "name": "Explore Bristol Research",
+       "type": "repository",
+       "version": "submittedVersion"
+      }
+     ],
+     "type": "conference-paper",
+     "year": 2017
+    }
+   ]
+  },
+  "semantic": {
+   "citationCount": 21,
+   "externalIds": {
+    "CorpusId": 2339994,
+    "DBLP": "conf/grades/SteerALCVV17",
+    "DOI": "10.1145/3078447.3078451",
+    "MAG": "2623585354"
+   },
+   "journal": {
+    "name": "Proceedings of the Fifth International Workshop on Graph Data-management Experiences & Systems"
+   },
+   "matchScore": 286.48022,
+   "paperId": "30bf7d1694641f6bb3289d980a2326183ad560f0",
+   "publicationTypes": [
+    "Book",
+    "JournalArticle"
+   ],
+   "publicationVenue": null,
+   "title": "Cytosm: Declarative Property Graph Queries Without Data Migration",
+   "venue": "GRADES@SIGMOD/PODS",
+   "year": 2017
+  },
+  "title": "Cytosm: Declarative Property Graph Queries Without Data Migration"
+ },
+ "pvldb13-p1891": {
+  "citing": {
+   "candidates": [
+    {
+     "shared_surname": false,
+     "title": "Hierarchical Querying in Genealogical Databases-A Comparative Study of Recursive CTEs, Path Enumeration, and Self-Joins in PostgreSQL",
+     "venue": "2026 11th International Conference on Business and Industrial Research (ICBIR)",
+     "year": 2026
+    },
+    {
+     "shared_surname": false,
+     "title": "Reproducible Prototyping of Query Optimizer Components",
+     "venue": "SIGMOD Conference Companion",
+     "year": 2025
+    },
+    {
+     "shared_surname": false,
+     "title": "A Comparative Study of Data Structure for Efficient Query Processing",
+     "venue": "2025 First International Conference on Advances in Computer Science, Electrical, Electronics, and Communication Technologies (CE2CT)",
+     "year": 2025
+    },
+    {
+     "shared_surname": false,
+     "title": "Attempts in Worst-Case Optimal Joins on Relational Data Systems: A Literature Survey",
+     "venue": "International Conference on Cloud Computing Technologies and Applications",
+     "year": 2023
+    },
+    {
+     "shared_surname": false,
+     "title": "The LDBC Social Network Benchmark: Business Intelligence Workload",
+     "venue": "Proceedings of the VLDB Endowment",
+     "year": 2022
+    },
+    {
+     "shared_surname": false,
+     "title": "LSQB: a large-scale subgraph query benchmark",
+     "venue": "GRADES-NDA@SIGMOD",
+     "year": 2021
+    }
+   ],
+   "citations_read": 90,
+   "status": 200
+  },
+  "documents": [
+   "docs/research/engine-prior-work.md"
+  ],
+  "github_search": {
+   "query": "Adopting Worst-Case Optimal Joins in Relational Database Systems",
+   "top": [],
+   "total": 0
+  },
+  "openalex": {
+   "status": 200,
+   "works": [
+    {
+     "cited_by": 116,
+     "doi": "https://doi.org/10.14778/3407790.3407797",
+     "id": "https://openalex.org/W3094660140",
+     "retracted": false,
+     "sources": [
+      {
+       "name": "Proceedings of the VLDB Endowment",
+       "type": "conference",
+       "version": "publishedVersion"
+      },
+      {
+       "name": "Zenodo (CERN European Organization for Nuclear Research)",
+       "type": "repository",
+       "version": "submittedVersion"
+      }
+     ],
+     "type": "article",
+     "year": 2020
+    }
+   ]
+  },
+  "semantic": {
+   "citationCount": 90,
+   "externalIds": {
+    "CorpusId": 221115321,
+    "DBLP": "journals/pvldb/FreitagBSKN20",
+    "DOI": "10.14778/3407790.3407797",
+    "MAG": "3094660140"
+   },
+   "journal": {
+    "name": "Proceedings of the VLDB Endowment",
+    "pages": "1891 - 1904",
+    "volume": "13"
+   },
+   "matchScore": 244.21776,
+   "paperId": "cbcf31491afbc03826603dff3827e7ec3de41949",
+   "publicationTypes": [
+    "JournalArticle"
+   ],
+   "publicationVenue": {
+    "alternate_names": [
+     "Proceedings of The Vldb Endowment",
+     "Proc VLDB Endow",
+     "Proc Vldb Endow"
+    ],
+    "alternate_urls": [
+     "http://portal.acm.org/toc.cfm?CFID=21632689&CFTOKEN=99329904&WantType=Affiliated%20Organizations&coll=ACM&dl=ACM&id=J1174&idx=J1174&part=affil&title=VLDB%20Endowment&type=periodical"
+    ],
+    "id": "fcbcaf18-8ab1-43e1-a973-604bbc7e344e",
+    "issn": "2150-8097",
+    "name": "Proceedings of the VLDB Endowment",
+    "type": "journal",
+    "url": "http://dl.acm.org/toc.cfm?id=J1174"
+   },
+   "title": "Adopting worst-case optimal joins in relational database systems",
+   "venue": "Proceedings of the VLDB Endowment",
+   "year": 2020
+  },
+  "title": "Adopting Worst-Case Optimal Joins in Relational Database Systems"
+ },
+ "pvldb15-p3762": {
+  "citing": {
+   "candidates": [],
+   "citations_read": 14,
+   "status": 200
+  },
+  "documents": [
+   "docs/research/engine-prior-work.md"
+  ],
+  "github_search": {
+   "query": "Modern techniques for querying graph-structured relations",
+   "top": [],
+   "total": 0
+  },
+  "openalex": {
+   "status": 200,
+   "works": [
+    {
+     "cited_by": 13,
+     "doi": "https://doi.org/10.14778/3554821.3554894",
+     "id": "https://openalex.org/W4312312306",
+     "retracted": false,
+     "sources": [
+      {
+       "name": "Proceedings of the VLDB Endowment",
+       "type": "conference",
+       "version": "publishedVersion"
+      },
+      {
+       "name": "PolyPublie (École Polytechnique de Montréal)",
+       "type": "repository",
+       "version": "submittedVersion"
+      }
+     ],
+     "type": "article",
+     "year": 2022
+    }
+   ]
+  },
+  "semantic": {
+   "citationCount": 14,
+   "externalIds": {
+    "CorpusId": 252066740,
+    "DBLP": "journals/pvldb/MhedhbiS22",
+    "DOI": "10.14778/3554821.3554894"
+   },
+   "journal": {
+    "name": "Proc. VLDB Endow.",
+    "pages": "3762-3765",
+    "volume": "15"
+   },
+   "matchScore": 279.59088,
+   "paperId": "20ce53608f3fef112b93bf660c53d47c736d77b6",
+   "publicationTypes": [
+    "JournalArticle",
+    "Review"
+   ],
+   "publicationVenue": {
+    "alternate_names": [
+     "Proceedings of The Vldb Endowment",
+     "Proc VLDB Endow",
+     "Proc Vldb Endow"
+    ],
+    "alternate_urls": [
+     "http://portal.acm.org/toc.cfm?CFID=21632689&CFTOKEN=99329904&WantType=Affiliated%20Organizations&coll=ACM&dl=ACM&id=J1174&idx=J1174&part=affil&title=VLDB%20Endowment&type=periodical"
+    ],
+    "id": "fcbcaf18-8ab1-43e1-a973-604bbc7e344e",
+    "issn": "2150-8097",
+    "name": "Proceedings of the VLDB Endowment",
+    "type": "journal",
+    "url": "http://dl.acm.org/toc.cfm?id=J1174"
+   },
+   "title": "Modern Techniques for Querying Graph-Structured Relations: Foundations, System Implementations, and Open Challenges",
+   "venue": "Proceedings of the VLDB Endowment",
+   "year": 2022
+  },
+  "title": "Modern techniques for querying graph-structured relations: foundations, system implementations, and open challenges"
+ }
+}

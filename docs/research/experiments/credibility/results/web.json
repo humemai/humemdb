@@ -1,0 +1,362 @@
+{
+ "https://age.apache.org/age-manual/master/intro/graphs.html": {
+  "bytes": 25576,
+  "status": 200,
+  "title": "Graphs &mdash; Apache AGE master documentation"
+ },
+ "https://betakit.com/apple-strikes-deal-to-acquire-canadian-database-software-startup-kuzu/": {
+  "bytes": 117563,
+  "status": 200,
+  "title": "Apple strikes deal to acquire Canadian database software startup Kuzu | BetaKit"
+ },
+ "https://blog.ladybugdb.com/post/ladybug-0-22-0-release/": {
+  "bytes": 19723,
+  "status": 200,
+  "title": "LadybugDB v0.22.0 Release - Halloween Edition"
+ },
+ "https://code.claude.com/docs/en/memory": {
+  "bytes": 525223,
+  "status": 200,
+  "title": "How Claude remembers your project - Claude Code Docs"
+ },
+ "https://colliery-io.github.io/graphqlite/explanation/storage-model/": {
+  "bytes": 104271,
+  "status": 200,
+  "title": "Storage Model | GraphQLite"
+ },
+ "https://crates.io/crates/decypher": {
+  "bytes": 20694,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/drasi-query-gql": {
+  "bytes": 23517,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/frogql": {
+  "bytes": 43406,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/grafeo": {
+  "bytes": 170772,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/open-cypher": {
+  "bytes": 17662,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/opencypher": {
+  "bytes": 8567,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/selene-db-gql": {
+  "bytes": 8318,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/surrealdb-gql": {
+  "bytes": 24821,
+  "status": 200,
+  "title": null
+ },
+ "https://crates.io/crates/uni-cypher": {
+  "bytes": 72705,
+  "status": 200,
+  "title": null
+ },
+ "https://developers.sap.com/tutorials/hana-graph-overview-setup": {
+  "bytes": 187373,
+  "status": 200,
+  "title": "Create an SAP HANA Graph Workspace | SAP Developer Center"
+ },
+ "https://doc.rust-lang.org/cargo/reference/resolver.html#links": {
+  "bytes": 61760,
+  "status": 200,
+  "title": "Dependency Resolution - The Cargo Book"
+ },
+ "https://docs.cloud.google.com/bigquery/docs/release-notes": {
+  "bytes": 704717,
+  "status": 200,
+  "title": "BigQuery release notes &nbsp;|&nbsp; Google Cloud Documentation"
+ },
+ "https://docs.cloud.google.com/spanner/docs/graph/insert-update-delete-data": {
+  "bytes": 429533,
+  "status": 200,
+  "title": "Manage Spanner Graph data &nbsp;|&nbsp; Google Cloud Documentation"
+ },
+ "https://docs.cloud.google.com/spanner/docs/graph/manage-schemaless-data": {
+  "bytes": 369956,
+  "status": 200,
+  "title": "Manage schemaless data &nbsp;|&nbsp; Spanner &nbsp;|&nbsp; Google Cloud Documentation"
+ },
+ "https://docs.dgraph.io/dql/dql-schema": {
+  "bytes": 61645,
+  "status": 200,
+  "title": "Schema | Dgraph Documentation"
+ },
+ "https://docs.falkordb.com/design": {
+  "bytes": 233178,
+  "status": 200,
+  "title": "FalkorDB Architecture and Design Principles - FalkorDB Docs"
+ },
+ "https://docs.helix-db.com/database/helix-db/start-here/local-development/embedded-database": {
+  "bytes": 363416,
+  "status": 200,
+  "title": "Embedded database - HelixDB Docs"
+ },
+ "https://docs.ladybugdb.com/concurrency/": {
+  "bytes": 95011,
+  "status": 200,
+  "title": "Connections & Concurrency | Ladybug"
+ },
+ "https://docs.ladybugdb.com/integrations/postgres/": {
+  "bytes": 94298,
+  "status": 200,
+  "title": "PostgreSQL Extension (pg_ladybug) | Ladybug"
+ },
+ "https://docs.letta.com/letta-code/memory": {
+  "bytes": 77005,
+  "status": 200,
+  "title": "Memory & dreaming | Letta Docs"
+ },
+ "https://docs.openclaw.ai/concepts/memory": {
+  "bytes": 299513,
+  "status": 200,
+  "title": "Memory overview - OpenClaw"
+ },
+ "https://docs.oracle.com/en/database/oracle/property-graph/26.1/spgdg/sql-property-graphs.html": {
+  "bytes": 7525,
+  "status": 200,
+  "title": "Part II SQL Property Graphs"
+ },
+ "https://docs.puppygraph.com/modeling/building-a-graph/": {
+  "bytes": 291170,
+  "status": 200,
+  "title": "Building a Graph - PuppyGraph Docs"
+ },
+ "https://docs.turso.tech/tursodb/cdc": {
+  "bytes": 220342,
+  "status": 200,
+  "title": "Change Data Capture - Turso"
+ },
+ "https://duckdb.org/2026/08/25/how-duckdb-runs-recursive-ctes-faster": {
+  "bytes": 588531,
+  "status": 200,
+  "title": "How DuckDB Runs Recursive CTEs Faster – DuckDB"
+ },
+ "https://duckdb.org/2026/10/21/announcing-duckdb-200": {
+  "bytes": 597360,
+  "status": 200,
+  "title": "Announcing DuckDB 2.0.0 LTS “Cinnamon Teal” – DuckDB"
+ },
+ "https://duckpgq.org/documentation/property_graph/": {
+  "bytes": 99631,
+  "status": 200,
+  "title": "Property Graph - DuckPGQ"
+ },
+ "https://event.cwi.nl/grades/2017/04-Steer.pdf": {
+  "bytes": 697740,
+  "status": 200,
+  "title": null
+ },
+ "https://hermes-agent.nousresearch.com/docs/user-guide/features/memory": {
+  "bytes": 105104,
+  "status": 200,
+  "title": "Persistent Memory | Hermes Agent"
+ },
+ "https://issues.apache.org/jira/browse/SPARK-25994": {
+  "bytes": 81949,
+  "status": 200,
+  "title": "Loading..."
+ },
+ "https://learn.chatgpt.com/docs/customization/memories?surface=app": {
+  "bytes": 446276,
+  "status": 200,
+  "title": "Memories | ChatGPT Learn"
+ },
+ "https://learn.microsoft.com/en-us/fabric/graph/gql-graph-patterns": {
+  "bytes": 71146,
+  "status": 200,
+  "title": "GQL Graph Patterns for graph in Microsoft Fabric - Microsoft Fabric | Microsoft Learn"
+ },
+ "https://learn.microsoft.com/en-us/sql/relational-databases/graphs/sql-graph-architecture": {
+  "bytes": 69522,
+  "status": 200,
+  "title": "SQL Graph Architecture - SQL Server | Microsoft Learn"
+ },
+ "https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-sql-graph": {
+  "bytes": 55708,
+  "status": 200,
+  "title": "CREATE TABLE (SQL Graph) - SQL Server | Microsoft Learn"
+ },
+ "https://litestream.io/how-it-works/": {
+  "bytes": 28718,
+  "status": 200,
+  "title": "How it works - Litestream"
+ },
+ "https://memgraph.com/docs/fundamentals/data-types": {
+  "bytes": 535094,
+  "status": 200,
+  "title": "Data types"
+ },
+ "https://neo4j.com/blog/news/neo4j-virtual-graph-is-now-generally-available/": {
+  "bytes": 290931,
+  "status": 200,
+  "title": "Neo4j Virtual Graph is now generally available"
+ },
+ "https://neo4j.com/docs/cypher-manual/25/patterns/reference/match-modes-and-path-modes/": {
+  "bytes": 102607,
+  "status": 200,
+  "title": "Match modes and path modes - Cypher Manual"
+ },
+ "https://neo4j.com/docs/cypher-manual/current/schema/graph-types/": {
+  "bytes": 70110,
+  "status": 200,
+  "title": "Graph types - Cypher Manual"
+ },
+ "https://neo4j.com/docs/data-importer/current/mapping/": {
+  "bytes": 49045,
+  "status": 200,
+  "title": "Mapping - Neo4j Data Importer"
+ },
+ "https://neo4j.com/docs/getting-started/data-modeling/relational-to-graph-modeling/": {
+  "bytes": 57527,
+  "status": 200,
+  "title": "Modeling: relational to graph - Getting Started"
+ },
+ "https://neo4j.com/docs/virtual-graph/aura/schema-specification/": {
+  "bytes": 67302,
+  "status": 200,
+  "title": "Virtual Graph schema specification - Neo4j Virtual Graph"
+ },
+ "https://news.ycombinator.com/item?id=45753863": {
+  "bytes": 3482,
+  "status": 200,
+  "title": "https:&#x2F;&#x2F;ladybugdb.com&#x2F; is a fork of Kuzu. | Hacker News"
+ },
+ "https://news.ycombinator.com/item?id=45756024": {
+  "bytes": 5911,
+  "status": 200,
+  "title": "What kind of constraints can you add? Could I put a unique constraint on propert... | Hacker News"
+ },
+ "https://news.ycombinator.com/item?id=46167399": {
+  "bytes": 7772,
+  "status": 200,
+  "title": "I like the ambition behind this and the engineering effort shows — but I remain ... | Hacker News"
+ },
+ "https://pypi.org/project/apsw/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/duckdb/": {
+  "bytes": 625389,
+  "status": 200,
+  "title": "duckdb · PyPI"
+ },
+ "https://pypi.org/project/graphqlite/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/ladybug/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://pypi.org/project/sqlite-vec/": {
+  "bytes": 3038,
+  "status": 200,
+  "title": "Client Challenge"
+ },
+ "https://redis.io/blog/redisgraph-eol/": {
+  "bytes": 1553766,
+  "status": 200,
+  "title": "RedisGraph End-of-Life Announcement | Redis"
+ },
+ "https://sqlite.org/json1.html": {
+  "bytes": 71627,
+  "status": 200,
+  "title": "JSON Functions And Operators"
+ },
+ "https://sqlite.org/lang_altertable.html": {
+  "bytes": 432416,
+  "status": 200,
+  "title": "ALTER TABLE"
+ },
+ "https://sqlite.org/lang_createtrigger.html": {
+  "bytes": 535078,
+  "status": 200,
+  "title": "CREATE TRIGGER"
+ },
+ "https://sqlite.org/limits.html": {
+  "bytes": 21741,
+  "status": 200,
+  "title": "Implementation Limits For SQLite"
+ },
+ "https://sqlite.org/optoverview.html": {
+  "bytes": 73840,
+  "status": 200,
+  "title": "The SQLite Query Optimizer Overview"
+ },
+ "https://sqlite.org/sessionintro.html": {
+  "bytes": 28049,
+  "status": 200,
+  "title": "The Session Extension"
+ },
+ "https://surrealdb.com/docs/learn/data-models/graph/creating-relations": {
+  "bytes": 324737,
+  "status": 200,
+  "title": "Creating relations | Graph | SurrealDB Docs"
+ },
+ "https://surrealdb.com/docs/reference/query-language/statements/relate.md": {
+  "bytes": 66870,
+  "status": 200,
+  "title": null
+ },
+ "https://typedb.com/docs/core-concepts/typedb/databases/": {
+  "bytes": 127341,
+  "status": 200,
+  "title": "TypeDB | Docs > Core Concepts > TypeDB > Databases"
+ },
+ "https://www.aboutamazon.com/news/company-news/aws-ducklabs": {
+  "bytes": 192498,
+  "status": 200,
+  "title": "AWS to acquire DuckLabs, the company behind DuckDB"
+ },
+ "https://www.geldata.com/p/sunset": {
+  "bytes": 128874,
+  "status": 200,
+  "title": "Gel joins Vercel | Gel Blog"
+ },
+ "https://www.postgresql.org/about/news/agensgraph-218-released-graph-database-on-postgresql-18-with-expanded-iso-gql-support-3437/": {
+  "bytes": 12847,
+  "status": 200,
+  "title": "PostgreSQL: AgensGraph 2.18 Released: Graph Database on PostgreSQL 18 with Expanded ISO GQL Support"
+ },
+ "https://www.postgresql.org/message-id/CAAKRu_bEtjWYWhYxSo0o_t3DaZYRQd5PkC0abA0g9Mp4%2BovH0w%40mail.gmail.com": {
+  "bytes": 23259,
+  "status": 200,
+  "title": "PostgreSQL: Re: PGQ catalog representation and pg_dump support"
+ },
+ "https://www.prnewswire.com/news-releases/istari-digital-acquires-dgraph-to-strengthen-data-foundation-for-ai-and-engineering-302593246.html": {
+  "bytes": 180568,
+  "status": 200,
+  "title": "Istari Digital Acquires Dgraph to Strengthen Data Foundation for AI and Engineering"
+ },
+ "https://www.vldb.org/pvldb/vol13/p1891-freitag.pdf": {
+  "bytes": 1011327,
+  "status": 200,
+  "title": null
+ },
+ "https://www.vldb.org/pvldb/vol15/p3762-mhedhbi.pdf": {
+  "bytes": 606325,
+  "status": 200,
+  "title": null
+ }
+}

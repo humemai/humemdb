@@ -1,0 +1,16 @@
+[
+ {"issue": "getzep/graphiti#1240", "quote": "A personal agent running on a laptop shouldn't need Docker or a database server"},
+ {"issue": "getzep/graphiti#2158", "quote": "Embedded, local-first Graphiti applications currently need a separate graph service"},
+ {"issue": "MemPalace/mempalace#1963", "quote": "ChromaDB's local PersistentClient is fundamentally single-process"},
+ {"issue": "thedotmack/claude-mem#3610", "quote": "a semantic search that is silently degraded"},
+ {"issue": "topoteretes/cognee#3708", "quote": "Kuzu worker crash leaves orphaned database lock"},
+ {"issue": "langchain-ai/langgraph#8757", "quote": "The embeddings of deleted items persist in the database indefinitely."},
+ {"issue": "langchain-ai/langgraph#8590", "quote": "can partially persist changes when a later operation in the same batch raises"},
+ {"issue": "NousResearch/hermes-agent#346", "quote": "it cannot express relationships between memories"},
+ {"issue": "mem0ai/mem0#4956", "quote": "contradictory memories accumulate over time instead of the newer fact superseding the older"},
+ {"issue": "getzep/graphiti#467", "quote": "LLM inference expenses are pretty high"},
+ {"issue": "thedotmack/claude-mem#2793", "quote": "Database grows unbounded"},
+ {"issue": "openclaw/openclaw#114612", "quote": "tables have no retention policy"},
+ {"issue": "anthropics/claude-code#99403", "quote": "MEMORY.md silently truncated when over size limit"},
+ {"issue": "cozodb/cozo#301", "quote": "Is cozo still being maintained?"}
+]

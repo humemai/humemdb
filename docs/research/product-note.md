@@ -49,7 +49,7 @@ Versions and licences were read from GitHub or the package index on 2026-11-30. 
 |---|---|---|---|---|
 | SQLite with vec1 or sqlite-vec | SQLite 3.54.1; sqlite-vec 0.1.9 | public domain; Apache-2.0 | the database plus a vector extension | no Cypher, no stated cross-structure contract; this is the baseline to beat |
 | DuckDB with extensions | 2.0.1 | MIT | analytical engine, vector and graph extensions | one process writes its file; built for analytics, not many small commits |
-| LadybugDB | 0.23.0 | MIT | embedded property graph database with Cypher | its own storage; relational tables of an application are not the source |
+| LadybugDB | 0.23.0 | MIT | embedded property graph database with Cypher | its own storage; its SQLite extension can also read an application's SQLite tables and replicate them (corrected 2026-11-30, [landscape note](landscape.md)) |
 | ArcadeDB (embedded) | 26.11.1 | Apache-2.0 | multi-model engine with documents, graph, vectors, SQL, and Cypher, in process through bindings | its own storage and a Java or native-image runtime; the closest feature match, so HumemDB must win on "ordinary SQLite file", not on features |
 | SurrealDB | 4.0.1 | not a standard OSI identifier on GitHub | multi-model, embedded or server, own query language | own storage and language |
 | LanceDB | 0.41.0 | Apache-2.0 | embedded vector and multimodal tables | no relational writes across structures (not checked beyond its description) |
@@ -57,6 +57,8 @@ Versions and licences were read from GitHub or the package index on 2026-11-30. 
 | Turso | 0.8.4 | MIT | SQLite rewrite in Rust, beta (blog) | a possible engine under HumemDB later |
 | CortexaDB, AgentDB, SochDB | 1.0.1; 0.7.0; 2.1.0 | MIT or Apache-2.0; Unlicense; AGPL-3.0 in the repository (its Python package says Apache-2.0) | embedded databases pitched at agent memory (self-report) | each claims "one embedded store for agent memory"; that phrase alone is not a difference |
 | PostgreSQL with pg_duckdb | PostgreSQL 19.0; pg_duckdb 1.2.2 (the pair not checked) | MIT for pg_duckdb | a server with an analytical engine inside | see above |
+
+A wider survey the same day ([landscape note](landscape.md)) found more projects that overlap this promise, and recommends narrowing it.
 
 ## The promise tried on three workloads
 

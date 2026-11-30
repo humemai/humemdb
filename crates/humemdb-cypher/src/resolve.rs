@@ -1,0 +1,1429 @@
+//! The binding stage, between the syntax tree and the plan.
+//!
+//! Every name is resolved once, against the mapping and the clause it is written in: labels to
+//! node sources, relationship types to relationship sources, variables to the scope of their
+//! clause, and properties to mapped columns with their types. What version 0 does not do is
+//! refused here, by its support matrix id and with the fix. Nothing is rendered here.
+//!
+//! As in Neo4j, a label, relationship type, or property that the mapping does not have matches
+//! nothing or reads null, with a [`Notice`]; a node with neither a label nor a relationship that
+//! fixes its table is refused, because it would scan every table.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::mapping::{Mapping, RelationshipOrigin, ValueType};
+use crate::syntax::{self, Span, ast};
+use crate::{Error, Semantic};
+
+pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
+
+/// An index into [`Bound::vars`].
+pub type VarId = usize;
+
+/// The Cypher type of a value, as far as the mapping and the query tell it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    Null,
+    Boolean,
+    Integer,
+    Float,
+    String,
+    Bytes,
+    Date,
+    DateTime,
+    /// A list or a map whose shape the mapping does not give.
+    Json,
+    List(Box<Type>),
+    Map,
+    Node,
+    Relationship,
+    /// Not known before the query runs (a parameter, a column without a declared type).
+    Any,
+}
+
+impl Type {
+    pub fn of(v: ValueType) -> Type {
+        match v {
+            ValueType::Integer => Type::Integer,
+            ValueType::Float => Type::Float,
+            ValueType::String => Type::String,
+            ValueType::Boolean => Type::Boolean,
+            ValueType::Bytes => Type::Bytes,
+            ValueType::Any => Type::Any,
+            ValueType::Json => Type::Json,
+            ValueType::Date => Type::Date,
+            ValueType::DateTime => Type::DateTime,
+        }
+    }
+
+    /// Carried in SQL as JSON text.
+    pub fn is_json(&self) -> bool {
+        matches!(
+            self,
+            Type::Json | Type::List(_) | Type::Map | Type::Node | Type::Relationship
+        )
+    }
+
+    pub fn element(&self) -> Type {
+        match self {
+            Type::List(t) => (**t).clone(),
+            _ => Type::Any,
+        }
+    }
+
+    fn is_number(&self) -> bool {
+        matches!(self, Type::Integer | Type::Float)
+    }
+
+    /// Two known types that no comparison in Cypher can find equal or ordered.
+    pub fn disjoint(&self, other: &Type) -> bool {
+        let known = |t: &Type| !matches!(t, Type::Null | Type::Any | Type::Json);
+        if !known(self) || !known(other) {
+            return false;
+        }
+        if self.is_number() && other.is_number() {
+            return false;
+        }
+        std::mem::discriminant(self) != std::mem::discriminant(other)
+    }
+}
+
+/// One way a relationship pattern can match: a relationship source of the mapping, read forwards
+/// (the pattern's left node is the source's `from` end) or backwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RelChoice {
+    pub source: usize,
+    pub forward: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum VarKind {
+    /// The node sources (indexes into `Mapping::nodes`) the variable can stand for.
+    Node {
+        labels: Vec<usize>,
+    },
+    /// The relationship sources the variable can stand for, and the hidden node variables that
+    /// `startNode()` and `endNode()` read.
+    Relationship {
+        sources: Vec<usize>,
+        start: Option<VarId>,
+        end: Option<VarId>,
+    },
+    Value(Type),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Var {
+    pub name: String,
+    pub kind: VarKind,
+    /// Not written in the query (an anonymous node, or the ends of a relationship).
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub rel: VarId,
+    pub choices: Vec<RelChoice>,
+    /// `Some` for `*m..n`; every hop may take any of `choices`.
+    pub length: Option<Length>,
+    pub node: VarId,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    pub start: VarId,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Clause {
+    Match {
+        optional: bool,
+        paths: Vec<Path>,
+        /// The `WHERE`, and the property maps of the patterns, as one predicate.
+        filter: Option<Expr>,
+    },
+    Unwind {
+        list: Expr,
+        var: VarId,
+    },
+    /// `WITH`, or the final `RETURN`.
+    Project(Projection),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub expr: Expr,
+    /// The column name: the alias, or the expression as written.
+    pub name: String,
+    /// The variable this item defines for the next clause.
+    pub var: VarId,
+    pub aggregate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Projection {
+    pub items: Vec<Item>,
+    pub distinct: bool,
+    pub aggregating: bool,
+    /// Sort keys may name the new variables or, without aggregation, the old ones.
+    pub order_by: Vec<(Expr, bool)>,
+    pub skip: Option<Expr>,
+    pub limit: Option<Expr>,
+    /// `WITH ... WHERE`, over the new variables.
+    pub filter: Option<Expr>,
+    /// The final `RETURN`.
+    pub last: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    List(Vec<Expr>),
+    Map(Vec<(String, Expr)>),
+    Param(String),
+    Var(VarId),
+    /// A mapped property of a node or relationship variable.
+    Prop(VarId, String),
+    /// A key of a map value.
+    Field(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
+    Unary(UnaryOp, Box<Expr>),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    IsNull(bool, Box<Expr>),
+    Call(Func, Vec<Expr>),
+    /// The aggregate, `DISTINCT`, and its argument (`None` for `count(*)`).
+    Agg(Agg, bool, Option<Box<Expr>>),
+    Case(Option<Box<Expr>>, Vec<(Expr, Expr)>, Option<Box<Expr>>),
+    /// A pattern as a predicate, with the property maps of its patterns.
+    Exists(Vec<Path>, Option<Box<Expr>>),
+    /// `v {.*, .key, key: expr}`: the variable, whether `.*` is written, and the entries.
+    MapProjection(VarId, bool, Vec<(String, Expr)>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Func {
+    Coalesce,
+    ToLower,
+    ToUpper,
+    Trim,
+    LTrim,
+    RTrim,
+    Size,
+    Head,
+    Last,
+    ToString,
+    ToInteger,
+    ToFloat,
+    Abs,
+    Labels,
+    Type,
+    Id,
+    Properties,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agg {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Collect,
+}
+
+/// What Neo4j would report as a notification: the query runs, and this part matches nothing or
+/// reads null.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    UnknownLabel(String),
+    UnknownRelationshipType(String),
+    UnknownProperty { variable: String, property: String },
+}
+
+/// A query with every name resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bound {
+    pub clauses: Vec<Clause>,
+    pub vars: Vec<Var>,
+    /// Parameter names, sorted.
+    pub parameters: Vec<String>,
+    pub notices: Vec<Notice>,
+}
+
+impl Bound {
+    /// The result columns: names and types.
+    pub fn columns(&self, m: &Mapping) -> Vec<(String, Type)> {
+        match self.clauses.last() {
+            Some(Clause::Project(p)) => p
+                .items
+                .iter()
+                .map(|i| (i.name.clone(), self.type_of(m, &i.expr)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The properties a node or relationship variable can have, in mapping order, with a type
+    /// (`Any` where its sources disagree).
+    pub fn properties(&self, m: &Mapping, v: VarId) -> Vec<(String, Type)> {
+        properties(m, &self.vars, v)
+    }
+
+    pub fn type_of(&self, m: &Mapping, e: &Expr) -> Type {
+        type_of(m, &self.vars, e)
+    }
+}
+
+fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {
+    let lists: Vec<&Vec<crate::mapping::Property>> = match &vars[v].kind {
+        VarKind::Node { labels } => labels.iter().map(|&i| &m.nodes[i].properties).collect(),
+        VarKind::Relationship { sources, .. } => sources
+            .iter()
+            .map(|&i| &m.relationships[i].properties)
+            .collect(),
+        VarKind::Value(_) => Vec::new(),
+    };
+    let mut out: Vec<(String, Type)> = Vec::new();
+    for ps in lists {
+        for p in ps {
+            let t = Type::of(p.value_type);
+            match out.iter_mut().find(|(n, _)| *n == p.name) {
+                Some((_, have)) if *have != t => *have = Type::Any,
+                Some(_) => {}
+                None => out.push((p.name.clone(), t)),
+            }
+        }
+    }
+    out
+}
+
+fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
+    let t = |x: &Expr| type_of(m, vars, x);
+    match e {
+        Expr::Null => Type::Null,
+        Expr::Bool(_) => Type::Boolean,
+        Expr::Int(_) => Type::Integer,
+        Expr::Float(_) => Type::Float,
+        Expr::Str(_) => Type::String,
+        Expr::List(items) => Type::List(Box::new(
+            items
+                .iter()
+                .map(t)
+                .find(|x| *x != Type::Null)
+                .unwrap_or(Type::Any),
+        )),
+        Expr::Map(_) | Expr::MapProjection(..) => Type::Map,
+        Expr::Param(_) | Expr::Field(..) => Type::Any,
+        Expr::Var(v) => match &vars[*v].kind {
+            VarKind::Node { .. } => Type::Node,
+            VarKind::Relationship { .. } => Type::Relationship,
+            VarKind::Value(t) => t.clone(),
+        },
+        Expr::Prop(v, name) => properties(m, vars, *v)
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map_or(Type::Null, |(_, t)| t),
+        Expr::Index(base, _) => t(base).element(),
+        Expr::Unary(UnaryOp::Not, _) => Type::Boolean,
+        Expr::Unary(_, x) => t(x),
+        Expr::Binary(op, a, b) => {
+            use BinaryOp as B;
+            let (ta, tb) = (t(a), t(b));
+            match op {
+                B::Add if ta == Type::String || tb == Type::String => Type::String,
+                B::Add | B::Subtract | B::Multiply | B::Divide | B::Modulo => {
+                    if ta == Type::Float || tb == Type::Float {
+                        Type::Float
+                    } else if ta == Type::Integer && tb == Type::Integer {
+                        Type::Integer
+                    } else {
+                        Type::Any
+                    }
+                }
+                B::Power => Type::Float,
+                _ => Type::Boolean,
+            }
+        }
+        Expr::IsNull(..) | Expr::Exists(..) => Type::Boolean,
+        Expr::Call(f, args) => match f {
+            Func::Coalesce => args
+                .iter()
+                .map(t)
+                .find(|x| *x != Type::Null)
+                .unwrap_or(Type::Null),
+            Func::ToLower
+            | Func::ToUpper
+            | Func::Trim
+            | Func::LTrim
+            | Func::RTrim
+            | Func::ToString
+            | Func::Type => Type::String,
+            Func::Size | Func::ToInteger => Type::Integer,
+            Func::ToFloat => Type::Float,
+            Func::Head | Func::Last => t(&args[0]).element(),
+            Func::Abs => t(&args[0]),
+            Func::Labels => Type::List(Box::new(Type::String)),
+            Func::Id => Type::Any,
+            Func::Properties => Type::Map,
+        },
+        Expr::Agg(a, _, arg) => match (a, arg) {
+            (Agg::Count, _) | (_, None) => Type::Integer,
+            (Agg::Avg, _) => Type::Float,
+            (Agg::Collect, Some(x)) => Type::List(Box::new(t(x))),
+            (_, Some(x)) => t(x),
+        },
+        Expr::Case(_, branches, otherwise) => branches
+            .iter()
+            .map(|(_, v)| t(v))
+            .chain(otherwise.iter().map(|x| t(x)))
+            .find(|x| *x != Type::Null)
+            .unwrap_or(Type::Null),
+    }
+}
+
+/// Resolve `query` (parsed from `text`) against `mapping`.
+pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Bound, Error> {
+    let mut r = Resolver {
+        text,
+        m: mapping,
+        vars: Vec::new(),
+        scope: BTreeMap::new(),
+        params: BTreeSet::new(),
+        notices: Vec::new(),
+    };
+    let mut clauses = Vec::new();
+    let n = query.clauses.len();
+    for (i, c) in query.clauses.iter().enumerate() {
+        clauses.push(match c {
+            ast::Clause::Match(mc) => r.match_clause(mc)?,
+            ast::Clause::Unwind(u) => {
+                let list = r.expr(&u.expression, false)?;
+                let t = type_of(r.m, &r.vars, &list).element();
+                if r.scope.contains_key(&u.variable.text) {
+                    return Err(r.semantic(
+                        "SyntaxError",
+                        format!("variable `{}` already declared", u.variable.text),
+                        u.variable.span,
+                    ));
+                }
+                let var = r.push(&u.variable.text, VarKind::Value(t), false);
+                r.scope.insert(u.variable.text.clone(), var);
+                Clause::Unwind { list, var }
+            }
+            ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
+            ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
+        });
+    }
+    Ok(Bound {
+        clauses,
+        vars: r.vars,
+        parameters: r.params.into_iter().collect(),
+        notices: r.notices,
+    })
+}
+
+const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
+const TEMPORAL_FIX: &str =
+    "pass the time as a parameter; mapped date and datetime columns compare as ISO-8601 text";
+const VECTOR_FIX: &str = "use CALL db.index.vector.queryNodes, the search procedure";
+const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
+
+struct Resolver<'a> {
+    text: &'a str,
+    m: &'a Mapping,
+    vars: Vec<Var>,
+    scope: BTreeMap<String, VarId>,
+    params: BTreeSet<String>,
+    notices: Vec<Notice>,
+}
+
+/// Node label sets while a pattern is narrowed: `None` is any label.
+type Labels = BTreeMap<VarId, Option<BTreeSet<usize>>>;
+
+impl Resolver<'_> {
+    fn semantic(&self, code: &'static str, message: String, span: Span) -> Error {
+        let (line, column) = span.line_column(self.text);
+        Error::Semantic(Semantic {
+            code,
+            message,
+            span,
+            line,
+            column,
+        })
+    }
+
+    fn refuse(&self, feature: &'static str, span: Span, fix: &'static str) -> Error {
+        syntax::refuse(self.text, feature, span, Some(fix)).into()
+    }
+
+    fn push(&mut self, name: &str, kind: VarKind, hidden: bool) -> VarId {
+        self.vars.push(Var {
+            name: name.to_string(),
+            kind,
+            hidden,
+        });
+        self.vars.len() - 1
+    }
+
+    fn lookup(&self, name: &str, span: Span) -> Result<VarId, Error> {
+        self.scope.get(name).copied().ok_or_else(|| {
+            self.semantic(
+                "SyntaxError",
+                format!("variable `{name}` not defined"),
+                span,
+            )
+        })
+    }
+
+    fn label_index(&self, label: &str) -> usize {
+        self.m
+            .nodes
+            .iter()
+            .position(|n| n.label == label)
+            .unwrap_or(usize::MAX)
+    }
+
+    fn end_labels(&self, c: &RelChoice) -> (usize, usize) {
+        let s = &self.m.relationships[c.source];
+        let (l, r) = if c.forward {
+            (&s.from.label, &s.to.label)
+        } else {
+            (&s.to.label, &s.from.label)
+        };
+        (self.label_index(l), self.label_index(r))
+    }
+
+    fn match_clause(&mut self, mc: &ast::Match) -> Result<Clause, Error> {
+        let (paths, mut filter) = self.bind_paths(&mc.patterns, false)?;
+        if let Some(w) = &mc.where_clause {
+            filter.push(self.expr(w, false)?);
+        }
+        Ok(Clause::Match {
+            optional: mc.optional,
+            paths,
+            filter: conjunction(filter),
+        })
+    }
+
+    /// Bind the variables of `patterns`, narrow the labels and relationship sources, and return
+    /// the paths and the predicates of their property maps. In a pattern predicate no variable
+    /// may be introduced by name.
+    fn bind_paths(
+        &mut self,
+        patterns: &[ast::PathPattern],
+        predicate: bool,
+    ) -> Result<(Vec<Path>, Vec<Expr>), Error> {
+        let mut labels: Labels = BTreeMap::new();
+        let mut fresh: Vec<(VarId, Span)> = Vec::new();
+        let mut maps: Vec<(VarId, &ast::Properties)> = Vec::new();
+        let mut paths = Vec::new();
+        for p in patterns {
+            let start = self.node(&p.start, predicate, &mut labels, &mut fresh)?;
+            if let Some(props) = &p.start.properties {
+                maps.push((start, props));
+            }
+            let mut steps = Vec::new();
+            for (rp, np) in &p.steps {
+                let rel = self.rel(rp, predicate)?;
+                if let Some(props) = &rp.properties {
+                    maps.push((rel, props));
+                }
+                let choices = self.choices(rp)?;
+                let node = self.node(np, predicate, &mut labels, &mut fresh)?;
+                if let Some(props) = &np.properties {
+                    maps.push((node, props));
+                }
+                steps.push(Step {
+                    rel,
+                    choices,
+                    length: rp.length,
+                    node,
+                });
+            }
+            paths.push(Path { start, steps });
+        }
+        self.narrow(&mut paths, &mut labels);
+        for (v, span) in fresh {
+            match labels.get(&v).cloned().flatten() {
+                Some(set) => {
+                    self.vars[v].kind = VarKind::Node {
+                        labels: set.into_iter().collect(),
+                    }
+                }
+                None => return Err(self.refuse("read.match.unlabeled", span, UNLABELED_FIX)),
+            }
+        }
+        for path in &paths {
+            for s in &path.steps {
+                let mut sources: Vec<usize> = s.choices.iter().map(|c| c.source).collect();
+                sources.sort_unstable();
+                sources.dedup();
+                if let VarKind::Relationship {
+                    sources: have,
+                    start,
+                    end,
+                } = &mut self.vars[s.rel].kind
+                {
+                    *have = sources.clone();
+                    let (start, end) = (*start, *end);
+                    let ends = |from: bool| -> Vec<usize> {
+                        let mut v: Vec<usize> = sources
+                            .iter()
+                            .map(|&i| {
+                                let r = &self.m.relationships[i];
+                                self.label_index(if from { &r.from.label } else { &r.to.label })
+                            })
+                            .collect();
+                        v.sort_unstable();
+                        v.dedup();
+                        v
+                    };
+                    let (sl, el) = (ends(true), ends(false));
+                    if let Some(sv) = start {
+                        self.vars[sv].kind = VarKind::Node { labels: sl };
+                    }
+                    if let Some(ev) = end {
+                        self.vars[ev].kind = VarKind::Node { labels: el };
+                    }
+                }
+            }
+        }
+        let mut filter = Vec::new();
+        for (v, props) in maps {
+            match props {
+                ast::Properties::Parameter(p) => {
+                    return Err(self.refuse(
+                        "read.params",
+                        p.span,
+                        "write the properties in the pattern, as in {key: $value}",
+                    ));
+                }
+                ast::Properties::Map(entries) => {
+                    for (k, e) in entries {
+                        let value = self.expr(e, false)?;
+                        let prop = self.property(v, &k.text);
+                        filter.push(Expr::Binary(BinaryOp::Eq, Box::new(prop), Box::new(value)));
+                    }
+                }
+            }
+        }
+        Ok((paths, filter))
+    }
+
+    fn node(
+        &mut self,
+        np: &ast::NodePattern,
+        predicate: bool,
+        labels: &mut Labels,
+        fresh: &mut Vec<(VarId, Span)>,
+    ) -> Result<VarId, Error> {
+        let v = match np.variable.as_ref().and_then(|n| self.scope.get(&n.text)) {
+            Some(&v) => {
+                let VarKind::Node { labels: have } = &self.vars[v].kind else {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        format!("variable `{}` is not a node", self.vars[v].name),
+                        np.span,
+                    ));
+                };
+                if let Some(l) = &np.label {
+                    let want = self.label_index(&l.text);
+                    if have.as_slice() != [want] {
+                        return Err(self.refuse(
+                            "read.match.multi_label",
+                            l.span,
+                            "write the label where the variable is first matched",
+                        ));
+                    }
+                }
+                v
+            }
+            None => {
+                if predicate && np.variable.is_some() {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        "a pattern predicate cannot introduce a variable".into(),
+                        np.span,
+                    ));
+                }
+                let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
+                let hidden = np.variable.is_none();
+                let v = self.push(name, VarKind::Node { labels: Vec::new() }, hidden);
+                if !hidden {
+                    self.scope.insert(name.to_string(), v);
+                }
+                let set = np.label.as_ref().map(|l| {
+                    let i = self.label_index(&l.text);
+                    if i == usize::MAX {
+                        self.notices.push(Notice::UnknownLabel(l.text.clone()));
+                        BTreeSet::new()
+                    } else {
+                        BTreeSet::from([i])
+                    }
+                });
+                labels.insert(v, set);
+                fresh.push((v, np.span));
+                v
+            }
+        };
+        Ok(v)
+    }
+
+    fn rel(&mut self, rp: &ast::RelationshipPattern, predicate: bool) -> Result<VarId, Error> {
+        let Some(n) = &rp.variable else {
+            return Ok(self.push(
+                "",
+                VarKind::Relationship {
+                    sources: Vec::new(),
+                    start: None,
+                    end: None,
+                },
+                true,
+            ));
+        };
+        if self.scope.contains_key(&n.text) {
+            return Err(self.refuse(
+                "read.match.rel",
+                n.span,
+                "match the relationship once and carry it on with WITH",
+            ));
+        }
+        if predicate {
+            return Err(self.semantic(
+                "SyntaxError",
+                "a pattern predicate cannot introduce a variable".into(),
+                n.span,
+            ));
+        }
+        if rp.length.is_some() {
+            return Err(self.refuse(
+                "read.var_length.bounded",
+                n.span,
+                "leave the relationship of a variable-length pattern unnamed",
+            ));
+        }
+        let start = self.push("", VarKind::Node { labels: Vec::new() }, true);
+        let end = self.push("", VarKind::Node { labels: Vec::new() }, true);
+        let v = self.push(
+            &n.text,
+            VarKind::Relationship {
+                sources: Vec::new(),
+                start: Some(start),
+                end: Some(end),
+            },
+            false,
+        );
+        self.scope.insert(n.text.clone(), v);
+        Ok(v)
+    }
+
+    fn choices(&mut self, rp: &ast::RelationshipPattern) -> Result<Vec<RelChoice>, Error> {
+        for t in &rp.types {
+            if !self.m.relationships.iter().any(|r| r.rel_type == t.text) {
+                self.notices
+                    .push(Notice::UnknownRelationshipType(t.text.clone()));
+            }
+        }
+        let mut out = Vec::new();
+        for (i, s) in self.m.relationships.iter().enumerate() {
+            if !rp.types.is_empty() && !rp.types.iter().any(|t| t.text == s.rel_type) {
+                continue;
+            }
+            if rp.length.is_some() && s.from.label != s.to.label {
+                return Err(self.refuse(
+                    "read.var_length.bounded",
+                    rp.span,
+                    "name relationship types that join one label to itself",
+                ));
+            }
+            match rp.direction {
+                ast::Direction::Out => out.push(RelChoice {
+                    source: i,
+                    forward: true,
+                }),
+                ast::Direction::In => out.push(RelChoice {
+                    source: i,
+                    forward: false,
+                }),
+                ast::Direction::Either => {
+                    out.push(RelChoice {
+                        source: i,
+                        forward: true,
+                    });
+                    out.push(RelChoice {
+                        source: i,
+                        forward: false,
+                    });
+                }
+            }
+        }
+        if rp.length.is_some() {
+            let mut ls: Vec<&str> = out
+                .iter()
+                .map(|c| self.m.relationships[c.source].from.label.as_str())
+                .collect();
+            ls.dedup();
+            if ls.len() > 1 {
+                return Err(self.refuse(
+                    "read.var_length.bounded",
+                    rp.span,
+                    "name relationship types that join one label to itself",
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Keep the relationship sources whose ends fit the labels of the nodes, and the labels that
+    /// some relationship of the pattern reaches, until nothing changes.
+    fn narrow(&self, paths: &mut [Path], labels: &mut Labels) {
+        let fixed = |v: VarId, labels: &Labels, vars: &[Var]| -> Option<BTreeSet<usize>> {
+            match labels.get(&v) {
+                Some(s) => s.clone(),
+                None => match &vars[v].kind {
+                    VarKind::Node { labels } => Some(labels.iter().copied().collect()),
+                    _ => None,
+                },
+            }
+        };
+        loop {
+            let mut changed = false;
+            let mut reach: BTreeMap<VarId, BTreeSet<usize>> = BTreeMap::new();
+            for path in paths.iter_mut() {
+                let mut left = path.start;
+                for s in path.steps.iter_mut() {
+                    let (ll, rl) = (
+                        fixed(left, labels, &self.vars),
+                        fixed(s.node, labels, &self.vars),
+                    );
+                    let before = s.choices.len();
+                    s.choices.retain(|c| {
+                        let (a, b) = self.end_labels(c);
+                        ll.as_ref().is_none_or(|x| x.contains(&a))
+                            && rl.as_ref().is_none_or(|x| x.contains(&b))
+                    });
+                    changed |= before != s.choices.len();
+                    let mut ls = BTreeSet::new();
+                    let mut rs = BTreeSet::new();
+                    for c in &s.choices {
+                        let (a, b) = self.end_labels(c);
+                        ls.insert(a);
+                        rs.insert(b);
+                    }
+                    for (v, set) in [(left, ls), (s.node, rs)] {
+                        let e = reach.entry(v).or_insert_with(|| set.clone());
+                        *e = e.intersection(&set).copied().collect();
+                    }
+                    left = s.node;
+                }
+            }
+            for (v, set) in reach {
+                if let Some(slot) = labels.get_mut(&v) {
+                    let next = match slot {
+                        None => set,
+                        Some(have) => have.intersection(&set).copied().collect(),
+                    };
+                    if slot.as_ref() != Some(&next) {
+                        *slot = Some(next);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// A property of a node or relationship variable, or null with a notice when its sources
+    /// have no such property.
+    fn property(&mut self, v: VarId, name: &str) -> Expr {
+        if properties(self.m, &self.vars, v)
+            .iter()
+            .any(|(n, _)| n == name)
+        {
+            Expr::Prop(v, name.to_string())
+        } else {
+            self.notices.push(Notice::UnknownProperty {
+                variable: self.vars[v].name.clone(),
+                property: name.to_string(),
+            });
+            Expr::Null
+        }
+    }
+
+    fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {
+        let old = self.scope.clone();
+        let mut written: Vec<(Expr, String)> = Vec::new();
+        if p.star {
+            for (name, &v) in &old {
+                if !self.vars[v].hidden {
+                    written.push((Expr::Var(v), name.clone()));
+                }
+            }
+        }
+        for it in &p.items {
+            let e = self.expr(&it.expression, true)?;
+            let name = it
+                .alias
+                .as_ref()
+                .map_or_else(|| it.text.clone(), |a| a.text.clone());
+            written.push((e, name));
+        }
+        let mut items = Vec::new();
+        let mut scope = BTreeMap::new();
+        for (expr, name) in written {
+            let kind = match &expr {
+                Expr::Var(v) => match self.vars[*v].kind.clone() {
+                    VarKind::Relationship {
+                        sources,
+                        start,
+                        end,
+                    } => VarKind::Relationship {
+                        sources,
+                        start: start.map(|s| self.copy(s)),
+                        end: end.map(|s| self.copy(s)),
+                    },
+                    k => k,
+                },
+                e => VarKind::Value(type_of(self.m, &self.vars, e)),
+            };
+            let var = self.push(&name, kind, false);
+            if scope.insert(name.clone(), var).is_some() {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("multiple result columns with the same name `{name}`"),
+                    p.span,
+                ));
+            }
+            let aggregate = has_aggregate(&expr);
+            items.push(Item {
+                expr,
+                name,
+                var,
+                aggregate,
+            });
+        }
+        let aggregating = items.iter().any(|i| i.aggregate);
+        let mut sort_scope = old;
+        sort_scope.extend(scope.clone());
+        self.scope = sort_scope;
+        let mut order_by = Vec::new();
+        for s in &p.order_by {
+            let mut e = self.expr(&s.expression, true)?;
+            if let Some(it) = items.iter().find(|it| it.expr == e) {
+                e = Expr::Var(it.var);
+            }
+            order_by.push((e, s.descending));
+        }
+        let skip = p.skip.as_ref().map(|e| self.expr(e, false)).transpose()?;
+        let limit = p.limit.as_ref().map(|e| self.expr(e, false)).transpose()?;
+        self.scope = scope;
+        let filter = p
+            .where_clause
+            .as_ref()
+            .map(|e| self.expr(e, false))
+            .transpose()?;
+        Ok(Projection {
+            items,
+            distinct: p.distinct,
+            aggregating,
+            order_by,
+            skip,
+            limit,
+            filter,
+            last,
+        })
+    }
+
+    fn copy(&mut self, v: VarId) -> VarId {
+        let var = self.vars[v].clone();
+        self.vars.push(var);
+        self.vars.len() - 1
+    }
+
+    fn exprs(&mut self, es: &[ast::Expr], agg: bool) -> Result<Vec<Expr>, Error> {
+        es.iter().map(|e| self.expr(e, agg)).collect()
+    }
+
+    fn boxed(&mut self, e: &ast::Expr, agg: bool) -> Result<Box<Expr>, Error> {
+        Ok(Box::new(self.expr(e, agg)?))
+    }
+
+    fn expr(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
+        use ast::ExprKind as K;
+        Ok(match &e.kind {
+            K::Null => Expr::Null,
+            K::Bool(b) => Expr::Bool(*b),
+            K::Integer(i) => Expr::Int(*i),
+            K::Float(f) => Expr::Float(*f),
+            K::String(s) => Expr::Str(s.clone()),
+            K::List(items) => Expr::List(self.exprs(items, agg)?),
+            K::Map(entries) => {
+                let mut out = Vec::new();
+                for (k, v) in entries {
+                    out.push((k.text.clone(), self.expr(v, agg)?));
+                }
+                Expr::Map(out)
+            }
+            K::Parameter(name) => {
+                self.params.insert(name.clone());
+                Expr::Param(name.clone())
+            }
+            K::Variable(name) => Expr::Var(self.lookup(name, e.span)?),
+            K::Property(base, key) => match self.expr(base, agg)? {
+                Expr::Var(v) if !matches!(self.vars[v].kind, VarKind::Value(_)) => {
+                    self.property(v, &key.text)
+                }
+                b => Expr::Field(Box::new(b), key.text.clone()),
+            },
+            K::Index(base, index) => Expr::Index(self.boxed(base, agg)?, self.boxed(index, agg)?),
+            K::Unary(op, x) => Expr::Unary(*op, self.boxed(x, agg)?),
+            K::Binary(op, a, b) => {
+                let (a, b) = (self.boxed(a, agg)?, self.boxed(b, agg)?);
+                self.check_binary(*op, &a, &b, e.span)?;
+                Expr::Binary(*op, a, b)
+            }
+            K::IsNull { negated, operand } => Expr::IsNull(*negated, self.boxed(operand, agg)?),
+            K::Function {
+                name,
+                distinct,
+                arguments,
+            } => self.function(name, *distinct, arguments, agg, e.span)?,
+            K::CountStar => {
+                if !agg {
+                    return Err(self.no_aggregate(e.span));
+                }
+                Expr::Agg(Agg::Count, false, None)
+            }
+            K::Case {
+                subject,
+                branches,
+                otherwise,
+            } => {
+                let subject = subject.as_ref().map(|s| self.boxed(s, agg)).transpose()?;
+                let mut bs = Vec::new();
+                for (w, t) in branches {
+                    bs.push((self.expr(w, agg)?, self.expr(t, agg)?));
+                }
+                let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
+                Expr::Case(subject, bs, otherwise)
+            }
+            K::Pattern(p) => {
+                let (paths, filter) = self.bind_paths(std::slice::from_ref(p), true)?;
+                Expr::Exists(paths, conjunction(filter).map(Box::new))
+            }
+            K::MapProjection { base, items } => {
+                let v = self.lookup(&base.text, base.span)?;
+                if matches!(self.vars[v].kind, VarKind::Value(_)) {
+                    return Err(self.refuse(
+                        "read.map_list",
+                        base.span,
+                        "project a node or relationship, or build the map with {key: value}",
+                    ));
+                }
+                let mut all = false;
+                let mut entries = Vec::new();
+                for it in items {
+                    match it {
+                        ast::MapProjectionItem::AllProperties => all = true,
+                        ast::MapProjectionItem::Property(k) => {
+                            let p = self.property(v, &k.text);
+                            entries.push((k.text.clone(), p));
+                        }
+                        ast::MapProjectionItem::Entry(k, x) => {
+                            entries.push((k.text.clone(), self.expr(x, agg)?))
+                        }
+                        ast::MapProjectionItem::Variable(n) => {
+                            entries.push((n.text.clone(), Expr::Var(self.lookup(&n.text, n.span)?)))
+                        }
+                    }
+                }
+                Expr::MapProjection(v, all, entries)
+            }
+        })
+    }
+
+    fn no_aggregate(&self, span: Span) -> Error {
+        self.semantic(
+            "SyntaxError",
+            "aggregation is not allowed here".into(),
+            span,
+        )
+    }
+
+    /// Comparisons and arithmetic whose operand types are known to differ: ordering them is
+    /// refused (the dialects order mixed types differently), and integer division by a literal
+    /// zero is the error Neo4j raises.
+    fn check_binary(&self, op: BinaryOp, a: &Expr, b: &Expr, span: Span) -> Result<(), Error> {
+        use BinaryOp as B;
+        let (ta, tb) = (
+            type_of(self.m, &self.vars, a),
+            type_of(self.m, &self.vars, b),
+        );
+        match op {
+            B::Lt | B::Le | B::Gt | B::Ge if ta.disjoint(&tb) => Err(self.refuse(
+                "read.where",
+                span,
+                "compare values of one type: convert one side with toInteger(), toFloat() or toString()",
+            )),
+            B::Divide | B::Modulo
+                if matches!(b, Expr::Int(0)) && ta != Type::Float && ta != Type::Null =>
+            {
+                Err(self.semantic(
+                    "ArithmeticError",
+                    "/ by zero".into(),
+                    span,
+                ))
+            }
+            B::Power if !matches!(b, Expr::Int(0..=16)) => Err(self.refuse(
+                "read.functions.scalar",
+                span,
+                "use a literal integer exponent from 0 to 16, or compute the power in the host",
+            )),
+            B::Add | B::Subtract | B::Multiply | B::Divide | B::Modulo
+                if ta.is_json() || tb.is_json() =>
+            {
+                Err(self.refuse(
+                    "read.map_list",
+                    span,
+                    "build the list in the host, or collect() the values",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn arity(
+        &self,
+        name: &ast::Name,
+        args: &[ast::Expr],
+        n: usize,
+        span: Span,
+    ) -> Result<(), Error> {
+        if args.len() == n {
+            Ok(())
+        } else {
+            Err(self.semantic(
+                "SyntaxError",
+                format!("{} takes {n} argument(s), not {}", name.text, args.len()),
+                span,
+            ))
+        }
+    }
+
+    fn function(
+        &mut self,
+        name: &ast::Name,
+        distinct: bool,
+        args: &[ast::Expr],
+        agg: bool,
+        span: Span,
+    ) -> Result<Expr, Error> {
+        let lower = name.text.to_ascii_lowercase();
+        let aggregate = match lower.as_str() {
+            "count" => Some(Agg::Count),
+            "sum" => Some(Agg::Sum),
+            "avg" => Some(Agg::Avg),
+            "min" => Some(Agg::Min),
+            "max" => Some(Agg::Max),
+            "collect" => Some(Agg::Collect),
+            _ => None,
+        };
+        if let Some(a) = aggregate {
+            if !agg {
+                return Err(self.no_aggregate(span));
+            }
+            self.arity(name, args, 1, span)?;
+            let arg = self.expr(&args[0], false)?;
+            return Ok(Expr::Agg(a, distinct, Some(Box::new(arg))));
+        }
+        if distinct {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("DISTINCT is only for aggregations, not {}", name.text),
+                span,
+            ));
+        }
+        let temporal = [
+            "datetime",
+            "date",
+            "time",
+            "localtime",
+            "localdatetime",
+            "duration",
+            "timestamp",
+        ];
+        if temporal
+            .iter()
+            .any(|t| lower == *t || lower.starts_with(&format!("{t}.")))
+        {
+            return Err(self.refuse("read.temporal", name.span, TEMPORAL_FIX));
+        }
+        if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
+            return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));
+        }
+        let simple = match lower.as_str() {
+            "coalesce" => Some(Func::Coalesce),
+            "tolower" => Some(Func::ToLower),
+            "toupper" => Some(Func::ToUpper),
+            "trim" => Some(Func::Trim),
+            "ltrim" => Some(Func::LTrim),
+            "rtrim" => Some(Func::RTrim),
+            "size" => Some(Func::Size),
+            "head" => Some(Func::Head),
+            "last" => Some(Func::Last),
+            "tostring" => Some(Func::ToString),
+            "tointeger" => Some(Func::ToInteger),
+            "tofloat" => Some(Func::ToFloat),
+            "abs" => Some(Func::Abs),
+            _ => None,
+        };
+        if let Some(f) = simple {
+            if f == Func::Coalesce {
+                if args.is_empty() {
+                    self.arity(name, args, 1, span)?;
+                }
+            } else {
+                self.arity(name, args, 1, span)?;
+            }
+            let args = self.exprs(args, agg)?;
+            if matches!(
+                f,
+                Func::ToLower | Func::ToUpper | Func::Trim | Func::LTrim | Func::RTrim
+            ) && type_of(self.m, &self.vars, &args[0]).is_json()
+            {
+                return Err(self.refuse("read.functions.scalar", span, FUNCTION_FIX));
+            }
+            return Ok(Expr::Call(f, args));
+        }
+        let graph = match lower.as_str() {
+            "labels" => Some(Func::Labels),
+            "type" => Some(Func::Type),
+            "id" | "elementid" => Some(Func::Id),
+            "properties" => Some(Func::Properties),
+            "startnode" | "endnode" => None,
+            _ => {
+                return Err(self.refuse("read.functions.scalar", name.span, FUNCTION_FIX));
+            }
+        };
+        self.arity(name, args, 1, span)?;
+        let arg = self.expr(&args[0], agg)?;
+        let Expr::Var(v) = arg else {
+            return Err(self.refuse(
+                "read.functions.graph",
+                span,
+                "pass a node or relationship variable",
+            ));
+        };
+        let kind = self.vars[v].kind.clone();
+        match (graph, kind) {
+            (Some(Func::Labels), VarKind::Node { .. })
+            | (Some(Func::Id | Func::Properties), VarKind::Node { .. })
+            | (Some(Func::Type | Func::Id | Func::Properties), VarKind::Relationship { .. }) => {
+                Ok(Expr::Call(graph.unwrap_or(Func::Id), vec![Expr::Var(v)]))
+            }
+            (None, VarKind::Relationship { start, end, .. }) => {
+                let side = if lower == "startnode" { start } else { end };
+                side.map(Expr::Var).ok_or_else(|| {
+                    self.refuse(
+                        "read.functions.graph",
+                        span,
+                        "name the relationship in its pattern",
+                    )
+                })
+            }
+            _ => Err(self.semantic(
+                "SyntaxError",
+                format!("{} does not take this argument", name.text),
+                span,
+            )),
+        }
+    }
+}
+
+fn has_aggregate(e: &Expr) -> bool {
+    match e {
+        Expr::Agg(..) => true,
+        Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(has_aggregate),
+        Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter().any(|(_, x)| has_aggregate(x)),
+        Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => has_aggregate(x),
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => has_aggregate(a) || has_aggregate(b),
+        Expr::Case(s, bs, o) => {
+            s.as_deref().is_some_and(has_aggregate)
+                || bs.iter().any(|(a, b)| has_aggregate(a) || has_aggregate(b))
+                || o.as_deref().is_some_and(has_aggregate)
+        }
+        _ => false,
+    }
+}
+
+fn conjunction(mut es: Vec<Expr>) -> Option<Expr> {
+    let first = if es.is_empty() {
+        return None;
+    } else {
+        es.remove(0)
+    };
+    Some(es.into_iter().fold(first, |a, b| {
+        Expr::Binary(BinaryOp::And, Box::new(a), Box::new(b))
+    }))
+}
+
+/// Whether a relationship source is a foreign key of its `from` table.
+pub fn is_foreign_key(m: &Mapping, source: usize) -> bool {
+    matches!(
+        m.relationships[source].origin,
+        RelationshipOrigin::ForeignKey { .. }
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::mapping::{Catalog, Column, ForeignKey, Table};
+
+    /// person(id, name, age), city(id, name), knows(a, b, since) as a junction, person.city_id.
+    pub(crate) fn sample() -> Mapping {
+        let col = |n: &str, t: &str| Column {
+            name: n.into(),
+            declared_type: t.into(),
+        };
+        let fk = |c: &str, t: &str| ForeignKey {
+            columns: vec![c.into()],
+            table: t.into(),
+            referenced: vec!["id".into()],
+            enforced: true,
+        };
+        let catalog = Catalog {
+            tables: vec![
+                Table {
+                    name: "Person".into(),
+                    columns: vec![
+                        col("id", "INTEGER"),
+                        col("name", "TEXT"),
+                        col("age", "INTEGER"),
+                        col("city_id", "INTEGER"),
+                    ],
+                    primary_key: vec!["id".into()],
+                    foreign_keys: vec![fk("city_id", "City")],
+                    ..Default::default()
+                },
+                Table {
+                    name: "City".into(),
+                    columns: vec![col("id", "INTEGER"), col("name", "TEXT")],
+                    primary_key: vec!["id".into()],
+                    ..Default::default()
+                },
+                Table {
+                    name: "KNOWS".into(),
+                    columns: vec![
+                        col("a", "INTEGER"),
+                        col("b", "INTEGER"),
+                        col("since", "INTEGER"),
+                    ],
+                    primary_key: vec!["a".into(), "b".into()],
+                    foreign_keys: vec![fk("a", "Person"), fk("b", "Person")],
+                    ..Default::default()
+                },
+            ],
+        };
+        Mapping::infer(&catalog).unwrap().mapping
+    }
+
+    fn bind(q: &str) -> Result<Bound, Error> {
+        let tree = syntax::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        resolve(q, &tree, &sample())
+    }
+
+    fn refused(q: &str) -> (&'static str, &'static str) {
+        match bind(q) {
+            Err(Error::Unsupported(u)) => (u.feature, u.fix.unwrap_or("")),
+            other => panic!("{q}: expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn names_bind_against_the_mapping_with_types() {
+        let b = bind("MATCH (p:Person)-[k:KNOWS]->(f) RETURN p.name, k.since, f.age").unwrap();
+        let cols = b.columns(&sample());
+        assert_eq!(
+            cols,
+            [
+                ("p.name".to_string(), Type::String),
+                ("k.since".to_string(), Type::Integer),
+                ("f.age".to_string(), Type::Integer)
+            ]
+        );
+        // f has no label, and KNOWS fixes it to Person
+        let f = b.vars.iter().position(|v| v.name == "f").unwrap();
+        assert_eq!(b.vars[f].kind, VarKind::Node { labels: vec![0] });
+    }
+
+    #[test]
+    fn a_foreign_key_relationship_fixes_the_label_of_its_end() {
+        let b = bind("MATCH (p:Person)-[:city]->(c) RETURN c.name").unwrap();
+        assert_eq!(b.columns(&sample())[0].1, Type::String);
+    }
+
+    #[test]
+    fn scope_ends_at_with() {
+        let e = bind("MATCH (p:Person) WITH p.name AS n RETURN p.age").unwrap_err();
+        assert!(matches!(&e, Error::Semantic(s) if s.message.contains("`p` not defined")));
+        assert!(bind("MATCH (p:Person) WITH p, p.name AS n RETURN p.age, n").is_ok());
+    }
+
+    #[test]
+    fn refusals_name_the_feature_and_the_fix() {
+        assert_eq!(
+            refused("MATCH (n {name: 'x'}) RETURN n").0,
+            "read.match.unlabeled"
+        );
+        assert_eq!(
+            refused("MATCH (n:Person) WHERE n.age > datetime() RETURN n").0,
+            "read.temporal"
+        );
+        assert_eq!(
+            refused("MATCH (n:Person) RETURN vector.similarity.cosine([1], [1])").1,
+            VECTOR_FIX
+        );
+        assert_eq!(
+            refused("MATCH (n:Person) WHERE n.age < 'x' RETURN n").0,
+            "read.where"
+        );
+        assert_eq!(
+            refused("MATCH (n:Person) RETURN apoc.text.join([], '')").1,
+            FUNCTION_FIX
+        );
+    }
+
+    #[test]
+    fn unknown_names_match_nothing_with_a_notice() {
+        let b = bind("MATCH (p:Persn)-[:KNOW]->(q) RETURN p.agee").unwrap();
+        assert!(b.notices.contains(&Notice::UnknownLabel("Persn".into())));
+        assert!(
+            b.notices
+                .contains(&Notice::UnknownRelationshipType("KNOW".into()))
+        );
+        let b = bind("MATCH (p:Person) RETURN p.agee").unwrap();
+        assert_eq!(b.columns(&sample())[0].1, Type::Null);
+    }
+
+    #[test]
+    fn aggregates_only_in_projections() {
+        assert!(matches!(
+            bind("MATCH (p:Person) WHERE count(p) > 1 RETURN p"),
+            Err(Error::Semantic(_))
+        ));
+        let b = bind("MATCH (p:Person) RETURN p.name, count(*) AS n ORDER BY n").unwrap();
+        let Some(Clause::Project(p)) = b.clauses.last() else {
+            panic!()
+        };
+        assert!(p.aggregating && !p.items[0].aggregate && p.items[1].aggregate);
+        assert_eq!(p.order_by[0].0, Expr::Var(p.items[1].var));
+    }
+}

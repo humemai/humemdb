@@ -283,7 +283,11 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
                 sp(t.span),
                 Some("send the batches from the host, one transaction each"),
             ),
-            None => Refusal::Feature("ext.call_subquery", sp(c.span), None),
+            None => Refusal::Feature(
+                "ext.call_subquery",
+                sp(c.span),
+                Some("write the subquery as MATCH and WITH clauses"),
+            ),
         }),
         dq::ReadingClause::LoadCsv(l) => Err(Refusal::Feature(
             "ext.load_csv",
@@ -297,12 +301,16 @@ fn pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
     if let Some(s) = &p.selector {
         use dp::PathSelectorKind as K;
         return Err(match s.kind {
-            K::ShortestPathFunction | K::AnyShortest | K::Shortest { .. } => {
-                Refusal::Feature("read.shortest_path", sp(s.span), None)
-            }
-            K::AllShortestPathsFunction | K::AllShortest => {
-                Refusal::Feature("read.all_shortest", sp(s.span), None)
-            }
+            K::ShortestPathFunction | K::AnyShortest | K::Shortest { .. } => Refusal::Feature(
+                "read.shortest_path",
+                sp(s.span),
+                Some("match a bounded pattern, as in *1..6, and keep the shortest in the host"),
+            ),
+            K::AllShortestPathsFunction | K::AllShortest => Refusal::Feature(
+                "read.all_shortest",
+                sp(s.span),
+                Some("match a bounded pattern, as in *1..6, and keep the shortest in the host"),
+            ),
             _ => Refusal::NotOpenCypher(
                 "path selectors are not openCypher; use shortestPath later",
                 sp(s.span),
@@ -570,7 +578,13 @@ fn expr(e: &de::Expression) -> R<Expr> {
         }
         E::Comparison { lhs, operators, .. } => return comparison(lhs, operators, span),
         E::ListIndex { list, index, .. } => ExprKind::Index(boxed(list)?, boxed(index)?),
-        E::ListSlice { .. } => return Err(Refusal::Feature("ext.list_slice", span, None)),
+        E::ListSlice { .. } => {
+            return Err(Refusal::Feature(
+                "ext.list_slice",
+                span,
+                Some("index single elements, as in list[0], or slice in the host"),
+            ));
+        }
         E::In { lhs, rhs, .. } => ExprKind::Binary(BinaryOp::In, boxed(lhs)?, boxed(rhs)?),
         E::IsNull {
             operand, negated, ..
@@ -630,15 +644,33 @@ fn expr(e: &de::Expression) -> R<Expr> {
             otherwise: c.default.as_deref().map(boxed).transpose()?,
         },
         E::ListComprehension(_) => {
-            return Err(Refusal::Feature("read.list_comprehension", span, None));
+            return Err(Refusal::Feature(
+                "read.list_comprehension",
+                span,
+                Some("UNWIND the list and collect() the values in a WITH"),
+            ));
         }
         E::PatternComprehension(_) => {
-            return Err(Refusal::Feature("read.pattern_comprehension", span, None));
+            return Err(Refusal::Feature(
+                "read.pattern_comprehension",
+                span,
+                Some("OPTIONAL MATCH the pattern and collect() in a WITH"),
+            ));
         }
         E::All(_) | E::Any(_) | E::None(_) | E::Single(_) => {
-            return Err(Refusal::Feature("read.quantifier", span, None));
+            return Err(Refusal::Feature(
+                "read.quantifier",
+                span,
+                Some("UNWIND the list and test the rows with WHERE and count()"),
+            ));
         }
-        E::Reduce(_) => return Err(Refusal::Feature("read.reduce", span, None)),
+        E::Reduce(_) => {
+            return Err(Refusal::Feature(
+                "read.reduce",
+                span,
+                Some("UNWIND the list and aggregate with sum() or collect()"),
+            ));
+        }
         E::Parenthesized { expression, .. } => return expr(expression),
         E::Pattern(p) => {
             let start = node(&p.start)?;
@@ -660,8 +692,20 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 Some("write the pattern itself as the predicate"),
             ));
         }
-        E::CountSubquery(_) => return Err(Refusal::Feature("ext.count_subquery", span, None)),
-        E::CollectSubquery(_) => return Err(Refusal::Feature("ext.collect_subquery", span, None)),
+        E::CountSubquery(_) => {
+            return Err(Refusal::Feature(
+                "ext.count_subquery",
+                span,
+                Some("OPTIONAL MATCH the pattern and count() in a WITH"),
+            ));
+        }
+        E::CollectSubquery(_) => {
+            return Err(Refusal::Feature(
+                "ext.collect_subquery",
+                span,
+                Some("OPTIONAL MATCH the pattern and collect() in a WITH"),
+            ));
+        }
         E::MapProjection(m) => ExprKind::MapProjection {
             base: var(&m.base),
             items: m

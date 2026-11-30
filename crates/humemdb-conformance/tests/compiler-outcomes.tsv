@@ -104,16 +104,16 @@ agent-corpus	graphiti.get_by_uuid.132	same answer	0 rows
 agent-corpus	graphiti.get_by_uuids.150	same answer	0 rows
 agent-corpus	graphiti.get_by_group_ids.170	same answer	1 rows
 agent-corpus	graphiti.load_name_embedding.198	same answer	0 rows
-agent-corpus	graphiti.get_by_uuid.136	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
-agent-corpus	graphiti.get_by_uuids.153	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
-agent-corpus	graphiti.get_by_group_ids.171	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
-agent-corpus	graphiti.get_between_nodes.200	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
-agent-corpus	graphiti.get_by_node_uuid.217	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
+agent-corpus	graphiti.get_by_uuid.136	same answer	0 rows
+agent-corpus	graphiti.get_by_uuids.153	same answer	0 rows
+agent-corpus	graphiti.get_by_group_ids.171	same answer	2 rows
+agent-corpus	graphiti.get_between_nodes.200	same answer	1 rows
+agent-corpus	graphiti.get_by_node_uuid.217	same answer	1 rows
 agent-corpus	graphiti.load_embeddings.229	same answer	0 rows
 agent-corpus	graphiti.load_embeddings_bulk.245	same answer	2 rows
-agent-corpus	graphiti.get_by_uuid.153	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
-agent-corpus	graphiti.get_by_uuids.168	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
-agent-corpus	graphiti.get_by_group_ids.186	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
+agent-corpus	graphiti.get_by_uuid.153	same answer	1 rows
+agent-corpus	graphiti.get_by_uuids.168	same answer	2 rows
+agent-corpus	graphiti.get_by_group_ids.186	same answer	3 rows
 agent-corpus	graphiti.load_embeddings.214	same answer	1 rows
 agent-corpus	graphiti.load_embeddings_bulk.230	same answer	2 rows
 agent-corpus	graphiti.get_by_uuid.146	same answer	0 rows
@@ -126,11 +126,11 @@ agent-corpus	graphiti.get_by_uuid.119	same answer	0 rows
 agent-corpus	graphiti.get_by_uuids.137	same answer	0 rows
 agent-corpus	graphiti.get_by_group_ids.157	same answer	3 rows
 agent-corpus	graphiti.get_community_clusters.84	same answer	1 rows
-agent-corpus	graphiti.get_community_clusters.99	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
+agent-corpus	graphiti.get_community_clusters.99	same answer	3 rows
 agent-corpus	graphiti.get_community_clusters.112	same answer	1 rows
 agent-corpus	graphiti.determine_entity_community.155	same answer	1 rows
 agent-corpus	graphiti.determine_entity_community.168	same answer	1 rows
-agent-corpus	graphiti.get_mentioned_nodes.184	refused with a named fix	read.functions.graph: return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type
+agent-corpus	graphiti.get_mentioned_nodes.184	same answer	0 rows
 agent-corpus	graphiti.get_communities_by_nodes.204	same answer	1 rows
 agent-corpus	graphiti.get_by_uuid.113	same answer	0 rows
 agent-corpus	graphiti.get_by_uuids.131	same answer	0 rows
@@ -141,7 +141,7 @@ agent-corpus	graphiti.get_by_group_ids.151b	same answer	1 rows
 agent-corpus	graphiti.get_by_uuid.131	same answer	0 rows
 agent-corpus	graphiti.get_by_uuids.149	same answer	0 rows
 agent-corpus	graphiti.get_by_group_ids.169	same answer	1 rows
-agent-corpus	graphiti.node_bfs_search.205	refused with a named fix	read.var_length.bounded: name relationship types that join one label to itself
+agent-corpus	graphiti.node_bfs_search.205	same answer	2 rows
 agent-corpus	graphiti.node_distance_reranker.541	same answer	1 rows
 agent-corpus	graphiti.episode_mentions_reranker.596	same answer	2 rows
 agent-corpus	langchain.module.15-4	same answer	1 rows

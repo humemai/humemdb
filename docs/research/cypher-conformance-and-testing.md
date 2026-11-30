@@ -15,7 +15,7 @@ Research note, 2026-11-30, for issues #38 and #43.
 
 | strategy | scenarios it can represent | what the number means |
 |---|---|---|
-| A: the harness creates one table per label from each scenario's setup | 3812 | the product's own mapping model; no multi-label node, no property with two types, no list property in setup |
+| A: the harness creates one table per label from each scenario's setup | 3812 | the product's mapping model before #102; no multi-label node, no property with two types, no list property in setup |
 | A, also without unlabeled nodes | 3410 | if there is no catch-all table for them |
 | B: one dynamic label column and a JSON property column | 3856 | tests a mapping users do not have; hides type and key behavior |
 | C: read queries only, data loaded outside the library | 3560 | says nothing about writes |

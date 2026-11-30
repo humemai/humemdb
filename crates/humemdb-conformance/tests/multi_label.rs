@@ -65,6 +65,26 @@ fn refused(q: &str, point: bool) -> String {
 }
 
 #[test]
+fn a_variable_length_step_chains_hops_over_different_tables() {
+    // RELATED joins Person to Entity (related) and Person to Person (related_pp)
+    assert_eq!(
+        rows("MATCH (p:Person {name: 'Ann'})-[:RELATED*1..2]->(x) RETURN x.name AS n ORDER BY n"),
+        [["Acme"], ["Bob"]].map(|r| r.map(Value::from).to_vec())
+    );
+    // zero hops keep the start node, on the table both ends share
+    assert_eq!(
+        rows(
+            "MATCH (p:Person {name: 'Ann'})-[:RELATED*0..2]->(x:Entity) RETURN x.name AS n ORDER BY n"
+        ),
+        [["Acme"], ["Ann"], ["Bob"]].map(|r| r.map(Value::from).to_vec())
+    );
+    assert_eq!(
+        rows("MATCH (x)<-[:RELATED*2..3]-(p:Person) RETURN count(*) AS c"),
+        [[Value::from(0)]]
+    );
+}
+
+#[test]
 fn a_label_on_two_tables_reads_both() {
     assert_eq!(
         rows("MATCH (e:Entity) RETURN e.name AS n ORDER BY n"),

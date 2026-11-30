@@ -171,8 +171,9 @@ def literal_type(v: str) -> str:
     return "expr"
 
 
-def setup_shape(setups):
-    """What a table per label would need, from the CREATE statements of the setup."""
+def setup_shape(setups, by_label_set=False):
+    """What a table per label would need, from the CREATE statements of the setup. With by_label_set,
+    property types are compared per table of one label set, the mapping of humemdb#102."""
     res = {"multi_label": False, "unlabeled": False, "conflict": False, "list_or_map": False,
            "has_setup": bool(setups), "unwind_or_computed": False}
     types = defaultdict(set)
@@ -196,7 +197,7 @@ def setup_shape(setups):
             if not labs:
                 res["unlabeled"] = True
             if props:
-                key = labs[0] if labs else "(none)"
+                key = (":".join(sorted(labs)) if by_label_set else labs[0]) if labs else "(none)"
                 for k, v in PROP_RE.findall(props[1:-1]):
                     t = literal_type(v)
                     if t != "expr":

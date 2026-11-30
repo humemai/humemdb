@@ -95,7 +95,9 @@ pub struct Parameter {
 
 /// A result column: its name and its Cypher type. A node comes as a JSON object of its
 /// properties with `_labels`, a relationship with `_type`; lists and maps as JSON text; booleans
-/// as 0 and 1; dates and datetimes as ISO-8601 text.
+/// as 0 and 1; dates and datetimes as ISO-8601 text. Inside a map (a map literal, a map
+/// projection, `properties()`), a date comes as `{"$date": text}` and a datetime as
+/// `{"$datetime": text}`, since the column type cannot say which entries they are.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub name: String,

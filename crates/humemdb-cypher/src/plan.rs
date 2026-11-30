@@ -8,7 +8,7 @@
 //! (Cypher's relationship uniqueness). Every variable has the same columns in each of those
 //! projections: an identity, a label or type, and its properties, null where a source has none.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::mapping::{Mapping, RelationshipOrigin, ValueType};
@@ -208,6 +208,7 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         names: 0,
         binds: Vec::new(),
         cols: BTreeMap::new(),
+        tagged: BTreeSet::new(),
     };
     let plan = p.run()?;
     Ok(Planned {
@@ -329,6 +330,8 @@ struct Planner<'a> {
     names: usize,
     binds: Vec<Bind>,
     cols: BTreeMap<VarId, Layout>,
+    /// Value variables that may hold a map with a tagged date or datetime in it.
+    tagged: BTreeSet<VarId>,
 }
 
 impl Planner<'_> {
@@ -424,26 +427,79 @@ impl Planner<'_> {
         null_if_absent(&id, SExpr::Call(SqlFn::JsonArray, a))
     }
 
-    /// A map has no place for the type of a date or datetime value, so `properties()` of a
-    /// node or relationship with one is refused rather than returned as plain text.
-    fn no_temporal_in_map(&self, v: VarId) -> Result<(), Error> {
-        let temporal = |ps: &[crate::mapping::Property]| {
-            ps.iter()
-                .any(|p| matches!(p.value_type, ValueType::Date | ValueType::DateTime))
-        };
-        let any = match &self.b.vars[v].kind {
+    /// The properties of every table a node or relationship variable may be on.
+    fn source_properties(&self, v: VarId) -> Vec<&crate::mapping::Property> {
+        match &self.b.vars[v].kind {
             VarKind::Node { labels } => labels
                 .iter()
-                .any(|&i| temporal(&self.m.nodes[i].properties)),
+                .flat_map(|&i| &self.m.nodes[i].properties)
+                .collect(),
             VarKind::Relationship { sources, .. } => sources
                 .iter()
-                .any(|&i| temporal(&self.m.relationships[i].properties)),
-            VarKind::Value(_) => false,
-        };
-        if any {
+                .flat_map(|&i| &self.m.relationships[i].properties)
+                .collect(),
+            VarKind::Value(_) => Vec::new(),
+        }
+    }
+
+    fn has_temporal(&self, v: VarId) -> bool {
+        self.source_properties(v)
+            .iter()
+            .any(|p| matches!(p.value_type, ValueType::Date | ValueType::DateTime))
+    }
+
+    /// Inside a map a date or datetime is tagged with its type (see `tagged`), which needs one
+    /// type per property name: refuse a map of the properties of a variable over tables that
+    /// give a date or datetime property another type.
+    fn one_temporal_type(&self, v: VarId) -> Result<(), Error> {
+        let props = self.source_properties(v);
+        for (name, t) in self.b.properties(self.m, v) {
+            let temporal = props.iter().any(|p| {
+                p.name == name && matches!(p.value_type, ValueType::Date | ValueType::DateTime)
+            });
+            if t == Type::Any && temporal {
+                return Err(self.refuse(
+                    "read.functions.graph",
+                    "return the property by name: it is a date or datetime on one table and another type on another, so a map cannot tag its type",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a value may be or hold a map with a tagged date or datetime in it.
+    fn tagged_inside(&self, e: &Expr) -> bool {
+        let temporal = |x: &Expr| matches!(self.b.type_of(self.m, x), Type::Date | Type::DateTime);
+        match e {
+            Expr::Map(es) => es.iter().any(|(_, x)| temporal(x) || self.tagged_inside(x)),
+            Expr::MapProjection(v, all, es) => {
+                (*all && self.has_temporal(*v))
+                    || es.iter().any(|(_, x)| temporal(x) || self.tagged_inside(x))
+            }
+            Expr::Call(Func::Properties, args) => args
+                .iter()
+                .any(|a| matches!(a, Expr::Var(v) if self.has_temporal(*v))),
+            Expr::Var(v) => self.tagged.contains(v),
+            Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(|x| self.tagged_inside(x)),
+            Expr::Agg(_, _, Some(x))
+            | Expr::Field(x, _)
+            | Expr::Index(x, _)
+            | Expr::Unary(_, x) => self.tagged_inside(x),
+            Expr::Case(_, bs, o) => {
+                bs.iter().any(|(_, t)| self.tagged_inside(t))
+                    || o.as_deref().is_some_and(|x| self.tagged_inside(x))
+            }
+            _ => false,
+        }
+    }
+
+    /// A key read from a map that may hold a tagged date or datetime would come back as the
+    /// tag, or, untagged, as text: refuse it.
+    fn no_tagged_read(&self, base: &Expr) -> Result<(), Error> {
+        if self.tagged_inside(base) {
             return Err(self.refuse(
-                "read.functions.graph",
-                "return the node itself, or the date and datetime properties by name; a map from properties() cannot carry their type",
+                "read.map_list",
+                "read the property from the node or relationship itself, as n.created_at; a map with a date or datetime in it holds them tagged with their type",
             ));
         }
         Ok(())
@@ -485,6 +541,9 @@ impl Planner<'_> {
                     filter,
                 } => self.match_clause(rel, *optional, paths, filter.as_ref())?,
                 Clause::Unwind { list, var } => {
+                    if self.tagged_inside(list) {
+                        self.tagged.insert(*var);
+                    }
                     let list = self.list(list)?;
                     let alias = self.name("u");
                     self.cols.insert(*var, Layout::value(col(&alias, "value")));
@@ -494,7 +553,14 @@ impl Planner<'_> {
                         alias,
                     }
                 }
-                Clause::Project(p) => self.projection(rel, p)?,
+                Clause::Project(p) => {
+                    for it in &p.items {
+                        if self.tagged_inside(&it.expr) {
+                            self.tagged.insert(it.var);
+                        }
+                    }
+                    self.projection(rel, p)?
+                }
             };
         }
         Ok(rel)
@@ -731,14 +797,22 @@ impl Planner<'_> {
                     if all.len() > MAX_ALTERNATIVES {
                         break;
                     }
+                    // a hop starts on the table where the one before it ended
                     layer = layer
                         .iter()
                         .flat_map(|seq| {
-                            step.choices.iter().map(move |c| {
-                                let mut s = seq.clone();
-                                s.push(*c);
-                                s
-                            })
+                            step.choices
+                                .iter()
+                                .filter(move |c| {
+                                    seq.last().is_none_or(|p| {
+                                        self.end_labels(p).1 == self.end_labels(c).0
+                                    })
+                                })
+                                .map(move |c| {
+                                    let mut s = seq.clone();
+                                    s.push(*c);
+                                    s
+                                })
                         })
                         .collect();
                 }
@@ -746,21 +820,27 @@ impl Planner<'_> {
             }
         };
         for picks in combos {
-            let ends = match (step.length, picks.first(), step.choices.first()) {
-                (None, Some(c), _) => self.end_labels(c),
-                (Some(_), Some(c), _) | (Some(_), None, Some(c)) => {
-                    let (a, _) = self.end_labels(c);
-                    (a, a)
-                }
+            let ends: Vec<(usize, usize)> = match (step.length, picks.first(), picks.last()) {
+                (None, Some(c), _) => vec![self.end_labels(c)],
+                (Some(_), Some(f), Some(l)) => vec![(self.end_labels(f).0, self.end_labels(l).1)],
+                // zero hops: one node, on any table both ends may be on
+                (Some(_), None, _) => self
+                    .labels(left)
+                    .iter()
+                    .filter(|t| self.labels(step.node).contains(t))
+                    .map(|&t| (t, t))
+                    .collect(),
                 _ => continue,
             };
-            let saved = alt.labels.clone();
-            if self.assign(alt, left, ends.0) && self.assign(alt, step.node, ends.1) {
-                alt.picks.push(picks);
-                self.enumerate(steps, i + 1, nodes, alt, out);
-                alt.picks.pop();
+            for ends in ends {
+                let saved = alt.labels.clone();
+                if self.assign(alt, left, ends.0) && self.assign(alt, step.node, ends.1) {
+                    alt.picks.push(picks.clone());
+                    self.enumerate(steps, i + 1, nodes, alt, out);
+                    alt.picks.pop();
+                }
+                alt.labels = saved;
             }
-            alt.labels = saved;
         }
     }
 
@@ -936,9 +1016,11 @@ impl Planner<'_> {
                         let next = if h + 1 == picks.len() {
                             r.clone()
                         } else {
+                            // the node between two hops, on the table the hop ends on
+                            let t = self.end_labels(c).1;
                             let a = self.name("n");
-                            tables.push((self.m.nodes[prev.1].table.clone(), a.clone()));
-                            (a, prev.1)
+                            tables.push((self.m.nodes[t].table.clone(), a.clone()));
+                            (a, t)
                         };
                         let (_, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
@@ -1162,7 +1244,7 @@ impl Planner<'_> {
     /// A node as `{"_labels": [label], properties...}`, a relationship as `{"_type": type,
     /// properties...}`, without the properties that are null, as Neo4j stores none.
     fn entity(&self, v: VarId, lay: &Layout, rel: bool) -> SExpr {
-        let props = self.properties_json(v, lay);
+        let props = self.properties_json(v, lay, false);
         let (path, tag) = if rel {
             ("$._type", lay.label.clone())
         } else {
@@ -1177,7 +1259,9 @@ impl Planner<'_> {
         )
     }
 
-    fn properties_json(&self, v: VarId, lay: &Layout) -> SExpr {
+    /// The non-null properties as a JSON object; with `tag`, dates and datetimes tagged with
+    /// their type (a map), else as text (a node or relationship, typed by its label or type).
+    fn properties_json(&self, v: VarId, lay: &Layout, tag: bool) -> SExpr {
         let mut args = Vec::new();
         for (name, t) in self.b.properties(self.m, v) {
             let e = lay
@@ -1186,7 +1270,7 @@ impl Planner<'_> {
                 .find(|(n, _)| *n == name)
                 .map_or(SExpr::Null, |(_, e)| e.clone());
             args.push(SExpr::Str(name));
-            args.push(as_json(e, &t));
+            args.push(if tag { tagged(e, &t) } else { as_json(e, &t) });
         }
         SExpr::Call(
             SqlFn::JsonDropNulls,
@@ -1216,6 +1300,22 @@ impl Planner<'_> {
         Ok(as_json(s, &t))
     }
 
+    /// A value of a map entry: as inside a list, with a date or datetime tagged with its type.
+    fn entry(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        let t = self.b.type_of(self.m, e);
+        if matches!(t.element(), Type::Date | Type::DateTime) {
+            return Err(self.refuse(
+                "read.map_list",
+                "return the list of dates or datetimes as a column of its own; inside a map only a single date or datetime keeps its type",
+            ));
+        }
+        let s = self.json(e)?;
+        Ok(match t {
+            Type::Date | Type::DateTime => tagged(s, &t),
+            _ => s,
+        })
+    }
+
     fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
         Ok(match e {
             Expr::Null => SExpr::Null,
@@ -1234,7 +1334,7 @@ impl Planner<'_> {
                 let mut a = Vec::new();
                 for (k, x) in es {
                     a.push(SExpr::Str(k.clone()));
-                    a.push(self.json(x)?);
+                    a.push(self.entry(x)?);
                 }
                 SExpr::Call(SqlFn::JsonObject, a)
             }
@@ -1249,6 +1349,7 @@ impl Planner<'_> {
                     .map_or(SExpr::Null, |(_, e)| e.clone())
             }
             Expr::Field(base, key) => {
+                self.no_tagged_read(base)?;
                 let b = self.list(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(key_path(key))])
             }
@@ -1256,7 +1357,10 @@ impl Planner<'_> {
                 let path = match index.as_ref() {
                     Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
                     Expr::Int(i) => format!("$[#{i}]"),
-                    Expr::Str(k) => key_path(k),
+                    Expr::Str(k) => {
+                        self.no_tagged_read(base)?;
+                        key_path(k)
+                    }
                     _ => {
                         return Err(self.refuse(
                             "read.map_list",
@@ -1296,14 +1400,18 @@ impl Planner<'_> {
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::MapProjection(v, all, entries) => {
                 let lay = self.layout(*v)?.clone();
+                if *all {
+                    self.no_point(*v, None)?;
+                    self.one_temporal_type(*v)?;
+                }
                 let mut args = vec![if *all {
-                    self.properties_json(*v, &lay)
+                    self.properties_json(*v, &lay, true)
                 } else {
                     SExpr::Call(SqlFn::JsonObject, Vec::new())
                 }];
                 for (k, x) in entries {
                     args.push(SExpr::Str(key_path(k)));
-                    args.push(self.json(x)?);
+                    args.push(self.entry(x)?);
                 }
                 let body = if args.len() == 1 {
                     args.remove(0)
@@ -1449,8 +1557,8 @@ impl Planner<'_> {
             Func::Properties => {
                 let (v, lay) = var(self)?;
                 self.no_point(v, None)?;
-                self.no_temporal_in_map(v)?;
-                null_if_absent(&lay.id, self.properties_json(v, &lay))
+                self.one_temporal_type(v)?;
+                null_if_absent(&lay.id, self.properties_json(v, &lay, true))
             }
         })
     }
@@ -1516,6 +1624,27 @@ impl Planner<'_> {
 }
 
 /// A value as it goes into a JSON list or map: JSON text marked as JSON, booleans as JSON.
+/// A value inside a map: a date as `{"$date": text}` and a datetime as `{"$datetime": text}`,
+/// since a map has no other place for their type, and null as null; anything else as `as_json`.
+fn tagged(e: SExpr, t: &Type) -> SExpr {
+    let tag = match t {
+        Type::Date => "$date",
+        Type::DateTime => "$datetime",
+        t => return as_json(e, t),
+    };
+    SExpr::Call(
+        SqlFn::Json,
+        vec![SExpr::Case {
+            subject: None,
+            branches: vec![(SExpr::IsNull(false, Box::new(e.clone())), SExpr::Null)],
+            otherwise: Some(Box::new(SExpr::Call(
+                SqlFn::JsonObject,
+                vec![SExpr::Str(tag.into()), e],
+            ))),
+        }],
+    )
+}
+
 fn as_json(e: SExpr, t: &Type) -> SExpr {
     if t.is_json() {
         SExpr::Call(SqlFn::Json, vec![e])

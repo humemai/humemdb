@@ -27,6 +27,8 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 ## Added in version 0
 
 - relationship type alternation [:A|B] (`read.match.type_alternation`)
+- one label over several tables (for example Message) (`read.match.label_alias`)
+- multi-label patterns (n:A:B) (`read.match.multi_label`)
 - OPTIONAL MATCH (`read.optional`)
 - pattern predicates in WHERE (`read.where.pattern`)
 - whole node and relationship values (`read.return.entity`)
@@ -51,8 +53,6 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 
 ## Later
 
-- one label over several tables (for example Message) (`read.match.label_alias`), built on 2026-11-30 ([#102](https://github.com/humemai/humemdb/issues/102)); the counts below still use the older status
-- multi-label patterns (n:A:B) (`read.match.multi_label`), built on 2026-11-30 for tables whose every row carries all the labels ([#102](https://github.com/humemai/humemdb/issues/102)); the counts below still use the older status
 - EXISTS { } subqueries (`read.where.exists_subquery`)
 - regular expressions =~ (`read.where.regex`)
 - variable length without an upper bound (`read.var_length.unbounded`)
@@ -83,26 +83,26 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 
 ## LDBC SNB interactive reads
 
-Version 0 as listed expresses **7 of 21** read queries of the Cypher implementation ([ldbc_snb_interactive_v1_impls](https://github.com/ldbc/ldbc_snb_interactive_v1_impls) at 11db98c (2026-03-26)). Adding unbounded paths, `shortestPath` and a declared `Message` label gives 17 of 21. A query counts when no feature it uses is `later` or `refused`. The features are found by pattern matching on the query text, so this is a census and not a run.
+Version 0 as listed expresses **14 of 21** read queries of the Cypher implementation ([ldbc_snb_interactive_v1_impls](https://github.com/ldbc/ldbc_snb_interactive_v1_impls) at 11db98c (2026-03-26)). Adding unbounded paths and `shortestPath` gives 17 of 21. A query counts when no feature it uses is `later` or `refused`. The features are found by pattern matching on the query text, so this is a census and not a run.
 
 | query | needs beyond version 0 |
 |---|---|
 | short-1 | nothing |
 | short-2 | `read.var_length.unbounded` |
 | short-3 | nothing |
-| short-4 | `read.match.label_alias` |
-| short-5 | `read.match.label_alias` |
-| short-6 | `read.match.label_alias`, `read.var_length.unbounded` |
-| short-7 | `read.match.label_alias` |
+| short-4 | nothing |
+| short-5 | nothing |
+| short-6 | `read.var_length.unbounded` |
+| short-7 | nothing |
 | complex-1 | `read.named_path`, `read.shortest_path` |
-| complex-2 | `read.match.label_alias` |
+| complex-2 | nothing |
 | complex-3 | nothing |
 | complex-4 | nothing |
 | complex-5 | nothing |
 | complex-6 | nothing |
-| complex-7 | `read.match.label_alias` |
-| complex-8 | `read.match.label_alias` |
-| complex-9 | `read.match.label_alias` |
+| complex-7 | nothing |
+| complex-8 | nothing |
+| complex-9 | nothing |
 | complex-10 | `read.list_comprehension`, `read.temporal` |
 | complex-11 | nothing |
 | complex-12 | `read.var_length.unbounded` |
@@ -115,13 +115,13 @@ The smallest set that expresses all of them is much larger than a first version:
 
 The TCK at 677cbaf (2026-03-20) has 3878 scenarios after expanding scenario outlines. The five largest groups are `expressions/temporal` (1004), `expressions/quantifier` (604), `clauses/match` (381), `clauses/with-orderBy` (292), `expressions/list` (185).
 
-The table gives an **upper bound**: scenarios whose query uses no excluded feature and whose setup fits one table per label. Passing them still has to be shown ([conformance note](cypher-conformance-and-testing.md)).
+The table gives an **upper bound**: scenarios whose query uses no excluded feature and whose setup fits the mapping: a table per label set, with a label on every table that carries it. Passing them still has to be shown ([conformance note](cypher-conformance-and-testing.md)).
 
 | step | scenarios at most | with graph data | without graph data | of them expecting an error |
 |---|---|---|---|---|
-| first slice (reads) | 810 | 185 | 625 | 295 |
-| version 0, reads | 1491 | 514 | 977 | 439 |
-| version 0, writes | 277 | 165 | 112 | 38 |
+| first slice (reads) | 817 | 192 | 625 | 295 |
+| version 0, reads | 1504 | 527 | 977 | 440 |
+| version 0, writes | 284 | 168 | 116 | 38 |
 
 A large share of these scenarios builds no graph, so they test expression meaning and not the mapping. This is why counts are published per group and never as one percentage.
 
@@ -131,7 +131,7 @@ The issue asks for a subset of both openCypher and GQL (ISO/IEC 39075:2024). I d
 
 ## Open for decision
 
-Is version 0 the set above (7 of 21 SNB reads), or should unbounded paths, `shortestPath` and the label alias move into it (17 of 21)? Recommendation: keep version 0 as listed and take those three next. Each of them needs its own design (a depth cap that raises, a host-driven search, and a mapping declaration), and none blocks the first slice.
+Is version 0 the set above (14 of 21 SNB reads), or should unbounded paths and `shortestPath` move into it (17 of 21)? Recommendation: keep version 0 as listed and take those two next. Each needs its own design (a depth cap that raises, and a host-driven search), and neither blocks the first slice. The label alias moved into version 0 when it was built on 2026-11-30 (#102).
 
 ## Reproduce
 

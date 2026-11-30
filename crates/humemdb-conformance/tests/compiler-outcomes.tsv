@@ -1,0 +1,193 @@
+agent-corpus	agent.recall_topic	same answer	2 rows
+agent-corpus	agent.recent_memories	same answer	4 rows
+agent-corpus	agent.who_do_i_know	same answer	2 rows
+agent-corpus	agent.friends_of_friends	same answer	2 rows
+agent-corpus	agent.people_on_topic	same answer	1 rows
+agent-corpus	agent.count_per_topic	same answer	3 rows
+agent-corpus	agent.search_text	same answer	1 rows
+agent-corpus	agent.last_messages	same answer	2 rows
+agent-corpus	agent.thread_after	same answer	2 rows
+agent-corpus	agent.important	same answer	2 rows
+agent-corpus	agent.topics_without_memories	same answer	1 rows
+agent-corpus	agent.people_and_memories	same answer	4 rows
+agent-corpus	agent.preferences	same answer	2 rows
+agent-corpus	agent.duplicate_people	same answer	0 rows
+agent-corpus	agent.importance_bucket	same answer	4 rows
+agent-corpus	agent.map_projection	same answer	2 rows
+agent-corpus	agent.default_role	same answer	4 rows
+agent-corpus	agent.active_topics	same answer	1 rows
+agent-corpus	agent.mentions_between	same answer	2 rows
+agent-corpus	agent-memory.module.82	same answer	0 rows
+agent-corpus	agent-memory.module.87	same answer	1 rows
+agent-corpus	agent-memory.module.94	same answer	1 rows
+agent-corpus	agent-memory.module.101	same answer	0 rows
+agent-corpus	agent-memory.module.203	same answer	0 rows
+agent-corpus	agent-memory.module.210	same answer	2 rows
+agent-corpus	agent-memory.module.328	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.333	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.344	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.358	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.371	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.380	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.408	same answer	1 rows
+agent-corpus	agent-memory.module.467	same answer	0 rows
+agent-corpus	agent-memory.module.525	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.665	same answer	0 rows
+agent-corpus	agent-memory.module.758	same answer	1 rows
+agent-corpus	agent-memory.module.781	same answer	1 rows
+agent-corpus	agent-memory.module.831	same answer	0 rows
+agent-corpus	agent-memory.module.944	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1035	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1065	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1127	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1155	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1171	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1182	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1193	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1204	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1256	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1454	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1470	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1519	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1557	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1593	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1600	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1641	same answer	0 rows
+agent-corpus	agent-memory.module.1649	same answer	0 rows
+agent-corpus	agent-memory.module.1655	same answer	0 rows
+agent-corpus	agent-memory.module.1660	same answer	0 rows
+agent-corpus	agent-memory.module.1669	same answer	0 rows
+agent-corpus	agent-memory.module.1860	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.1868	same answer	2 rows
+agent-corpus	agent-memory.module.1875	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	agent-memory.module.2011	same answer	0 rows
+agent-corpus	agent-memory.module.2021	same answer	0 rows
+agent-corpus	agent-memory.module.2029	same answer	0 rows
+agent-corpus	agent-memory.module.2036	same answer	0 rows
+agent-corpus	agent-memory.module.2053	same answer	0 rows
+agent-corpus	agent-memory.module.2119	same answer	0 rows
+agent-corpus	cognee.has_node.300	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.extract_nodes.539	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee._read_node_provenance.668	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee._read_edge_provenance.699	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_node_delete_data.855	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_edge_delete_data.887	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.find_nodes_by_source_ref.925	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.find_edges_by_source_ref.936	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.find_node_source_refs_by_dataset.950	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.find_edge_source_refs_by_dataset.972	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.find_node_source_refs_by_pipeline_run.1057	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.find_edge_source_refs_by_pipeline_run.1079	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_graph_metadata.1112	same answer	0 rows
+agent-corpus	cognee.has_edge.1131	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.has_edges.1164	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_predecessors.1443	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_successors.1489	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_neighbors.1538	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_node.1564	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_nodes.1585	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_outgoing_edge_keys.1615	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_node_feedback_weights.1677	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_entity_type_names.1917	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_graph_data.1947	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_graph_data.1963	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_graph_counts.2423	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_graph_counts.2425	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_timestamps_in_range.2568	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_temporal_anchors.2610	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_temporal_anchors.2620	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	cognee.get_triplets_batch.2646	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuid.105	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuids.123	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_group_ids.143	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuid.132	same answer	0 rows
+agent-corpus	graphiti.get_by_uuids.150	same answer	0 rows
+agent-corpus	graphiti.get_by_group_ids.170	same answer	1 rows
+agent-corpus	graphiti.load_name_embedding.198	same answer	0 rows
+agent-corpus	graphiti.get_by_uuid.136	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuids.153	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_group_ids.171	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_between_nodes.200	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_node_uuid.217	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.load_embeddings.229	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.load_embeddings_bulk.245	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuid.153	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuids.168	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_group_ids.186	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.load_embeddings.214	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.load_embeddings_bulk.230	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuid.146	same answer	0 rows
+agent-corpus	graphiti.get_by_uuids.164	same answer	0 rows
+agent-corpus	graphiti.get_by_group_ids.184	same answer	2 rows
+agent-corpus	graphiti.get_by_entity_node_uuid.213	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.retrieve_episodes.236	same answer	2 rows
+agent-corpus	graphiti.retrieve_episodes.263	same answer	2 rows
+agent-corpus	graphiti.get_by_uuid.119	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuids.137	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_group_ids.157	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_community_clusters.84	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_community_clusters.99	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_community_clusters.112	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.determine_entity_community.155	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.determine_entity_community.168	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_mentioned_nodes.184	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_communities_by_nodes.204	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.get_by_uuid.113	same answer	0 rows
+agent-corpus	graphiti.get_by_uuids.131	same answer	0 rows
+agent-corpus	graphiti.get_by_group_ids.151	same answer	2 rows
+agent-corpus	graphiti.get_by_uuid.113b	same answer	0 rows
+agent-corpus	graphiti.get_by_uuids.131b	same answer	0 rows
+agent-corpus	graphiti.get_by_group_ids.151b	same answer	1 rows
+agent-corpus	graphiti.get_by_uuid.131	same answer	0 rows
+agent-corpus	graphiti.get_by_uuids.149	same answer	0 rows
+agent-corpus	graphiti.get_by_group_ids.169	same answer	1 rows
+agent-corpus	graphiti.node_bfs_search.205	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.node_distance_reranker.541	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	graphiti.episode_mentions_reranker.596	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	langchain.module.15-4	same answer	1 rows
+agent-corpus	langchain.module.15-8	same answer	1 rows
+agent-corpus	langchain.module.15-12	same answer	1 rows
+agent-corpus	langchain.module.15-16	same answer	1 rows
+agent-corpus	langchain.module.15-20	same answer	1 rows
+agent-corpus	langchain.module.15-24	same answer	1 rows
+agent-corpus	langchain.module.15-28	same answer	0 rows
+agent-corpus	langchain.module.15-32	same answer	0 rows
+agent-corpus	llama-index.get.112	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	mcp-neo4j.find_memories_by_name.290	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	mcp-neo4j.find_memories_by_name.309	refused with a named fix	read.match.multi_label: several labels on one table, and one label or relationship type over several tables, are later in the mapping model (docs/research/cypher-mapping.md); map each label to one table of its own
+agent-corpus	mem0.get_all.197	same answer	2 rows
+graph-ab	var.cycle	same answer	12 rows
+graph-ab	var.undirected	same answer	12 rows
+graph-ab	var.unbounded	refused with a named fix	read.var_length.unbounded: give an upper bound, at most 6, as in *1..6
+graph-ab	var.zero	same answer	1 rows
+graph-ab	var.rel_list	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
+graph-ab	var.long_chain	refused with a named fix	read.var_length.unbounded: give an upper bound, at most 6, as in *1..6
+graph-ab	uniq.one_pattern	same answer	10 rows
+graph-ab	uniq.comma	same answer	1 rows
+graph-ab	uniq.two_clauses	same answer	1 rows
+graph-ab	uniq.nodes_repeat	same answer	13 rows
+graph-ab	dir.selfloop	same answer	3 rows
+graph-ab	dir.two_hop	same answer	11 rows
+graph-ab	opt.whole	same answer	7 rows
+graph-ab	opt.where	same answer	6 rows
+graph-ab	opt.count	same answer	6 rows
+graph-ab	null.neq	same answer	3 rows
+graph-ab	null.in	same answer	6 rows
+graph-ab	null.order	same answer	6 rows
+graph-ab	null.literals	same answer	1 rows
+graph-ab	type.int_string	same answer	0 rows
+graph-ab	type.cross	refused with a named fix	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
+graph-ab	num.arithmetic	same answer	1 rows
+graph-ab	num.div_zero	same error	ArithmeticError
+graph-ab	str.contains	same answer	1 rows
+graph-ab	agg.empty	same answer	1 rows
+graph-ab	unknown.label	same answer	0 rows
+graph-ab	unknown.type	same answer	0 rows
+graph-ab	unknown.property	same answer	0 rows
+graph-ab	param.list	same answer	2 rows
+graph-ab	param.quote	same answer	0 rows
+graph-ab	param.missing	same error	ParameterMissing
+graph-ab	own.s12	same answer	2 rows
+graph-ab	own.s13	same answer	5 rows
+graph-ab	own.s14	same answer	1 rows
+graph-ab	own.used	same answer	1 rows

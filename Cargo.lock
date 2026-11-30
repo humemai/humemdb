@@ -97,6 +97,7 @@ version = "0.0.0"
 name = "humemdb-conformance"
 version = "0.0.0"
 dependencies = [
+ "humemdb-cypher",
  "rusqlite",
  "serde_json",
 ]

@@ -25,6 +25,7 @@ HumemDB:
 | Note | Issues | What it covers |
 |---|---|---|
 | [Prior art](docs/research/prior-art.md) |  | What exists, and the first hypotheses (2026-11-15) |
+| [Prior work for the engine](docs/research/engine-prior-work.md) | [#61](https://github.com/humemai/humemdb/issues/61) | What to reuse and learn from: translators, standards, parsers, paths, change tracking, and Rust bindings, for both crates |
 | [Product note](docs/research/product-note.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Promise, users, non-goals, and when to stop |
 | [State and consistency](docs/research/state-and-consistency.md) | [#9](https://github.com/humemai/humemdb/issues/9), [#12](https://github.com/humemai/humemdb/issues/12) | Source of truth, failure model, and the consistency contract |
 | [Analytics path](docs/research/analytics-path.md) | [#10](https://github.com/humemai/humemdb/issues/10) | DuckDB attached to the SQLite file, or a maintained copy |

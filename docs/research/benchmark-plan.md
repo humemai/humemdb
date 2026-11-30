@@ -14,17 +14,19 @@ Research note for [#20](https://github.com/humemai/humemdb/issues/20), 2026-11-3
 
 | Lane | Needs milestone | Compared with | Question it answers | Plan |
 |---|---|---|---|---|
-| `lifecycle`, `restart` | M1 | SQLite, DuckDB, other embedded arms | What do open, close, and reopen cost? Close must follow what was written, not what is stored (rule F13). | first |
-| `l1tpc` documents, OLTP | M1 | SQLite, DuckDB, ArcadeDB embedded | What does the glue add to a point read and a small write over SQLite alone? | first |
-| `l1tpc` documents, OLAP | M2 | DuckDB, SQLite | What does the maintained DuckDB copy cost in slower writes and catch-up time, and how fast are its queries against SQLite and plain DuckDB ([#10](https://github.com/humemai/humemdb/issues/10))? | second |
-| `l2` graph | M3 | LadybugDB, DuckPGQ, ArcadeDB, Neo4j | Cypher over tables against native graph engines ([#45](https://github.com/humemai/humemdb/issues/45)) | third |
-| `l3d` dense vectors | M4 | `sqlite_vec_dense`, LanceDB, DuckDB VSS | Recall, latency at matched recall, insert and delete cost, build time | fourth |
-| `e2` cross-model | M4 (SQL joins are enough, Cypher can follow) | the composed embedded stack, DuckDB, LadybugDB, ArcadeDB embedded | Does one file with one transaction beat three stores with glue, and is it atomic? | headline, runs with `l3d` |
+| `lifecycle`, `restart` | M5 | SQLite, DuckDB, other embedded arms | What do open, close, and reopen cost? Close must follow what was written, not what is stored (rule F13). | first |
+| `l1tpc` documents, OLTP | M5 | SQLite, DuckDB, ArcadeDB embedded | What does the glue add to a point read and a small write over SQLite alone? | first |
+| `l1tpc` documents, OLAP | M5 | DuckDB, SQLite | What does the maintained DuckDB copy cost in slower writes and catch-up time, and how fast are its queries against SQLite and plain DuckDB ([#10](https://github.com/humemai/humemdb/issues/10))? | second |
+| `l2` graph | M1 | LadybugDB, DuckPGQ, ArcadeDB, Neo4j | Cypher over tables against native graph engines ([#45](https://github.com/humemai/humemdb/issues/45)) | third |
+| `l3d` dense vectors | M5 | `sqlite_vec_dense`, LanceDB, DuckDB VSS | Recall, latency at matched recall, insert and delete cost, build time | fourth |
+| `e2` cross-model | M5 (SQL joins are enough, Cypher can follow) | the composed embedded stack, DuckDB, LadybugDB, ArcadeDB embedded | Does one file with one transaction beat three stores with glue, and is it atomic? | headline, runs with `l3d` |
 | `e3` crash recovery | M5 | today ArcadeDB only | Do acknowledged writes survive a kill, and what does recovery take ([#18](https://github.com/humemai/humemdb/issues/18))? | needs the lane to take more engines |
 | `l3s` sparse vectors | none planned | | HumemDB plans no sparse index | out |
 | `l4` time series | none planned | | HumemDB plans no time-series feature | out |
 
 An absent lane is stated on the page as "not offered", never left blank.
+
+Milestones renumbered on 2026-11-30, when the first product became the `humemdb-cypher` library and the database layer was held until three schemas or users from outside the project want the Cypher path ([state of the research](../README.md#decided-on-2026-11-30)). The column above uses the new numbers: M1 is the Cypher read path on SQLite and M5 the database layer, so only `l2` can start before the database exists. The order in the last column was written before that decision.
 
 Later finding, 2026-11-30: for graph over tables, the [landscape note](landscape.md) recommends comparing with hand-written SQL, LadybugDB over an attached SQLite file, and GraphQLite. The `l2` row above does not have these three as such.
 

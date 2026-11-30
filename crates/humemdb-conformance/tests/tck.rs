@@ -105,7 +105,7 @@ fn every_scenario_keeps_its_outcome() {
     let listed: BTreeSet<String> = got.iter().map(id).collect();
     let added: Vec<&str> = lines
         .iter()
-        .filter(|l| !known.contains(&id(*l)))
+        .filter(|l| !known.contains(&id(l)))
         .map(String::as_str)
         .collect();
     let removed: Vec<&str> = known.difference(&listed).map(String::as_str).collect();

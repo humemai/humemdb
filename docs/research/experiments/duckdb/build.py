@@ -14,7 +14,7 @@ import time
 import apsw
 import duckdb
 
-from common import dump, file_mib, versions
+from common import duck_config, dump, file_mib, versions
 
 TPCH = ["lineitem", "orders", "customer", "part", "supplier", "nation", "region"]
 KEYS = {"orders": "o_orderkey", "customer": "c_custkey", "part": "p_partkey", "supplier": "s_suppkey",
@@ -33,7 +33,7 @@ def main(work, sf, n):
     out = {"versions": versions(), "sf": sf, "n": n, "steps_ms": {}}
 
     t = time.perf_counter()
-    g = duckdb.connect(config={"threads": 4, "memory_limit": "4GB"})
+    g = duckdb.connect(config=duck_config("4GB"))
     g.execute("INSTALL tpch; LOAD tpch")
     g.execute(f"CALL dbgen(sf={sf})")
     g.execute(f"""CREATE TABLE memories AS SELECT i::BIGINT AS id, (i % 20)::BIGINT AS agent_id,

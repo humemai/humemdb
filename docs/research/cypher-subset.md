@@ -2,7 +2,7 @@
 
 Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.csv`, one row per feature. Nothing here is implemented yet.
 
-**Decided, 2026-11-30 (the current decision, open to change):** version 0 stays as listed, and unbounded paths, `shortestPath`, and the `Message` label alias come next. The grammar stays standard openCypher with no extensions of its own, and search is exposed as `CALL` procedures named as in Neo4j. The matrix refuses `CALL` until the search scope is built. See the [state of the research](../README.md#decided-on-2026-11-30).
+**Decided, 2026-11-30 (the current decision, open to change):** version 0 stays as listed, and unbounded paths, `shortestPath`, and the `Message` label alias come next. The grammar stays standard openCypher with no extensions of its own, and search is exposed as `CALL` procedures named as in Neo4j. The matrix lists search procedures as later, with the search scope, and keeps refusing other `CALL` procedures. See the [state of the research](../README.md#decided-on-2026-11-30).
 
 ## Recommendation
 
@@ -61,6 +61,7 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - reduce (`read.reduce`)
 - temporal values and functions (`read.temporal`)
 - UNION, UNION ALL (`read.union`)
+- search procedures named as in Neo4j (`read.call.search`)
 - SET n = map (`write.set.replace`)
 - MERGE of relationships and longer patterns (`write.merge.rel`)
 - several writing parts joined by WITH (`write.multipart`)

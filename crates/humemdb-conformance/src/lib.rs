@@ -1,0 +1,503 @@
+//! Conformance cases for `humemdb-cypher`, and a runner that a compiler plugs into.
+//!
+//! A case is a Cypher statement, its parameters, a fixture (a small SQLite schema, its rows, and the
+//! mapping that makes them a graph), and the answer Neo4j gave on the same graph, recorded once by
+//! `tools/record.sh`. Neo4j is not needed to run the cases.
+//!
+//! A [`Subject`] compiles and runs a case on a fresh SQLite connection that holds the fixture. The
+//! runner compares its [`Response`] with the recorded answer and gives each case exactly one
+//! [`Outcome`]: same answer, same error, refused with a named fix, or wrong. See `README.md`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use serde_json::Value;
+
+pub mod stub;
+pub mod tck;
+
+/// The suites under `fixtures/`, in report order.
+pub const SUITES: [&str; 2] = ["agent-corpus", "graph-ab"];
+
+/// The folder that holds the suites.
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+}
+
+/// A small SQLite database and the mapping that makes it a graph.
+#[derive(Debug, Clone)]
+pub struct Fixture {
+    pub name: String,
+    /// `CREATE TABLE` and `CREATE INDEX` statements.
+    pub schema: String,
+    /// `INSERT` statements.
+    pub data: String,
+    /// The mapping in the harness's own JSON form (README, "Mapping"). An adapter turns it into
+    /// the compiler's mapping.
+    pub mapping: Value,
+}
+
+impl Fixture {
+    /// A fresh in-memory database with the fixture's tables and rows, foreign keys enforced.
+    pub fn open(&self) -> rusqlite::Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("PRAGMA foreign_keys = ON;")?;
+        db.execute_batch(&self.schema)?;
+        db.execute_batch(&self.data)?;
+        Ok(db)
+    }
+}
+
+/// What Neo4j answered.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expected {
+    Rows {
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+    },
+    /// `class` is the last part of the Neo4j code, for example `ParameterMissing`.
+    Error {
+        code: String,
+        class: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub id: String,
+    pub suite: String,
+    pub group: String,
+    pub fixture: String,
+    pub statement: String,
+    /// A JSON object, values in the tagged form of the README.
+    pub params: Value,
+    /// The statement ends with `ORDER BY`, so rows are compared in order.
+    pub ordered: bool,
+    pub expected: Expected,
+}
+
+/// What a subject returns for one case.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Response {
+    /// Result columns and rows, values in the tagged form of the README.
+    Rows {
+        columns: Vec<String>,
+        rows: Vec<Vec<Value>>,
+    },
+    /// The statement raised. `class` uses Neo4j's names (`SyntaxError`, `ParameterMissing`, ...).
+    Error { class: String, message: String },
+    /// The statement is not supported. `feature` is an id of the support matrix and `fix` names
+    /// the table, mapping entry, or option that would make it work.
+    Refused { feature: String, fix: String },
+}
+
+/// The one outcome of a case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Outcome {
+    SameAnswer,
+    SameError,
+    Refused,
+    Wrong,
+}
+
+impl Outcome {
+    pub const ALL: [Outcome; 4] = [
+        Outcome::SameAnswer,
+        Outcome::SameError,
+        Outcome::Refused,
+        Outcome::Wrong,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Outcome::SameAnswer => "same answer",
+            Outcome::SameError => "same error",
+            Outcome::Refused => "refused with a named fix",
+            Outcome::Wrong => "wrong",
+        }
+    }
+}
+
+/// A compiler under test, or anything else that answers Cypher over the fixture's tables.
+pub trait Subject {
+    fn name(&self) -> &str;
+    /// Compile `case.statement` against `fixture.mapping`, run it on `db` (fresh for this case,
+    /// holding the fixture), and return the rows as tagged JSON values.
+    fn run(&mut self, case: &Case, fixture: &Fixture, db: &Connection) -> Response;
+}
+
+/// The cases of one folder under `fixtures/`.
+#[derive(Debug, Clone)]
+pub struct Suite {
+    pub name: String,
+    pub fixtures: BTreeMap<String, Fixture>,
+    pub cases: Vec<Case>,
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn text(v: &Value, key: &str) -> Result<String, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing text field `{key}`"))
+}
+
+fn strings(v: &Value) -> Result<Vec<String>, String> {
+    v.as_array()
+        .ok_or("expected a list")?
+        .iter()
+        .map(|x| {
+            x.as_str()
+                .map(str::to_owned)
+                .ok_or("expected text".to_owned())
+        })
+        .collect()
+}
+
+fn rows(v: &Value) -> Result<Vec<Vec<Value>>, String> {
+    v.as_array()
+        .ok_or("rows: expected a list")?
+        .iter()
+        .map(|r| {
+            r.as_array()
+                .cloned()
+                .ok_or("a row is not a list".to_owned())
+        })
+        .collect()
+}
+
+fn parse_case(line: &str) -> Result<Case, String> {
+    let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    let e = v.get("expected").ok_or("missing `expected`")?;
+    let expected = if e.get("ok").and_then(Value::as_bool) == Some(true) {
+        Expected::Rows {
+            columns: strings(e.get("columns").ok_or("missing columns")?)?,
+            rows: rows(e.get("rows").ok_or("missing rows")?)?,
+        }
+    } else {
+        Expected::Error {
+            code: text(e, "code")?,
+            class: text(e, "class")?,
+            message: text(e, "message")?,
+        }
+    };
+    Ok(Case {
+        id: text(&v, "id")?,
+        suite: text(&v, "suite")?,
+        group: text(&v, "group")?,
+        fixture: text(&v, "fixture")?,
+        statement: text(&v, "statement")?,
+        params: v
+            .get("params")
+            .cloned()
+            .unwrap_or(Value::Object(Default::default())),
+        ordered: v.get("ordered").and_then(Value::as_bool).unwrap_or(false),
+        expected,
+    })
+}
+
+impl Suite {
+    /// Load `fixtures/<name>`: `cases.jsonl` and one folder per fixture.
+    pub fn load(name: &str) -> Result<Suite, String> {
+        let dir = fixtures_dir().join(name);
+        let mut cases = Vec::new();
+        for (n, line) in read(&dir.join("cases.jsonl"))?.lines().enumerate() {
+            cases.push(
+                parse_case(line).map_err(|e| format!("{name} cases.jsonl line {}: {e}", n + 1))?,
+            );
+        }
+        let mut fixtures = BTreeMap::new();
+        for case in &cases {
+            if fixtures.contains_key(&case.fixture) {
+                continue;
+            }
+            let f = dir.join(&case.fixture);
+            let mapping = serde_json::from_str(&read(&f.join("mapping.json"))?)
+                .map_err(|e| format!("{}: {e}", f.display()))?;
+            fixtures.insert(
+                case.fixture.clone(),
+                Fixture {
+                    name: case.fixture.clone(),
+                    schema: read(&f.join("schema.sql"))?,
+                    data: read(&f.join("data.sql"))?,
+                    mapping,
+                },
+            );
+        }
+        Ok(Suite {
+            name: name.to_owned(),
+            fixtures,
+            cases,
+        })
+    }
+
+    /// Every suite of [`SUITES`].
+    pub fn all() -> Result<Vec<Suite>, String> {
+        SUITES.iter().map(|s| Suite::load(s)).collect()
+    }
+}
+
+/// A canonical text for a value: maps by key, floats to 12 significant digits, and an integer
+/// never equal to a float (`1` is not `1.0`, as in Cypher).
+pub fn canonical(v: &Value) -> String {
+    let mut out = String::new();
+    canon(v, &mut out);
+    out
+}
+
+fn canon(v: &Value, out: &mut String) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            let _ = write!(out, "f{:.11e}", n.as_f64().unwrap_or(f64::NAN));
+        }
+        Value::Number(n) => {
+            let _ = write!(out, "i{n}");
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, x) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canon(x, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(k.clone()).to_string());
+                out.push(':');
+                canon(&map[k], out);
+            }
+            out.push('}');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+fn row_texts(rows: &[Vec<Value>], ordered: bool) -> Vec<String> {
+    let mut texts: Vec<String> = rows
+        .iter()
+        .map(|r| canonical(&Value::Array(r.clone())))
+        .collect();
+    if !ordered {
+        texts.sort();
+    }
+    texts
+}
+
+/// The outcome of one response, with a short reason.
+pub fn judge(expected: &Expected, response: &Response, ordered: bool) -> (Outcome, String) {
+    match (expected, response) {
+        (_, Response::Refused { feature, fix }) => {
+            if feature.trim().is_empty() || fix.trim().is_empty() {
+                (
+                    Outcome::Wrong,
+                    "a refusal that names no feature or no fix".into(),
+                )
+            } else {
+                (Outcome::Refused, format!("{feature}: {fix}"))
+            }
+        }
+        (
+            Expected::Rows { columns, rows },
+            Response::Rows {
+                columns: c,
+                rows: r,
+            },
+        ) => {
+            if columns != c {
+                return (Outcome::Wrong, format!("columns {c:?}, Neo4j {columns:?}"));
+            }
+            let (want, got) = (row_texts(rows, ordered), row_texts(r, ordered));
+            if want == got {
+                return (Outcome::SameAnswer, format!("{} rows", r.len()));
+            }
+            let first = want
+                .iter()
+                .zip(&got)
+                .position(|(a, b)| a != b)
+                .unwrap_or(want.len().min(got.len()));
+            let show = |t: &[String]| t.get(first).cloned().unwrap_or_else(|| "(none)".into());
+            (
+                Outcome::Wrong,
+                format!(
+                    "{} rows, Neo4j {}; first difference at {first}: {} against Neo4j {}",
+                    got.len(),
+                    want.len(),
+                    show(&got),
+                    show(&want)
+                ),
+            )
+        }
+        (Expected::Rows { .. }, Response::Error { class, message }) => (
+            Outcome::Wrong,
+            format!("raised {class} ({message}) where Neo4j answered"),
+        ),
+        (Expected::Error { class, .. }, Response::Error { class: c, .. }) if class == c => {
+            (Outcome::SameError, class.clone())
+        }
+        (Expected::Error { code, .. }, Response::Error { class, message }) => (
+            Outcome::Wrong,
+            format!("raised {class} ({message}), Neo4j {code}"),
+        ),
+        (Expected::Error { code, .. }, Response::Rows { rows, .. }) => (
+            Outcome::Wrong,
+            format!("answered {} rows where Neo4j raised {code}", rows.len()),
+        ),
+    }
+}
+
+/// The result of one case.
+#[derive(Debug, Clone)]
+pub struct CaseResult {
+    pub suite: String,
+    pub group: String,
+    pub id: String,
+    pub outcome: Outcome,
+    pub detail: String,
+}
+
+/// Run every case of a suite on the subject, each on a fresh copy of its fixture. A fixture that
+/// does not load is a fault of the harness and is returned as an error; a subject that panics is
+/// wrong for that case.
+pub fn run(suite: &Suite, subject: &mut dyn Subject) -> Result<Vec<CaseResult>, String> {
+    let mut out = Vec::with_capacity(suite.cases.len());
+    for case in &suite.cases {
+        let fixture = &suite.fixtures[&case.fixture];
+        let db = fixture.open().map_err(|e| {
+            format!(
+                "{}/{}: fixture does not load: {e}",
+                suite.name, fixture.name
+            )
+        })?;
+        let response = catch_unwind(AssertUnwindSafe(|| subject.run(case, fixture, &db)));
+        let (outcome, detail) = match response {
+            Ok(mut r) => {
+                if let Response::Rows { rows, .. } = &mut r {
+                    let sets = label_sets(&fixture.mapping);
+                    rows.iter_mut()
+                        .flatten()
+                        .for_each(|v| sort_label_lists(v, &sets));
+                }
+                judge(&case.expected, &r, case.ordered)
+            }
+            Err(_) => (Outcome::Wrong, "the subject panicked".into()),
+        };
+        out.push(CaseResult {
+            suite: suite.name.clone(),
+            group: case.group.clone(),
+            id: case.id.clone(),
+            outcome,
+            detail,
+        });
+    }
+    Ok(out)
+}
+
+/// The label sets of the mapping's node tables.
+fn label_sets(mapping: &Value) -> Vec<BTreeSet<String>> {
+    let nodes = mapping
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    nodes
+        .iter()
+        .filter_map(|n| n.get("labels").and_then(Value::as_array))
+        .map(|l| {
+            l.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// `labels()` has no defined order, so a list of strings that is the label set of a node table
+/// is sorted, as the recorded answers are (tools/record_neo4j.py).
+fn sort_label_lists(v: &mut Value, sets: &[BTreeSet<String>]) {
+    match v {
+        Value::Array(items) => {
+            let names: Option<BTreeSet<String>> = items
+                .iter()
+                .map(|x| x.as_str().map(str::to_owned))
+                .collect();
+            match names {
+                Some(set) if !items.is_empty() && sets.contains(&set) => {
+                    items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                }
+                _ => items.iter_mut().for_each(|x| sort_label_lists(x, sets)),
+            }
+        }
+        Value::Object(map) => map.values_mut().for_each(|x| sort_label_lists(x, sets)),
+        _ => {}
+    }
+}
+
+/// Counts per suite and group, in the order of [`Outcome::ALL`].
+pub fn tally(results: &[CaseResult]) -> BTreeMap<(String, String), [usize; 4]> {
+    let mut t: BTreeMap<(String, String), [usize; 4]> = BTreeMap::new();
+    for r in results {
+        let i = Outcome::ALL
+            .iter()
+            .position(|o| *o == r.outcome)
+            .unwrap_or(3);
+        t.entry((r.suite.clone(), r.group.clone())).or_default()[i] += 1;
+    }
+    t
+}
+
+/// A Markdown table with one row per suite and group, and a total per suite.
+pub fn markdown(subject: &str, results: &[CaseResult]) -> String {
+    let mut s = format!(
+        "Subject: `{subject}`. Cases: {}.\n\n| suite | group | cases |",
+        results.len()
+    );
+    for o in Outcome::ALL {
+        let _ = write!(s, " {} |", o.name());
+    }
+    s.push_str("\n|---|---|---:|---:|---:|---:|---:|\n");
+    let t = tally(results);
+    let mut totals: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    for ((suite, group), c) in &t {
+        let _ = writeln!(
+            s,
+            "| {suite} | {group} | {} | {} | {} | {} | {} |",
+            c.iter().sum::<usize>(),
+            c[0],
+            c[1],
+            c[2],
+            c[3]
+        );
+        let tot = totals.entry(suite.clone()).or_default();
+        for (t, x) in tot.iter_mut().zip(c) {
+            *t += x;
+        }
+    }
+    for (suite, c) in &totals {
+        let _ = writeln!(
+            s,
+            "| **{suite}** | all | {} | {} | {} | {} | {} |",
+            c.iter().sum::<usize>(),
+            c[0],
+            c[1],
+            c[2],
+            c[3]
+        );
+    }
+    s
+}

@@ -1,0 +1,15 @@
+CREATE TABLE "chunk_node" (_key INTEGER PRIMARY KEY, "embedding" TEXT, "id" TEXT, "text" TEXT);
+CREATE TABLE "organization_entity_node" (_key INTEGER PRIMARY KEY, "embedding" TEXT, "id" TEXT, "name" TEXT);
+CREATE TABLE "person_entity_node" (_key INTEGER PRIMARY KEY, "embedding" TEXT, "id" TEXT, "name" TEXT, "triplet_source_id" TEXT);
+CREATE TABLE "knows" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person_entity_node"(_key), _to INTEGER NOT NULL REFERENCES "person_entity_node"(_key), "triplet_source_id" TEXT);
+CREATE INDEX "knows_from" ON "knows"(_from);
+CREATE INDEX "knows_to" ON "knows"(_to);
+CREATE TABLE "member_of" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person_entity_node"(_key), _to INTEGER NOT NULL REFERENCES "organization_entity_node"(_key), "triplet_source_id" TEXT);
+CREATE INDEX "member_of_from" ON "member_of"(_from);
+CREATE INDEX "member_of_to" ON "member_of"(_to);
+CREATE TABLE "mentions__chunk_node__organization_entity_node" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "chunk_node"(_key), _to INTEGER NOT NULL REFERENCES "organization_entity_node"(_key));
+CREATE INDEX "mentions__chunk_node__organization_entity_node_from" ON "mentions__chunk_node__organization_entity_node"(_from);
+CREATE INDEX "mentions__chunk_node__organization_entity_node_to" ON "mentions__chunk_node__organization_entity_node"(_to);
+CREATE TABLE "mentions__chunk_node__person_entity_node" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "chunk_node"(_key), _to INTEGER NOT NULL REFERENCES "person_entity_node"(_key));
+CREATE INDEX "mentions__chunk_node__person_entity_node_from" ON "mentions__chunk_node__person_entity_node"(_from);
+CREATE INDEX "mentions__chunk_node__person_entity_node_to" ON "mentions__chunk_node__person_entity_node"(_to);

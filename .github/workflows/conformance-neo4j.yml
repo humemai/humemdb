@@ -1,0 +1,57 @@
+name: conformance-neo4j
+
+# Nightly comparison with a pinned Neo4j (docs/research/cypher-conformance-and-testing.md).
+# Off by default: the schedule runs only when the repository variable HUMEMDB_NEO4J_NIGHTLY is
+# 'true', which is meant to be set once humemdb-cypher has a compiler. It can be run by hand.
+#
+# 1. Neo4j answers every case again; the job fails if an answer differs from the committed one
+#    (a new image, or a fixture that changed), so the expected files never drift silently.
+# 2. The cases run on the compiler, and the table of outcomes goes to the job summary.
+# Later: random graphs and random queries from the supported grammar, compared the same way.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-neo4j
+  cancel-in-progress: false
+
+env:
+  NEO4J_IMAGE: neo4j@sha256:eedb3acecd599df040cc3eef195f7b2bc723876b12dbef87de470989a3104bf0
+  NEO4J_PASSWORD: conformance-pass
+
+jobs:
+  neo4j:
+    if: github.event_name == 'workflow_dispatch' || vars.HUMEMDB_NEO4J_NIGHTLY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      neo4j:
+        # Neo4j 2026.10.2 community, the image the answers were recorded with (fixtures/neo4j.json).
+        image: neo4j@sha256:eedb3acecd599df040cc3eef195f7b2bc723876b12dbef87de470989a3104bf0
+        env:
+          NEO4J_AUTH: neo4j/conformance-pass
+          NEO4J_PLUGINS: '["apoc"]'
+          NEO4J_server_memory_heap_max__size: 1G
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p conformance-pass 'RETURN 1'"
+          --health-interval 10s --health-timeout 10s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: uv
+        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | sh
+      - name: Neo4j still gives the recorded answers
+        run: >-
+          uv run --no-project --with neo4j==6.4.1 --with apsw python -I
+          crates/humemdb-conformance/tools/record_neo4j.py bolt://127.0.0.1:7687 "$NEO4J_PASSWORD" "$NEO4J_IMAGE" --check
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Cases on the compiler
+        run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"

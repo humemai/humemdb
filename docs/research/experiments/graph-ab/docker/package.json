@@ -1,0 +1,6 @@
+{
+  "name": "graph-ab-c2s",
+  "private": true,
+  "type": "module",
+  "dependencies": { "cypher-to-sql": "1.2.0" }
+}

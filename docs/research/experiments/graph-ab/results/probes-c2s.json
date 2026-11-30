@@ -1,0 +1,188 @@
+{
+ "arm": "c2s",
+ "mistakes": {
+  "syntax": {
+   "ok": false,
+   "error": "CypherSyntaxError: Invalid Cypher: no viable alternative at input 'MATCH (p:Person) RETRUN' (line 1, column 17) [hint: Did you mean RETURN?]",
+   "ms": 3
+  },
+  "unknown label": {
+   "ok": true,
+   "result": "[]",
+   "ms": 10
+  },
+  "unknown relationship type": {
+   "ok": true,
+   "result": "[]",
+   "ms": 4
+  },
+  "unknown property": {
+   "ok": true,
+   "result": "[]",
+   "ms": 9
+  },
+  "unknown function": {
+   "ok": false,
+   "error": "SemanticError: Unknown function lenght() (line 1, column 24) [hint: Supported functions: abs, acos, asin, atan, atan2, ceil, coalesce, cos, date, date.realtime, date.statement, date.transaction, date.truncate, datetime, datetime.fromEpoch, datetime.fromEpochMillis, datetime.realtime, datetime.statement, datetime.transaction, datetime.truncate, duration, duration.between, duration.inDays, duration.inMonths, duration.inSeconds, e, endNode, exp, floor, head, id, keys, labels, last, left, length, lo",
+   "ms": 3
+  },
+  "wrong argument type": {
+   "ok": false,
+   "error": "SemanticError: Type mismatch: expected string or list but was an integer (line 1, column 12)",
+   "ms": 1
+  },
+  "missing parameter": {
+   "ok": false,
+   "error": "SemanticError: Missing parameter $id (line 1, column 21)",
+   "ms": 2
+  },
+  "later Cypher construct": {
+   "ok": false,
+   "error": "CypherSyntaxError: Invalid Cypher: no viable alternative at input 'COUNT { (' (line 1, column 32) [hint: COUNT { ... } and COLLECT { ... } are not supported. Count with size([(a)-->(b) | 1]) and collect with [(a)-->(b) | b]; EXISTS { ... } works.]",
+   "ms": 1
+  }
+ },
+ "compile_without_database": {
+  "ok": false,
+  "error": "CypherSyntaxError: Invalid Cypher: no viable alternative at input 'MATCH (p:Person) RETRUN' (line 1, column 17) [hint: Did you mean RETURN?]",
+  "ms": 1
+ },
+ "schema": {
+  "CALL db.labels()": {
+   "ok": false,
+   "error": "SemanticError: There is no procedure `db.labels` (line 1, column 0) [hint: Register it with createGraph({ procedures: { ... } }).]",
+   "ms": 2
+  },
+  "MATCH (n) RETURN DISTINCT labels(n)": {
+   "ok": true,
+   "result": "[{\"labels(n)\":[\"City\"]},{\"labels(n)\":[\"Person\"]}]",
+   "ms": 2
+  },
+  "sqlite_schema": {
+   "ok": true,
+   "result": "[\"nodes\",\"edges\",\"edges_start_id_type\",\"edges_end_id_type\",\"edges_type\",\"cypher_to_sql_schema\"]",
+   "ms": 0
+  }
+ },
+ "parameter_types": {
+  "int": {
+   "ok": true,
+   "result": "[{\"x\":\"1n\"}]",
+   "ms": 2
+  },
+  "float": {
+   "ok": true,
+   "result": "[{\"x\":1.5}]",
+   "ms": 2
+  },
+  "bool": {
+   "ok": true,
+   "result": "[{\"x\":true}]",
+   "ms": 1
+  },
+  "string": {
+   "ok": true,
+   "result": "[{\"x\":\"s\"}]",
+   "ms": 0
+  },
+  "null": {
+   "ok": true,
+   "result": "[{\"x\":null}]",
+   "ms": 0
+  },
+  "list": {
+   "ok": true,
+   "result": "[{\"x\":[\"1n\",\"2n\"]}]",
+   "ms": 0
+  },
+  "map": {
+   "ok": true,
+   "result": "[{\"x\":{\"a\":\"1n\"}}]",
+   "ms": 0
+  }
+ },
+ "read_only": {
+  "default_graph_write": {
+   "ok": false,
+   "error": "ReadOnlyViolationError: CREATE is not allowed on a read-only graph (line 1, column 0) [hint: Remove the write clause, or run the query on a graph created with readOnly: false.]",
+   "ms": 1
+  },
+  "default_graph_read": {
+   "ok": true,
+   "result": "[{\"c\":\"6n\"}]",
+   "ms": 3
+  }
+ },
+ "limits": {
+  "rows_40000_default": {
+   "ok": false,
+   "error": "LimitExceededError: The query returned more than 10000 records (maxResultRows) [hint: Add LIMIT to the query.]",
+   "ms": 49
+  },
+  "cross3_timeout_1ms": {
+   "ok": true,
+   "result": "[{\"c\":\"8000000n\"}]",
+   "ms": 1713
+  },
+  "unbounded_var_length": {
+   "ok": true,
+   "result": "[{\"c\":\"0n\"}]",
+   "ms": 5
+  },
+  "defaults": {
+   "maxPathDepth": 10,
+   "maxRowsPerStep": 100000,
+   "maxResultRows": 10000,
+   "maxFrontierSize": 100000,
+   "maxSteps": 32,
+   "timeoutMs": 30000,
+   "maxCreatedEntities": 100000
+  }
+ },
+ "transactions": {
+  "example_executor_inside_app_transaction": {
+   "ok": false,
+   "error": "Error: cannot start a transaction within a transaction",
+   "ms": 1
+  },
+  "app_transaction_alive_after_error": true,
+  "notes_after_rollback": 0,
+  "savepoint_create": {
+   "ok": true,
+   "result": "[]",
+   "ms": 1
+  },
+  "savepoint_sees_in_transaction": {
+   "ok": true,
+   "result": "[{\"c\":\"1n\"}]",
+   "ms": 1
+  },
+  "savepoint_failing_statement": {
+   "ok": false,
+   "error": "CypherArgumentError: Division by zero (line 1, column 34)",
+   "ms": 4
+  },
+  "app_transaction_alive_after_error_savepoint": true,
+  "y_after_failed_statement": {
+   "ok": true,
+   "result": "[{\"c\":\"0n\"}]",
+   "ms": 1
+  },
+  "notes_after_rollback_savepoint": 0,
+  "graph_after_rollback_savepoint": {
+   "ok": true,
+   "result": "[{\"c\":\"0n\"}]",
+   "ms": 1
+  },
+  "views_see_uncommitted_rows": {
+   "ok": true,
+   "result": "[{\"a.i\":\"1n\",\"b.i\":\"2n\"}]",
+   "ms": 1
+  },
+  "views_after_rollback": {
+   "ok": true,
+   "result": "[{\"c\":\"0n\"}]",
+   "ms": 1
+  }
+ }
+}

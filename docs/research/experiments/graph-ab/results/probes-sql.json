@@ -1,0 +1,156 @@
+{
+ "arm": "sql",
+ "mistakes": {
+  "syntax": {
+   "ok": false,
+   "error": "SQLError: near \"SELEC\": syntax error",
+   "ms": 0
+  },
+  "unknown label": {
+   "ok": false,
+   "error": "SQLError: no such table: persn",
+   "ms": 0
+  },
+  "unknown relationship type": {
+   "ok": false,
+   "error": "SQLError: no such table: know",
+   "ms": 0
+  },
+  "unknown property": {
+   "ok": false,
+   "error": "SQLError: no such column: agee",
+   "ms": 0
+  },
+  "unknown function": {
+   "ok": false,
+   "error": "SQLError: no such function: lenght",
+   "ms": 0
+  },
+  "wrong argument type": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      1
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "missing parameter": {
+   "ok": false,
+   "error": "KeyError: 'id'",
+   "ms": 0
+  },
+  "later Cypher construct": {
+   "ok": false,
+   "error": "SQLError: unrecognized token: \"{\"",
+   "ms": 0
+  }
+ },
+ "schema": {
+  "SELECT name, sql FROM sqlite_schema": {
+   "ok": true,
+   "result": {
+    "rows": 6,
+    "first": [
+     [
+      "city",
+      "CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)"
+     ],
+     [
+      "sqlite_autoindex_city_1",
+      null
+     ],
+     [
+      "person",
+      "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER, city_id INTEGER REFERENCES city(id))"
+     ],
+     [
+      "knows",
+      "CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES person(id), b INTEGER NOT NULL REFERENCES person(id), since INTEGER)"
+     ],
+     [
+      "knows_a",
+      "CREATE INDEX knows_a ON knows(a)"
+     ],
+     [
+      "knows_b",
+      "CREATE INDEX knows_b ON knows(b)"
+     ]
+    ]
+   },
+   "ms": 0
+  },
+  "PRAGMA table_info(person)": {
+   "ok": true,
+   "result": {
+    "rows": 4,
+    "first": [
+     [
+      0,
+      "id",
+      "INTEGER",
+      0,
+      null,
+      1
+     ],
+     [
+      1,
+      "name",
+      "TEXT",
+      1,
+      null,
+      0
+     ],
+     [
+      2,
+      "age",
+      "INTEGER",
+      0,
+      null,
+      0
+     ],
+     [
+      3,
+      "city_id",
+      "INTEGER",
+      0,
+      null,
+      0
+     ]
+    ]
+   },
+   "ms": 0
+  }
+ },
+ "limits": {
+  "rows_40000": {
+   "ok": true,
+   "result": {
+    "rows": 40000
+   },
+   "ms": 10
+  },
+  "no_limit_cross3": {
+   "ok": true,
+   "result": {
+    "rows": 1,
+    "first": [
+     [
+      8000000
+     ]
+    ]
+   },
+   "ms": 61
+  }
+ },
+ "read_only": {
+  "write": {
+   "ok": false,
+   "error": "ReadOnlyError: attempt to write a readonly database",
+   "ms": 0
+  }
+ }
+}

@@ -1,0 +1,171 @@
+# Graph engines that exist, run on the agent memory workload
+
+Research note, 2026-11-30, for [#20](https://github.com/humemai/humemdb/issues/20) (with [#32](https://github.com/humemai/humemdb/issues/32), [#61](https://github.com/humemai/humemdb/issues/61), [#8](https://github.com/humemai/humemdb/issues/8)). Nothing here is in the product and nothing is decided. This file is written by `experiments/graph-ab/render.py` from `experiments/graph-ab/results/`; change the script or the template, not the file.
+
+**Question.** Before HumemDB builds a Cypher layer, how do the tools that already exist behave on the same agent memory statements, against a reference, and how well can an agent use them? The earlier notes only read them ([landscape](landscape.md), [engine prior work](engine-prior-work.md)); this note installs and runs them.
+
+## Answer
+
+{{ANSWER}}
+
+## What ran
+
+Every tool ran in a throwaway container with no network, no capabilities, and only this repository's `experiments` folder (read-only) and an output folder mounted. Neo4j and its client shared an internal Docker network with no route out, because Neo4j does not start with `--network none`. Images were built once with the network to fetch the locked packages; the lock files hold the checksums.
+
+| arm | what it is |
+|---|---|
+| reference | Neo4j Community 2026.10.2 (image `neo4j@sha256:eedb3ace…`), default language version `CYPHER 25` |
+| SQLite, SQL by hand | design A of the [graph storage note](graph-storage-designs.md) (the statements of the 20 steps) and hand-written SQL for the other cases, on the application's own tables |
+| LadybugDB, typed tables | `ladybug` 0.23.1, its own storage, one node table per label and one relationship table per type, declared from the graph |
+| LadybugDB, open graph | the same package, `CREATE GRAPH g ANY`, no schema |
+| LadybugDB over attached tables | the same package and its `sqlite` extension, reading the application's SQLite file in place |
+| GraphQLite | `graphqlite` 1.0.0, a SQLite extension, `SELECT cypher(...)` |
+| cypher-to-sql | npm `cypher-to-sql` 1.2.0 (new, one author) on `node:sqlite`, its own two tables; and over two views of the application's tables (my mapping, not a feature) |
+
+{{VERSIONS}}
+
+The native files: LadybugDB's `sqlite` extension 0.23.0 from its extension server, sha256 `87d1d40aeedd004a553f8527dd51f5f9ca7bb609ce771efa34bf16000a7905fa`; `_lbug.cpython-314-x86_64-linux-gnu.so` `43405c74…`; GraphQLite `graphqlite.so` `d7b4a5b7…`. Image digests and the rest are in `results/versions-images.txt` and `results/versions.json`.
+
+## Rules, written before the first run
+
+[`rules.py`](experiments/graph-ab/rules.py) was committed before any engine ran and the judge applies it as code. In short: a case is **same** when the rows and the graph read back afterwards equal Neo4j's (value types compared, so `true` is not `1`); **same-error** when both raise and the graph is unchanged; **refused** when only the arm raises (its message is recorded); **different** when the arm raises nothing and answers otherwise (silent), or raises and leaves a changed graph; **cannot load** when the arm cannot hold the starting graph. Each case starts from a fresh database loaded with the graph that Neo4j held at that point, so one refusal does not spoil the next case. One rewrite in the arm's own dialect may follow a refusal or a difference; it is reported beside the verbatim result and never replaces it.
+
+## Results
+
+Three groups: **memory** (the 20 statements of the graph storage experiment), **awkward** (46 cases: variable length over cycles, relationship uniqueness, `OPTIONAL MATCH`, nulls and types, `MERGE`, `DELETE`, unknown names, parameters, an error half way through a write), and **own** (4 reads of the agent memory's own tables, below).
+
+{{COUNTS}}
+
+"Same after one rewrite" counts the refused or different cases whose adapted form was the same: for SQLite the schema change a person writes first, for LadybugDB typed tables the dialect rewrites and a schema that already holds the names, for the open graph the rename of the property `id`.
+
+<details><summary>Every case on every arm</summary>
+
+S same, E same-error, R refused, D different (silent), L cannot load, `-` no SQL written. `R>S` means refused verbatim and the same after one rewrite.
+
+{{MATRIX}}
+
+</details>
+
+### Silent differences
+
+These ran without an error and answered otherwise than Neo4j.
+
+**GraphQLite**
+
+{{SILENT_GRAPHQLITE}}
+
+**cypher-to-sql**
+
+{{SILENT_C2S}}
+
+**LadybugDB, typed tables**
+
+{{SILENT_TYPED}}
+
+**LadybugDB, open graph** (after the rename of `id`)
+
+{{SILENT_ANY}}
+
+**SQLite by hand** (the baseline is not a Cypher engine; this is where SQLite's own rules differ)
+
+{{SILENT_SQL}}
+
+### What the refusals say
+
+<details><summary>LadybugDB, typed tables</summary>
+
+{{REFUSALS_TYPED}}
+
+</details>
+
+<details><summary>LadybugDB, open graph</summary>
+
+{{REFUSALS_ANY}}
+
+</details>
+
+<details><summary>GraphQLite</summary>
+
+{{REFUSALS_GRAPHQLITE}}
+
+</details>
+
+<details><summary>cypher-to-sql</summary>
+
+{{REFUSALS_C2S}}
+
+</details>
+
+## Reads over the application's own tables
+
+{{OWN_COUNTS}}
+
+{{OWN_TEXT}}
+
+## Inside the application's transaction
+
+{{TRANSACTIONS}}
+
+<details><summary>What each tool did, word for word</summary>
+
+{{PROBE_TX}}
+
+</details>
+
+## Agent use
+
+{{AGENT_USE}}
+
+<details><summary>Mistakes an agent makes, and the message it gets back</summary>
+
+{{PROBE_MISTAKES}}
+
+</details>
+
+<details><summary>Reading the schema</summary>
+
+{{PROBE_SCHEMA}}
+
+</details>
+
+<details><summary>Read-only mode</summary>
+
+{{PROBE_READONLY}}
+
+</details>
+
+<details><summary>Limits (200 nodes: 40,000 rows, a three-way product, a one second timeout)</summary>
+
+{{PROBE_LIMITS}}
+
+</details>
+
+<details><summary>Parameter types (`RETURN $x`)</summary>
+
+{{PROBE_PARAMS}}
+
+</details>
+
+## What to borrow, and what to test next
+
+{{BORROW}}
+
+## Method and limits
+
+- The reference is Neo4j itself, and its answers on the 20 steps agree with the hand-written Python model of the graph storage experiment at every step (checked by `arm_neo4j.py`).
+- One case is one fresh database. A case with several statements runs them in order and stops at the first error; writes of earlier statements stay.
+- The baseline converts `0`/`1` to booleans and JSON text to lists in host code where it knows the column type. A tool that maps tables without that knowledge cannot.
+- Timing is a laptop doing other work, inside containers limited to two CPUs. The medians in `summary.json` are of a few milliseconds on graphs of tens of nodes and say nothing about scale. No claim here rests on them.
+- Not run: graphs of any size, concurrent writers, Windows or macOS, the tools' own test suites, and LadybugDB's change capture from SQLite.
+- **Gaps.** Two parts were not obtained, both for faults in my scripts; both fixes are in this branch and neither was rerun. The probes of Neo4j itself stopped at the read-only probe with `ValueError: Unsupported access mode r, must be one of 'READ' or 'WRITE'.` (`probes.py` now loads the graph in a write session and probes in a `READ` session), so the Neo4j columns of the probe tables are empty. The views arm of cypher-to-sql failed on every case at load (see the reads over the application's own tables). To fill them in, run all of "Run it" on a fresh output folder (the old folder's database files still hold the views), then `judge.py` and `render.py`.
+- Weak points of this run: one rewrite per case, written by me after reading the first error; Neo4j's default is `CYPHER 25`, and a different language version may answer a few cases differently.
+
+## Run it
+
+```bash
+cd docs/research/experiments/graph-ab
+(cd docker && for g in neo4j ladybug graphqlite sql; do docker build --build-arg GROUP=$g -f Dockerfile.python -t hdbab-$g .; done; docker build -f Dockerfile.node -t hdbab-c2s .)
+bash run.sh /path/to/scratch/out
+uv run --no-project python judge.py /path/to/scratch/out results
+uv run --no-project python render.py
+```

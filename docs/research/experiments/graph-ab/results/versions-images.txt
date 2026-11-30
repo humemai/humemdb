@@ -1,0 +1,9 @@
+hdbab-ladybug sha256:d84a8a8db262196b10804c17de7385a231dde52abf22594a0a49413179834df5
+hdbab-graphqlite sha256:29763d3dd8e5611962fc41f9468780beba9bd691155964ad66ce0e733d0419aa
+hdbab-c2s sha256:366663233d42403879f80dbf26bbbe0a2050f5b0d64936e5181ff5b5a4aeeb98
+neo4j neo4j@sha256:eedb3acecd599df040cc3eef195f7b2bc723876b12dbef87de470989a3104bf0
+node base node@sha256:c3de60bf2f9dd0ac6370e6117950ff62d6e339527e7472301c9c78a017978392
+uv base ghcr.io/astral-sh/uv@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1
+87d1d40aeedd004a553f8527dd51f5f9ca7bb609ce771efa34bf16000a7905fa  /opt/home/.lbdb/extension/0.23.0/linux_amd64/sqlite/libsqlite.lbug_extension
+43405c74091f70b132a0aeab267e96eaeddbda113d37d293e4f57760d93e2f57  /app/.venv/lib/python3.14/site-packages/ladybug/_lbug.cpython-314-x86_64-linux-gnu.so
+d7b4a5b7371060448ca6aae16f97ba52c4baa4ec53997dfed044f108e604ebae  /app/.venv/lib/python3.14/site-packages/graphqlite/graphqlite.so

@@ -1,0 +1,70 @@
+{
+ "python": {
+  "apsw": {
+   "version": "3.54.1.0",
+   "registry": "https://pypi.org/simple",
+   "wheels_used": [
+    {
+     "file": "apsw-3.54.1.0-cp314-cp314-manylinux_2_28_x86_64.whl",
+     "hash": "sha256:b50eb2a95ee5f734e716034ad0b7a939e5ed58b84f0f45bfc0f4a831cc6f6879"
+    },
+    {
+     "file": "apsw-3.54.1.0-cp314-cp314t-manylinux_2_28_x86_64.whl",
+     "hash": "sha256:abf4a5ed777dcf6074e33dc11bf265c3f338e8397479e3ab52a29ec60c71986d"
+    }
+   ]
+  },
+  "graphqlite": {
+   "version": "1.0.0",
+   "registry": "https://pypi.org/simple",
+   "wheels_used": [
+    {
+     "file": "graphqlite-1.0.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+     "hash": "sha256:b81a0626ef0bc426411ca069d17008e668050d4f363a9e3f55df3df8ba2be671"
+    }
+   ]
+  },
+  "ladybug": {
+   "version": "0.23.1",
+   "registry": "https://pypi.org/simple",
+   "wheels_used": [
+    {
+     "file": "ladybug-0.23.1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+     "hash": "sha256:56698f909df71469df902307cde46e878123e78304c5ae7548830785a563d039"
+    }
+   ]
+  },
+  "neo4j": {
+   "version": "6.4.1",
+   "registry": "https://pypi.org/simple",
+   "wheels_used": [
+    {
+     "file": "neo4j-6.4.1-py3-none-any.whl",
+     "hash": "sha256:f56a281c74355522fc2642df8919bec450115431531b8f3f6fe1cc17acb57a27"
+    }
+   ]
+  },
+  "pytz": {
+   "version": "2026.6",
+   "registry": "https://pypi.org/simple",
+   "wheels_used": [
+    {
+     "file": "pytz-2026.6-py2.py3-none-any.whl",
+     "hash": "sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3"
+    }
+   ]
+  }
+ },
+ "npm": {
+  "antlr4ng": {
+   "version": "3.0.16",
+   "integrity": "sha512-DQuJkC7kX3xunfF4K2KsWTSvoxxslv+FQp/WHQZTJSsH2Ec3QfFmrxC3Nky2ok9yglXn6nHM4zUaVDxcN5f6kA==",
+   "resolved": "https://registry.npmjs.org/antlr4ng/-/antlr4ng-3.0.16.tgz"
+  },
+  "cypher-to-sql": {
+   "version": "1.2.0",
+   "integrity": "sha512-0XoqNNZqKnAoUAaKt3hNKN+5gWYnJr8Xa2SNOGvEjx/6PfPeBNvaP/zNYUBbc45/koa1V1svd0TmqiUmfCPefA==",
+   "resolved": "https://registry.npmjs.org/cypher-to-sql/-/cypher-to-sql-1.2.0.tgz"
+  }
+ }
+}

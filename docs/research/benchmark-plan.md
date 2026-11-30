@@ -75,7 +75,7 @@ I maintain both the benchmark and this database, so the published page should sa
 
 ## Open decisions
 
-1. Which result would stop the project? The harness can show the cost of the glue, but not how much is acceptable. My suggestion is to write one line before the first run, for example: on `e2`, HumemDB must be atomic and must not be slower than the composed stack at the same recall. A numeric limit for the overhead over plain SQLite is a product choice for [#8](https://github.com/humemai/humemdb/issues/8). The [product note](product-note.md#when-the-project-should-stop) proposes a different test (stop if none of three criteria holds after the first usable slice), and the two are not yet one rule.
+1. Which result would stop the project? **Answered on 2026-12-01 (the owner): none. There is no rule for stopping the project ([decision](../README.md#decided-on-2026-11-30)); the limits that stay are the speed gate of the first release and the W2 condition for DuckDB, both rows of the same table.** The question as it was: the harness can show the cost of the glue, but not how much is acceptable. My suggestion is to write one line before the first run, for example: on `e2`, HumemDB must be atomic and must not be slower than the composed stack at the same recall. A numeric limit for the overhead over plain SQLite is a product choice for [#8](https://github.com/humemai/humemdb/issues/8). The [product note](product-note.md#when-the-project-should-stop) proposes a different test (stop if none of three criteria holds after the first usable slice), and the two are not yet one rule.
 2. Whether HumemDB rows go on the public page from the first measured release, or only from the first release that others can install.
 
 ## Sources

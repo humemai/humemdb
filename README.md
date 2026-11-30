@@ -33,7 +33,7 @@ HumemDB:
 |---|---|---|
 | [Prior art](docs/research/prior-art.md) |  | What exists, and the first hypotheses (2026-11-15) |
 | [Prior work for the engine](docs/research/engine-prior-work.md) | [#61](https://github.com/humemai/humemdb/issues/61) | What to reuse and learn from: translators, standards, parsers, paths, change tracking, and Rust bindings, for both crates |
-| [Product note](docs/research/product-note.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Promise, users, non-goals, and when to stop |
+| [Product note](docs/research/product-note.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Promise, users, and non-goals (the stop rule was removed on 2026-12-01) |
 | [Landscape](docs/research/landscape.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Competing projects, what users report, and the case against building it |
 | [Multi-model demand](docs/research/multi-model-demand.md) | [#75](https://github.com/humemai/humemdb/issues/75) | What users want from a multi-model database, how often time series and geospatial are used, and what bundled SQLite gives for each |
 | [Credibility check](docs/research/credibility.md) | [#67](https://github.com/humemai/humemdb/issues/67) | How far the sources of the five notes of 2026-11-30 can be trusted: flags for every project and paper, and the conclusions that rest on a weak one |

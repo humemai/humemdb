@@ -1,0 +1,191 @@
+{
+ "graph": "social-1000x10",
+ "rows": [
+  {
+   "engine": "sqlite",
+   "cap": 3,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 1.32,
+   "vm steps": 37115
+  },
+  {
+   "engine": "sqlite",
+   "cap": 3,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 3.87,
+   "vm steps": 222184
+  },
+  {
+   "engine": "sqlite",
+   "cap": 3,
+   "form": "exists beyond the cap, depth first",
+   "ok": true,
+   "ms": 0.2,
+   "vm steps": 917
+  },
+  {
+   "engine": "sqlite",
+   "cap": 4,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 5.33,
+   "vm steps": 370989
+  },
+  {
+   "engine": "sqlite",
+   "cap": 4,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 32.47,
+   "vm steps": 2220634
+  },
+  {
+   "engine": "sqlite",
+   "cap": 4,
+   "form": "exists beyond the cap, depth first",
+   "ok": true,
+   "ms": 0.23,
+   "vm steps": 1137
+  },
+  {
+   "engine": "sqlite",
+   "cap": 5,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 37.86,
+   "vm steps": 3707959
+  },
+  {
+   "engine": "sqlite",
+   "cap": 5,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 222.01,
+   "vm steps": 22191295
+  },
+  {
+   "engine": "sqlite",
+   "cap": 5,
+   "form": "exists beyond the cap, depth first",
+   "ok": true,
+   "ms": 0.24,
+   "vm steps": 1357
+  },
+  {
+   "engine": "duckdb",
+   "cap": 3,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 1.96,
+   "rows scanned from tables": 10000,
+   "intermediate rows": 15667
+  },
+  {
+   "engine": "duckdb",
+   "cap": 3,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 2.75,
+   "rows scanned from tables": 10000,
+   "intermediate rows": 39644
+  },
+  {
+   "engine": "duckdb",
+   "cap": 4,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 2.29,
+   "rows scanned from tables": 10000,
+   "intermediate rows": 66642
+  },
+  {
+   "engine": "duckdb",
+   "cap": 4,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 6.35,
+   "rows scanned from tables": 10000,
+   "intermediate rows": 269421
+  },
+  {
+   "engine": "duckdb",
+   "cap": 5,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 5.64,
+   "rows scanned from tables": 10000,
+   "intermediate rows": 576117
+  },
+  {
+   "engine": "duckdb",
+   "cap": 5,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 65.89,
+   "rows scanned from tables": 10000,
+   "intermediate rows": 2565351
+  },
+  {
+   "engine": "postgres",
+   "cap": 3,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 1.83,
+   "rows built by the recursion": 1111,
+   "rows thrown away by filters": 1000,
+   "buffer pages touched": 348
+  },
+  {
+   "engine": "postgres",
+   "cap": 3,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 0.99,
+   "rows built by the recursion": 1112,
+   "rows thrown away by filters": 1111,
+   "buffer pages touched": 351
+  },
+  {
+   "engine": "postgres",
+   "cap": 4,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 7.08,
+   "rows built by the recursion": 11106,
+   "rows thrown away by filters": 9995,
+   "buffer pages touched": 3582
+  },
+  {
+   "engine": "postgres",
+   "cap": 4,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 6.72,
+   "rows built by the recursion": 11107,
+   "rows thrown away by filters": 11106,
+   "buffer pages touched": 3585
+  },
+  {
+   "engine": "postgres",
+   "cap": 5,
+   "form": "count to the cap",
+   "ok": true,
+   "ms": 62.09,
+   "rows built by the recursion": 111002,
+   "rows thrown away by filters": 99894,
+   "buffer pages touched": 35344
+  },
+  {
+   "engine": "postgres",
+   "cap": 5,
+   "form": "exists beyond the cap",
+   "ok": true,
+   "ms": 52.68,
+   "rows built by the recursion": 111003,
+   "rows thrown away by filters": 111002,
+   "buffer pages touched": 35347
+  }
+ ]
+}

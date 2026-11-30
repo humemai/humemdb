@@ -1,0 +1,1350 @@
+{
+ "limit_s": 10.0,
+ "ceiling": 60000000,
+ "rows": [
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 1,
+   "rows": 11,
+   "walks (upper bound)": 11,
+   "ok": true,
+   "ms": 0.4
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 2,
+   "rows": 111,
+   "walks (upper bound)": 111,
+   "ok": true,
+   "ms": 0.23
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 3,
+   "rows": 1111,
+   "walks (upper bound)": 1111,
+   "ok": true,
+   "ms": 0.87
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 4,
+   "rows": 11106,
+   "walks (upper bound)": 11111,
+   "ok": true,
+   "ms": 5.35
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 5,
+   "rows": 111002,
+   "walks (upper bound)": 111111,
+   "ok": true,
+   "ms": 39.45
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 6,
+   "rows": 1109123,
+   "walks (upper bound)": 1111111,
+   "ok": true,
+   "ms": 381.28
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 7,
+   "rows": 11078654,
+   "walks (upper bound)": 11111111,
+   "ok": true,
+   "ms": 3964.89
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, trails",
+   "k": 8,
+   "rows": null,
+   "walks (upper bound)": 111111111,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 1,
+   "rows": 13,
+   "walks (upper bound)": 13,
+   "ok": true,
+   "ms": 4.86
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 2,
+   "rows": 444,
+   "walks (upper bound)": 456,
+   "ok": true,
+   "ms": 5.08
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 3,
+   "rows": 11295,
+   "walks (upper bound)": 11882,
+   "ok": true,
+   "ms": 8.07
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 4,
+   "rows": 290762,
+   "walks (upper bound)": 333252,
+   "ok": true,
+   "ms": 98.56
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 5,
+   "rows": 7468580,
+   "walks (upper bound)": 9065374,
+   "ok": true,
+   "ms": 2367.35
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 6,
+   "rows": null,
+   "walks (upper bound)": 248968638,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, trails",
+   "k": 1,
+   "rows": 2,
+   "walks (upper bound)": 2,
+   "ok": true,
+   "ms": 0.24
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, trails",
+   "k": 2,
+   "rows": 1002,
+   "walks (upper bound)": 1002,
+   "ok": true,
+   "ms": 0.48
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, trails",
+   "k": 3,
+   "rows": 2001,
+   "walks (upper bound)": 2002,
+   "ok": true,
+   "ms": 0.81
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, trails",
+   "k": 4,
+   "rows": 1000002,
+   "walks (upper bound)": 1002002,
+   "ok": true,
+   "ms": 306.88
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, trails",
+   "k": 5,
+   "rows": 1997004,
+   "walks (upper bound)": 2002002,
+   "ok": true,
+   "ms": 724.36
+  },
+  {
+   "engine": "sqlite",
+   "case": "hub of degree 1,000, trails",
+   "k": 6,
+   "rows": null,
+   "walks (upper bound)": 1002002002,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 1,
+   "rows": 10,
+   "walks (upper bound)": 10,
+   "ok": true,
+   "ms": 0.21
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 2,
+   "rows": 91,
+   "walks (upper bound)": 91,
+   "ok": true,
+   "ms": 0.18
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 3,
+   "rows": 811,
+   "walks (upper bound)": 820,
+   "ok": true,
+   "ms": 0.41
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 4,
+   "rows": 7147,
+   "walks (upper bound)": 7381,
+   "ok": true,
+   "ms": 2.71
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 5,
+   "rows": 62299,
+   "walks (upper bound)": 66430,
+   "ok": true,
+   "ms": 21.8
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 6,
+   "rows": 537283,
+   "walks (upper bound)": 597871,
+   "ok": true,
+   "ms": 185.81
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 7,
+   "rows": 4583395,
+   "walks (upper bound)": 5380840,
+   "ok": true,
+   "ms": 1594.43
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, trails",
+   "k": 8,
+   "rows": null,
+   "walks (upper bound)": 48427561,
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "InterruptError: interrupted"
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 1,
+   "rows": 10,
+   "walks (upper bound)": 10,
+   "ok": true,
+   "ms": 0.28
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 2,
+   "rows": 82,
+   "walks (upper bound)": 91,
+   "ok": true,
+   "ms": 0.12
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 3,
+   "rows": 586,
+   "walks (upper bound)": 820,
+   "ok": true,
+   "ms": 0.28
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 4,
+   "rows": 3610,
+   "walks (upper bound)": 7381,
+   "ok": true,
+   "ms": 1.27
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 5,
+   "rows": 18730,
+   "walks (upper bound)": 66430,
+   "ok": true,
+   "ms": 7.25
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 6,
+   "rows": 79210,
+   "walks (upper bound)": 597871,
+   "ok": true,
+   "ms": 34.89
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 7,
+   "rows": 260650,
+   "walks (upper bound)": 5380840,
+   "ok": true,
+   "ms": 125.6
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 8,
+   "rows": 623530,
+   "walks (upper bound)": 48427561,
+   "ok": true,
+   "ms": 345.89
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 9,
+   "rows": 986410,
+   "walks (upper bound)": 435848050,
+   "ok": true,
+   "ms": 718.59
+  },
+  {
+   "engine": "sqlite",
+   "case": "complete graph of 10, acyclic",
+   "k": 10,
+   "rows": 986410,
+   "walks (upper bound)": 3922632451,
+   "ok": true,
+   "ms": 965.84
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 2,
+   "rows": 98,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 0.16
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 4,
+   "rows": 1443,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1.32
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 6,
+   "rows": 3417,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 5.15
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 10,
+   "rows": 7377,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 13.72
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 20,
+   "rows": 17277,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 36.15
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 50,
+   "rows": 46977,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 105.23
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 100,
+   "rows": 96477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 237.53
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 200,
+   "rows": 195477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 507.74
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 500,
+   "rows": 492477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1748.57
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 1000,
+   "rows": 987477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 4160.4
+  },
+  {
+   "engine": "sqlite",
+   "case": "social 1,000 x 10, reach",
+   "k": 2000,
+   "rows": 1977477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 9704.04
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 1,
+   "rows": 11,
+   "walks (upper bound)": 11,
+   "ok": true,
+   "ms": 2.13
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 2,
+   "rows": 111,
+   "walks (upper bound)": 111,
+   "ok": true,
+   "ms": 1.53
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 3,
+   "rows": 1111,
+   "walks (upper bound)": 1111,
+   "ok": true,
+   "ms": 1.68
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 4,
+   "rows": 11106,
+   "walks (upper bound)": 11111,
+   "ok": true,
+   "ms": 3.14
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 5,
+   "rows": 111002,
+   "walks (upper bound)": 111111,
+   "ok": true,
+   "ms": 9.88
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 6,
+   "rows": 1109123,
+   "walks (upper bound)": 1111111,
+   "ok": true,
+   "ms": 34.68
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 7,
+   "rows": 11078654,
+   "walks (upper bound)": 11111111,
+   "ok": true,
+   "ms": 300.77
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, trails",
+   "k": 8,
+   "rows": null,
+   "walks (upper bound)": 111111111,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 1,
+   "rows": 13,
+   "walks (upper bound)": 13,
+   "ok": true,
+   "ms": 1.93
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 2,
+   "rows": 444,
+   "walks (upper bound)": 456,
+   "ok": true,
+   "ms": 2.24
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 3,
+   "rows": 11295,
+   "walks (upper bound)": 11882,
+   "ok": true,
+   "ms": 9.64
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 4,
+   "rows": 290762,
+   "walks (upper bound)": 333252,
+   "ok": true,
+   "ms": 12.48
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 5,
+   "rows": 7468580,
+   "walks (upper bound)": 9065374,
+   "ok": true,
+   "ms": 165.1
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 6,
+   "rows": null,
+   "walks (upper bound)": 248968638,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, trails",
+   "k": 1,
+   "rows": 2,
+   "walks (upper bound)": 2,
+   "ok": true,
+   "ms": 1.31
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, trails",
+   "k": 2,
+   "rows": 1002,
+   "walks (upper bound)": 1002,
+   "ok": true,
+   "ms": 1.79
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, trails",
+   "k": 3,
+   "rows": 2001,
+   "walks (upper bound)": 2002,
+   "ok": true,
+   "ms": 1.44
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, trails",
+   "k": 4,
+   "rows": 1000002,
+   "walks (upper bound)": 1002002,
+   "ok": true,
+   "ms": 56.99
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, trails",
+   "k": 5,
+   "rows": 1997004,
+   "walks (upper bound)": 2002002,
+   "ok": true,
+   "ms": 87.99
+  },
+  {
+   "engine": "duckdb",
+   "case": "hub of degree 1,000, trails",
+   "k": 6,
+   "rows": null,
+   "walks (upper bound)": 1002002002,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 1,
+   "rows": 10,
+   "walks (upper bound)": 10,
+   "ok": true,
+   "ms": 2.43
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 2,
+   "rows": 91,
+   "walks (upper bound)": 91,
+   "ok": true,
+   "ms": 1.33
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 3,
+   "rows": 811,
+   "walks (upper bound)": 820,
+   "ok": true,
+   "ms": 1.03
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 4,
+   "rows": 7147,
+   "walks (upper bound)": 7381,
+   "ok": true,
+   "ms": 1.67
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 5,
+   "rows": 62299,
+   "walks (upper bound)": 66430,
+   "ok": true,
+   "ms": 7.35
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 6,
+   "rows": 537283,
+   "walks (upper bound)": 597871,
+   "ok": true,
+   "ms": 16.68
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 7,
+   "rows": 4583395,
+   "walks (upper bound)": 5380840,
+   "ok": true,
+   "ms": 105.61
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 8,
+   "rows": 38671939,
+   "walks (upper bound)": 48427561,
+   "ok": true,
+   "ms": 2246.58
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, trails",
+   "k": 9,
+   "rows": null,
+   "walks (upper bound)": 435848050,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 1,
+   "rows": 10,
+   "walks (upper bound)": 10,
+   "ok": true,
+   "ms": 1.21
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 2,
+   "rows": 82,
+   "walks (upper bound)": 91,
+   "ok": true,
+   "ms": 1.02
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 3,
+   "rows": 586,
+   "walks (upper bound)": 820,
+   "ok": true,
+   "ms": 1.31
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 4,
+   "rows": 3610,
+   "walks (upper bound)": 7381,
+   "ok": true,
+   "ms": 1.45
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 5,
+   "rows": 18730,
+   "walks (upper bound)": 66430,
+   "ok": true,
+   "ms": 2.96
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 6,
+   "rows": 79210,
+   "walks (upper bound)": 597871,
+   "ok": true,
+   "ms": 4.7
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 7,
+   "rows": 260650,
+   "walks (upper bound)": 5380840,
+   "ok": true,
+   "ms": 10.65
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 8,
+   "rows": 623530,
+   "walks (upper bound)": 48427561,
+   "ok": true,
+   "ms": 21.63
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 9,
+   "rows": 986410,
+   "walks (upper bound)": 435848050,
+   "ok": true,
+   "ms": 36.58
+  },
+  {
+   "engine": "duckdb",
+   "case": "complete graph of 10, acyclic",
+   "k": 10,
+   "rows": 986410,
+   "walks (upper bound)": 3922632451,
+   "ok": true,
+   "ms": 39.14
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 2,
+   "rows": 98,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1.33
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 4,
+   "rows": 1443,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1.61
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 6,
+   "rows": 3417,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1.52
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 10,
+   "rows": 7377,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 2.12
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 20,
+   "rows": 17277,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 3.78
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 50,
+   "rows": 46977,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 8.8
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 100,
+   "rows": 96477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 17.93
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 200,
+   "rows": 195477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 34.97
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 500,
+   "rows": 492477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 87.0
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 1000,
+   "rows": 987477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 175.19
+  },
+  {
+   "engine": "duckdb",
+   "case": "social 1,000 x 10, reach",
+   "k": 2000,
+   "rows": 1977477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 360.75
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 1,
+   "rows": 11,
+   "walks (upper bound)": 11,
+   "ok": true,
+   "ms": 1.26
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 2,
+   "rows": 111,
+   "walks (upper bound)": 111,
+   "ok": true,
+   "ms": 0.67
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 3,
+   "rows": 1111,
+   "walks (upper bound)": 1111,
+   "ok": true,
+   "ms": 1.53
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 4,
+   "rows": 11106,
+   "walks (upper bound)": 11111,
+   "ok": true,
+   "ms": 10.23
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 5,
+   "rows": 111002,
+   "walks (upper bound)": 111111,
+   "ok": true,
+   "ms": 69.79
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 6,
+   "rows": 1109123,
+   "walks (upper bound)": 1111111,
+   "ok": true,
+   "ms": 625.09
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 7,
+   "rows": 11078654,
+   "walks (upper bound)": 11111111,
+   "ok": true,
+   "ms": 6035.1
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, trails",
+   "k": 8,
+   "rows": null,
+   "walks (upper bound)": 111111111,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 1,
+   "rows": 13,
+   "walks (upper bound)": 13,
+   "ok": true,
+   "ms": 2.01
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 2,
+   "rows": 444,
+   "walks (upper bound)": 456,
+   "ok": true,
+   "ms": 2.43
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 3,
+   "rows": 11295,
+   "walks (upper bound)": 11882,
+   "ok": true,
+   "ms": 8.44
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 4,
+   "rows": 290762,
+   "walks (upper bound)": 333252,
+   "ok": true,
+   "ms": 129.83
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 5,
+   "rows": 7468580,
+   "walks (upper bound)": 9065374,
+   "ok": true,
+   "ms": 3389.19
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, either direction, trails",
+   "k": 6,
+   "rows": null,
+   "walks (upper bound)": 248968638,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, trails",
+   "k": 1,
+   "rows": 2,
+   "walks (upper bound)": 2,
+   "ok": true,
+   "ms": 0.92
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, trails",
+   "k": 2,
+   "rows": 1002,
+   "walks (upper bound)": 1002,
+   "ok": true,
+   "ms": 1.08
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, trails",
+   "k": 3,
+   "rows": 2001,
+   "walks (upper bound)": 2002,
+   "ok": true,
+   "ms": 2.97
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, trails",
+   "k": 4,
+   "rows": 1000002,
+   "walks (upper bound)": 1002002,
+   "ok": true,
+   "ms": 447.75
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, trails",
+   "k": 5,
+   "rows": 1997004,
+   "walks (upper bound)": 2002002,
+   "ok": true,
+   "ms": 1602.34
+  },
+  {
+   "engine": "postgres",
+   "case": "hub of degree 1,000, trails",
+   "k": 6,
+   "rows": null,
+   "walks (upper bound)": 1002002002,
+   "ok": false,
+   "stopped": "not run",
+   "detail": "predicted rows above the ceiling"
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 1,
+   "rows": 10,
+   "walks (upper bound)": 10,
+   "ok": true,
+   "ms": 0.57
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 2,
+   "rows": 91,
+   "walks (upper bound)": 91,
+   "ok": true,
+   "ms": 0.64
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 3,
+   "rows": 811,
+   "walks (upper bound)": 820,
+   "ok": true,
+   "ms": 0.94
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 4,
+   "rows": 7147,
+   "walks (upper bound)": 7381,
+   "ok": true,
+   "ms": 3.51
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 5,
+   "rows": 62299,
+   "walks (upper bound)": 66430,
+   "ok": true,
+   "ms": 30.61
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 6,
+   "rows": 537283,
+   "walks (upper bound)": 597871,
+   "ok": true,
+   "ms": 246.0
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 7,
+   "rows": 4583395,
+   "walks (upper bound)": 5380840,
+   "ok": true,
+   "ms": 2248.64
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, trails",
+   "k": 8,
+   "rows": null,
+   "walks (upper bound)": 48427561,
+   "ok": false,
+   "stopped": "time limit",
+   "detail": "QueryCanceled: canceling statement due to statement timeout"
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 1,
+   "rows": 10,
+   "walks (upper bound)": 10,
+   "ok": true,
+   "ms": 0.53
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 2,
+   "rows": 82,
+   "walks (upper bound)": 91,
+   "ok": true,
+   "ms": 0.48
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 3,
+   "rows": 586,
+   "walks (upper bound)": 820,
+   "ok": true,
+   "ms": 0.76
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 4,
+   "rows": 3610,
+   "walks (upper bound)": 7381,
+   "ok": true,
+   "ms": 2.32
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 5,
+   "rows": 18730,
+   "walks (upper bound)": 66430,
+   "ok": true,
+   "ms": 12.29
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 6,
+   "rows": 79210,
+   "walks (upper bound)": 597871,
+   "ok": true,
+   "ms": 55.08
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 7,
+   "rows": 260650,
+   "walks (upper bound)": 5380840,
+   "ok": true,
+   "ms": 167.34
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 8,
+   "rows": 623530,
+   "walks (upper bound)": 48427561,
+   "ok": true,
+   "ms": 481.77
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 9,
+   "rows": 986410,
+   "walks (upper bound)": 435848050,
+   "ok": true,
+   "ms": 911.37
+  },
+  {
+   "engine": "postgres",
+   "case": "complete graph of 10, acyclic",
+   "k": 10,
+   "rows": 986410,
+   "walks (upper bound)": 3922632451,
+   "ok": true,
+   "ms": 1188.12
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 2,
+   "rows": 98,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1.37
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 4,
+   "rows": 1443,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1.82
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 6,
+   "rows": 3417,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 4.87
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 10,
+   "rows": 7377,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 10.75
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 20,
+   "rows": 17277,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 26.23
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 50,
+   "rows": 46977,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 75.49
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 100,
+   "rows": 96477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 155.6
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 200,
+   "rows": 195477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 319.1
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 500,
+   "rows": 492477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 773.67
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 1000,
+   "rows": 987477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 1581.76
+  },
+  {
+   "engine": "postgres",
+   "case": "social 1,000 x 10, reach",
+   "k": 2000,
+   "rows": 1977477,
+   "walks (upper bound)": null,
+   "ok": true,
+   "ms": 3178.74
+  }
+ ]
+}

@@ -1,0 +1,1161 @@
+{
+ "versions": {
+  "sqlite": "3.54.1",
+  "duckdb": "2.0.1",
+  "postgres": "19.0"
+ },
+ "graphs": [
+  {
+   "name": "ring-5",
+   "nodes": 5,
+   "relationships": 5
+  },
+  {
+   "name": "ring-2",
+   "nodes": 2,
+   "relationships": 2
+  },
+  {
+   "name": "chain-6",
+   "nodes": 6,
+   "relationships": 5
+  },
+  {
+   "name": "complete-4",
+   "nodes": 4,
+   "relationships": 12
+  },
+  {
+   "name": "diamonds-3",
+   "nodes": 10,
+   "relationships": 12
+  },
+  {
+   "name": "parallel-3x3",
+   "nodes": 4,
+   "relationships": 9
+  },
+  {
+   "name": "grid-3",
+   "nodes": 9,
+   "relationships": 12
+  },
+  {
+   "name": "hub-4",
+   "nodes": 5,
+   "relationships": 8
+  },
+  {
+   "name": "social-30x3",
+   "nodes": 30,
+   "relationships": 90
+  },
+  {
+   "name": "random-0",
+   "nodes": 5,
+   "relationships": 11
+  },
+  {
+   "name": "random-1",
+   "nodes": 2,
+   "relationships": 4
+  },
+  {
+   "name": "random-2",
+   "nodes": 6,
+   "relationships": 10
+  },
+  {
+   "name": "random-3",
+   "nodes": 5,
+   "relationships": 9
+  },
+  {
+   "name": "random-4",
+   "nodes": 5,
+   "relationships": 2
+  },
+  {
+   "name": "random-5",
+   "nodes": 5,
+   "relationships": 7
+  },
+  {
+   "name": "random-6",
+   "nodes": 4,
+   "relationships": 1
+  },
+  {
+   "name": "random-7",
+   "nodes": 2,
+   "relationships": 10
+  },
+  {
+   "name": "random-8",
+   "nodes": 6,
+   "relationships": 8
+  },
+  {
+   "name": "random-9",
+   "nodes": 3,
+   "relationships": 1
+  },
+  {
+   "name": "random-10",
+   "nodes": 7,
+   "relationships": 10
+  },
+  {
+   "name": "random-11",
+   "nodes": 4,
+   "relationships": 5
+  },
+  {
+   "name": "random-12",
+   "nodes": 4,
+   "relationships": 3
+  },
+  {
+   "name": "random-13",
+   "nodes": 5,
+   "relationships": 5
+  },
+  {
+   "name": "random-14",
+   "nodes": 6,
+   "relationships": 1
+  },
+  {
+   "name": "random-15",
+   "nodes": 2,
+   "relationships": 5
+  },
+  {
+   "name": "random-16",
+   "nodes": 4,
+   "relationships": 12
+  },
+  {
+   "name": "random-17",
+   "nodes": 5,
+   "relationships": 11
+  },
+  {
+   "name": "random-18",
+   "nodes": 5,
+   "relationships": 11
+  },
+  {
+   "name": "random-19",
+   "nodes": 2,
+   "relationships": 6
+  },
+  {
+   "name": "random-20",
+   "nodes": 2,
+   "relationships": 1
+  },
+  {
+   "name": "random-21",
+   "nodes": 6,
+   "relationships": 9
+  },
+  {
+   "name": "random-22",
+   "nodes": 3,
+   "relationships": 7
+  },
+  {
+   "name": "random-23",
+   "nodes": 5,
+   "relationships": 12
+  },
+  {
+   "name": "random-24",
+   "nodes": 2,
+   "relationships": 8
+  },
+  {
+   "name": "random-25",
+   "nodes": 3,
+   "relationships": 1
+  },
+  {
+   "name": "random-26",
+   "nodes": 2,
+   "relationships": 8
+  },
+  {
+   "name": "random-27",
+   "nodes": 2,
+   "relationships": 2
+  },
+  {
+   "name": "random-28",
+   "nodes": 5,
+   "relationships": 10
+  },
+  {
+   "name": "random-29",
+   "nodes": 6,
+   "relationships": 5
+  },
+  {
+   "name": "random-30",
+   "nodes": 2,
+   "relationships": 7
+  },
+  {
+   "name": "random-31",
+   "nodes": 7,
+   "relationships": 10
+  },
+  {
+   "name": "random-32",
+   "nodes": 5,
+   "relationships": 11
+  },
+  {
+   "name": "random-33",
+   "nodes": 7,
+   "relationships": 4
+  },
+  {
+   "name": "random-34",
+   "nodes": 2,
+   "relationships": 11
+  },
+  {
+   "name": "random-35",
+   "nodes": 7,
+   "relationships": 8
+  },
+  {
+   "name": "random-36",
+   "nodes": 5,
+   "relationships": 12
+  },
+  {
+   "name": "random-37",
+   "nodes": 2,
+   "relationships": 8
+  },
+  {
+   "name": "random-38",
+   "nodes": 2,
+   "relationships": 2
+  },
+  {
+   "name": "random-39",
+   "nodes": 7,
+   "relationships": 11
+  }
+ ],
+ "bounds": [
+  [
+   0,
+   2
+  ],
+  [
+   1,
+   1
+  ],
+  [
+   1,
+   3
+  ],
+  [
+   2,
+   3
+  ],
+  [
+   1,
+   5
+  ],
+  [
+   3,
+   4
+  ],
+  [
+   2,
+   5
+  ]
+ ],
+ "unbounded cases skipped (too many trails for the reference)": 10,
+ "tally": [
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "acyclic",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "all shortest paths counted (USING KEY)",
+   "compared": 536,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "reach, lower bound 0 or 1",
+   "compared": 835,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "reach, undirected, plus the closed-trail check",
+   "compared": 501,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "shortest: USING KEY (path)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "shortest: enumerate trails (path)",
+   "compared": 2320,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "shortest: first arrival, LIMIT 1 (length)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "shortest: host search from both ends (path)",
+   "compared": 1906,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "shortest: minimum depth (length)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "shortest: parents in one statement (path)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "trail",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "two variable parts, disjoint",
+   "compared": 167,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "unbounded reach",
+   "compared": 161,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "unbounded reach, undirected, plus the closed-trail check",
+   "compared": 155,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "undirected, OR in the join (trail)",
+   "compared": 1169,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "unroll (trail)",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "variable then fixed, excluded",
+   "compared": 167,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "duckdb",
+   "form": "walk",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "CYCLE clause (trail)",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "acyclic",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "reach, lower bound 0 or 1",
+   "compared": 835,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "reach, undirected, plus the closed-trail check",
+   "compared": 501,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "shortest: enumerate trails (path)",
+   "compared": 2320,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "shortest: first arrival, LIMIT 1 (length)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "shortest: host search from both ends (path)",
+   "compared": 1906,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "shortest: minimum depth (length)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "shortest: parents in one statement (path)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "trail",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "two variable parts, disjoint",
+   "compared": 167,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "unbounded reach",
+   "compared": 161,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "unbounded reach, undirected, plus the closed-trail check",
+   "compared": 155,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "undirected, OR in the join (trail)",
+   "compared": 1169,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "unroll (trail)",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "variable then fixed, excluded",
+   "compared": 167,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "postgres",
+   "form": "walk",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "JSON guard (trail)",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "acyclic",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "reach, lower bound 0 or 1",
+   "compared": 835,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "reach, undirected, plus the closed-trail check",
+   "compared": 501,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "shortest: enumerate trails (path)",
+   "compared": 2320,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "shortest: first arrival, LIMIT 1 (length)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "shortest: host search from both ends (path)",
+   "compared": 1906,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "shortest: minimum depth (length)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "shortest: parents in one statement (path)",
+   "compared": 2392,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "trail",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "two variable parts, disjoint",
+   "compared": 167,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "unbounded reach",
+   "compared": 161,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "unbounded reach, undirected, plus the closed-trail check",
+   "compared": 155,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "undirected, OR in the join (trail)",
+   "compared": 1169,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "undirected, two recursive terms (trail)",
+   "compared": 1169,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "unroll (trail)",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "variable then fixed, excluded",
+   "compared": 167,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "correct",
+   "engine": "sqlite",
+   "form": "walk",
+   "compared": 2338,
+   "differ": 0,
+   "examples": []
+  },
+  {
+   "group": "expected to differ",
+   "engine": "duckdb",
+   "form": "reach, lower bound 2 or more",
+   "compared": 1002,
+   "differ": 274,
+   "examples": [
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      2,
+      3
+     ],
+     "expected": [
+      2,
+      3
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    },
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      3,
+      4
+     ],
+     "expected": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "duckdb",
+   "form": "reach, undirected, lower bound 1",
+   "compared": 501,
+   "differ": 78,
+   "examples": [
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      1,
+      3
+     ],
+     "expected": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    },
+    {
+     "graph": "ring-5",
+     "start": 1,
+     "direction": "any",
+     "bounds": [
+      1,
+      3
+     ],
+     "expected": [
+      0,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "duckdb",
+   "form": "unbounded reach, undirected",
+   "compared": 155,
+   "differ": 27,
+   "examples": [
+    {
+     "graph": "chain-6",
+     "start": 0,
+     "direction": "any",
+     "expected": [
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "got": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    },
+    {
+     "graph": "chain-6",
+     "start": 2,
+     "direction": "any",
+     "expected": [
+      0,
+      1,
+      3,
+      4,
+      5
+     ],
+     "got": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "duckdb",
+   "form": "variable then fixed, not excluded",
+   "compared": 167,
+   "differ": 85,
+   "examples": [
+    {
+     "graph": "ring-2",
+     "start": 0,
+     "expected": "Counter({(0, 2): 1})",
+     "got": "Counter({(1, 3): 1, (0, 2): 1})"
+    },
+    {
+     "graph": "ring-2",
+     "start": 1,
+     "expected": "Counter({(1, 2): 1})",
+     "got": "Counter({(1, 2): 1, (0, 3): 1})"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "postgres",
+   "form": "reach, lower bound 2 or more",
+   "compared": 1002,
+   "differ": 274,
+   "examples": [
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      2,
+      3
+     ],
+     "expected": [
+      2,
+      3
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    },
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      3,
+      4
+     ],
+     "expected": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "postgres",
+   "form": "reach, undirected, lower bound 1",
+   "compared": 501,
+   "differ": 78,
+   "examples": [
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      1,
+      3
+     ],
+     "expected": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    },
+    {
+     "graph": "ring-5",
+     "start": 1,
+     "direction": "any",
+     "bounds": [
+      1,
+      3
+     ],
+     "expected": [
+      0,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "postgres",
+   "form": "unbounded reach, undirected",
+   "compared": 155,
+   "differ": 27,
+   "examples": [
+    {
+     "graph": "chain-6",
+     "start": 0,
+     "direction": "any",
+     "expected": [
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "got": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    },
+    {
+     "graph": "chain-6",
+     "start": 2,
+     "direction": "any",
+     "expected": [
+      0,
+      1,
+      3,
+      4,
+      5
+     ],
+     "got": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "postgres",
+   "form": "variable then fixed, not excluded",
+   "compared": 167,
+   "differ": 85,
+   "examples": [
+    {
+     "graph": "ring-2",
+     "start": 0,
+     "expected": "Counter({(0, 2): 1})",
+     "got": "Counter({(1, 3): 1, (0, 2): 1})"
+    },
+    {
+     "graph": "ring-2",
+     "start": 1,
+     "expected": "Counter({(1, 2): 1})",
+     "got": "Counter({(0, 3): 1, (1, 2): 1})"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "sqlite",
+   "form": "reach, lower bound 2 or more",
+   "compared": 1002,
+   "differ": 274,
+   "examples": [
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      2,
+      3
+     ],
+     "expected": [
+      2,
+      3
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    },
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      3,
+      4
+     ],
+     "expected": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "sqlite",
+   "form": "reach, undirected, lower bound 1",
+   "compared": 501,
+   "differ": 78,
+   "examples": [
+    {
+     "graph": "ring-5",
+     "start": 0,
+     "direction": "any",
+     "bounds": [
+      1,
+      3
+     ],
+     "expected": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    },
+    {
+     "graph": "ring-5",
+     "start": 1,
+     "direction": "any",
+     "bounds": [
+      1,
+      3
+     ],
+     "expected": [
+      0,
+      2,
+      3,
+      4
+     ],
+     "got": "[0, 1, 2, 3, 4]"
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "sqlite",
+   "form": "unbounded reach, undirected",
+   "compared": 155,
+   "differ": 27,
+   "examples": [
+    {
+     "graph": "chain-6",
+     "start": 0,
+     "direction": "any",
+     "expected": [
+      1,
+      2,
+      3,
+      4,
+      5
+     ],
+     "got": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    },
+    {
+     "graph": "chain-6",
+     "start": 2,
+     "direction": "any",
+     "expected": [
+      0,
+      1,
+      3,
+      4,
+      5
+     ],
+     "got": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "group": "expected to differ",
+   "engine": "sqlite",
+   "form": "variable then fixed, not excluded",
+   "compared": 167,
+   "differ": 85,
+   "examples": [
+    {
+     "graph": "ring-2",
+     "start": 0,
+     "expected": "Counter({(0, 2): 1})",
+     "got": "Counter({(0, 2): 1, (1, 3): 1})"
+    },
+    {
+     "graph": "ring-2",
+     "start": 1,
+     "expected": "Counter({(1, 2): 1})",
+     "got": "Counter({(0, 3): 1, (1, 2): 1})"
+    }
+   ]
+  }
+ ]
+}

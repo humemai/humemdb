@@ -10,6 +10,8 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 - That note and [graph first use](graph-first-use.md) recommend generic tables, on request, as a second source of the same mapping for names the schema does not have. Graph first use would then move a relationship type column, labels from a second table, and a JSON property column into the first mapping work ([#62](https://github.com/humemai/humemdb/issues/62)).
 - The [landscape note](landscape.md) recommends a library over plain SQLite first. This note gives catalog reading, the metadata table, and the fingerprint check to `humemdb`, so a library-only release needs another owner for them ([#58](https://github.com/humemai/humemdb/issues/58)).
 
+**Changed on 2026-11-30 ([#102](https://github.com/humemai/humemdb/issues/102)):** a node table may carry several labels, and every row carries all of them; one label may be on several tables, and matching it reads each of them as `UNION ALL`. A node is still one row of one table, so a relationship end names its table, not a label. The cost of the `UNION ALL` is measured in [#96](https://github.com/humemai/humemdb/issues/96).
+
 ## Recommendation
 
 - The mapping is **data**: a list of node sources and relationship sources over the user's tables. No special tables.
@@ -48,8 +50,9 @@ Declared only, not inferred:
 | a key or a reference the schema does not state | key, source reference, destination reference | 0 |
 | rename a label, type, or property (LDBC columns are `m_creationdate` and so on) | alias | 0 |
 | turn an ambiguous table into a relationship, or flip a direction | override | 0 |
-| one label over several tables (`Message` is `post` and `comment`) | label alias, a `UNION ALL` | later |
-| several labels in one table (`organisation.o_type`) | label with a filter | later |
+| one label over several tables (`Message` is `post` and `comment`) | the same label on each table, a `UNION ALL` | 0 (2026-11-30, [#102](https://github.com/humemai/humemdb/issues/102)) |
+| several labels on every row of one table (`entity_person` is `Entity:Person`) | the labels of the table | 0 (2026-11-30, [#102](https://github.com/humemai/humemdb/issues/102)) |
+| several labels in one table, by row (`organisation.o_type`) | label with a filter | later |
 | tables that share a key as multi-label nodes | shared key group | later |
 | a JSON column of extra properties | dynamic property column | later |
 

@@ -51,8 +51,8 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 
 ## Later
 
-- one label over several tables (for example Message) (`read.match.label_alias`)
-- multi-label patterns (n:A:B) (`read.match.multi_label`)
+- one label over several tables (for example Message) (`read.match.label_alias`), built on 2026-11-30 ([#102](https://github.com/humemai/humemdb/issues/102)); the counts below still use the older status
+- multi-label patterns (n:A:B) (`read.match.multi_label`), built on 2026-11-30 for tables whose every row carries all the labels ([#102](https://github.com/humemai/humemdb/issues/102)); the counts below still use the older status
 - EXISTS { } subqueries (`read.where.exists_subquery`)
 - regular expressions =~ (`read.where.regex`)
 - variable length without an upper bound (`read.var_length.unbounded`)

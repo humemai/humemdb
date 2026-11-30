@@ -53,6 +53,8 @@ impl Type {
             ValueType::Json => Type::Json,
             ValueType::Date => Type::Date,
             ValueType::DateTime => Type::DateTime,
+            // read only through a refusal (the planner's `no_point`)
+            ValueType::Point => Type::Any,
         }
     }
 
@@ -480,22 +482,35 @@ impl Resolver<'_> {
         })
     }
 
-    fn label_index(&self, label: &str) -> usize {
-        self.m
-            .nodes
-            .iter()
-            .position(|n| n.label == label)
-            .unwrap_or(usize::MAX)
+    /// The node sources that carry every one of `labels`, with a notice for a label that no
+    /// table carries.
+    fn label_sources(&mut self, labels: &[ast::Name]) -> BTreeSet<usize> {
+        let mut out: Option<BTreeSet<usize>> = None;
+        for l in labels {
+            let set: BTreeSet<usize> = self.m.sources_of(&l.text).collect();
+            if set.is_empty() {
+                self.notices.push(Notice::UnknownLabel(l.text.clone()));
+            }
+            out = Some(match out {
+                None => set,
+                Some(have) => have.intersection(&set).copied().collect(),
+            });
+        }
+        out.unwrap_or_default()
+    }
+
+    fn node_index(&self, table: &str) -> usize {
+        self.m.node_of(table).unwrap_or(usize::MAX)
     }
 
     fn end_labels(&self, c: &RelChoice) -> (usize, usize) {
         let s = &self.m.relationships[c.source];
         let (l, r) = if c.forward {
-            (&s.from.label, &s.to.label)
+            (&s.from.table, &s.to.table)
         } else {
-            (&s.to.label, &s.from.label)
+            (&s.to.table, &s.from.table)
         };
-        (self.label_index(l), self.label_index(r))
+        (self.node_index(l), self.node_index(r))
     }
 
     fn match_clause(&mut self, mc: &ast::Match) -> Result<Clause, Error> {
@@ -576,7 +591,7 @@ impl Resolver<'_> {
                             .iter()
                             .map(|&i| {
                                 let r = &self.m.relationships[i];
-                                self.label_index(if from { &r.from.label } else { &r.to.label })
+                                self.node_index(if from { &r.from.table } else { &r.to.table })
                             })
                             .collect();
                         v.sort_unstable();
@@ -631,9 +646,11 @@ impl Resolver<'_> {
                         np.span,
                     ));
                 };
-                if let Some(l) = &np.label {
-                    let want = self.label_index(&l.text);
-                    if have.as_slice() != [want] {
+                if let Some(l) = np.labels.first() {
+                    // a label on a bound variable only checks what it already is
+                    let have = have.clone();
+                    let want = self.label_sources(&np.labels);
+                    if !have.iter().all(|i| want.contains(i)) {
                         return Err(self.refuse(
                             "read.match.multi_label",
                             l.span,
@@ -657,15 +674,11 @@ impl Resolver<'_> {
                 if !hidden {
                     self.scope.insert(name.to_string(), v);
                 }
-                let set = np.label.as_ref().map(|l| {
-                    let i = self.label_index(&l.text);
-                    if i == usize::MAX {
-                        self.notices.push(Notice::UnknownLabel(l.text.clone()));
-                        BTreeSet::new()
-                    } else {
-                        BTreeSet::from([i])
-                    }
-                });
+                let set = if np.labels.is_empty() {
+                    None
+                } else {
+                    Some(self.label_sources(&np.labels))
+                };
                 labels.insert(v, set);
                 fresh.push((v, np.span));
                 v
@@ -734,7 +747,7 @@ impl Resolver<'_> {
             if !rp.types.is_empty() && !rp.types.iter().any(|t| t.text == s.rel_type) {
                 continue;
             }
-            if rp.length.is_some() && s.from.label != s.to.label {
+            if rp.length.is_some() && s.from.table != s.to.table {
                 return Err(self.refuse(
                     "read.var_length.bounded",
                     rp.span,
@@ -765,7 +778,7 @@ impl Resolver<'_> {
         if rp.length.is_some() {
             let mut ls: Vec<&str> = out
                 .iter()
-                .map(|c| self.m.relationships[c.source].from.label.as_str())
+                .map(|c| self.m.relationships[c.source].from.table.as_str())
                 .collect();
             ls.dedup();
             if ls.len() > 1 {

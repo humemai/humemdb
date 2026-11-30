@@ -365,27 +365,31 @@ fn node(n: &dp::NodePattern) -> R<NodePattern> {
             sp(w.span()),
         ));
     }
-    let label = match n.labels.as_slice() {
-        [] => None,
-        [dp::LabelExpression::Static(s)] => Some(name(s)),
-        [dp::LabelExpression::Dynamic { span, .. }] => {
-            return Err(Refusal::Feature(
-                "ext.dynamic_label",
-                sp(*span),
-                Some("the label is the table: name it in the query text"),
-            ));
+    let mut labels = Vec::new();
+    for l in &n.labels {
+        match l {
+            dp::LabelExpression::Static(s) => labels.push(name(s)),
+            dp::LabelExpression::Dynamic { span, .. } => {
+                return Err(Refusal::Feature(
+                    "ext.dynamic_label",
+                    sp(*span),
+                    Some("the label is the table: name it in the query text"),
+                ));
+            }
+            _ => {
+                return Err(Refusal::Feature(
+                    "read.match.multi_label",
+                    sp(n.span),
+                    Some(
+                        "write the labels a node must all carry as (n:A:B); `|`, `&`, `!`, and `%` are later",
+                    ),
+                ));
+            }
         }
-        _ => {
-            return Err(Refusal::Feature(
-                "read.match.multi_label",
-                sp(n.span),
-                Some("a mapped node has one label: match one of them"),
-            ));
-        }
-    };
+    }
     Ok(NodePattern {
         variable: n.variable.as_ref().map(var),
-        label,
+        labels,
         properties: n.properties.as_ref().map(properties).transpose()?,
         span: sp(n.span),
     })

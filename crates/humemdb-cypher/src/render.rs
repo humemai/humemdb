@@ -1,0 +1,408 @@
+//! Plan to SQL text, one dialect at a time. Identifiers go through one function, [`quote`].
+
+use crate::plan::{Plan, SExpr, SqlAgg, SqlFn, SqlOp};
+
+/// The SQL dialect to render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dialect {
+    /// SQLite 3.44 or later, with its JSON functions.
+    #[default]
+    Sqlite,
+}
+
+/// The one quoting function for identifiers: double quotes, a double quote inside doubled.
+pub fn quote(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+fn string(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The SQL of a plan whose top is a projection, or a relation (rendered as `SELECT *`).
+pub fn render(plan: &Plan, dialect: Dialect) -> String {
+    Renderer { dialect }.select(plan)
+}
+
+struct Renderer {
+    dialect: Dialect,
+}
+
+impl Renderer {
+    fn select(&self, p: &Plan) -> String {
+        match p {
+            Plan::Union { inputs } => inputs
+                .iter()
+                .map(|i| self.select(i))
+                .collect::<Vec<_>>()
+                .join(" UNION ALL "),
+            Plan::Limit { input, skip, limit } => {
+                let (core, keys) = match input.as_ref() {
+                    Plan::Sort { input, keys } => (input.as_ref(), keys.as_slice()),
+                    other => (other, &[][..]),
+                };
+                self.block(core, keys, skip.as_ref(), limit.as_ref())
+            }
+            Plan::Sort { input, keys } => self.block(input, keys, None, None),
+            Plan::Project { .. } | Plan::Aggregate { .. } => self.block(p, &[], None, None),
+            other => {
+                let mut w = Vec::new();
+                let f = self.from(other, &mut w);
+                format!("SELECT *{}", self.tail(&f, &w))
+            }
+        }
+    }
+
+    fn tail(&self, from: &str, wheres: &[String]) -> String {
+        let mut s = String::new();
+        if !from.is_empty() {
+            s.push_str(" FROM ");
+            s.push_str(from);
+        }
+        if !wheres.is_empty() {
+            s.push_str(" WHERE ");
+            s.push_str(&wheres.join(" AND "));
+        }
+        s
+    }
+
+    fn block(
+        &self,
+        p: &Plan,
+        keys: &[(SExpr, bool)],
+        skip: Option<&SExpr>,
+        limit: Option<&SExpr>,
+    ) -> String {
+        let (input, items, group_by, distinct) = match p {
+            Plan::Project {
+                input,
+                items,
+                distinct,
+            } => (input.as_ref(), items, &[][..], *distinct),
+            Plan::Aggregate {
+                input,
+                items,
+                group_by,
+                distinct,
+            } => (input.as_ref(), items, group_by.as_slice(), *distinct),
+            other => {
+                return format!("SELECT * FROM ({}) AS {}", self.select(other), quote("s"));
+            }
+        };
+        let mut w = Vec::new();
+        let f = self.from(input, &mut w);
+        let mut s = String::from("SELECT ");
+        if distinct {
+            s.push_str("DISTINCT ");
+        }
+        if items.is_empty() {
+            s.push('1');
+        } else {
+            let list: Vec<String> = items
+                .iter()
+                .map(|(e, n)| format!("{} AS {}", self.expr(e), quote(n)))
+                .collect();
+            s.push_str(&list.join(", "));
+        }
+        s.push_str(&self.tail(&f, &w));
+        if !group_by.is_empty() {
+            let g: Vec<String> = group_by.iter().map(|e| self.expr(e)).collect();
+            s.push_str(" GROUP BY ");
+            s.push_str(&g.join(", "));
+        }
+        if !keys.is_empty() {
+            let k: Vec<String> = keys
+                .iter()
+                .map(|(e, desc)| match self.dialect {
+                    // Cypher sorts null last in ascending order and first in descending order
+                    Dialect::Sqlite if *desc => format!("{} DESC NULLS FIRST", self.expr(e)),
+                    Dialect::Sqlite => format!("{} ASC NULLS LAST", self.expr(e)),
+                })
+                .collect();
+            s.push_str(" ORDER BY ");
+            s.push_str(&k.join(", "));
+        }
+        match (limit, skip) {
+            (None, None) => {}
+            (Some(l), None) => s.push_str(&format!(" LIMIT {}", self.expr(l))),
+            (l, Some(o)) => s.push_str(&format!(
+                " LIMIT {} OFFSET {}",
+                l.map_or("-1".into(), |l| self.expr(l)),
+                self.expr(o)
+            )),
+        }
+        s
+    }
+
+    /// The `FROM` part of a relation; filters are pushed into `wheres`.
+    fn from(&self, p: &Plan, wheres: &mut Vec<String>) -> String {
+        let on = |e: &SExpr| -> String {
+            if *e == SExpr::Bool(true) {
+                String::new()
+            } else {
+                format!(" ON {}", self.expr(e))
+            }
+        };
+        match p {
+            Plan::Unit => String::new(),
+            Plan::Scan { table, alias } => format!("{} AS {}", quote(table), quote(alias)),
+            Plan::Expand {
+                input,
+                table,
+                alias,
+                on: cond,
+            } => {
+                let left = self.from(input, wheres);
+                let t = format!("{} AS {}", quote(table), quote(alias));
+                if left.is_empty() {
+                    if *cond != SExpr::Bool(true) {
+                        wheres.push(self.expr(cond));
+                    }
+                    t
+                } else {
+                    format!("{left} JOIN {t}{}", on(cond))
+                }
+            }
+            Plan::Join {
+                left,
+                right,
+                outer,
+                on: cond,
+            } => {
+                let l = self.from(left, wheres);
+                let mut inner = Vec::new();
+                let r = self.from(right, &mut inner);
+                let r = if inner.is_empty() {
+                    r
+                } else {
+                    format!("(SELECT *{}) AS {}", self.tail(&r, &inner), quote("j"))
+                };
+                match (l.is_empty(), outer) {
+                    (true, true) => format!(
+                        "(SELECT 1) AS {} LEFT JOIN {r}{}",
+                        quote("unit"),
+                        if *cond == SExpr::Bool(true) {
+                            " ON 1".to_string()
+                        } else {
+                            on(cond)
+                        }
+                    ),
+                    (true, false) => {
+                        if *cond != SExpr::Bool(true) {
+                            wheres.push(self.expr(cond));
+                        }
+                        r
+                    }
+                    (false, true) => format!(
+                        "{l} LEFT JOIN {r}{}",
+                        if *cond == SExpr::Bool(true) {
+                            " ON 1".to_string()
+                        } else {
+                            on(cond)
+                        }
+                    ),
+                    (false, false) => format!("{l} JOIN {r}{}", on(cond)),
+                }
+            }
+            Plan::Unwind { input, list, alias } => {
+                let l = self.from(input, wheres);
+                let t = format!("json_each({}) AS {}", self.expr(list), quote(alias));
+                if l.is_empty() {
+                    t
+                } else {
+                    format!("{l} JOIN {t}")
+                }
+            }
+            Plan::Filter { input, predicate } => {
+                let f = self.from(input, wheres);
+                wheres.push(self.expr(predicate));
+                f
+            }
+            Plan::Derived { input, alias } => {
+                format!("({}) AS {}", self.select(input), quote(alias))
+            }
+            other => format!("({}) AS {}", self.select(other), quote("s")),
+        }
+    }
+
+    fn list(&self, es: &[SExpr]) -> String {
+        es.iter()
+            .map(|e| self.expr(e))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn expr(&self, e: &SExpr) -> String {
+        match e {
+            SExpr::Column { alias, name } => format!("{}.{}", quote(alias), quote(name)),
+            SExpr::Out(n) => quote(n),
+            SExpr::Null => "NULL".into(),
+            SExpr::Int(i) => i.to_string(),
+            SExpr::Float(f) if f.is_finite() => format!("{f:?}"),
+            SExpr::Float(_) => "NULL".into(),
+            SExpr::Str(s) => string(s),
+            SExpr::Bool(b) => if *b { "1" } else { "0" }.into(),
+            SExpr::Param(i) => format!("?{}", i + 1),
+            SExpr::Not(x) => format!("(NOT {})", self.expr(x)),
+            SExpr::Neg(x) => format!("(- {})", self.expr(x)),
+            SExpr::Binary(op, a, b) => {
+                let o = match op {
+                    SqlOp::And => "AND",
+                    SqlOp::Or => "OR",
+                    SqlOp::Eq => "=",
+                    SqlOp::Ne => "<>",
+                    SqlOp::Lt => "<",
+                    SqlOp::Le => "<=",
+                    SqlOp::Gt => ">",
+                    SqlOp::Ge => ">=",
+                    SqlOp::Add => "+",
+                    SqlOp::Sub => "-",
+                    SqlOp::Mul => "*",
+                    SqlOp::Div => "/",
+                    SqlOp::Mod => "%",
+                    SqlOp::Concat => "||",
+                };
+                format!("({} {o} {})", self.expr(a), self.expr(b))
+            }
+            SExpr::IsNull(neg, x) => {
+                format!(
+                    "({} IS {}NULL)",
+                    self.expr(x),
+                    if *neg { "NOT " } else { "" }
+                )
+            }
+            SExpr::Call(f, args) => self.call(*f, args),
+            SExpr::Agg {
+                func,
+                distinct,
+                arg,
+                filter,
+            } => {
+                let name = match func {
+                    SqlAgg::Count => "count",
+                    SqlAgg::Sum => "sum",
+                    SqlAgg::Avg => "avg",
+                    SqlAgg::Min => "min",
+                    SqlAgg::Max => "max",
+                    SqlAgg::JsonArray => "json_group_array",
+                };
+                let mut s = format!(
+                    "{name}({}{})",
+                    if *distinct { "DISTINCT " } else { "" },
+                    arg.as_ref().map_or("*".into(), |a| self.expr(a))
+                );
+                if let Some(f) = filter {
+                    s.push_str(&format!(" FILTER (WHERE {})", self.expr(f)));
+                }
+                s
+            }
+            SExpr::Case {
+                subject,
+                branches,
+                otherwise,
+            } => {
+                let mut s = String::from("CASE");
+                if let Some(x) = subject {
+                    s.push(' ');
+                    s.push_str(&self.expr(x));
+                }
+                for (w, t) in branches {
+                    s.push_str(&format!(" WHEN {} THEN {}", self.expr(w), self.expr(t)));
+                }
+                if let Some(o) = otherwise {
+                    s.push_str(&format!(" ELSE {}", self.expr(o)));
+                }
+                s.push_str(" END");
+                s
+            }
+            SExpr::InList(x, list) => format!(
+                "({} IN (SELECT value FROM json_each({})))",
+                self.expr(x),
+                self.expr(list)
+            ),
+            SExpr::InValues(x, items) => format!("({} IN ({}))", self.expr(x), self.list(items)),
+            SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
+        }
+    }
+
+    fn call(&self, f: SqlFn, args: &[SExpr]) -> String {
+        let a = |i: usize| self.expr(&args[i]);
+        let named = |name: &str| format!("{name}({})", self.list(args));
+        match f {
+            SqlFn::Lower => named("lower"),
+            SqlFn::Upper => named("upper"),
+            SqlFn::Trim => named("trim"),
+            SqlFn::LTrim => named("ltrim"),
+            SqlFn::RTrim => named("rtrim"),
+            SqlFn::Abs => named("abs"),
+            SqlFn::Coalesce => named("coalesce"),
+            SqlFn::Length => named("length"),
+            SqlFn::CastText => format!("CAST({} AS TEXT)", a(0)),
+            SqlFn::CastInteger => format!("CAST({} AS INTEGER)", a(0)),
+            SqlFn::CastReal => format!("CAST({} AS REAL)", a(0)),
+            // case-sensitive, and no LIKE wildcards
+            SqlFn::StartsWith => format!("(substr({0}, 1, length({1})) = {1})", a(0), a(1)),
+            SqlFn::EndsWith => format!(
+                "(length({0}) >= length({1}) AND substr({0}, length({0}) - length({1}) + 1) = {1})",
+                a(0),
+                a(1)
+            ),
+            SqlFn::Contains => format!("(instr({}, {}) > 0)", a(0), a(1)),
+            SqlFn::BoolText => format!(
+                "CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END",
+                a(0)
+            ),
+            SqlFn::JsonArray => named("json_array"),
+            SqlFn::JsonObject => named("json_object"),
+            SqlFn::Json => named("json"),
+            SqlFn::JsonBool => format!(
+                "json(CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END)",
+                a(0)
+            ),
+            SqlFn::JsonGet => named("json_extract"),
+            SqlFn::JsonSet => named("json_set"),
+            SqlFn::JsonLength => named("json_array_length"),
+            SqlFn::JsonDropNulls => format!("json_patch('{{}}', {})", a(0)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sql(q: &str) -> String {
+        let m = crate::resolve::tests::sample();
+        let tree = crate::syntax::parse(q).unwrap();
+        let b = crate::resolve::resolve(q, &tree, &m).unwrap();
+        render(&crate::plan::plan(q, &b, &m).unwrap().plan, Dialect::Sqlite)
+    }
+
+    #[test]
+    fn sort_keys_put_nulls_where_cypher_does() {
+        let s = sql("MATCH (p:Person) RETURN p.name ORDER BY p.age, p.name DESC");
+        assert!(
+            s.contains("ASC NULLS LAST") && s.contains("DESC NULLS FIRST"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn two_relationships_of_one_source_never_bind_the_same_row() {
+        let s = sql("MATCH (a:Person)-[:KNOWS]->(b)<-[:KNOWS]-(c) RETURN a.name, c.name");
+        assert!(s.contains("(NOT ((\"r"), "{s}");
+    }
+
+    #[test]
+    fn an_untyped_relationship_is_a_union_over_its_sources() {
+        // KNOWS forwards and backwards, and the foreign key `city` forwards
+        let s = sql("MATCH (p:Person)-[r]-(x) RETURN type(r)");
+        assert_eq!(s.matches(" UNION ALL ").count(), 2, "{s}");
+    }
+
+    #[test]
+    fn identifiers_are_quoted_by_one_function() {
+        assert_eq!(quote("a\"b"), "\"a\"\"b\"");
+        assert_eq!(string("it's"), "'it''s'");
+    }
+}

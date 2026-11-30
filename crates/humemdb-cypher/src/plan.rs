@@ -1,0 +1,1398 @@
+//! The plan: a small tree of relational operators over the mapped tables, built from a bound
+//! query, and the expressions they compute.
+//!
+//! A `MATCH` becomes one projection per way its patterns can be matched (a choice of relationship
+//! source and direction for each relationship, a length for each variable-length one), joined
+//! with `UNION ALL` when there is more than one, and then joined to what the clauses before it
+//! produced. Inside one `MATCH` two relationships of the same source never bind the same row
+//! (Cypher's relationship uniqueness). Every variable has the same columns in each of those
+//! projections: an identity, a label or type, and its properties, null where a source has none.
+
+use std::collections::BTreeMap;
+
+use crate::Error;
+use crate::mapping::{Mapping, RelationshipOrigin};
+use crate::resolve::{
+    Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Step, Type, UnaryOp,
+    VarId, VarKind,
+};
+use crate::syntax::{self, Span};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Plan {
+    /// One row and no columns.
+    Unit,
+    Scan {
+        table: String,
+        alias: String,
+    },
+    /// One more table joined to the input, on a reference (`on` is `Bool(true)` when the
+    /// predicates are in a `Filter` above).
+    Expand {
+        input: Box<Plan>,
+        table: String,
+        alias: String,
+        on: SExpr,
+    },
+    /// The input joined with a derived relation; `outer` keeps the input rows that match
+    /// nothing (`OPTIONAL MATCH`).
+    Join {
+        left: Box<Plan>,
+        right: Box<Plan>,
+        outer: bool,
+        on: SExpr,
+    },
+    /// One row per element of a JSON list, the element in column `value` of `alias`.
+    Unwind {
+        input: Box<Plan>,
+        list: SExpr,
+        alias: String,
+    },
+    Filter {
+        input: Box<Plan>,
+        predicate: SExpr,
+    },
+    Project {
+        input: Box<Plan>,
+        items: Vec<(SExpr, String)>,
+        distinct: bool,
+    },
+    Aggregate {
+        input: Box<Plan>,
+        items: Vec<(SExpr, String)>,
+        group_by: Vec<SExpr>,
+        distinct: bool,
+    },
+    /// Sort keys, `true` for descending. Cypher puts nulls last in ascending order.
+    Sort {
+        input: Box<Plan>,
+        keys: Vec<(SExpr, bool)>,
+    },
+    Limit {
+        input: Box<Plan>,
+        skip: Option<SExpr>,
+        limit: Option<SExpr>,
+    },
+    /// `UNION ALL` of projections with the same columns.
+    Union {
+        inputs: Vec<Plan>,
+    },
+    /// A projection used as a table.
+    Derived {
+        input: Box<Plan>,
+        alias: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SExpr {
+    Column {
+        alias: String,
+        name: String,
+    },
+    /// An output column of the same projection (in a sort key).
+    Out(String),
+    Null,
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    /// The value of `Planned::binds[i]`.
+    Param(usize),
+    Not(Box<SExpr>),
+    Neg(Box<SExpr>),
+    Binary(SqlOp, Box<SExpr>, Box<SExpr>),
+    IsNull(bool, Box<SExpr>),
+    Call(SqlFn, Vec<SExpr>),
+    Agg {
+        func: SqlAgg,
+        distinct: bool,
+        arg: Option<Box<SExpr>>,
+        filter: Option<Box<SExpr>>,
+    },
+    Case {
+        subject: Option<Box<SExpr>>,
+        branches: Vec<(SExpr, SExpr)>,
+        otherwise: Option<Box<SExpr>>,
+    },
+    /// The left side is an element of the JSON list on the right.
+    InList(Box<SExpr>, Box<SExpr>),
+    InValues(Box<SExpr>, Vec<SExpr>),
+    Exists(Box<Plan>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlOp {
+    And,
+    Or,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Concat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlFn {
+    Lower,
+    Upper,
+    Trim,
+    LTrim,
+    RTrim,
+    Abs,
+    Coalesce,
+    Length,
+    CastText,
+    CastInteger,
+    CastReal,
+    StartsWith,
+    EndsWith,
+    Contains,
+    /// A boolean as `true`, `false` or null, as text.
+    BoolText,
+    JsonArray,
+    JsonObject,
+    /// Text that holds JSON, marked as JSON so that it nests.
+    Json,
+    /// A boolean as JSON `true` or `false`.
+    JsonBool,
+    /// The value at a JSON path.
+    JsonGet,
+    JsonSet,
+    JsonLength,
+    /// An object without its null members.
+    JsonDropNulls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlAgg {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    /// `collect()`: a JSON array.
+    JsonArray,
+}
+
+/// One placeholder of the SQL: the parameter, and whether it is sent as JSON text (a list or a
+/// map) or as a plain value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bind {
+    pub parameter: String,
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planned {
+    pub plan: Plan,
+    pub binds: Vec<Bind>,
+    pub columns: Vec<(String, Type)>,
+}
+
+/// The most ways one `MATCH` may be matched before it is refused.
+pub const MAX_ALTERNATIVES: usize = 64;
+
+pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
+    let mut p = Planner {
+        text,
+        m: mapping,
+        b: bound,
+        names: 0,
+        binds: Vec::new(),
+        cols: BTreeMap::new(),
+    };
+    let plan = p.run()?;
+    Ok(Planned {
+        plan,
+        binds: p.binds,
+        columns: bound.columns(mapping),
+    })
+}
+
+fn col(alias: &str, name: &str) -> SExpr {
+    SExpr::Column {
+        alias: alias.to_string(),
+        name: name.to_string(),
+    }
+}
+
+fn eq(a: SExpr, b: SExpr) -> SExpr {
+    SExpr::Binary(SqlOp::Eq, Box::new(a), Box::new(b))
+}
+
+fn and(mut es: Vec<SExpr>) -> SExpr {
+    if es.is_empty() {
+        return SExpr::Bool(true);
+    }
+    let first = es.remove(0);
+    es.into_iter().fold(first, |a, b| {
+        SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
+    })
+}
+
+fn null_if_absent(id: &SExpr, value: SExpr) -> SExpr {
+    SExpr::Case {
+        subject: None,
+        branches: vec![(SExpr::IsNull(false, Box::new(id.clone())), SExpr::Null)],
+        otherwise: Some(Box::new(value)),
+    }
+}
+
+fn key_path(key: &str) -> String {
+    format!("$.\"{}\"", key.replace('"', "\\\""))
+}
+
+/// The columns of one variable in the current relation.
+#[derive(Debug, Clone)]
+struct Layout {
+    id: SExpr,
+    label: SExpr,
+    props: Vec<(String, SExpr)>,
+}
+
+impl Layout {
+    fn value(e: SExpr) -> Layout {
+        Layout {
+            id: e,
+            label: SExpr::Null,
+            props: Vec::new(),
+        }
+    }
+
+    fn exprs(&self) -> Vec<SExpr> {
+        let mut v = vec![self.id.clone(), self.label.clone()];
+        v.extend(self.props.iter().map(|(_, e)| e.clone()));
+        v
+    }
+
+    fn rebase(self, alias: &str) -> Layout {
+        let re = |e: SExpr| match e {
+            SExpr::Out(n) => col(alias, &n),
+            e => e,
+        };
+        Layout {
+            id: re(self.id),
+            label: re(self.label),
+            props: self.props.into_iter().map(|(n, e)| (n, re(e))).collect(),
+        }
+    }
+}
+
+/// The output column names of one variable in a `MATCH` relation.
+struct Shape {
+    var: VarId,
+    id: String,
+    label: String,
+    props: Vec<(String, String)>,
+}
+
+/// One way to match the patterns of a `MATCH`: a label for each node variable and, for each
+/// step, the relationship choice of each hop.
+#[derive(Debug, Clone)]
+struct Alt {
+    labels: BTreeMap<VarId, usize>,
+    picks: Vec<Vec<RelChoice>>,
+}
+
+/// Where a relationship of an alternative lives: its source, the alias of the row that holds it,
+/// its key, and the node variables at its `from` and `to` ends.
+type RelAt = (usize, String, Vec<SExpr>, VarId, VarId);
+
+struct Planner<'a> {
+    text: &'a str,
+    m: &'a Mapping,
+    b: &'a Bound,
+    names: usize,
+    binds: Vec<Bind>,
+    cols: BTreeMap<VarId, Layout>,
+}
+
+impl Planner<'_> {
+    fn name(&mut self, prefix: &str) -> String {
+        self.names += 1;
+        format!("{prefix}{}", self.names)
+    }
+
+    fn bind(&mut self, parameter: &str, json: bool) -> SExpr {
+        self.binds.push(Bind {
+            parameter: parameter.to_string(),
+            json,
+        });
+        SExpr::Param(self.binds.len() - 1)
+    }
+
+    fn refuse(&self, feature: &'static str, fix: &'static str) -> Error {
+        syntax::refuse(self.text, feature, Span::default(), Some(fix)).into()
+    }
+
+    fn layout(&self, v: VarId) -> Result<&Layout, Error> {
+        // the resolver binds every variable before its use, so this is a fault of the planner
+        self.cols.get(&v).ok_or_else(|| {
+            let (line, column) = Span::default().line_column(self.text);
+            Error::Semantic(crate::Semantic {
+                code: "InternalError",
+                message: format!("the planner has no columns for variable {v}"),
+                span: Span::default(),
+                line,
+                column,
+            })
+        })
+    }
+
+    fn labels(&self, v: VarId) -> &[usize] {
+        match &self.b.vars[v].kind {
+            VarKind::Node { labels } => labels,
+            _ => &[],
+        }
+    }
+
+    fn label_index(&self, label: &str) -> usize {
+        self.m
+            .nodes
+            .iter()
+            .position(|n| n.label == label)
+            .unwrap_or(usize::MAX)
+    }
+
+    fn end_labels(&self, c: &RelChoice) -> (usize, usize) {
+        let s = &self.m.relationships[c.source];
+        let (a, b) = (
+            self.label_index(&s.from.label),
+            self.label_index(&s.to.label),
+        );
+        if c.forward { (a, b) } else { (b, a) }
+    }
+
+    fn run(&mut self) -> Result<Plan, Error> {
+        let mut rel = Plan::Unit;
+        for c in &self.b.clauses {
+            rel = match c {
+                Clause::Match {
+                    optional,
+                    paths,
+                    filter,
+                } => self.match_clause(rel, *optional, paths, filter.as_ref())?,
+                Clause::Unwind { list, var } => {
+                    let list = self.list(list)?;
+                    let alias = self.name("u");
+                    self.cols.insert(*var, Layout::value(col(&alias, "value")));
+                    Plan::Unwind {
+                        input: Box::new(rel),
+                        list,
+                        alias,
+                    }
+                }
+                Clause::Project(p) => self.projection(rel, p)?,
+            };
+        }
+        Ok(rel)
+    }
+
+    fn match_clause(
+        &mut self,
+        rel: Plan,
+        optional: bool,
+        paths: &[Path],
+        filter: Option<&Expr>,
+    ) -> Result<Plan, Error> {
+        let (m, lays) = self.match_relation(paths)?;
+        let mut on = Vec::new();
+        for (v, lay) in &lays {
+            if let Some(old) = self.cols.get(v) {
+                on.push(eq(old.id.clone(), lay.id.clone()));
+            }
+        }
+        for (v, lay) in lays {
+            self.cols.entry(v).or_insert(lay);
+        }
+        let f = filter.map(|f| self.value(f)).transpose()?;
+        Ok(if optional {
+            on.extend(f);
+            Plan::Join {
+                left: Box::new(rel),
+                right: Box::new(m),
+                outer: true,
+                on: and(on),
+            }
+        } else {
+            let joined = if matches!(rel, Plan::Unit) && on.is_empty() {
+                m
+            } else {
+                Plan::Join {
+                    left: Box::new(rel),
+                    right: Box::new(m),
+                    outer: false,
+                    on: and(on),
+                }
+            };
+            match f {
+                Some(predicate) => Plan::Filter {
+                    input: Box::new(joined),
+                    predicate,
+                },
+                None => joined,
+            }
+        })
+    }
+
+    /// The relation of a set of patterns, as a derived table, and the layout of each variable
+    /// it exports.
+    fn match_relation(&mut self, paths: &[Path]) -> Result<(Plan, Vec<(VarId, Layout)>), Error> {
+        let alts = self.alternatives(paths)?;
+        let mut shapes = Vec::new();
+        for v in self.exports(paths) {
+            let props: Vec<String> = self
+                .b
+                .properties(self.m, v)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+            let (id, label) = (self.name("c"), self.name("c"));
+            let props = props.into_iter().map(|n| (n, self.name("c"))).collect();
+            shapes.push(Shape {
+                var: v,
+                id,
+                label,
+                props,
+            });
+        }
+        let mut selects = Vec::new();
+        for a in &alts {
+            selects.push(self.alt_select(paths, a, &shapes));
+        }
+        let m = match selects.len() {
+            0 => Plan::Project {
+                input: Box::new(Plan::Filter {
+                    input: Box::new(Plan::Unit),
+                    predicate: SExpr::Bool(false),
+                }),
+                items: shapes
+                    .iter()
+                    .flat_map(|s| {
+                        [s.id.clone(), s.label.clone()]
+                            .into_iter()
+                            .chain(s.props.iter().map(|(_, c)| c.clone()))
+                    })
+                    .map(|n| (SExpr::Null, n))
+                    .collect(),
+                distinct: false,
+            },
+            1 => selects.remove(0),
+            _ => Plan::Union { inputs: selects },
+        };
+        let q = self.name("m");
+        let lays = shapes
+            .iter()
+            .map(|s| {
+                (
+                    s.var,
+                    Layout {
+                        id: col(&q, &s.id),
+                        label: col(&q, &s.label),
+                        props: s
+                            .props
+                            .iter()
+                            .map(|(n, c)| (n.clone(), col(&q, c)))
+                            .collect(),
+                    },
+                )
+            })
+            .collect();
+        Ok((
+            Plan::Derived {
+                input: Box::new(m),
+                alias: q,
+            },
+            lays,
+        ))
+    }
+
+    /// The variables a pattern relation exports: every node and relationship of its patterns
+    /// (an anonymous one may have a property map to test), except the hops of variable-length
+    /// steps, and the ends of named relationships (read by `startNode()` and `endNode()`).
+    fn exports(&self, paths: &[Path]) -> Vec<VarId> {
+        let mut out: Vec<VarId> = Vec::new();
+        let add = |v: VarId, out: &mut Vec<VarId>| {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        };
+        for p in paths {
+            let mut vars = vec![p.start];
+            for s in &p.steps {
+                if s.length.is_none() {
+                    vars.push(s.rel);
+                }
+                vars.push(s.node);
+            }
+            for v in vars {
+                add(v, &mut out);
+                if let VarKind::Relationship {
+                    start: Some(s),
+                    end: Some(e),
+                    ..
+                } = &self.b.vars[v].kind
+                {
+                    add(*s, &mut out);
+                    add(*e, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    fn alternatives(&self, paths: &[Path]) -> Result<Vec<Alt>, Error> {
+        let mut steps: Vec<(VarId, &Step)> = Vec::new();
+        let mut nodes: Vec<VarId> = Vec::new();
+        for p in paths {
+            let mut left = p.start;
+            if !nodes.contains(&left) {
+                nodes.push(left);
+            }
+            for s in &p.steps {
+                steps.push((left, s));
+                if !nodes.contains(&s.node) {
+                    nodes.push(s.node);
+                }
+                left = s.node;
+            }
+        }
+        let mut out = Vec::new();
+        let mut alt = Alt {
+            labels: BTreeMap::new(),
+            picks: Vec::new(),
+        };
+        self.enumerate(&steps, 0, &nodes, &mut alt, &mut out);
+        if out.len() > MAX_ALTERNATIVES {
+            return Err(self.refuse(
+                "read.match.untyped_rel",
+                "name the relationship types, or the labels at both ends, so that fewer tables can match",
+            ));
+        }
+        Ok(out)
+    }
+
+    fn assign(&self, alt: &mut Alt, v: VarId, label: usize) -> bool {
+        match alt.labels.get(&v) {
+            Some(&x) => x == label,
+            None if self.labels(v).contains(&label) => {
+                alt.labels.insert(v, label);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn enumerate(
+        &self,
+        steps: &[(VarId, &Step)],
+        i: usize,
+        nodes: &[VarId],
+        alt: &mut Alt,
+        out: &mut Vec<Alt>,
+    ) {
+        if out.len() > MAX_ALTERNATIVES {
+            return;
+        }
+        if i == steps.len() {
+            if let Some(&v) = nodes.iter().find(|v| !alt.labels.contains_key(v)) {
+                for &l in self.labels(v) {
+                    alt.labels.insert(v, l);
+                    self.enumerate(steps, i, nodes, alt, out);
+                    alt.labels.remove(&v);
+                }
+            } else {
+                out.push(alt.clone());
+            }
+            return;
+        }
+        let (left, step) = steps[i];
+        let combos: Vec<Vec<RelChoice>> = match step.length {
+            None => step.choices.iter().map(|c| vec![*c]).collect(),
+            Some(len) => {
+                let mut all = Vec::new();
+                let mut layer: Vec<Vec<RelChoice>> = vec![Vec::new()];
+                for n in 0..=len.max {
+                    if n >= len.min {
+                        all.extend(layer.iter().cloned());
+                    }
+                    if all.len() > MAX_ALTERNATIVES {
+                        break;
+                    }
+                    layer = layer
+                        .iter()
+                        .flat_map(|seq| {
+                            step.choices.iter().map(move |c| {
+                                let mut s = seq.clone();
+                                s.push(*c);
+                                s
+                            })
+                        })
+                        .collect();
+                }
+                all
+            }
+        };
+        for picks in combos {
+            let ends = match (step.length, picks.first(), step.choices.first()) {
+                (None, Some(c), _) => self.end_labels(c),
+                (Some(_), Some(c), _) | (Some(_), None, Some(c)) => {
+                    let (a, _) = self.end_labels(c);
+                    (a, a)
+                }
+                _ => continue,
+            };
+            let saved = alt.labels.clone();
+            if self.assign(alt, left, ends.0) && self.assign(alt, step.node, ends.1) {
+                alt.picks.push(picks);
+                self.enumerate(steps, i + 1, nodes, alt, out);
+                alt.picks.pop();
+            }
+            alt.labels = saved;
+        }
+    }
+
+    fn node_layout(&self, v: VarId, alias: &str, label: usize) -> Layout {
+        let n = &self.m.nodes[label];
+        let multi = self.labels(v).len() > 1;
+        let mut key: Vec<SExpr> = n.key.iter().map(|k| col(alias, k)).collect();
+        let id = if !multi && key.len() == 1 {
+            key.remove(0)
+        } else {
+            let mut a = Vec::new();
+            if multi {
+                a.push(SExpr::Str(n.label.clone()));
+            }
+            a.extend(key);
+            SExpr::Call(SqlFn::JsonArray, a)
+        };
+        let props = self
+            .b
+            .properties(self.m, v)
+            .into_iter()
+            .map(|(name, _)| {
+                let e = n
+                    .properties
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map_or(SExpr::Null, |p| col(alias, &p.column));
+                (name, e)
+            })
+            .collect();
+        Layout {
+            id,
+            label: SExpr::Str(n.label.clone()),
+            props,
+        }
+    }
+
+    fn rel_layout(&self, v: VarId, at: &RelAt) -> Layout {
+        let (source, holder, key, _, _) = at;
+        let s = &self.m.relationships[*source];
+        let (table, fk) = match &s.origin {
+            RelationshipOrigin::Table { table, .. } => (table, false),
+            RelationshipOrigin::ForeignKey { table } => (table, true),
+        };
+        let single = matches!(&self.b.vars[v].kind, VarKind::Relationship { sources, .. } if sources.len() == 1);
+        let id = if single && !fk && key.len() == 1 {
+            key[0].clone()
+        } else {
+            let mut a = vec![SExpr::Str(s.rel_type.clone()), SExpr::Str(table.clone())];
+            a.extend(key.iter().cloned());
+            SExpr::Call(SqlFn::JsonArray, a)
+        };
+        let props = self
+            .b
+            .properties(self.m, v)
+            .into_iter()
+            .map(|(name, _)| {
+                let e = s
+                    .properties
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map_or(SExpr::Null, |p| col(holder, &p.column));
+                (name, e)
+            })
+            .collect();
+        Layout {
+            id,
+            label: SExpr::Str(s.rel_type.clone()),
+            props,
+        }
+    }
+
+    /// Join one relationship between two node rows: the table that holds it (a new alias for a
+    /// relationship table, the `from` row for a foreign key) and the predicates on its ends.
+    /// Returns the holder and the key of the relationship row.
+    fn hop(
+        &mut self,
+        c: RelChoice,
+        left: &(String, usize),
+        right: &(String, usize),
+        undirected: bool,
+        tables: &mut Vec<(String, String)>,
+        preds: &mut Vec<SExpr>,
+    ) -> (String, Vec<SExpr>) {
+        let m = self.m;
+        let s = &m.relationships[c.source];
+        let (fa, ta) = if c.forward {
+            (&left.0, &right.0)
+        } else {
+            (&right.0, &left.0)
+        };
+        let holder = match &s.origin {
+            RelationshipOrigin::Table { table, .. } => {
+                let a = self.name("r");
+                tables.push((table.clone(), a.clone()));
+                a
+            }
+            RelationshipOrigin::ForeignKey { .. } => fa.clone(),
+        };
+        for (c, r) in s.from.columns.iter().zip(&s.from.referenced) {
+            if !(holder == *fa && c == r) {
+                preds.push(eq(col(&holder, c), col(fa, r)));
+            }
+        }
+        for (c, r) in s.to.columns.iter().zip(&s.to.referenced) {
+            preds.push(eq(col(&holder, c), col(ta, r)));
+        }
+        if undirected && !c.forward && s.from.label == s.to.label {
+            // a relationship from a node to itself matches an undirected pattern once
+            let same = s
+                .from
+                .columns
+                .iter()
+                .zip(&s.to.columns)
+                .map(|(a, b)| eq(col(&holder, a), col(&holder, b)))
+                .collect();
+            preds.push(SExpr::Not(Box::new(and(same))));
+        }
+        let key = match &s.origin {
+            RelationshipOrigin::Table { key, .. } => key.iter().map(|k| col(&holder, k)).collect(),
+            RelationshipOrigin::ForeignKey { .. } => {
+                s.from.columns.iter().map(|k| col(&holder, k)).collect()
+            }
+        };
+        (holder, key)
+    }
+
+    fn alt_select(&mut self, paths: &[Path], alt: &Alt, shapes: &[Shape]) -> Plan {
+        let mut tables: Vec<(String, String)> = Vec::new();
+        let mut preds: Vec<SExpr> = Vec::new();
+        let mut node_at: BTreeMap<VarId, (String, usize)> = BTreeMap::new();
+        for (&v, &label) in &alt.labels {
+            let a = self.name("n");
+            tables.push((self.m.nodes[label].table.clone(), a.clone()));
+            node_at.insert(v, (a, label));
+        }
+        let mut rows: Vec<(usize, Vec<SExpr>)> = Vec::new();
+        let mut rel_at: BTreeMap<VarId, RelAt> = BTreeMap::new();
+        let mut k = 0;
+        for p in paths {
+            let mut left = p.start;
+            for s in &p.steps {
+                let picks = &alt.picks[k];
+                k += 1;
+                let (l, r) = (node_at[&left].clone(), node_at[&s.node].clone());
+                let undirected = s.choices.iter().any(|c| {
+                    s.choices.contains(&RelChoice {
+                        forward: !c.forward,
+                        ..*c
+                    })
+                });
+                if s.length.is_none() {
+                    let c = picks[0];
+                    let (holder, key) = self.hop(c, &l, &r, undirected, &mut tables, &mut preds);
+                    rows.push((c.source, key.clone()));
+                    let (fv, tv) = if c.forward {
+                        (left, s.node)
+                    } else {
+                        (s.node, left)
+                    };
+                    rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
+                } else if picks.is_empty() {
+                    let lk = self.node_layout(left, &l.0, l.1).id;
+                    let rk = self.node_layout(s.node, &r.0, r.1).id;
+                    preds.push(eq(lk, rk));
+                } else {
+                    let mut prev = l.clone();
+                    for (h, c) in picks.iter().enumerate() {
+                        let next = if h + 1 == picks.len() {
+                            r.clone()
+                        } else {
+                            let a = self.name("n");
+                            tables.push((self.m.nodes[prev.1].table.clone(), a.clone()));
+                            (a, prev.1)
+                        };
+                        let (_, key) =
+                            self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
+                        rows.push((c.source, key));
+                        prev = next;
+                    }
+                }
+                left = s.node;
+            }
+        }
+        for (i, a) in rows.iter().enumerate() {
+            for b in &rows[i + 1..] {
+                if a.0 == b.0 {
+                    let same =
+                        a.1.iter()
+                            .zip(&b.1)
+                            .map(|(x, y)| eq(x.clone(), y.clone()))
+                            .collect();
+                    preds.push(SExpr::Not(Box::new(and(same))));
+                }
+            }
+        }
+        let mut ends: BTreeMap<VarId, (String, usize)> = BTreeMap::new();
+        for (&r, at) in &rel_at {
+            if let VarKind::Relationship {
+                start: Some(s),
+                end: Some(e),
+                ..
+            } = &self.b.vars[r].kind
+            {
+                ends.insert(*s, node_at[&at.3].clone());
+                ends.insert(*e, node_at[&at.4].clone());
+            }
+        }
+        let mut items = Vec::new();
+        for s in shapes {
+            let lay = match &self.b.vars[s.var].kind {
+                VarKind::Relationship { .. } => self.rel_layout(s.var, &rel_at[&s.var]),
+                _ => {
+                    let (a, l) = node_at
+                        .get(&s.var)
+                        .or_else(|| ends.get(&s.var))
+                        .cloned()
+                        .unwrap_or_default();
+                    self.node_layout(s.var, &a, l)
+                }
+            };
+            items.push((lay.id, s.id.clone()));
+            items.push((lay.label, s.label.clone()));
+            for ((_, e), (_, c)) in lay.props.into_iter().zip(&s.props) {
+                items.push((e, c.clone()));
+            }
+        }
+        let mut input = Plan::Unit;
+        for (table, alias) in tables {
+            input = if matches!(input, Plan::Unit) {
+                Plan::Scan { table, alias }
+            } else {
+                Plan::Expand {
+                    input: Box::new(input),
+                    table,
+                    alias,
+                    on: SExpr::Bool(true),
+                }
+            };
+        }
+        if !preds.is_empty() {
+            input = Plan::Filter {
+                input: Box::new(input),
+                predicate: and(preds),
+            };
+        }
+        Plan::Project {
+            input: Box::new(input),
+            items,
+            distinct: false,
+        }
+    }
+
+    fn emit(&mut self, lay: &Layout, items: &mut Vec<(SExpr, String)>) -> Layout {
+        let out = |e: &SExpr, items: &mut Vec<(SExpr, String)>, this: &mut Self| {
+            let n = this.name("c");
+            items.push((e.clone(), n.clone()));
+            SExpr::Out(n)
+        };
+        let id = out(&lay.id, items, self);
+        let label = out(&lay.label, items, self);
+        let props = lay
+            .props
+            .iter()
+            .map(|(n, e)| (n.clone(), out(e, items, self)))
+            .collect();
+        Layout { id, label, props }
+    }
+
+    fn projection(&mut self, rel: Plan, p: &Projection) -> Result<Plan, Error> {
+        let mut items = Vec::new();
+        let mut group_by = Vec::new();
+        let mut outs: Vec<(VarId, Layout)> = Vec::new();
+        for it in &p.items {
+            match (&it.expr, &self.b.vars[it.var].kind) {
+                (Expr::Var(old), VarKind::Node { .. } | VarKind::Relationship { .. }) => {
+                    let mut pairs = vec![(*old, it.var)];
+                    if let (
+                        VarKind::Relationship {
+                            start: Some(os),
+                            end: Some(oe),
+                            ..
+                        },
+                        VarKind::Relationship {
+                            start: Some(ns),
+                            end: Some(ne),
+                            ..
+                        },
+                    ) = (&self.b.vars[*old].kind, &self.b.vars[it.var].kind)
+                    {
+                        pairs.push((*os, *ns));
+                        pairs.push((*oe, *ne));
+                    }
+                    for (o, n) in pairs {
+                        let lay = self.layout(o)?.clone();
+                        if p.aggregating {
+                            group_by.extend(lay.exprs());
+                        }
+                        let out = self.emit(&lay, &mut items);
+                        outs.push((n, out));
+                    }
+                }
+                _ => {
+                    let e = self.value(&it.expr)?;
+                    if p.aggregating && !it.aggregate {
+                        group_by.push(e.clone());
+                    }
+                    let name = self.name("c");
+                    items.push((e, name.clone()));
+                    outs.push((it.var, Layout::value(SExpr::Out(name))));
+                }
+            }
+        }
+        let saved = self.cols.clone();
+        for (v, l) in &outs {
+            self.cols.insert(*v, l.clone());
+        }
+        let mut keys = Vec::new();
+        for (e, d) in &p.order_by {
+            keys.push((self.value(e)?, *d));
+        }
+        let skip = p.skip.as_ref().map(|e| self.value(e)).transpose()?;
+        let limit = p.limit.as_ref().map(|e| self.value(e)).transpose()?;
+        self.cols = saved;
+        let mut plan = if p.aggregating {
+            Plan::Aggregate {
+                input: Box::new(rel),
+                items,
+                group_by,
+                distinct: p.distinct,
+            }
+        } else {
+            Plan::Project {
+                input: Box::new(rel),
+                items,
+                distinct: p.distinct,
+            }
+        };
+        if !keys.is_empty() {
+            plan = Plan::Sort {
+                input: Box::new(plan),
+                keys,
+            };
+        }
+        if skip.is_some() || limit.is_some() {
+            plan = Plan::Limit {
+                input: Box::new(plan),
+                skip,
+                limit,
+            };
+        }
+        let q = self.name("w");
+        self.cols = outs.into_iter().map(|(v, l)| (v, l.rebase(&q))).collect();
+        let mut rel = Plan::Derived {
+            input: Box::new(plan),
+            alias: q,
+        };
+        if p.last {
+            let mut items = Vec::new();
+            for it in &p.items {
+                let e = self.output(it.var)?;
+                items.push((e, self.name("c")));
+            }
+            return Ok(Plan::Project {
+                input: Box::new(rel),
+                items,
+                distinct: false,
+            });
+        }
+        if let Some(f) = &p.filter {
+            rel = Plan::Filter {
+                input: Box::new(rel),
+                predicate: self.value(f)?,
+            };
+        }
+        Ok(rel)
+    }
+
+    /// A variable as a result value: nodes and relationships as JSON objects.
+    fn output(&mut self, v: VarId) -> Result<SExpr, Error> {
+        let lay = self.layout(v)?.clone();
+        Ok(match &self.b.vars[v].kind {
+            VarKind::Node { .. } => self.entity(v, &lay, false),
+            VarKind::Relationship { .. } => self.entity(v, &lay, true),
+            VarKind::Value(_) => lay.id,
+        })
+    }
+
+    /// A node as `{"_labels": [label], properties...}`, a relationship as `{"_type": type,
+    /// properties...}`, without the properties that are null, as Neo4j stores none.
+    fn entity(&self, v: VarId, lay: &Layout, rel: bool) -> SExpr {
+        let props = self.properties_json(v, lay);
+        let (path, tag) = if rel {
+            ("$._type", lay.label.clone())
+        } else {
+            (
+                "$._labels",
+                SExpr::Call(SqlFn::JsonArray, vec![lay.label.clone()]),
+            )
+        };
+        null_if_absent(
+            &lay.id,
+            SExpr::Call(SqlFn::JsonSet, vec![props, SExpr::Str(path.into()), tag]),
+        )
+    }
+
+    fn properties_json(&self, v: VarId, lay: &Layout) -> SExpr {
+        let mut args = Vec::new();
+        for (name, t) in self.b.properties(self.m, v) {
+            let e = lay
+                .props
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(SExpr::Null, |(_, e)| e.clone());
+            args.push(SExpr::Str(name));
+            args.push(as_json(e, &t));
+        }
+        SExpr::Call(
+            SqlFn::JsonDropNulls,
+            vec![SExpr::Call(SqlFn::JsonObject, args)],
+        )
+    }
+
+    /// A value that is a list or a map: JSON text, and a parameter sent as JSON.
+    fn list(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        match e {
+            Expr::Param(n) => Ok(self.bind(n, true)),
+            e => self.value(e),
+        }
+    }
+
+    /// A value inside a JSON list or map.
+    fn json(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        if let Expr::Param(n) = e {
+            let p = self.bind(n, true);
+            return Ok(SExpr::Call(SqlFn::Json, vec![p]));
+        }
+        let t = self.b.type_of(self.m, e);
+        let s = match e {
+            Expr::Var(v) if matches!(t, Type::Node | Type::Relationship) => self.output(*v)?,
+            e => self.value(e)?,
+        };
+        Ok(as_json(s, &t))
+    }
+
+    fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        Ok(match e {
+            Expr::Null => SExpr::Null,
+            Expr::Bool(b) => SExpr::Bool(*b),
+            Expr::Int(i) => SExpr::Int(*i),
+            Expr::Float(f) => SExpr::Float(*f),
+            Expr::Str(s) => SExpr::Str(s.clone()),
+            Expr::List(xs) => {
+                let mut a = Vec::new();
+                for x in xs {
+                    a.push(self.json(x)?);
+                }
+                SExpr::Call(SqlFn::JsonArray, a)
+            }
+            Expr::Map(es) => {
+                let mut a = Vec::new();
+                for (k, x) in es {
+                    a.push(SExpr::Str(k.clone()));
+                    a.push(self.json(x)?);
+                }
+                SExpr::Call(SqlFn::JsonObject, a)
+            }
+            Expr::Param(n) => self.bind(n, false),
+            Expr::Var(v) => self.layout(*v)?.id.clone(),
+            Expr::Prop(v, name) => self
+                .layout(*v)?
+                .props
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(SExpr::Null, |(_, e)| e.clone()),
+            Expr::Field(base, key) => {
+                let b = self.list(base)?;
+                SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(key_path(key))])
+            }
+            Expr::Index(base, index) => {
+                let path = match index.as_ref() {
+                    Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
+                    Expr::Int(i) => format!("$[#{i}]"),
+                    Expr::Str(k) => key_path(k),
+                    _ => {
+                        return Err(self.refuse(
+                            "read.map_list",
+                            "index with a literal integer or string, as in list[0]",
+                        ));
+                    }
+                };
+                let b = self.list(base)?;
+                SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
+            }
+            Expr::Unary(UnaryOp::Not, x) => SExpr::Not(Box::new(self.value(x)?)),
+            Expr::Unary(UnaryOp::Negate, x) => SExpr::Neg(Box::new(self.value(x)?)),
+            Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
+            Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
+            Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
+            Expr::Call(f, args) => self.call(*f, args)?,
+            Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
+            Expr::Case(subject, branches, otherwise) => {
+                let subject = subject
+                    .as_ref()
+                    .map(|s| self.value(s).map(Box::new))
+                    .transpose()?;
+                let mut bs = Vec::new();
+                for (w, t) in branches {
+                    bs.push((self.value(w)?, self.value(t)?));
+                }
+                let otherwise = otherwise
+                    .as_ref()
+                    .map(|o| self.value(o).map(Box::new))
+                    .transpose()?;
+                SExpr::Case {
+                    subject,
+                    branches: bs,
+                    otherwise,
+                }
+            }
+            Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
+            Expr::MapProjection(v, all, entries) => {
+                let lay = self.layout(*v)?.clone();
+                let mut args = vec![if *all {
+                    self.properties_json(*v, &lay)
+                } else {
+                    SExpr::Call(SqlFn::JsonObject, Vec::new())
+                }];
+                for (k, x) in entries {
+                    args.push(SExpr::Str(key_path(k)));
+                    args.push(self.json(x)?);
+                }
+                let body = if args.len() == 1 {
+                    args.remove(0)
+                } else {
+                    SExpr::Call(SqlFn::JsonSet, args)
+                };
+                null_if_absent(&lay.id, body)
+            }
+        })
+    }
+
+    fn binary(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
+        use BinaryOp as B;
+        let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
+        if op == B::In {
+            let x = self.value(a)?;
+            return Ok(match b {
+                Expr::List(items) => {
+                    let mut vs = Vec::new();
+                    for i in items {
+                        vs.push(self.value(i)?);
+                    }
+                    SExpr::InValues(Box::new(x), vs)
+                }
+                b => SExpr::InList(Box::new(x), Box::new(self.list(b)?)),
+            });
+        }
+        let (x, y) = (self.value(a)?, self.value(b)?);
+        let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
+        Ok(match op {
+            B::And => bin(SqlOp::And, x, y),
+            B::Or => bin(SqlOp::Or, x, y),
+            B::Xor => bin(SqlOp::Ne, x, y),
+            B::Eq | B::Ne if ta.disjoint(&tb) => SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    bin(
+                        SqlOp::Or,
+                        SExpr::IsNull(false, Box::new(x)),
+                        SExpr::IsNull(false, Box::new(y)),
+                    ),
+                    SExpr::Null,
+                )],
+                otherwise: Some(Box::new(SExpr::Bool(op == B::Ne))),
+            },
+            B::Eq => bin(SqlOp::Eq, x, y),
+            B::Ne => bin(SqlOp::Ne, x, y),
+            B::Lt => bin(SqlOp::Lt, x, y),
+            B::Le => bin(SqlOp::Le, x, y),
+            B::Gt => bin(SqlOp::Gt, x, y),
+            B::Ge => bin(SqlOp::Ge, x, y),
+            B::StartsWith => SExpr::Call(SqlFn::StartsWith, vec![x, y]),
+            B::EndsWith => SExpr::Call(SqlFn::EndsWith, vec![x, y]),
+            B::Contains => SExpr::Call(SqlFn::Contains, vec![x, y]),
+            B::Add if ta == Type::String || tb == Type::String => bin(SqlOp::Concat, x, y),
+            B::Add => bin(SqlOp::Add, x, y),
+            B::Subtract => bin(SqlOp::Sub, x, y),
+            B::Multiply => bin(SqlOp::Mul, x, y),
+            B::Divide => bin(SqlOp::Div, x, y),
+            B::Modulo => bin(SqlOp::Mod, x, y),
+            B::Power => {
+                // the resolver admits literal exponents 0 to 16 only; the result is a float
+                let n = if let Expr::Int(n) = b { *n } else { 0 };
+                let base = SExpr::Call(SqlFn::CastReal, vec![x.clone()]);
+                if n == 0 {
+                    SExpr::Float(1.0)
+                } else {
+                    (1..n).fold(base, |acc, _| bin(SqlOp::Mul, acc, x.clone()))
+                }
+            }
+            B::In => unreachable!("handled above"),
+        })
+    }
+
+    fn call(&mut self, f: Func, args: &[Expr]) -> Result<SExpr, Error> {
+        let one = |f: SqlFn, this: &mut Self| -> Result<SExpr, Error> {
+            Ok(SExpr::Call(f, vec![this.value(&args[0])?]))
+        };
+        let var = |this: &Self| -> Result<(VarId, Layout), Error> {
+            match &args[0] {
+                Expr::Var(v) => Ok((*v, this.layout(*v)?.clone())),
+                _ => Err(this.refuse(
+                    "read.functions.graph",
+                    "pass a node or relationship variable",
+                )),
+            }
+        };
+        Ok(match f {
+            Func::Coalesce => {
+                let mut a = Vec::new();
+                for x in args {
+                    a.push(self.value(x)?);
+                }
+                if a.len() == 1 {
+                    a.remove(0)
+                } else {
+                    SExpr::Call(SqlFn::Coalesce, a)
+                }
+            }
+            Func::ToLower => one(SqlFn::Lower, self)?,
+            Func::ToUpper => one(SqlFn::Upper, self)?,
+            Func::Trim => one(SqlFn::Trim, self)?,
+            Func::LTrim => one(SqlFn::LTrim, self)?,
+            Func::RTrim => one(SqlFn::RTrim, self)?,
+            Func::Abs => one(SqlFn::Abs, self)?,
+            Func::ToInteger => one(SqlFn::CastInteger, self)?,
+            Func::ToFloat => one(SqlFn::CastReal, self)?,
+            Func::ToString if self.b.type_of(self.m, &args[0]) == Type::Boolean => {
+                one(SqlFn::BoolText, self)?
+            }
+            Func::ToString => one(SqlFn::CastText, self)?,
+            Func::Size if self.b.type_of(self.m, &args[0]) == Type::String => {
+                one(SqlFn::Length, self)?
+            }
+            Func::Size => SExpr::Call(SqlFn::JsonLength, vec![self.list(&args[0])?]),
+            Func::Head | Func::Last => {
+                let path = if f == Func::Head { "$[0]" } else { "$[#-1]" };
+                SExpr::Call(
+                    SqlFn::JsonGet,
+                    vec![self.list(&args[0])?, SExpr::Str(path.into())],
+                )
+            }
+            Func::Labels => {
+                let (_, lay) = var(self)?;
+                null_if_absent(
+                    &lay.id,
+                    SExpr::Call(SqlFn::JsonArray, vec![lay.label.clone()]),
+                )
+            }
+            Func::Type => var(self)?.1.label,
+            Func::Id => var(self)?.1.id,
+            Func::Properties => {
+                let (v, lay) = var(self)?;
+                null_if_absent(&lay.id, self.properties_json(v, &lay))
+            }
+        })
+    }
+
+    fn aggregate(&mut self, a: Agg, distinct: bool, arg: Option<&Expr>) -> Result<SExpr, Error> {
+        let agg = |func: SqlAgg, arg: Option<SExpr>, filter: Option<SExpr>| SExpr::Agg {
+            func,
+            distinct,
+            arg: arg.map(Box::new),
+            filter: filter.map(Box::new),
+        };
+        let Some(x) = arg else {
+            return Ok(agg(SqlAgg::Count, None, None));
+        };
+        Ok(match a {
+            Agg::Count => agg(SqlAgg::Count, Some(self.value(x)?), None),
+            // sum() of no rows is 0 in Cypher and null in SQL
+            Agg::Sum => SExpr::Call(
+                SqlFn::Coalesce,
+                vec![agg(SqlAgg::Sum, Some(self.value(x)?), None), SExpr::Int(0)],
+            ),
+            Agg::Avg => agg(SqlAgg::Avg, Some(self.value(x)?), None),
+            Agg::Min => agg(SqlAgg::Min, Some(self.value(x)?), None),
+            Agg::Max => agg(SqlAgg::Max, Some(self.value(x)?), None),
+            Agg::Collect => {
+                // collect() leaves out nulls
+                let v = self.value(x)?;
+                let j = self.json(x)?;
+                agg(
+                    SqlAgg::JsonArray,
+                    Some(j),
+                    Some(SExpr::IsNull(true, Box::new(v))),
+                )
+            }
+        })
+    }
+
+    fn exists(&mut self, paths: &[Path], filter: Option<&Expr>) -> Result<SExpr, Error> {
+        let saved = self.cols.clone();
+        let (m, lays) = self.match_relation(paths)?;
+        let mut preds = Vec::new();
+        for (v, lay) in &lays {
+            if let Some(old) = saved.get(v) {
+                preds.push(eq(old.id.clone(), lay.id.clone()));
+            }
+        }
+        for (v, lay) in lays {
+            self.cols.entry(v).or_insert(lay);
+        }
+        if let Some(f) = filter {
+            preds.push(self.value(f)?);
+        }
+        self.cols = saved;
+        Ok(SExpr::Exists(Box::new(if preds.is_empty() {
+            m
+        } else {
+            Plan::Filter {
+                input: Box::new(m),
+                predicate: and(preds),
+            }
+        })))
+    }
+}
+
+/// A value as it goes into a JSON list or map: JSON text marked as JSON, booleans as JSON.
+fn as_json(e: SExpr, t: &Type) -> SExpr {
+    if t.is_json() {
+        SExpr::Call(SqlFn::Json, vec![e])
+    } else if *t == Type::Boolean {
+        SExpr::Call(SqlFn::JsonBool, vec![e])
+    } else {
+        e
+    }
+}

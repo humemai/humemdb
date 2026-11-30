@@ -2,6 +2,11 @@
 
 Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-11-30. A draft to argue with, not a decision. It depends on [#8](https://github.com/humemai/humemdb/issues/8), [#11](https://github.com/humemai/humemdb/issues/11), and [#15](https://github.com/humemai/humemdb/issues/15), which are open; the section "What other issues can still change" lists the exposed points.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- The [landscape](landscape.md) and [engine prior work](engine-prior-work.md) notes place the narrow gap in Cypher on the application's own connection and inside its transaction. That conflicts with the recommendation below that callers never get a raw SQLite connection ([#58](https://github.com/humemai/humemdb/issues/58)).
+- The landscape note also puts keyword search (FTS5) in the first scope, and says to add Node to the plan if agent developers are the first user. This draft has neither.
+
 ## Recommendation
 
 1. One `Database` handle per file and process. It is thread-safe, cheap to clone, and owns the single writer, the readers, and the engines. Callers never get a raw SQLite or DuckDB connection.

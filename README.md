@@ -2,7 +2,7 @@
 
 Status: pre-alpha, restarted from scratch on 2026-11-15. There is no code yet.
 
-The idea to test: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries, a vector index (SQLite's `vec1` or tiervec) serves vector search, CypherGlot gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety and routing. SQL and Cypher in, one database file out. The research notes below test this idea. Among other things they recommend `vec1` before tiervec, and no DuckDB in the first release.
+The idea to test: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries, a vector index (SQLite's `vec1` or tiervec) serves vector search, CypherGlot gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety and routing. SQL and Cypher in, one database file out. The research notes below test this idea. Among other things they recommend `vec1` before tiervec, and no DuckDB in the first release. Two of the newest notes recommend starting narrower, with a Cypher library over the application's own SQLite tables. Nothing is decided: see the [state of the research](docs/README.md).
 
 ## One repository, two crates
 
@@ -10,7 +10,7 @@ The idea to test: an embedded database for agent memory in one process, written 
 |---|---|
 | `crates/cypherglot` | CypherGlot: Cypher to SQL over ordinary tables. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through CypherGlot. |
-| `docs/research` | Research notes for both crates, listed below. |
+| `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. It is the Cypher path of HumemDB, both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.
 
@@ -18,7 +18,7 @@ The dependency goes one way only: `humemdb` may use `cypherglot`, never the reve
 
 ## Research notes
 
-Each note gives a recommendation and the evidence for it. A recommendation is not a decision: the linked issue says where it stands.
+Start with the [state of the research](docs/README.md): what the notes agree on, where they disagree, and the open decisions. Each note gives a recommendation and the evidence for it. A recommendation is not a decision: the linked issue says where it stands.
 
 HumemDB:
 
@@ -56,7 +56,7 @@ CypherGlot:
 
 ## Open questions
 
-Tracked in the issues and milestones. For the database: how queries are routed, which vector index to use, how derived state recovers after a crash, and what the first usable slice is. Attaching the SQLite file in DuckDB inside the same process is ruled out by the [analytics note](docs/research/analytics-path.md). For CypherGlot (label `crate:cypherglot`): how tables map to a graph, how writes are translated, which part of Cypher comes first, and how results are typed.
+Tracked in the issues and milestones, and gathered with a recommendation each in the [state of the research](docs/README.md). The newest ones: whether a Cypher library comes before the database, whose connection it runs on, and whether a graph write may create names the schema does not have. For the database: how queries are routed, which vector index to use, how derived state recovers after a crash, and what the first usable slice is. Attaching the SQLite file in DuckDB inside the same process is ruled out by the [analytics note](docs/research/analytics-path.md). For CypherGlot (label `crate:cypherglot`): how tables map to a graph, how writes are translated, which part of Cypher comes first, and how results are typed.
 
 ## Earlier Python versions
 

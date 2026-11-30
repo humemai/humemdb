@@ -26,6 +26,8 @@ Research note for [#20](https://github.com/humemai/humemdb/issues/20), 2026-11-3
 
 An absent lane is stated on the page as "not offered", never left blank.
 
+Later finding, 2026-11-30: for graph over tables, the [landscape note](landscape.md) recommends comparing with hand-written SQL, LadybugDB over an attached SQLite file, and GraphQLite. The `l2` row above does not have these three as such.
+
 The OLAP lane measures a maintained copy, not DuckDB attached to the SQLite file. The [analytics note](analytics-path.md) found that attaching in the same process loses acknowledged commits, and recommends a DuckDB copy fed from a trigger-filled change log, read through HumemDB's own SQLite connection and caught up before each analytical query. The triggers add to every write (1.04 to 1.50 times in that note's Python test of triggers into a log table), so an OLTP row also says whether they were installed, and an OLAP row records the catch-up time apart from the query time. The analytics note and the [product note](product-note.md) both recommend leaving analytics out of the first release. If that holds, this lane waits.
 
 ## What the arm declares

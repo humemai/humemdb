@@ -244,6 +244,11 @@ ARCH = f"""# CypherGlot architecture: parser, plan, renderers and API
 
 Research note, 2026-11-30, for issue #40. Nothing here is implemented yet.
 
+**Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
+
+- [Engine prior work](engine-prior-work.md) recommends an explicit binding stage between parser and plan (each name resolved once against its clause, `OPTIONAL MATCH` as one operator, no pass that edits SQL after it is assembled), keeping `decypher`, and running the harness once on the `opencypher` crate, published in July 2026 and not in the table below.
+- "`humemdb` runs it" assumes the database layer exists. The [landscape note](landscape.md) recommends a library over plain SQLite first ([#58](https://github.com/humemai/humemdb/issues/58)).
+
 ## Recommendation
 
 - **Parser:** use [`decypher`](https://crates.io/crates/decypher) pinned to `={crates['decypher']['version']}`, used by one module only (`syntax`), which lowers its tree into our own. Replacing the parser then changes one module.

@@ -64,6 +64,8 @@ One writer thread, batches formed in advance, so this is an upper bound on what 
 
 The [SQLite WAL page](https://sqlite.org/wal.html) says that with always at least one active reader no checkpoint can complete and the WAL grows without bound. In the [analytics experiment](analytics-path.md), back-to-back analytical queries on the attached file grew the WAL to about 1 GiB in 20 s.
 
+Later finding, 2026-11-30: Litestream holds a long read transaction to stop other processes from checkpointing, so beside it the blocking truncating checkpoint planned above can be expected to report busy (inferred, not run; [engine prior work](engine-prior-work.md#6-keeping-a-second-store-in-step-with-sqlite)).
+
 ### Version floor
 
 The same page describes a "WAL-reset" bug that can corrupt a database when two connections write or checkpoint at the same instant, present from 3.7.0 through 3.51.2 and fixed in 3.51.3. `rusqlite` 0.43.0 bundles 3.54.1. A build against a system SQLite must check the version at open.

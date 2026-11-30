@@ -1,0 +1,19 @@
+{
+ "anon_mean_bytes": 4998464,
+ "anon_peak_bytes": 7143424,
+ "containers": 0,
+ "containers_without_io": 0,
+ "cores_busy": 0.917,
+ "covered_s": 2023.7,
+ "cpu_s": 1856.59,
+ "io_read_bytes": 143360,
+ "io_source": "proc",
+ "io_write_bytes": 4230762496,
+ "mem_mean_bytes": 19477402,
+ "mem_peak_bytes": 66359296,
+ "unit": "humem-job-timed-night3-hdb131-warm-20261201_40main-21c279b7.service",
+ "unit_mem_peak_bytes": 67530752,
+ "usage_format": 1,
+ "wakes": 262,
+ "wall_s": 2100.0
+}

@@ -51,6 +51,14 @@ pub enum ValueType {
     Bytes,
     /// No declared type: decoded as stored.
     Any,
+    /// A list or a map stored as JSON text, as SQLite's `json_array` and `json_object` write it.
+    /// Inference never proposes it; a mapping declares it.
+    Json,
+    /// A date stored as ISO-8601 text (`2026-01-01`). Declared, never inferred.
+    Date,
+    /// A date and time stored as ISO-8601 text with one offset and one precision for the whole
+    /// column, so that the text orders as the times do. Declared, never inferred.
+    DateTime,
 }
 
 impl ValueType {

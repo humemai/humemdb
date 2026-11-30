@@ -1,0 +1,222 @@
+//! The syntax tree of the version 0 read subset.
+//!
+//! This tree belongs to `humemdb-cypher`, not to the parser crate: a [`Frontend`](super::Frontend)
+//! lowers its own tree into this one and refuses, with a matrix id, every construct that has no
+//! place here. Names are not resolved yet; that is the resolver's job. Every node carries the
+//! [`Span`] of its text, so later errors can point into the query.
+
+use super::Span;
+
+/// A name as written in the query: a variable, label, relationship type, property key, or
+/// function name (with its namespace joined by `.`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub span: Span,
+}
+
+/// One statement: clauses in the order written, the last one a `RETURN`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Query {
+    pub clauses: Vec<Clause>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Clause {
+    Match(Match),
+    Unwind(Unwind),
+    With(Projection),
+    Return(Projection),
+}
+
+/// `MATCH` or `OPTIONAL MATCH`, with its comma-separated patterns and its `WHERE`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Match {
+    pub optional: bool,
+    pub patterns: Vec<PathPattern>,
+    pub where_clause: Option<Expr>,
+    pub span: Span,
+}
+
+/// `UNWIND expression AS variable`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unwind {
+    pub expression: Expr,
+    pub variable: Name,
+    pub span: Span,
+}
+
+/// A node, then zero or more relationship and node pairs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathPattern {
+    pub start: NodePattern,
+    pub steps: Vec<(RelationshipPattern, NodePattern)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodePattern {
+    pub variable: Option<Name>,
+    /// At most one label in version 0.
+    pub label: Option<Name>,
+    pub properties: Option<Properties>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+pub enum Direction {
+    /// `-[]->`
+    Out,
+    /// `<-[]-`
+    In,
+    /// `-[]-` or `<-[]->`
+    Either,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelationshipPattern {
+    pub variable: Option<Name>,
+    /// Empty for any type; several for `[:A|B]`.
+    pub types: Vec<Name>,
+    pub direction: Direction,
+    /// `Some` for `*m..n`. The upper bound is always given in version 0.
+    pub length: Option<Length>,
+    pub properties: Option<Properties>,
+    pub span: Span,
+}
+
+/// The bounds of `*m..n`, both inclusive. `*n` is `n..n` and `*..n` is `1..n`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Length {
+    pub min: u32,
+    pub max: u32,
+}
+
+/// `{key: value, ...}` or `$map` in a node or relationship pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Properties {
+    Map(Vec<(Name, Expr)>),
+    Parameter(Name),
+}
+
+/// The body of `WITH` and `RETURN`. `where_clause` is only set for `WITH`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Projection {
+    pub distinct: bool,
+    /// `RETURN *` or `WITH *`, followed by `items` when both are written.
+    pub star: bool,
+    pub items: Vec<ProjectionItem>,
+    pub order_by: Vec<SortItem>,
+    pub skip: Option<Expr>,
+    pub limit: Option<Expr>,
+    pub where_clause: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectionItem {
+    pub expression: Expr,
+    pub alias: Option<Name>,
+    /// The expression as written, which is the column name when there is no alias.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SortItem {
+    pub expression: Expr,
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Float(f64),
+    String(String),
+    List(Vec<Expr>),
+    Map(Vec<(Name, Expr)>),
+    Parameter(String),
+    Variable(String),
+    /// `base.key`
+    Property(Box<Expr>, Name),
+    /// `list[index]` or `map[key]`
+    Index(Box<Expr>, Box<Expr>),
+    Unary(UnaryOp, Box<Expr>),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    /// `IS NULL`, or `IS NOT NULL` when `negated`.
+    IsNull {
+        negated: bool,
+        operand: Box<Expr>,
+    },
+    /// A function call. `name` keeps the namespace, as in `db.labels`.
+    Function {
+        name: Name,
+        distinct: bool,
+        arguments: Vec<Expr>,
+    },
+    /// `count(*)`
+    CountStar,
+    /// `CASE [subject] WHEN .. THEN .. [ELSE ..] END`
+    Case {
+        subject: Option<Box<Expr>>,
+        branches: Vec<(Expr, Expr)>,
+        otherwise: Option<Box<Expr>>,
+    },
+    /// A pattern used as a predicate in `WHERE`.
+    Pattern(PathPattern),
+    /// `n {.a, .*, b: expr, c}`
+    MapProjection {
+        base: Name,
+        items: Vec<MapProjectionItem>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+    Negate,
+    Plus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Or,
+    Xor,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    In,
+    StartsWith,
+    EndsWith,
+    Contains,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+    Power,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapProjectionItem {
+    /// `.*`
+    AllProperties,
+    /// `.key`
+    Property(Name),
+    /// `key: expression`
+    Entry(Name, Expr),
+    /// `variable`, which projects as `variable: variable`
+    Variable(Name),
+}

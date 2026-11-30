@@ -260,7 +260,7 @@ The harness here is the start: its arms and checks can take a `humemdb` arm once
 Facts collected by [`sources.py`](experiments/python-binding/sources.py) from GitHub, PyPI, pypistats.org, and crates.io, with the [flag rules](credibility.md#flag-rules) of the credibility note. The grade is mechanical: `duckdb` is `caution` because its repository was split from the engine in 2025 and most commits since are by one person, and `apsw` because one person wrote almost all of it; neither says the code is weak.
 
 <!-- table:flags -->
-Fetched 2026-11-30 15:44 UTC, flags as of 2026-12-01.
+Fetched 2026-11-30 15:34 UTC, flags as of 2026-12-01.
 
 | project | repository | last release | licence | downloads a month | flags | grade |
 |---|---|---|---|---:|---|---|

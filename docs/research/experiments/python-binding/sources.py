@@ -205,7 +205,8 @@ def flags(f):
 
 
 def main():
-    facts = json.loads(OUT.read_text())["projects"] if "--cached" in sys.argv and OUT.exists() else {}
+    cached = json.loads(OUT.read_text()) if "--cached" in sys.argv and OUT.exists() else {}
+    facts = cached.get("projects", {})
     for repo, (pkg, crate_name) in PROJECTS.items():
         if repo not in facts:
             facts[repo] = {"pypi_name": pkg, "crate_name": crate_name, "github": github(repo),
@@ -213,7 +214,8 @@ def main():
             print(repo, file=sys.stderr)
         facts[repo]["flags"], facts[repo]["grade"] = flags(facts[repo])
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps({"fetched": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M UTC"),
+    fetched = cached.get("fetched") or datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d %H:%M UTC")
+    OUT.write_text(json.dumps({"fetched": fetched,
                                "as_of": AS_OF.isoformat(), "projects": facts}, indent=1, sort_keys=True) + "\n")
 
 

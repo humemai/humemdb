@@ -243,6 +243,11 @@ graph-ab	hunt2.empty_agg_grouped	same answer	0 rows
 graph-ab	hunt2.list_concat	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 graph-ab	hunt2.pow_zero_null	same answer	1 rows
 graph-ab	hunt.pow_zero	same answer	1 rows
+graph-ab	hunt.trim_tab_literal	same answer	1 rows
+graph-ab	hunt.trim_tab_param	same answer	1 rows
+graph-ab	hunt.ltrim_tab	same answer	1 rows
+graph-ab	hunt.rtrim_newline	same answer	1 rows
+graph-ab	hunt.trim_unicode_space	same answer	1 rows
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

@@ -76,3 +76,24 @@ def test_errors_map_to_pep_249(mem):
     # the failed BEGIN left nothing open
     assert not mem.in_transaction
     mem.execute("INSERT INTO t VALUES (2)")
+
+
+def test_temp_tables_and_last_insert_rowid_read_the_same_on_a_file(path):
+    for name in [":memory:", path]:
+        conn = humemdb.connect(name)
+        conn.execute("CREATE TEMP TABLE scratch(x INTEGER)")
+        conn.execute("INSERT INTO scratch VALUES (7)")
+        assert conn.execute("SELECT x FROM scratch").fetchall() == [(7,)]
+        conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO t VALUES (41)")
+        assert conn.execute("SELECT last_insert_rowid()").fetchone() == (41,)
+        conn.close()
+
+
+def test_a_pragma_that_breaks_the_one_writer_is_refused(path):
+    conn = humemdb.connect(path)
+    with pytest.raises(humemdb.ProgrammingError, match="query_only"):
+        conn.execute("PRAGMA query_only = ON")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    assert conn.execute("SELECT foreign_keys FROM pragma_foreign_keys").fetchone() == (0,)
+    conn.close()

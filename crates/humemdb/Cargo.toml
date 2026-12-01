@@ -12,7 +12,8 @@ publish.workspace = true
 humemdb-cypher = { path = "../humemdb-cypher" }
 # Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it: its
 # bundled SQLite is the one HumemDB always runs, and build.rs compiles vec1 against its header.
-rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype"] }
+# hooks: the authorizer that tells reads that need the writer apart (#176)
+rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype", "hooks"] }
 serde_json = "1.0.154"
 
 # The target condition under which rusqlite uses libsqlite3-sys (wasm32-unknown-unknown uses

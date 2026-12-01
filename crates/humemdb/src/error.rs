@@ -27,8 +27,9 @@ pub enum Error {
     /// A compiled program with a step or check this version cannot run.
     Program(String),
     /// A call the handle cannot take where it was made, with the fix: a statement on the
-    /// `Database` from inside its own transaction block, or SQL that begins or ends a
-    /// transaction where the handle manages it.
+    /// `Database` from inside its own transaction block, SQL that begins or ends a transaction
+    /// where the handle manages it, or a PRAGMA that would break the one writer beside
+    /// read-only connections.
     Misuse(String),
     /// A call waited for the writer while one transaction block held it for longer than
     /// [`crate::BUSY_TIMEOUT`], as SQLite's busy timeout ends a wait for another connection's

@@ -1,0 +1,8 @@
+lane check start at 2026-12-01T20:32:22Z, lane compare1, unit humem-job-timed-hdb96-overhead-a27bb7a0fd-20261201_40main-bdcf29e5.service
+heartbeat age 5 s, stale False; profile in force True
+lane solo (solo, observe): held
+lane compare1 (compare, drive): running (this job)
+lane compare2 (compare, drive): held
+lane bulk (bulk, observe): held
+drive job hdb96-overhead-a27bb7a0fd-20261201@main unit humem-job-timed-hdb96-overhead-a27bb7a0fd-20261201_40main-bdcf29e5.service (this job)
+busy: none

@@ -186,7 +186,7 @@ fn cypher_kind(t: &Type, values: &[&Value]) -> Kind {
         Type::String => Kind::Text,
         Type::Bytes => Kind::Bytes,
         Type::Date => Kind::Date,
-        Type::DateTime => {
+        Type::DateTime | Type::LocalDateTime => {
             let first = values.iter().find_map(|v| match v {
                 Value::Text(s) => Some(datetime(s)),
                 _ => None,

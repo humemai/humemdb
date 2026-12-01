@@ -863,7 +863,12 @@ fn run_conformance(cx: &mut Ctx<'_>) -> Result<(), String> {
             }
             let w = Workload {
                 name: format!("{}-{name}", suite.name),
-                schema: fx.schema.clone(),
+                // with the indexes that a comparison of a temporal column asks for
+                schema: format!(
+                    "{}\n{}",
+                    fx.schema,
+                    humemdb_conformance::cypher::temporal_indexes(&fx.mapping)
+                ),
                 fill: workloads::Fill::Sql(fx.data.clone()),
                 mapping: fx.mapping.clone(),
                 pairs: Vec::new(),

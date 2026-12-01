@@ -96,7 +96,7 @@ EVENTS = {
                 "score": "float",
                 "day": "date",
                 "at": "datetime",
-                "local": "datetime",
+                "local": "localdatetime",
             },
         }
     ]
@@ -111,10 +111,16 @@ def events():
         CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, size INTEGER, score REAL,
                            day TEXT, at TEXT, local TEXT);
         INSERT INTO event VALUES
-            (1, 'launch', 3, 0.5, '2026-01-01', '2026-01-01T09:30:00Z', '2026-01-01T09:30:00'),
-            (2, 'review', NULL, 2, '2026-02-01', '2026-02-01T10:00:00+01:00', NULL);
+            (1, 'launch', 3, 0.5, '2026-01-01', '2026-01-01T09:30:00+00:00', '2026-01-01T09:30:00'),
+            (2, 'review', NULL, 2, '2026-02-01', '2026-02-01T09:00:00+00:00', NULL);
         """
     )
+    # a statement that groups by the temporal columns asks for their indexes first
+    for _ in range(3):
+        try:
+            conn.cypher("MATCH (e:Event) RETURN DISTINCT e.day, e.at, e.local")
+        except humemdb.NotSupportedError as e:
+            conn.executescript(str(e).split("run: ", 1)[1])
     yield conn
     conn.close()
 

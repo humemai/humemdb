@@ -54,11 +54,14 @@ pub enum ValueType {
     /// A list or a map stored as JSON text, as SQLite's `json_array` and `json_object` write it.
     /// Inference never proposes it; a mapping declares it.
     Json,
-    /// A date stored as ISO-8601 text (`2026-01-01`). Declared, never inferred.
+    /// A date stored as text, `2026-01-01` ([`crate::temporal`]). Declared, never inferred.
     Date,
-    /// A date and time stored as ISO-8601 text with one offset and one precision for the whole
-    /// column, so that the text orders as the times do. Declared, never inferred.
+    /// A date and time in UTC stored as text, `2026-01-01T09:30:00+00:00`, with `.ffffff` only
+    /// when the fraction is not zero ([`crate::temporal`]). Declared, never inferred.
     DateTime,
+    /// A date and time without an offset stored as text, `2026-01-01T09:30:00`, with `.ffffff`
+    /// only when the fraction is not zero ([`crate::temporal`]). Declared, never inferred.
+    LocalDateTime,
     /// A point stored as JSON text, `{"srid": 4326, "coordinates": [x, y]}`. Declared, never
     /// inferred. Point values are later: a statement that reads one is refused.
     Point,

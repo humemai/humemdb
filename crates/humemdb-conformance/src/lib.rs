@@ -50,7 +50,8 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// A fresh in-memory database with the fixture's tables and rows, foreign keys enforced.
+    /// A fresh in-memory database with the fixture's tables and rows, foreign keys enforced,
+    /// and the index that a comparison of each mapped temporal column asks for.
     pub fn open(&self) -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;
         register_functions(&db)?;
@@ -64,6 +65,7 @@ impl Fixture {
         }
         db.execute_batch(&self.schema)?;
         db.execute_batch(&self.data)?;
+        db.execute_batch(&cypher::temporal_indexes(&self.mapping))?;
         Ok(db)
     }
 }
@@ -389,6 +391,18 @@ fn canon(v: &Value, out: &mut String) {
             }
             out.push(']');
         }
+        // a datetime in one spelling: Neo4j writes nine fraction digits, a column six or none
+        Value::Object(map)
+            if map.len() == 1
+                && map
+                    .keys()
+                    .all(|k| k == "$datetime" || k == "$localdatetime")
+                && map.values().all(|x| spelled(x).is_some()) =>
+        {
+            for (k, x) in map {
+                let _ = write!(out, "{{{k}:{}}}", spelled(x).unwrap_or_default());
+            }
+        }
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort();
@@ -405,6 +419,13 @@ fn canon(v: &Value, out: &mut String) {
         }
         other => out.push_str(&other.to_string()),
     }
+}
+
+/// A datetime text as HumemDB writes it, with its own offset; `None` for any other value.
+fn spelled(v: &Value) -> Option<String> {
+    use humemdb_cypher::temporal::{parameter_text, restore};
+    let bound = parameter_text(v.as_str()?)?;
+    Some(restore(&bound).unwrap_or(bound))
 }
 
 fn row_texts(rows: &[Vec<Value>], ordered: bool) -> Vec<String> {

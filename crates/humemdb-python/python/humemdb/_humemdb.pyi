@@ -7,7 +7,7 @@ from types import TracebackType
 from typing import Any, Final, Literal, TypeAlias, overload
 
 # What a parameter may be. A date or a datetime binds as its isoformat() text; in Cypher it is a
-# date or a datetime value, and a str is a string, which never equals one. A list or a dict goes
+# date, a datetime (with a time zone) or a local datetime (naive), and a str is a string, which never equals one. A list or a dict goes
 # to SQL as JSON text.
 Param: TypeAlias = (
     None
@@ -69,7 +69,10 @@ def connect(
     read-only connections beside the writer (4), `cache_entries` the most compiled Cypher
     programs kept (256), and `mapping` declares node tables in place of the inferred mapping:
     {"nodes": [{"table": "event", "labels": ["Event"], "key": ["id"],
-    "properties": {"name": "string", "day": "date"}}]} (unstable).
+    "properties": {"name": "string", "day": "date", "at": "datetime"}}]} (unstable). A
+    "date", "datetime", or "localdatetime" column holds one standard text form; a statement
+    that compares it is refused until the SQL its message names has run (README, "Dates and
+    datetimes").
     """
 
 class Connection:

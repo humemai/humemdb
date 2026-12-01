@@ -86,7 +86,7 @@ def test_in_transaction_does_not_hold_the_interpreter_while_a_statement_runs(pat
         took.append(time.monotonic() - start)
 
     def peek():
-        time.sleep(0.2)
+        time.sleep(0.05)
         # reads the connection's state while the statement of the block runs (#172)
         conn.in_transaction
 
@@ -106,8 +106,9 @@ def test_in_transaction_does_not_hold_the_interpreter_while_a_statement_runs(pat
         a.join()
         b.join()
     conn.close()
-    # a statement too short to tell proves nothing either way
-    if took[0] >= 1.0:
+    # held, the interpreter stands still from the read (0.05 s in) to the statement's end, which
+    # is over half of any statement of 0.4 s or more; a shorter one proves nothing either way
+    if took[0] >= 0.4:
         assert max(gaps) < took[0] / 2, (
             f"the interpreter stood still for {max(gaps):.2f} s of a {took[0]:.2f} s statement"
         )

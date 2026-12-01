@@ -80,6 +80,28 @@ def test_a_block_that_sqlite_rolled_back_does_not_end_as_if_committed(db):
     assert names(db) == ["Ada", "Bob"]
 
 
+@pytest.mark.parametrize(
+    "script",
+    [
+        "ROLLBACK; INSERT INTO person VALUES (3, 'Cleo'); BEGIN",
+        "COMMIT; INSERT INTO person VALUES (3, 'Cleo'); BEGIN IMMEDIATE",
+        "END; INSERT INTO person VALUES (3, 'Cleo'); SAVEPOINT s",
+    ],
+)
+def test_a_script_in_a_block_cannot_end_it_and_begin_another(db, script):
+    refused = None
+    with pytest.raises(Undo):
+        with db.transaction():
+            db.execute("INSERT INTO person VALUES (2, 'Bob')")
+            try:
+                db.executescript(script)
+            except humemdb.ProgrammingError as e:
+                refused = str(e)
+            raise Undo
+    assert names(db) == [], "committed outside the block"
+    assert refused is not None and "transaction block" in refused
+
+
 def test_with_conn_is_a_transaction_block(db):
     with db as conn:
         assert conn is db and db.in_transaction

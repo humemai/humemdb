@@ -797,6 +797,32 @@ fn an_owned_transaction_that_sqlite_rolled_back_fails_its_commit() {
     assert_eq!(max_id(&db), Value::from(4));
 }
 
+/// A batch that ends the block's transaction and begins another passed the check that runs
+/// after it, so the statements in between committed on their own (#202).
+#[test]
+fn a_batch_cannot_end_the_block_and_begin_another() {
+    for sql in [
+        "ROLLBACK; INSERT INTO t VALUES (3); BEGIN",
+        "COMMIT; INSERT INTO t VALUES (3); BEGIN IMMEDIATE",
+        "END; INSERT INTO t VALUES (3); SAVEPOINT s",
+    ] {
+        let db = one_row();
+        let mut ran = None;
+        let out: Result<(), Error> = db.transaction(|tx| {
+            tx.execute("INSERT INTO t VALUES (2)", &[])?;
+            ran = Some(tx.execute_batch(sql));
+            Err(Error::Rollback("undo".into()))
+        });
+        assert!(out.is_err(), "{sql}: {out:?}");
+        assert_eq!(
+            max_id(&db),
+            Value::from(1),
+            "{sql}: committed outside the block"
+        );
+        assert!(matches!(ran, Some(Err(Error::Misuse(_)))), "{sql}: {ran:?}");
+    }
+}
+
 #[test]
 fn a_name_that_starts_with_file_is_refused_as_a_uri() {
     let f = TempFile::new("uri");

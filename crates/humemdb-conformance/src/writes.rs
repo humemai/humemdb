@@ -784,16 +784,6 @@ fn sort_lists(v: &mut Value) {
     }
 }
 
-/// A wrong answer that is a known fault of the parser and not of a case: it answers
-/// `CALL (x) { ... }` with a syntax error where it should refuse it (#246).
-pub fn known_wrong(case: &WriteCase, detail: &str) -> bool {
-    detail.contains("raised SyntaxError")
-        && case
-            .statements
-            .iter()
-            .any(|s| s.statement.contains("CALL ("))
-}
-
 fn judge_statement(
     case: &WriteCase,
     statement: &Statement,

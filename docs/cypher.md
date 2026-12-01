@@ -321,13 +321,13 @@ shop.executescript(
 )
 plan = shop.explain("MATCH (t:town {id: $id}) DETACH DELETE t", id=1)
 print(plan["access"], plan["parameters"])
-print([step["tables"] for step in plan["steps"] if step["kind"] == "delete"])
+print([t for step in plan["steps"] if step["kind"] == "delete" for t in step["tables"]])
 print(plan["notices"])
 ```
 
 ```text
 write ['id']
-[['town']]
+['town']
 ['the foreign key of the table log (town) has ON DELETE CASCADE, which may run with this write: its work is not part of the statement']
 ```
 

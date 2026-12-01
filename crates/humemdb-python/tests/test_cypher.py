@@ -487,8 +487,7 @@ def test_explain_describes_a_statement_and_runs_nothing(mem):
     assert "town" in query["sql"] and query["parameters"] == ["id"]
     plan = mem.explain("MATCH (t:town {id: $id}) DELETE t", {"id": 2})
     assert plan["access"] == "write"
-    delete = [s for s in plan["steps"] if s["kind"] == "delete"][0]
-    assert delete["tables"] == ["town"]
+    assert [t for s in plan["steps"] if s["kind"] == "delete" for t in s["tables"]] == ["town"]
     assert any("log" in n and "ON DELETE CASCADE" in n for n in plan["notices"])
     assert mem.execute("SELECT count(*) FROM town").fetchall() == [(2,)]
     assert mem.execute("SELECT count(*) FROM log").fetchall() == [(1,)]

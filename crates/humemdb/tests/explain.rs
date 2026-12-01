@@ -67,8 +67,14 @@ fn a_delete_names_the_actions_on_tables_outside_the_graph() {
         )
         .unwrap();
     assert_eq!(found.access, "write");
-    let delete = found.steps.iter().find(|s| s.kind == "delete").unwrap();
-    assert_eq!(delete.tables, ["town"]);
+    // one delete step for the relationships (none here) and one for the nodes
+    let deleted: Vec<&str> = found
+        .steps
+        .iter()
+        .filter(|s| s.kind == "delete")
+        .flat_map(|s| s.tables.iter().map(String::as_str))
+        .collect();
+    assert_eq!(deleted, ["town"]);
     assert!(
         found
             .notices

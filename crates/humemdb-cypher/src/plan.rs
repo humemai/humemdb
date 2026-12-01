@@ -534,6 +534,7 @@ pub(crate) struct PlannedWrite {
 /// columns `names`, and the `RETURN` over those rows once the writes are done. A node that
 /// `RETURN` reads is joined to its table again, by its key, so that it shows what the table
 /// holds then.
+#[allow(clippy::too_many_arguments)] // the parts of one statement
 pub(crate) fn plan_write(
     text: &str,
     bound: &Bound,

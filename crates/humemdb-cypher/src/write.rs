@@ -2628,7 +2628,7 @@ pub(crate) fn compile(
                     .map(|(list, keys, feature)| ParameterCheck::MapEntries {
                         list: *list,
                         keys: keys.iter().cloned().collect(),
-                        feature: *feature,
+                        feature,
                     })
             },
         })

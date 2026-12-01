@@ -87,20 +87,6 @@ impl Type {
         }))
     }
 
-    /// The type of a parameter's value given as plain JSON, for [`crate::compile_with_types`].
-    pub fn of_json(v: &serde_json::Value) -> Type {
-        use serde_json::Value as J;
-        match v {
-            J::Null => Type::Null,
-            J::Bool(_) => Type::Boolean,
-            J::Number(n) if n.is_i64() => Type::Integer,
-            J::Number(_) => Type::Float,
-            J::String(_) => Type::String,
-            J::Array(items) => Type::list_of(items.iter().map(Type::of_json)),
-            J::Object(_) => Type::Map,
-        }
-    }
-
     pub fn element(&self) -> Type {
         match self {
             Type::List(t) => (**t).clone(),

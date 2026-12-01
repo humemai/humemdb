@@ -247,7 +247,7 @@ pub fn compile(
 /// rules that compare, add, and convert across types then apply to a parameter as to a literal
 /// of its type: `p.age = $x` with a string finds no row, and `$a + $b` with two strings
 /// concatenates, where SQLite would convert `'30'` to `30` or add the strings as 0. A runner
-/// that knows its values compiles with their types ([`resolve::Type::of_json`],
+/// that knows its values compiles with their types (a list's from its elements' with
 /// [`resolve::Type::list_of`]) and keeps one program per set of types.
 pub fn compile_with_types(
     query: &str,

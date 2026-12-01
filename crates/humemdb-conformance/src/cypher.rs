@@ -260,8 +260,22 @@ pub fn parameter_types(params: &Value) -> BTreeMap<String, humemdb_cypher::resol
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(k, v)| (k.clone(), humemdb_cypher::resolve::Type::of_json(&plain(v))))
+        .map(|(k, v)| (k.clone(), json_type(&plain(v))))
         .collect()
+}
+
+/// The Cypher type of a plain JSON value.
+fn json_type(v: &Value) -> humemdb_cypher::resolve::Type {
+    use humemdb_cypher::resolve::Type;
+    match v {
+        Value::Null => Type::Null,
+        Value::Bool(_) => Type::Boolean,
+        Value::Number(n) if n.is_i64() => Type::Integer,
+        Value::Number(_) => Type::Float,
+        Value::String(_) => Type::String,
+        Value::Array(items) => Type::list_of(items.iter().map(json_type)),
+        Value::Object(_) => Type::Map,
+    }
 }
 
 fn plain(v: &Value) -> Value {

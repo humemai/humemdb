@@ -307,6 +307,32 @@ print(memory.execute("SELECT a, b, since FROM knows").fetchall())
 
 Two writers cannot both make one relationship, for the reason that they cannot both create one node.
 
+## Explain
+
+`explain` shows what a statement would do and runs nothing: Python `conn.explain(query, **parameters)` returns a dict, and Rust `Database::explain` an `Explain`. It holds the `access` (`read`, `write`, or `schema`), the parameters, the columns with their types, and the steps in the order they run, each with its `kind`, the `tables` that a write changes, its SQL, and the parameters that SQL binds. A parameter's value is used for its type only, and it never reaches the SQL. The `notices` are the ones that the result would carry and that are known before the statement runs. For a delete they name the `ON DELETE` actions of tables outside the graph that the delete may start, whose work is not part of the statement.
+
+```python
+shop = humemdb.connect(":memory:")
+shop.executescript(
+    """
+    CREATE TABLE town(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE log(town INTEGER REFERENCES town(id) ON DELETE CASCADE);
+    """
+)
+plan = shop.explain("MATCH (t:town {id: $id}) DETACH DELETE t", id=1)
+print(plan["access"], plan["parameters"])
+print([step["tables"] for step in plan["steps"] if step["kind"] == "delete"])
+print(plan["notices"])
+```
+
+```text
+write ['id']
+[['town']]
+['the foreign key of the table log (town) has ON DELETE CASCADE, which may run with this write: its work is not part of the statement']
+```
+
+A statement that cannot run is refused by `explain` as it is by `cypher`.
+
 ## What is refused
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.

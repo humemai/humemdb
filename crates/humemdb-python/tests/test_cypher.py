@@ -469,3 +469,32 @@ def test_datetime_and_timestamp_are_written_as_values(knowledge):
     assert stored.endswith("+00:00") and "T" in stored
     with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
         knowledge.cypher("MATCH (p:Person) RETURN datetime() AS now")
+
+
+def test_explain_describes_a_statement_and_runs_nothing(mem):
+    mem.executescript(
+        """
+        CREATE TABLE town(id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE log(town INTEGER REFERENCES town(id) ON DELETE CASCADE);
+        INSERT INTO town VALUES (1, 'Delft'), (2, 'Leiden');
+        INSERT INTO log VALUES (2);
+        """
+    )
+    read = mem.explain("MATCH (t:town) WHERE t.id = $id RETURN t.name AS name", id=1)
+    assert read["access"] == "read" and read["parameters"] == ["id"]
+    assert read["columns"] == [{"name": "name", "type": read["columns"][0]["type"]}]
+    query = [s for s in read["steps"] if s["kind"] == "query"][0]
+    assert "town" in query["sql"] and query["parameters"] == ["id"]
+    plan = mem.explain("MATCH (t:town {id: $id}) DELETE t", {"id": 2})
+    assert plan["access"] == "write"
+    delete = [s for s in plan["steps"] if s["kind"] == "delete"][0]
+    assert delete["tables"] == ["town"]
+    assert any("log" in n and "ON DELETE CASCADE" in n for n in plan["notices"])
+    assert mem.execute("SELECT count(*) FROM town").fetchall() == [(2,)]
+    assert mem.execute("SELECT count(*) FROM log").fetchall() == [(1,)]
+    # in a block it sees the block's tables
+    with mem.transaction():
+        mem.execute("CREATE TABLE sight(id INTEGER PRIMARY KEY, what TEXT)")
+        assert mem.explain("MATCH (s:sight) RETURN s.what AS what")["notices"] == []
+    with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
+        mem.explain("MATCH (t:town) RETURN datetime() AS now")

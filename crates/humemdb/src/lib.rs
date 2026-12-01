@@ -168,6 +168,43 @@ pub struct Rows {
     pub last_insert_rowid: Option<i64>,
 }
 
+/// What a Cypher statement would do, as [`Database::explain`] compiles it. Nothing was run, so
+/// nothing was written and no value of a parameter was read: only their names and types.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Explain {
+    /// `read`, `write`, or `schema`.
+    pub access: String,
+    /// The parameters the statement reads, sorted. `datetime()` and `timestamp()` of a write are
+    /// not among them: the runner reads the clock.
+    pub parameters: Vec<String>,
+    /// The name and the Cypher type of each column of the result.
+    pub columns: Vec<(String, String)>,
+    /// The program, step by step, in the order it runs.
+    pub steps: Vec<ExplainStep>,
+    /// What the result's notices would say that the compiler and the catalog know before the
+    /// statement runs: names that the mapping does not have, column defaults that show as
+    /// properties, and the `ON DELETE` actions of tables outside the graph that a delete may
+    /// start (their work is not part of the statement).
+    pub notices: Vec<String>,
+}
+
+/// One step of an [`Explain`].
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct ExplainStep {
+    /// `query`, `execute`, `check`, `guard`, `notice`, `create`, `set`, `merge`, or `delete`.
+    pub kind: String,
+    /// For a write: the tables it changes.
+    pub tables: Vec<String>,
+    /// The SQL of the step, where it is one statement or a few (`delete` joins its statements
+    /// with `;`). A `create`, `set`, or `merge` writes row by row with statements that depend
+    /// on the held rows, and has none here.
+    pub sql: Option<String>,
+    /// The names of the parameters its SQL binds.
+    pub parameters: Vec<String>,
+}
+
 /// One database: a file, or a database in memory that lives as long as a clone of this handle.
 /// Cheap to clone and shared between threads. It owns the one writer connection and a pool of
 /// read-only connections; callers never get a SQLite connection.
@@ -391,6 +428,15 @@ impl Database {
         self.on_writer(|c| c.cypher(sh, query, params, false, prior)?.rows())
     }
 
+    /// What a Cypher statement would do, without running it: its steps and SQL, the result
+    /// columns, and the notices that are known before it runs, among them the `ON DELETE`
+    /// actions of tables outside the graph that a delete may start. It reads the catalog and
+    /// writes nothing. A statement that cannot run fails as it does in [`Database::cypher`].
+    pub fn explain(&self, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
+        let sh = &*self.shared;
+        self.on_writer(|c| c.explain(sh, query, params))
+    }
+
     /// Run `f` on the writer in one transaction that SQL and Cypher share (`BEGIN IMMEDIATE`):
     /// committed when `f` returns `Ok`, rolled back when it returns `Err` or panics. Other
     /// writes wait for it; reads on the `Database` go on beside it and see the last commit.
@@ -547,6 +593,11 @@ impl Transaction<'_> {
         })
     }
 
+    /// What a Cypher statement would do in the transaction, as [`Database::explain`].
+    pub fn explain(&self, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
+        self.conn.explain(self.shared, query, params)
+    }
+
     /// Whether the block's transaction is still open: `false` once SQLite rolled it back by
     /// itself, after which every statement returns [`Error::Rollback`] without running.
     pub fn is_open(&self) -> bool {
@@ -667,6 +718,11 @@ impl OwnedTransaction {
     /// Run one Cypher statement in the transaction, as [`Transaction::cypher`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         self.held().cypher(query, params)
+    }
+
+    /// What a Cypher statement would do in the transaction, as [`Database::explain`].
+    pub fn explain(&self, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
+        self.held().explain(query, params)
     }
 
     /// Whether the transaction is still open, as [`Transaction::is_open`].
@@ -1496,6 +1552,130 @@ impl Connection {
             return Ok(Ran::NotRead(version, program));
         }
         Ok(Ran::Rows(self.run(&program, params)?))
+    }
+
+    /// Compile `query` for the types of `params` and describe the program; the steps of kind
+    /// `notice` read the catalog only, so they are run to name what they find.
+    fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
+        let version = self.mapping_version()?;
+        let types: BTreeMap<String, Type> = params
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), value_type(v)))
+            .collect();
+        let program = self.compile(sh, query, &types, version, false)?;
+        let names = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            for b in binds {
+                if !out.contains(&b.parameter) {
+                    out.push(b.parameter.clone());
+                }
+            }
+            out
+        };
+        let tables = |names: Vec<&String>| -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            for n in names {
+                if !out.contains(n) {
+                    out.push(n.clone());
+                }
+            }
+            out
+        };
+        let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
+        let mut steps = Vec::new();
+        for step in &program.steps {
+            let mut out = ExplainStep::default();
+            match step {
+                Step::Query { sql, binds } => {
+                    out.kind = "query".into();
+                    out.sql = Some(sql.clone());
+                    out.parameters = names(binds);
+                }
+                Step::Execute { sql, binds } => {
+                    out.kind = "execute".into();
+                    out.sql = Some(sql.clone());
+                    out.parameters = names(binds);
+                }
+                Step::Check { sql, binds } => {
+                    out.kind = "check".into();
+                    out.sql = Some(sql.clone());
+                    out.parameters = names(binds);
+                }
+                Step::Guard { sql, .. } => {
+                    out.kind = "guard".into();
+                    out.sql = Some(sql.clone());
+                }
+                Step::Notice { sql } => {
+                    out.kind = "notice".into();
+                    out.sql = Some(sql.clone());
+                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut found = st.query([])?;
+                    while let Some(r) = found.next()? {
+                        notices.push(r.get(0)?);
+                    }
+                }
+                Step::Create(create) => {
+                    out.kind = "create".into();
+                    let mut written: Vec<&String> = create.nodes.iter().map(|i| &i.table).collect();
+                    written.extend(create.relationships.iter().map(|l| match l {
+                        write::Link::Row(i) => &i.table,
+                        write::Link::Column(f) => &f.table,
+                    }));
+                    out.tables = tables(written);
+                }
+                Step::Set(set) => {
+                    out.kind = "set".into();
+                    out.tables = tables(set.items.iter().map(|u| &u.table).collect());
+                }
+                Step::Merge(merge) => {
+                    out.kind = "merge".into();
+                    out.tables = tables(vec![&merge.table]);
+                }
+                Step::Delete(delete) => {
+                    out.kind = "delete".into();
+                    out.tables = tables(delete.removals.iter().map(|r| &r.table).collect());
+                    out.sql = Some(
+                        delete
+                            .removals
+                            .iter()
+                            .map(|r| r.sql.as_str())
+                            .collect::<Vec<_>>()
+                            .join(";\n"),
+                    );
+                }
+                other => {
+                    out.kind = format!("{other:?}")
+                        .split(['(', ' ', '{'])
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                }
+            }
+            steps.push(out);
+        }
+        notices.dedup();
+        Ok(Explain {
+            access: match program.access {
+                Access::ReadOnly => "read",
+                Access::Write => "write",
+                Access::Schema => "schema",
+                _ => "other",
+            }
+            .into(),
+            parameters: program
+                .parameters
+                .iter()
+                .filter(|p| !humemdb_cypher::temporal::is_clock(&p.name))
+                .map(|p| p.name.clone())
+                .collect(),
+            columns: program
+                .columns
+                .iter()
+                .map(|c| (c.name.clone(), format!("{:?}", c.ty)))
+                .collect(),
+            steps,
+            notices,
+        })
     }
 
     fn compile(

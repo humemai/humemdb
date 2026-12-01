@@ -92,7 +92,7 @@ fn chain() -> Database {
 #[test]
 fn long_paths_run_up_to_the_tables_sqlite_joins() {
     let db = chain();
-    for hops in [31, 41, 50, 62] {
+    for hops in [31, 41, 50, 63] {
         let query =
             format!("MATCH (a:person {{id: 1}})-[:knows*{hops}..{hops}]->(b:person) RETURN b.id");
         let rows = db
@@ -106,7 +106,7 @@ fn long_paths_run_up_to_the_tables_sqlite_joins() {
         db.cypher(query, &[]).unwrap().rows,
         vec![vec![Value::from(50)]]
     );
-    for pattern in ["-[:knows*63..63]->", "-[:knows*1..64]->"] {
+    for pattern in ["-[:knows*64..64]->", "-[:knows*1..64]->"] {
         let (feature, fix) = refusal(&db, pattern);
         assert_eq!(feature, "read.match.too_many_tables", "{pattern}: {fix}");
         assert!(fix.contains("*1..31"), "{fix}");

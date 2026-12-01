@@ -447,7 +447,10 @@ fn what_a_table_cannot_hold_as_neo4j_would_is_refused() {
             "UNWIND [{b: true}] AS row CREATE (:note {body: row.b})",
             "type",
         ),
-        ("CREATE (:person {age: toInteger('x')})", "type"),
+        (
+            "MATCH (n:note) CREATE (:person {age: toInteger(n.body)})",
+            "type",
+        ),
     ] {
         match db.cypher(query, &[]) {
             Err(Error::Refused { fix, .. }) => assert!(fix.contains(names), "{query}: {fix}"),

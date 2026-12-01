@@ -1,6 +1,7 @@
 //! The agent Cypher corpus (`docs/research/experiments/agent-cypher`) through the crate's
 //! parser and syntax tree.
 
+use humemdb_cypher::syntax::ast::Clause;
 use humemdb_cypher::syntax::{self, Error};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -69,8 +70,10 @@ fn every_version_0_statement_becomes_a_tree() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// Of the writes, only `CREATE` of nodes becomes a tree; every other one is refused with a
+/// write row or an earlier refusal.
 #[test]
-fn every_write_is_refused_with_a_write_row_or_an_earlier_refusal() {
+fn every_write_but_create_of_nodes_is_refused() {
     let mut writes = 0;
     for s in corpus() {
         if !s.features.iter().any(|f| f.starts_with("write.")) {
@@ -78,7 +81,16 @@ fn every_write_is_refused_with_a_write_row_or_an_earlier_refusal() {
         }
         writes += 1;
         match syntax::parse(&s.text) {
-            Ok(_) => panic!("{}: a write became a read tree", s.id),
+            Ok(tree) => assert!(
+                tree.clauses.iter().any(|c| matches!(c, Clause::Create(_)))
+                    && s.features
+                        .iter()
+                        .filter(|f| f.starts_with("write."))
+                        .all(|f| f == "write.create.node"),
+                "{}: became a tree, with {:?}",
+                s.id,
+                s.features
+            ),
             Err(Error::Unsupported(_)) | Err(Error::Syntax(_)) => {}
         }
     }

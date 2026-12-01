@@ -1697,11 +1697,28 @@ impl Planner<'_> {
             let x = self.value(a)?;
             return Ok(match b {
                 Expr::List(items) => {
+                    // IN is = on each element: an element of a type that x never equals is
+                    // left out, as `=` answers false for it, where SQLite would convert '30' to
+                    // 30 for an INTEGER column or read true as 1 (#171)
                     let mut vs = Vec::new();
+                    let mut left_out = false;
                     for i in items {
+                        if ta.disjoint(&self.b.type_of(self.m, i)) {
+                            left_out = true;
+                            continue;
+                        }
                         vs.push(self.value(i)?);
                     }
-                    SExpr::InValues(Box::new(x), vs)
+                    if vs.is_empty() && left_out {
+                        // no element can be x: null when x is null, else false
+                        SExpr::Case {
+                            subject: None,
+                            branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
+                            otherwise: Some(Box::new(SExpr::Bool(false))),
+                        }
+                    } else {
+                        SExpr::InValues(Box::new(x), vs)
+                    }
                 }
                 b => SExpr::InList(Box::new(x), Box::new(self.list(b)?)),
             });

@@ -120,6 +120,7 @@ The index uses plain SQL, so other SQLite programs can keep writing the table. E
 
 ## Not supported
 
+- A value that is a date or datetime on one row and something else on another, such as `coalesce(e.at, 'never')` or `coalesce()` of an `at` column and a naive parameter, is not compared, ordered, or grouped by: SQL would compare the two as text. Returned as it is, it comes back as ISO-8601 text.
 - `toString()` of a date or datetime is refused.
 - A fraction of a second finer than a microsecond is refused.
 - An offset is at most 18 hours.

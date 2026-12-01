@@ -1,0 +1,101 @@
+{
+ "nodes": [
+  {
+   "table": "chunk",
+   "labels": [
+    "Chunk"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "person_entity_kgbuilder",
+   "labels": [
+    "Person",
+    "__Entity__",
+    "__KGBuilder__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "__tmp_internal_id",
+     "column": "__tmp_internal_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "FROM_CHUNK",
+   "kind": "junction",
+   "table": "from_chunk",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person_entity_kgbuilder",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "chunk",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person_entity_kgbuilder",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person_entity_kgbuilder",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": [
+  "a list property",
+  "several labels on one table"
+ ]
+}

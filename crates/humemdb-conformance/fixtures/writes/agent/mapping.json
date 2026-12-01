@@ -1,0 +1,364 @@
+{
+ "nodes": [
+  {
+   "table": "memory",
+   "labels": [
+    "Memory"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "importance",
+     "column": "importance",
+     "type": "integer"
+    },
+    {
+     "name": "kind",
+     "column": "kind",
+     "type": "string"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "message",
+   "labels": [
+    "Message"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "content",
+     "column": "content",
+     "type": "string"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "role",
+     "column": "role",
+     "type": "string"
+    },
+    {
+     "name": "ts",
+     "column": "ts",
+     "type": "datetime"
+    }
+   ]
+  },
+  {
+   "table": "person",
+   "labels": [
+    "Person"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "role",
+     "column": "role",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "session",
+   "labels": [
+    "Session"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "started_at",
+     "column": "started_at",
+     "type": "datetime"
+    }
+   ]
+  },
+  {
+   "table": "topic",
+   "labels": [
+    "Topic"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "user",
+   "labels": [
+    "User"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "ABOUT",
+   "kind": "junction",
+   "table": "about",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "memory",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "topic",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "HAS_MESSAGE",
+   "kind": "junction",
+   "table": "has_message",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "session",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "message",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "HAS_SESSION",
+   "kind": "junction",
+   "table": "has_session",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "user",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "session",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows__person__person",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows__user__person",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "user",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "since",
+     "column": "since",
+     "type": "date"
+    }
+   ]
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "memory",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "NEXT",
+   "kind": "junction",
+   "table": "next",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "message",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "PREFERS",
+   "kind": "junction",
+   "table": "prefers",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "user",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "topic",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "strength",
+     "column": "strength",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "type": "REMEMBERS",
+   "kind": "junction",
+   "table": "remembers",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "user",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "memory",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": [
+  "a date property",
+  "a datetime property",
+  "a list property",
+  "a relationship type on several tables"
+ ]
+}

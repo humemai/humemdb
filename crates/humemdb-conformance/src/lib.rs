@@ -19,6 +19,7 @@ use serde_json::Value;
 pub mod cypher;
 pub mod stub;
 pub mod tck;
+pub mod writes;
 
 /// The suites under `fixtures/`, in report order.
 pub const SUITES: [&str; 4] = ["agent-corpus", "graph-ab", "schema", "search"];

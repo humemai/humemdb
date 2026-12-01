@@ -8,7 +8,7 @@ or by hand against a running Neo4j:
     uv run --no-project --with neo4j==6.4.1 --with apsw python -I tools/record_neo4j.py \
         bolt://127.0.0.1:57688 <password> <image digest> [--check]
 
-Two suites, each a folder under fixtures/ with cases.jsonl and one folder per fixture holding
+The suites, each a folder under fixtures/ with cases.jsonl and one folder per fixture holding
 schema.sql, data.sql and mapping.json:
 
 agent-corpus  the 158 statements of docs/research/experiments/agent-cypher that version 0 runs
@@ -24,7 +24,9 @@ schema        the schema commands of the corpus (CREATE, DROP, SHOW for indexes 
               auto-commit transactions after its setup and is undone by dropping every index and
               constraint; the notifications Neo4j sent are kept beside the answer.
 
-Each case runs in its own transaction, which is rolled back, so every case sees its fixture.
+writes        statements that write, with the whole graph after each (record_writes.py).
+
+Each read case runs in its own transaction, which is rolled back, so every case sees its fixture.
 Values are written in the tagged JSON of README.md ("Answers").
 """
 
@@ -51,9 +53,11 @@ AB = EXP / "graph-ab"
 sys.path.insert(0, str(AC))
 sys.path.insert(0, str(AB))
 sys.path.insert(0, str(EXP / "graph-storage"))
+sys.path.insert(0, str(HERE))
 
 import run_neo4j as rn  # noqa: E402  (the corpus run: fixtures, parameters, loading)
 import harness  # noqa: E402  (the A/B run: one CREATE for a graph)
+import record_writes  # noqa: E402  (the write cases)
 
 WRITE = re.compile(r"\b(CREATE|MERGE|SET|REMOVE|DELETE|DETACH)\b", re.I)
 HAND_WRITTEN = CRATE / "fixtures" / "graph-ab" / "hand-written.jsonl"
@@ -649,7 +653,8 @@ def main():
     with driver.session() as s:
         comps = s.run("CALL dbms.components() YIELD name, versions, edition RETURN name, versions, edition").data()
     suites = {"agent-corpus": agent_corpus(driver, out), "graph-ab": graph_ab(driver, out),
-              "schema": schema_suite(driver, out)}
+              "schema": schema_suite(driver, out),
+              "writes": record_writes.writes_suite(sys.modules[__name__], driver, out)}
     driver.close()
     differ = 0
     for suite, cases in suites.items():

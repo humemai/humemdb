@@ -4,7 +4,7 @@
 //! `cargo run -p humemdb-conformance` (CI appends it to the job summary). It exits with an error,
 //! after the tables, when a case or a scenario has a wrong answer.
 
-use humemdb_conformance::{Outcome, Suite, cypher::Compiler, markdown, run, tck};
+use humemdb_conformance::{Outcome, Suite, cypher::Compiler, markdown, run, tck, writes};
 
 fn main() -> Result<(), String> {
     let mut subject = Compiler;
@@ -14,6 +14,10 @@ fn main() -> Result<(), String> {
     }
     println!("## Conformance cases\n");
     println!("{}", markdown("humemdb-cypher", &results));
+    println!("## Write cases\n");
+    let write_suite = writes::WriteSuite::load()?;
+    let written = writes::run(&write_suite, &mut subject)?;
+    println!("{}", markdown("humemdb-cypher", &written));
     println!("## openCypher TCK, scenarios in the version 0 subset\n");
     let scenarios = tck::run(&mut subject)?;
     println!("{}", tck::markdown(&tck::Listing::load()?, &scenarios));
@@ -26,7 +30,13 @@ fn main() -> Result<(), String> {
         .iter()
         .filter(|r| r.outcome == "failed")
         .map(|r| format!("tck {}: {}", r.id, r.detail));
-    let wrong: Vec<String> = cases.chain(failed).collect();
+    let writes = write_suite
+        .cases
+        .iter()
+        .zip(&written)
+        .filter(|(c, r)| r.outcome == Outcome::Wrong && !writes::known_wrong(c, &r.detail))
+        .map(|(_, r)| format!("{}/{}: {}", r.suite, r.id, r.detail));
+    let wrong: Vec<String> = cases.chain(failed).chain(writes).collect();
     if wrong.is_empty() {
         return Ok(());
     }

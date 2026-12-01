@@ -1,0 +1,11 @@
+INSERT INTO "person_entity" ("_key", "description", "human_readable_id", "id", "name") VALUES (1, 'a person', 1, 'e1', 'ALICE');
+INSERT INTO "person_entity" ("_key", "description", "human_readable_id", "id", "name") VALUES (2, 'a person', 2, 'e2', 'BOB');
+INSERT INTO "chunk" ("_key", "id", "n_tokens", "text") VALUES (1, 't1', 3, 'Alice met Bob');
+INSERT INTO "community" ("_key", "community", "level", "title") VALUES (1, 1, 0, 'community 1');
+INSERT INTO "document" ("_key", "id", "title") VALUES (1, 'd1', 'doc 1');
+INSERT INTO "has_entity" ("_key", "_from", "_to") VALUES (1, 1, 1);
+INSERT INTO "has_entity" ("_key", "_from", "_to") VALUES (2, 1, 2);
+INSERT INTO "in_community" ("_key", "_from", "_to") VALUES (1, 1, 1);
+INSERT INTO "in_community" ("_key", "_from", "_to") VALUES (2, 2, 1);
+INSERT INTO "part_of" ("_key", "_from", "_to") VALUES (1, 1, 1);
+INSERT INTO "related" ("_key", "_from", "_to", "description", "id", "rank", "weight") VALUES (1, 1, 2, 'they met', 'rel1', 1, 1.0);

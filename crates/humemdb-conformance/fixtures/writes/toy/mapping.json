@@ -1,0 +1,107 @@
+{
+ "nodes": [
+  {
+   "table": "city",
+   "labels": [
+    "City"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "person",
+   "labels": [
+    "Person"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "age",
+     "column": "age",
+     "type": "integer"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "since",
+     "column": "since",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "LIVES_IN",
+   "kind": "foreign_key",
+   "table": "person",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "city",
+    "columns": [
+     "city_id"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": []
+}

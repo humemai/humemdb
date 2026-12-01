@@ -215,6 +215,18 @@ graph-ab	hunt.param_list_roundtrip	same answer
 graph-ab	hunt.param_unwind_bool	same answer	
 graph-ab	hunt.param_add_int_string	same answer	
 graph-ab	hunt.param_bool_text	same answer	
+graph-ab	hunt.ltrim_tab	same answer	
+graph-ab	hunt.rtrim_newline	same answer	
+graph-ab	hunt.float_text_column	same answer	
+graph-ab	hunt.float_concat_column	same answer	
+graph-ab	hunt.collect_skips_null	same answer	
+graph-ab	hunt.where_integer	same answer	
+graph-ab	hunt.chained_comparison	same answer	
+graph-ab	hunt.lower_integer	same answer	
+graph-ab	hunt.mul_string	same answer	
+graph-ab	hunt.sum_strings	same answer	
+graph-ab	hunt.neg_string	same answer	
+graph-ab	hunt.abs_string	same answer	
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

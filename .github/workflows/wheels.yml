@@ -83,13 +83,24 @@ jobs:
         if: matrix.manylinux == ''
         # each target here is the runner's own, which the toolchain brings
         run: rustup toolchain install && rustc --version
+      # In a Linux container the action downloads maturin with an unchecked `curl | tar`, which now
+      # and then gets a response that is no archive: a failed build is tried once more (#223).
       - name: The abi3 wheel, built by maturin
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
+        id: build
+        continue-on-error: true
+        uses: &maturin PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with: &build
           maturin-version: v1.16.0
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
+      - name: Wait before the second try
+        if: steps.build.outcome == 'failure'
+        run: sleep 30
+      - name: The abi3 wheel, the second try
+        if: steps.build.outcome == 'failure'
+        uses: *maturin
+        with: *build
       - name: Wheel size
         run: |
           wheel=$(ls dist/humemdb-*.whl)

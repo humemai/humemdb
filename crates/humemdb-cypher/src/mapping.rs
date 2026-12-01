@@ -5,7 +5,7 @@
 //! does no I/O: the caller reads the SQLite catalog into a [`Catalog`] value and stores the
 //! mapping where it wants.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the database says about its tables, read by the caller.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -39,6 +39,39 @@ pub struct ForeignKey {
     pub referenced: Vec<String>,
     /// Whether the database enforces it (in SQLite only with `PRAGMA foreign_keys = ON`).
     pub enforced: bool,
+}
+
+/// The collation a column is declared with. Cypher compares strings exactly, as `BINARY` does,
+/// so the compiler writes `COLLATE BINARY` where it reads a column that has another one; a
+/// relationship still joins by the collation of the column it references, as the foreign key
+/// does (humemdb#235).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Collation {
+    /// SQLite's default, an exact comparison.
+    #[default]
+    Binary,
+    NoCase,
+    RTrim,
+    /// A collation the application registered.
+    Other(String),
+    /// A column the database does not tell the collation of, as a column of a view, which
+    /// passes on the collation of what it selects. It is compared exactly.
+    Unknown,
+}
+
+impl Collation {
+    /// The collation of the name that `sqlite3_table_column_metadata` gives.
+    pub fn named(name: &str) -> Self {
+        if name.eq_ignore_ascii_case("BINARY") {
+            Collation::Binary
+        } else if name.eq_ignore_ascii_case("NOCASE") {
+            Collation::NoCase
+        } else if name.eq_ignore_ascii_case("RTRIM") {
+            Collation::RTrim
+        } else {
+            Collation::Other(name.to_owned())
+        }
+    }
 }
 
 /// The value type of a property, decided by the mapping and not by the stored value.
@@ -146,6 +179,11 @@ pub struct Mapping {
     /// What the schema commands of HumemDB created in this database, as [`RECORD_READ`] reads
     /// it from [`RECORD_TABLE`]. `DROP INDEX` and `DROP CONSTRAINT` drop only what it holds.
     pub record: Vec<Recorded>,
+    /// The collation of each `(table, column)` that has another one than `BINARY`, set by
+    /// [`Mapping::collate`]. A column that is not listed is compared as `BINARY`: a caller
+    /// that leaves a column's collation out gets that collation's answers from SQL, which
+    /// are not Cypher's.
+    pub collations: BTreeMap<(String, String), Collation>,
 }
 
 /// The table in the caller's database where the schema commands record each index, constraint,
@@ -419,6 +457,55 @@ fn key_of(t: &Table) -> Option<Vec<String>> {
 }
 
 impl Mapping {
+    /// Every `(table, column)` that a statement may read or compare: what a caller passes to
+    /// [`Mapping::collate`] before it compiles.
+    pub fn compared_columns(&self) -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        let mut add = |table: &str, columns: &[String]| {
+            for c in columns {
+                out.insert((table.to_owned(), c.clone()));
+            }
+        };
+        let properties = |p: &[Property]| p.iter().map(|p| p.column.clone()).collect::<Vec<_>>();
+        for n in &self.nodes {
+            add(&n.table, &n.key);
+            add(&n.table, &properties(&n.properties));
+        }
+        for r in &self.relationships {
+            let holder = match &r.origin {
+                RelationshipOrigin::Table { table, key } => {
+                    add(table, key);
+                    table
+                }
+                RelationshipOrigin::ForeignKey { table } => table,
+            };
+            add(holder, &properties(&r.properties));
+            for end in [&r.from, &r.to] {
+                add(holder, &end.columns);
+                add(&end.table, &end.referenced);
+            }
+        }
+        out
+    }
+
+    /// Say what collation the database declares a column with: the name that
+    /// `sqlite3_table_column_metadata` gives, or `None` when it gives none for this column, as
+    /// for a column of a view.
+    pub fn collate(&mut self, table: &str, column: &str, name: Option<&str>) {
+        let at = (table.to_owned(), column.to_owned());
+        match name.map_or(Collation::Unknown, Collation::named) {
+            Collation::Binary => self.collations.remove(&at),
+            other => self.collations.insert(at, other),
+        };
+    }
+
+    pub(crate) fn collation(&self, table: &str, column: &str) -> Collation {
+        self.collations
+            .get(&(table.to_owned(), column.to_owned()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Propose a mapping from a catalog, by the rules of the mapping note, in order: no key, not
     /// mapped; a key of exactly the columns of two foreign keys, a relationship, unless another
     /// table references it, then a node with a note; two foreign keys and a key of its own that

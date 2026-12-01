@@ -17,8 +17,8 @@
 //! record, through [`Mapping::record`], to drop exactly those objects.
 
 use crate::mapping::{
-    Mapping, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin, SearchIndex, SearchKind,
-    Similarity, ValueType, json_strings,
+    Collation, Mapping, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin, SearchIndex,
+    SearchKind, Similarity, ValueType, json_strings,
 };
 use crate::render::{Dialect, quote};
 use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget, SchemaValue};
@@ -292,7 +292,14 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
     steps.push(exec(RECORD_DDL.to_owned()));
     for (table, columns) in &tables {
         let name = index_name(s.name.as_ref(), s.kind, table, columns, several);
-        let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+        // an index of Cypher compares as Cypher does, whatever the column declares (#235)
+        let cols: Vec<String> = columns
+            .iter()
+            .map(|c| match mapping.collation(table, c) {
+                Collation::Binary => quote(c),
+                _ => format!("{} COLLATE BINARY", quote(c)),
+            })
+            .collect();
         let sql = format!(
             "CREATE {unique}INDEX IF NOT EXISTS {} ON {} ({})",
             quote(&name),

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::functions;
-use crate::mapping::Similarity;
+use crate::mapping::{Collation, Similarity};
 use crate::plan::{Plan, SExpr, SearchPlan, SqlAgg, SqlFn, SqlOp};
 
 /// The SQL dialect to render.
@@ -19,6 +19,15 @@ pub enum Dialect {
 /// `Character.isWhitespace`: tab to carriage return, the file to unit separators, and Unicode's
 /// space, line, and paragraph separators but the non-breaking spaces U+00A0, U+2007, and U+202F.
 const WHITESPACE: &str = "char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)";
+
+/// The column of an exact comparison whose own collation, `NOCASE` or `RTRIM`, equates every
+/// pair of strings that `BINARY` does and more, and is built into SQLite.
+fn coarse(e: &SExpr) -> Option<&SExpr> {
+    match e {
+        SExpr::Exact(column, Collation::NoCase | Collation::RTrim) => Some(column),
+        _ => None,
+    }
+}
 
 /// The one quoting function for identifiers: double quotes, a double quote inside doubled.
 pub fn quote(ident: &str) -> String {
@@ -488,6 +497,16 @@ impl Renderer {
     fn expr(&self, e: &SExpr) -> String {
         match e {
             SExpr::Column { alias, name } => format!("{}.{}", quote(alias), quote(name)),
+            SExpr::Exact(x, _) => format!("{} COLLATE BINARY", self.expr(x)),
+            SExpr::Collate(x, collation) => {
+                let name = match collation {
+                    Collation::NoCase => "NOCASE".to_owned(),
+                    Collation::RTrim => "RTRIM".to_owned(),
+                    Collation::Other(name) => quote(name),
+                    Collation::Binary | Collation::Unknown => "BINARY".to_owned(),
+                };
+                format!("{} COLLATE {name}", self.expr(x))
+            }
             SExpr::Out(n) => quote(n),
             SExpr::Null => "NULL".into(),
             SExpr::Int(i) => i.to_string(),
@@ -503,6 +522,11 @@ impl Renderer {
                 format!("{}({}, {})", functions::MOD, self.expr(a), self.expr(b))
             }
             SExpr::Binary(op, a, b) => {
+                if *op == SqlOp::Eq
+                    && let Some(s) = self.coarse_eq(a, b)
+                {
+                    return s;
+                }
                 let o = match op {
                     SqlOp::And => "AND",
                     SqlOp::Or => "OR",
@@ -572,19 +596,64 @@ impl Renderer {
                 s.push_str(" END");
                 s
             }
-            SExpr::InList(x, list, None) => format!(
-                "({} IN (SELECT value FROM json_each({})))",
-                self.expr(x),
-                self.expr(list)
-            ),
-            SExpr::InList(x, list, Some(types)) => format!(
-                "({} IN (SELECT value FROM json_each({}) WHERE type IN ({types})))",
-                self.expr(x),
-                self.expr(list)
-            ),
-            SExpr::InValues(x, items) => format!("({} IN ({}))", self.expr(x), self.list(items)),
+            SExpr::InList(x, list, None) => self.member(x, |x| {
+                format!(
+                    "({x} IN (SELECT value FROM json_each({})))",
+                    self.expr(list)
+                )
+            }),
+            SExpr::InList(x, list, Some(types)) => self.member(x, |x| {
+                format!(
+                    "({x} IN (SELECT value FROM json_each({}) WHERE type IN ({types})))",
+                    self.expr(list)
+                )
+            }),
+            SExpr::InValues(x, items) => {
+                self.member(x, |x| format!("({x} IN ({}))", self.list(items)))
+            }
             SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
         }
+    }
+
+    /// `x IN ...`. For a column under `NOCASE` or `RTRIM`, first by that collation, which an
+    /// index of the column serves and which keeps every exact match, and then exactly.
+    fn member(&self, x: &SExpr, test: impl Fn(String) -> String) -> String {
+        match coarse(x) {
+            Some(column) => format!("({} AND {})", test(self.expr(column)), test(self.expr(x))),
+            None => test(self.expr(x)),
+        }
+    }
+
+    /// `a = b` where one side is a column under `NOCASE` or `RTRIM` compared exactly, and the
+    /// other a value: the equality under the column's collation, for its index, as well as the
+    /// exact one. Both are null, false, or true together as the exact one is.
+    fn coarse_eq(&self, a: &SExpr, b: &SExpr) -> Option<String> {
+        let value = |e: &SExpr| {
+            matches!(
+                e,
+                SExpr::Column { .. }
+                    | SExpr::Exact(..)
+                    | SExpr::Param(_)
+                    | SExpr::Int(_)
+                    | SExpr::Str(_)
+            )
+        };
+        let (column, other) = match (coarse(a), coarse(b)) {
+            (Some(c), _) if value(b) => (c, b),
+            (_, Some(c)) if value(a) => (c, a),
+            _ => return None,
+        };
+        let other = match other {
+            SExpr::Exact(x, _) => x.as_ref(),
+            x => x,
+        };
+        Some(format!(
+            "({} = {} AND {} = {})",
+            self.expr(column),
+            self.expr(other),
+            self.expr(a),
+            self.expr(b)
+        ))
     }
 
     fn call(&self, f: SqlFn, args: &[SExpr]) -> String {

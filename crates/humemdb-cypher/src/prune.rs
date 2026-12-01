@@ -80,7 +80,11 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
         | SExpr::Bool(_)
         | SExpr::Param(_)
         | SExpr::Exists(_) => Vec::new(),
-        SExpr::Not(x) | SExpr::Neg(x) | SExpr::IsNull(_, x) => vec![x.as_mut()],
+        SExpr::Not(x)
+        | SExpr::Neg(x)
+        | SExpr::IsNull(_, x)
+        | SExpr::Exact(x, _)
+        | SExpr::Collate(x, _) => vec![x.as_mut()],
         SExpr::Binary(_, a, b) | SExpr::InList(a, b, _) => vec![a.as_mut(), b.as_mut()],
         SExpr::Call(_, args) => args.iter_mut().collect(),
         SExpr::Agg { arg, filter, .. } => arg

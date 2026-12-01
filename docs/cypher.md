@@ -95,7 +95,7 @@ print(result.notices)
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
 
-Not built yet: `MERGE` of a relationship, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing what the same statement creates.
+Not built yet: `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing what the same statement creates.
 
 ## Creating relationships
 
@@ -262,8 +262,47 @@ print(memory.cypher(upsert, names=["tea"]).data())
 | A key that the table generates, and a column default, are properties of the new node, which Neo4j would not have | the key shows as a property, and a notice names a default |
 | The inserted row holds what was written and no relationship | refused: a trigger or a column type that skips, changes, or adds to the row |
 | `DELETE` in the same statement, and a later `CREATE` or `MERGE` that reads the merged node | refused: send a statement for each, in one transaction block |
+| A later `SET`, `CREATE` of a relationship, [`MERGE` of a relationship](#merge-of-a-relationship), and `RETURN` read the merged node | they run after it, with its key |
 
 Two writers cannot both create one node. A write takes the write lock of the file before it reads, so the second writer waits for the first and then finds its row (or fails as busy after 5 seconds, with nothing written). The unique constraint keeps plain SQL writers from adding a second row too.
+
+## MERGE of a relationship
+
+`MERGE` of a relationship finds the relationship of a type between two nodes that are bound before, with the values of its pattern, or makes it as [`CREATE`](#creating-relationships) does. The two ends are written as variables, with no label and no property: a `MATCH` binds them, or a `CREATE` or a `MERGE` of a node before it.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+memory.execute(
+    "CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES person(id), "
+    "b INTEGER NOT NULL REFERENCES person(id), since INTEGER)"
+)
+memory.execute("INSERT INTO person VALUES (1, 'Ada'), (2, 'Alan')")
+for since in (2020, 2020, 2021):
+    memory.cypher(
+        "MATCH (a:person {id: 1}), (b:person {id: 2}) "
+        "MERGE (a)-[r:knows {since: $since}]->(b)",
+        since=since,
+    )
+print(memory.execute("SELECT a, b, since FROM knows ORDER BY since").fetchall())
+```
+
+```text
+[(1, 2, 2020), (1, 2, 2021)]
+```
+
+| Rule | What happens otherwise |
+|---|---|
+| The pattern is one relationship of one type with a direction, between two variables that are bound to nodes of one table each | refused: `MERGE` the nodes first, and write the direction |
+| An edge table has the relationship as a row, and a foreign key as its column in the row at the start. A foreign key that holds a relationship to another node adds none, and a foreign key holds no property, so it takes no `ON CREATE SET` and no `ON MATCH SET` | refused, where Neo4j would add a second relationship |
+| The pattern's values are compared as those of a [node](#merge-of-a-node). The row that matches is the relationship between the two nodes of that row; where a table holds more than one, Neo4j binds each of them | refused |
+| A null end | `DataError` in Python, `ArgumentError` in Rust, as in Neo4j, and nothing is written |
+| A null in the pattern | `ProgrammingError` in Python, `SemanticError` in Rust, and nothing is written |
+| `ON CREATE SET` and `ON MATCH SET` work as for a node, on the relationship. An edge table whose key or unique constraint allows one relationship for each pair, or each node, has none there with other values | refused |
+| A key that the table generates and a column default show as properties of the new relationship, as for a node | a notice names a default |
+| The relationship that was made is one relationship between the two nodes, with what was written | refused: a trigger or a column that is not unique changed it |
+
+Two writers cannot both make one relationship, for the reason that they cannot both create one node.
 
 ## What is refused
 
@@ -300,7 +339,7 @@ Each of these statements is refused, with the id shown:
 
 ```python
 for query in [
-    "MATCH (a:person), (b:person) MERGE (a)-[:knows]->(b)",
+    "MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)",
     "MATCH (p:person) SET p:Admin",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
     "RETURN [x IN [1, 2] | x * 2] AS doubled",
@@ -322,7 +361,7 @@ for query in [
 ```
 
 ```text
-write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]->(b)
+write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)
 write.set.label | MATCH (p:person) SET p:Admin
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
 read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
@@ -338,7 +377,7 @@ schema.show | SHOW INDEXES
 
 Not supported today:
 
-- **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE` of a node](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a relationship. Write with SQL, in the [same transaction](transactions.md) if you like.
+- **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
 - Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`

@@ -1408,6 +1408,7 @@ impl Resolver<'_> {
 
     /// The properties that a `CREATE` writes in `table`, which has the mapped properties
     /// `mapped`: each with its index there. `clause` holds what the clause created before.
+    #[allow(clippy::too_many_arguments)] // the parts of one write
     fn created_properties(
         &mut self,
         feature: &'static str,

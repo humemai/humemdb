@@ -154,6 +154,32 @@ fn plain(path: &PathBuf) -> rusqlite::Connection {
     db
 }
 
+/// The dates of the properties of a node or a relationship in Neo4j's answer, as the text that
+/// the database gives.
+fn entity_times_as_text(v: &mut Json, inside: bool) {
+    match v {
+        Json::Array(items) => items
+            .iter_mut()
+            .for_each(|x| entity_times_as_text(x, inside)),
+        Json::Object(o)
+            if inside
+                && o.len() == 1
+                && o.keys()
+                    .all(|k| k.starts_with("$date") || k == "$localdatetime") =>
+        {
+            if let Some(text) = o.values().next().cloned() {
+                *v = text;
+            }
+        }
+        Json::Object(o) => {
+            let entity = o.contains_key("$node") || o.contains_key("$relationship");
+            o.values_mut()
+                .for_each(|x| entity_times_as_text(x, inside || entity));
+        }
+        _ => {}
+    }
+}
+
 fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), String> {
     let file = TempFile::new();
     let options = Options::with_mapping(adapt(&fixture.mapping).mapping);
@@ -187,7 +213,14 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
                     .flatten()
                     .for_each(|v| generated.value(v, &case.graph));
             }
-            let (o, why) = judge(&a.expected, &response, s.ordered);
+            // a node comes back from the database with its dates as text
+            let mut expected = a.expected.clone();
+            if let Expected::Rows { rows, .. } = &mut expected {
+                rows.iter_mut()
+                    .flatten()
+                    .for_each(|v| entity_times_as_text(v, false));
+            }
+            let (o, why) = judge(&expected, &response, s.ordered);
             (o.name().to_owned(), why)
         })
         .collect();
@@ -1680,7 +1713,7 @@ fn a_merge_without_a_unique_constraint_is_refused_with_the_command_that_makes_on
         ),
         (
             "MATCH (p:person) MERGE (c:city {name: 'a'}) ON CREATE SET p.name = 'b'",
-            "changes the node of its MERGE",
+            "changes what its MERGE writes",
         ),
         (
             "MERGE (c:city {name: 'a'}) CREATE (:note {body: c.name})",
@@ -1773,9 +1806,60 @@ INSERT INTO city VALUES (1, 'Delft'), (2, 'Utrecht');
 INSERT INTO person VALUES (1, 'Ada', NULL), (2, 'Alan', NULL), (3, 'Grace', 1);
 ";
 
+/// The mapping of [`GRAPH`]: two kinds of node, a relationship that an edge table with a key of
+/// its own holds, and one that a foreign key holds.
+fn graph_mapping() -> Mapping {
+    let property = |name: &str, value_type| Property {
+        name: name.into(),
+        column: name.into(),
+        value_type,
+    };
+    let node = |label: &str, table: &str| NodeSource {
+        labels: vec![label.into()],
+        table: table.into(),
+        key: vec!["id".into()],
+        properties: vec![
+            property("id", ValueType::Integer),
+            property("name", ValueType::String),
+        ],
+    };
+    let end = |table: &str, column: &str| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    Mapping {
+        nodes: vec![node("person", "person"), node("city", "city")],
+        relationships: vec![
+            RelationshipSource {
+                rel_type: "knows".into(),
+                origin: RelationshipOrigin::Table {
+                    table: "knows".into(),
+                    key: vec!["id".into()],
+                },
+                from: end("person", "a"),
+                to: end("person", "b"),
+                properties: vec![property("since", ValueType::Integer)],
+                enforced: true,
+            },
+            RelationshipSource {
+                rel_type: "city".into(),
+                origin: RelationshipOrigin::ForeignKey {
+                    table: "person".into(),
+                },
+                from: end("person", "id"),
+                to: end("city", "city_id"),
+                properties: Vec::new(),
+                enforced: true,
+            },
+        ],
+        ..Mapping::default()
+    }
+}
+
 fn graph() -> (TempFile, Database) {
     let file = TempFile::new();
-    let db = Database::open(&file.0).unwrap();
+    let db = Database::open_with(&file.0, Options::with_mapping(graph_mapping())).unwrap();
     db.execute_batch(GRAPH).unwrap();
     (file, db)
 }
@@ -1915,7 +1999,7 @@ fn a_merge_of_a_relationship_between_nodes_that_are_not_bound_is_refused_or_rais
 fn two_writers_that_merge_one_relationship_make_it_once() {
     const ROUNDS: i64 = 60;
     let (file, db) = graph();
-    let other = Database::open(&file.0).unwrap();
+    let other = Database::open_with(&file.0, Options::with_mapping(graph_mapping())).unwrap();
     let start = std::sync::Barrier::new(2);
     let made: u64 = std::thread::scope(|s| {
         let writers: Vec<_> = [&db, &other]

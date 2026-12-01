@@ -89,7 +89,7 @@ fn every_write_that_is_not_built_is_refused() {
                     .features
                     .iter()
                     .filter(|f| f.starts_with("write."))
-                    .all(|f| !["write.merge.rel", "write.set.label"].contains(&f.as_str())),
+                    .all(|f| f != "write.set.label"),
                 "{}: became a tree, with {:?}",
                 s.id,
                 s.features

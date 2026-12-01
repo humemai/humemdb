@@ -1,6 +1,6 @@
 //! The refusals of variable-length paths (#222): each names a fix that works.
 
-use humemdb::{Database, Error};
+use humemdb::{Database, Error, Value};
 use humemdb_cypher::plan::MAX_ALTERNATIVES;
 
 fn graph() -> Database {
@@ -73,4 +73,42 @@ fn too_many_tables_keep_their_own_rule() {
     // two types and two directions at each of four hops: 256 ways, whatever the lengths
     let (feature, fix) = refusal(&db, "-[]-()-[]-()-[]-()-[]-");
     assert_eq!(feature, "read.match.untyped_rel", "{fix}");
+}
+
+/// A chain of 70 persons, 1 to 70, over `knows`.
+fn chain() -> Database {
+    let db = graph();
+    db.execute_batch(
+        "DELETE FROM knows; DELETE FROM person;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70)
+         INSERT INTO person SELECT i, 'p' || i FROM n;
+         INSERT INTO knows SELECT id, id + 1 FROM person WHERE id < 70;",
+    )
+    .unwrap();
+    db
+}
+
+/// #231: the tests that keep a path's relationships apart grow with the square of its length.
+#[test]
+fn long_paths_run_up_to_the_tables_sqlite_joins() {
+    let db = chain();
+    for hops in [31, 41, 50, 62] {
+        let query =
+            format!("MATCH (a:person {{id: 1}})-[:knows*{hops}..{hops}]->(b:person) RETURN b.id");
+        let rows = db
+            .cypher(&query, &[])
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .rows;
+        assert_eq!(rows, vec![vec![Value::from(hops + 1)]], "{query}");
+    }
+    let query = "MATCH (a:person {id: 1})-[:knows*1..50]->(b:person) RETURN count(b)";
+    assert_eq!(
+        db.cypher(query, &[]).unwrap().rows,
+        vec![vec![Value::from(50)]]
+    );
+    for pattern in ["-[:knows*63..63]->", "-[:knows*1..64]->"] {
+        let (feature, fix) = refusal(&db, pattern);
+        assert_eq!(feature, "read.match.too_many_tables", "{pattern}: {fix}");
+        assert!(fix.contains("*1..31"), "{fix}");
+    }
 }

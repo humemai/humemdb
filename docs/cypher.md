@@ -74,7 +74,7 @@ except humemdb.NotSupportedError as error:
 not supported yet (read.var_length.unbounded): give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
 ```
 
-A variable-length path needs an upper bound. HumemDB expands the path into one branch for each length and each combination of relationship types, directions, and tables, and refuses a `MATCH` with more than 64 branches. So a directed bound of 10 runs here and a bound of 100 does not. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not:
+A variable-length path needs an upper bound. HumemDB expands the path into one branch for each length and each combination of relationship types, directions, and tables, and refuses a `MATCH` with more than 64 branches. So a directed bound of 10 runs here and a bound of 100 does not. SQLite also joins at most 64 tables in one `SELECT`, so a path of more than about 60 hops, or of more than 31 when no join to a node can be left out, is refused as `read.match.too_many_tables`. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not:
 
 ```python
 for hops in (10, 100):

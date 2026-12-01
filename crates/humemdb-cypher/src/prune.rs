@@ -171,6 +171,30 @@ fn outs(e: &mut SExpr, out: &mut BTreeSet<String>) {
     });
 }
 
+/// The most tables that one `SELECT` of the plan joins.
+pub(crate) fn widest_join(plan: &mut Plan) -> usize {
+    fn width(p: &Plan) -> usize {
+        match p {
+            Plan::Unit => 0,
+            Plan::Scan { .. } => 1,
+            Plan::Expand { input, .. } | Plan::Unwind { input, .. } => width(input) + 1,
+            // a right side with conditions of its own is rendered as one derived table
+            Plan::Join { left, right, .. } => {
+                width(left)
+                    + match right.as_ref() {
+                        Plan::Filter { .. } => 1,
+                        other => width(other),
+                    }
+            }
+            Plan::Filter { input, .. } => width(input),
+            _ => 1,
+        }
+    }
+    let mut widest = 0;
+    each_plan(plan, &mut |p| widest = widest.max(width(p)));
+    widest
+}
+
 /// The derived table columns that pass on a column under `NOCASE` or `RTRIM`, by alias.
 type Passed = BTreeMap<(String, String), Collation>;
 

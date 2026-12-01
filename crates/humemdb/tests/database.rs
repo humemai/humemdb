@@ -704,3 +704,54 @@ fn rows_carry_changes_for_sql_and_column_types_for_cypher() {
         .unwrap();
     assert_eq!(r.types, vec![humemdb::Type::String, humemdb::Type::Integer]);
 }
+
+#[test]
+fn an_owned_transaction_moved_to_another_thread_takes_the_misuse_check_along() {
+    let f = TempFile::new("moved");
+    let db = Database::open(&f.0).unwrap();
+    db.execute("CREATE TABLE t(x INTEGER)", &[]).unwrap();
+    let tx = db.begin().unwrap();
+    let (used, used_rx) = mpsc::channel();
+    let (done, done_rx) = mpsc::channel();
+    let db2 = db.clone();
+    std::thread::spawn(move || {
+        tx.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+        used.send(()).unwrap();
+        // the writer is this thread's, through `tx`: a write on the `Database` must fail here,
+        // not wait for itself
+        let own = db2.execute("INSERT INTO t VALUES (2)", &[]);
+        std::thread::sleep(Duration::from_millis(300));
+        tx.commit().unwrap();
+        done.send(own).unwrap();
+    });
+    used_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // the thread that began it holds nothing now: its write waits for the commit
+    let mine = db.execute("INSERT INTO t VALUES (3)", &[]);
+    assert!(
+        mine.is_ok(),
+        "the thread that began the transaction: {mine:?}"
+    );
+    let own = done_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the thread that holds the transaction waited for itself");
+    assert!(matches!(own, Err(Error::Misuse(_))), "{own:?}");
+}
+
+#[test]
+fn a_write_that_waits_for_a_block_that_does_not_end_fails_in_the_end() {
+    let f = TempFile::new("held");
+    let db = Database::open(&f.0).unwrap();
+    db.execute("CREATE TABLE t(x INTEGER)", &[]).unwrap();
+    let tx = db.begin().unwrap();
+    let (done, done_rx) = mpsc::channel();
+    let db2 = db.clone();
+    std::thread::spawn(move || {
+        done.send(db2.execute("INSERT INTO t VALUES (1)", &[]))
+            .unwrap();
+    });
+    let got = done_rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the write waited for the block without end");
+    assert!(got.is_err(), "{got:?}");
+    tx.rollback().unwrap();
+}

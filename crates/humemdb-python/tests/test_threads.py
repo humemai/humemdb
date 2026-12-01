@@ -112,3 +112,50 @@ def test_in_transaction_does_not_hold_the_interpreter_while_a_statement_runs(pat
         assert max(gaps) < took[0] / 2, (
             f"the interpreter stood still for {max(gaps):.2f} s of a {took[0]:.2f} s statement"
         )
+
+
+def test_a_write_through_a_second_handle_does_not_wait_for_a_block_without_end(path):
+    a = humemdb.connect(path)
+    a.execute("CREATE TABLE t(x INTEGER)")
+    b = humemdb.connect(path)
+    got = []
+
+    def other():
+        try:
+            b.execute("INSERT INTO t VALUES (2)")
+            got.append(None)
+        except humemdb.Error as e:
+            got.append(e)
+
+    with a.transaction():
+        t = threading.Thread(target=other, daemon=True)
+        t.start()
+        # the block waits for the thread, which waits for the block's writer
+        t.join(15)
+        assert not t.is_alive(), "the write waited for the block without end"
+    assert isinstance(got[0], humemdb.OperationalError) and "block" in str(got[0]), got
+
+
+def test_close_while_a_block_waits_for_the_writer_leaves_no_block(path):
+    a = humemdb.connect(path)
+    a.execute("CREATE TABLE t(x INTEGER)")
+    b = humemdb.connect(path)
+    entered = []
+
+    def begin():
+        try:
+            with a.transaction():
+                entered.append("block")
+                a.execute("INSERT INTO t VALUES (1)")
+        except humemdb.Error as e:
+            entered.append(e)
+
+    with b.transaction():  # holds the writer
+        t = threading.Thread(target=begin)
+        t.start()
+        time.sleep(0.3)  # the block of `a` waits for the writer now
+        a.close()
+    t.join(10)
+    assert len(entered) == 1 and isinstance(entered[0], humemdb.ProgrammingError), entered
+    assert b.execute("SELECT count(*) FROM t").fetchone() == (0,)
+    b.close()

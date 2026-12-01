@@ -627,6 +627,7 @@ impl<'a> Writer<'a> {
                 on,
             }),
             fills: Vec::new(),
+            relationships: 0,
         };
         Ok((
             Link::Row(insert),

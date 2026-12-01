@@ -1330,6 +1330,8 @@ struct Compiled {
     insert: Insert,
     /// Checks of the held values, before the first write.
     values: Vec<Step>,
+    /// The read-back of its rows, after the writes.
+    read_back: String,
     source: usize,
     /// The columns that foreign key relationships of the statement fill.
     filled: Vec<String>,

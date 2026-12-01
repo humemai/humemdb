@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mapping::{Mapping, RelationshipOrigin, SearchKind, ValueType};
+use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchKind, ValueType};
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::{Error, Semantic};

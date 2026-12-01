@@ -971,7 +971,10 @@ fn a_set_reads_the_values_of_its_moment_and_counts_as_neo4j_does() {
     assert_eq!(done.counters.unwrap().properties_set, 2);
     // an OPTIONAL MATCH without a match changes nothing
     let none = db
-        .cypher("OPTIONAL MATCH (p:person {id: 9}) SET p.age = 1 / 0", &[])
+        .cypher(
+            "OPTIONAL MATCH (p:person {id: 9}) SET p.age = 1 / $zero",
+            &[("zero", 0.into())],
+        )
         .unwrap();
     assert_eq!(none.counters, Some(Counters::default()));
 }
@@ -985,6 +988,7 @@ fn a_set_that_could_leave_another_graph_than_neo4j_is_refused_and_changes_nothin
         // a key, a relationship column, a column that is no property
         ("MATCH (p:person {id: 1}) SET p.id = 5", vec![]),
         ("MATCH (p:person {id: 1}) SET p.colour = 'red'", vec![]),
+        ("MATCH (c:city {id: 1}) REMOVE c.name", vec![]),
         ("MATCH (p:person {id: 1}) SET p = {name: 'x'}", vec![]),
         (
             "MATCH (p:person {id: 1}) SET p += $m",

@@ -903,7 +903,8 @@ impl Compiler {
 }
 
 /// Make a mapping ready for the database it is used on, as HumemDB does: the record of the
-/// schema commands, the collation of each compared column, and the facts of each node table.
+/// schema commands, the collation of each compared column, and the facts of each table of nodes
+/// and of relationships.
 pub fn prepare(ad: &mut Adapted, db: &Connection) -> Result<(), Response> {
     let failed = |e: rusqlite::Error, sql: &str| Response::Error {
         class: "SQLite".into(),
@@ -919,7 +920,16 @@ pub fn prepare(ad: &mut Adapted, db: &Connection) -> Result<(), Response> {
             .map(|c| c.to_string_lossy().into_owned());
         ad.mapping.collate(&table, &column, name.as_deref());
     }
-    let tables: Vec<String> = ad.mapping.nodes.iter().map(|n| n.table.clone()).collect();
+    let tables: BTreeSet<String> =
+        ad.mapping
+            .nodes
+            .iter()
+            .map(|n| n.table.clone())
+            .chain(ad.mapping.relationships.iter().map(|r| match &r.origin {
+                RelationshipOrigin::Table { table, .. }
+                | RelationshipOrigin::ForeignKey { table } => table.clone(),
+            }))
+            .collect();
     for table in tables {
         let rows = || -> rusqlite::Result<Vec<FactRow>> {
             db.prepare(FACTS_READ)?

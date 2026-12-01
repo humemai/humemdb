@@ -1842,6 +1842,15 @@ impl<'a> Writer<'a> {
                 present,
                 fixed,
             };
+            // a null in a column that takes none would fail where Neo4j removes the property
+            let required = facts_column.not_null && !fixed;
+            let not_null = format!(
+                "the column {} of {table} is NOT NULL, so the property cannot be removed: give it a value",
+                assigned.column
+            );
+            if required && matches!(value, NewValue::Null) {
+                return Err(self.refuse(op.span, not_null));
+            }
             let applies = format!("{has_target} AND {}", assigned.present("h"));
             let row = format!(
                 "FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {}",
@@ -1893,6 +1902,21 @@ impl<'a> Writer<'a> {
                             message,
                         });
                     }
+                }
+            }
+            if required {
+                let null = format!("h.{} IS NULL", quote(&held));
+                match &value {
+                    NewValue::Entry(..) => item.values.push(check_step(refusal(
+                        self.feature,
+                        &not_null,
+                        &format!("FROM {HELD_SQL} AS h WHERE {applies} AND {null}"),
+                    ))),
+                    _ => item.update.checks.push(RowCheck {
+                        sql: format!("SELECT 1 {row} AND {null}"),
+                        code: format!("{REFUSAL_PREFIX}{}", self.feature),
+                        message: not_null,
+                    }),
                 }
             }
             if fixed {

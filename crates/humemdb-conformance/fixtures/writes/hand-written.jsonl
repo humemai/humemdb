@@ -145,3 +145,11 @@
 {"id": "set.relationship_map", "fixture": "toy", "title": "SET += on a relationship, returned", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() SET r += {since: 2000} RETURN r"}
 {"id": "set.every_row", "fixture": "toy", "title": "one SET over many rows with a parameter", "statement": "MATCH (p:Person) SET p.age = $a RETURN count(p) AS n, sum(p.age) AS s", "params": {"a": 2}}
 {"id": "set.after_create", "fixture": "toy", "title": "CREATE then SET of another node", "statement": "MATCH (p:Person {id: 1}) CREATE (:City {id: 4, name: 'Leiden'}) SET p.age = p.age + 1 RETURN p.age AS age"}
+{"id": "set.map_null_absent", "fixture": "toy", "title": "a null in a map for an absent property", "statement": "MATCH (p:Person {id: 2}) SET p += $props", "params": {"props": {"age": null}}}
+{"id": "set.map_null_absent_literal", "fixture": "toy", "title": "a null in a map written out, for an absent property", "statement": "MATCH (p:Person {id: 2}) SET p += {age: null}"}
+{"id": "set.map_replace_null_absent", "fixture": "toy", "title": "SET = with a null for an absent property", "statement": "MATCH (p:Person {id: 2}) SET p = $props", "params": {"props": {"id": 2, "name": "bob", "age": null}}}
+{"id": "set.map_unknown_null_literal", "fixture": "toy", "title": "a null for a property that no node has", "statement": "MATCH (p:Person {id: 2}) SET p += {nickname: null}"}
+{"id": "set.map_unknown_null_replace", "fixture": "toy", "title": "SET = with a null for a property that no node has", "statement": "MATCH (p:Person {id: 2}) SET p = $props", "params": {"props": {"id": 2, "name": "bob", "nickname": null}}}
+{"id": "set.map_omitted_replace", "fixture": "toy", "title": "SET = that leaves an absent property out", "statement": "MATCH (p:Person {id: 2}) SET p = {id: 2, name: 'bob'}"}
+{"id": "set.property_null_unknown", "fixture": "toy", "title": "SET to null of a property that no node has", "statement": "MATCH (p:Person {id: 2}) SET p.nickname = null"}
+{"id": "set.remove_not_null", "fixture": "toy", "title": "REMOVE of a property whose column takes no null", "statement": "MATCH (c:City {id: 1}) REMOVE c.name"}

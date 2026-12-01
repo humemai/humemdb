@@ -426,7 +426,7 @@ fn errors_name_the_fix() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
     // refused by the compiler: the support matrix row and the fix
-    match db.cypher("MATCH (p:person) SET p.name = 'x'", &[]) {
+    match db.cypher("MATCH (p:person) DELETE p", &[]) {
         Err(Error::Refused { feature, .. }) => assert!(!feature.is_empty()),
         other => panic!("{other:?}"),
     }

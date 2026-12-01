@@ -2,9 +2,11 @@
 //! that `humemdb-cypher` infers from them (or the one declared at open), and the record of what
 //! HumemDB's schema commands created (#112).
 
+use std::collections::BTreeSet;
+
 use humemdb_cypher::mapping::{
     Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
-    Table,
+    RelationshipOrigin, Table,
 };
 use rusqlite::Connection;
 
@@ -191,7 +193,17 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
         None => Mapping::infer(&read_catalog(db)?)?.mapping,
     };
     mapping.record(read_record(db)?);
-    let tables: Vec<String> = mapping.nodes.iter().map(|n| n.table.clone()).collect();
+    // the facts that a write needs, of the tables of nodes and of relationships
+    let tables: BTreeSet<String> = mapping
+        .nodes
+        .iter()
+        .map(|n| n.table.clone())
+        .chain(mapping.relationships.iter().map(|r| match &r.origin {
+            RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
+                table.clone()
+            }
+        }))
+        .collect();
     for table in tables {
         if let Ok(rows) = facts(db, &table) {
             mapping.describe(&table, rows);

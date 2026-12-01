@@ -191,6 +191,20 @@ graph-ab	own.s12	same answer	2 rows
 graph-ab	own.s13	same answer	5 rows
 graph-ab	own.s14	same answer	1 rows
 graph-ab	own.used	same answer	1 rows
+graph-ab	hunt.lower_unicode	same answer	
+graph-ab	hunt.trim_tab_literal	same answer	
+graph-ab	hunt.trim_tab_param	same answer	
+graph-ab	hunt.mod_float	same answer	
+graph-ab	hunt.float_text	same answer	
+graph-ab	hunt.param_add_strings	same answer	
+graph-ab	hunt.param_int_eq_string	same answer	
+graph-ab	hunt.param_int_lt_string	same answer	
+graph-ab	hunt.param_string_gt_int	same answer	
+graph-ab	hunt.param_list_strings	same answer	
+graph-ab	hunt.param_bool_eq_int	same answer	
+graph-ab	hunt.param_contains_int	same answer	
+graph-ab	hunt.param_to_integer_text	same answer	
+graph-ab	hunt.int_overflow	same answer	
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

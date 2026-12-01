@@ -15,7 +15,7 @@ fn every_case_keeps_its_outcome() {
     for suite in Suite::all().unwrap() {
         for r in run(&suite, &mut Compiler).unwrap() {
             if r.outcome == Outcome::Wrong {
-                wrong.push(format!("{}/{}", r.suite, r.id));
+                wrong.push(format!("{}/{}: {}", r.suite, r.id, r.detail.replace('\n', " ")));
             }
             let detail: String = r
                 .detail
@@ -49,6 +49,12 @@ fn every_case_keeps_its_outcome() {
         .filter(|(g, w)| g != w)
         .map(|(g, w)| format!("{g}, was {w}"))
         .collect();
+    assert!(
+        wrong.is_empty(),
+        "cases with a wrong answer:\n{}\noutcomes changed:\n{}",
+        wrong.join("\n"),
+        changed.join("\n")
+    );
     assert_eq!(got.len(), want.len(), "a case was added or removed");
     assert!(
         changed.is_empty(),

@@ -1718,7 +1718,7 @@ impl<'a> Writer<'a> {
                         return Err(self.no_property(&table, name, op.span));
                     }
                 }
-                for p in &entity.properties {
+                for p in entity.properties {
                     match entries.iter().find(|(k, _)| *k == p.name) {
                         Some((_, value)) => {
                             let json = format!("st{s}_{i}_{}", assigned.len());

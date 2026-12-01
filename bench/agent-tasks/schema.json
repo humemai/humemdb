@@ -1,0 +1,244 @@
+{
+ "knowledge": {
+  "about": "A knowledge graph memory: named entities, observations about them, and typed relations between them.",
+  "nodes": {
+   "Entity": {
+    "table": "entity",
+    "columns": {
+     "id": "text",
+     "name": "text",
+     "type": "text"
+    }
+   },
+   "Observation": {
+    "table": "observation",
+    "columns": {
+     "id": "text",
+     "content": "text",
+     "created_at": "datetime"
+    }
+   }
+  },
+  "relationships": {
+   "HAS_OBSERVATION": {
+    "table": "has_observation",
+    "from": "Entity",
+    "to": "Observation",
+    "columns": {}
+   },
+   "RELATES_TO": {
+    "table": "relates_to",
+    "from": "Entity",
+    "to": "Entity",
+    "columns": {
+     "relation": "text"
+    }
+   }
+  },
+  "indexes": [
+   {
+    "name": "observation_content",
+    "kind": "fulltext",
+    "label": "Observation",
+    "property": "content"
+   }
+  ],
+  "notes": [
+   "Entity.name is unique.",
+   "RELATES_TO.relation holds the relation type, for example works_at, lives_in, located_in, knows, manages."
+  ]
+ },
+ "facts": {
+  "about": "A temporal knowledge graph memory: episodes (source texts), entities, and dated facts between entities.",
+  "nodes": {
+   "Episode": {
+    "table": "episode",
+    "columns": {
+     "id": "text",
+     "source": "text",
+     "content": "text",
+     "occurred_at": "datetime"
+    }
+   },
+   "Entity": {
+    "table": "entity",
+    "columns": {
+     "id": "text",
+     "name": "text",
+     "summary": "text",
+     "embedding": "vector4"
+    }
+   }
+  },
+  "relationships": {
+   "FACT": {
+    "table": "fact",
+    "from": "Entity",
+    "to": "Entity",
+    "columns": {
+     "id": "text",
+     "predicate": "text",
+     "fact": "text",
+     "valid_at": "datetime",
+     "invalid_at": "datetime"
+    }
+   },
+   "MENTIONS": {
+    "table": "mentions",
+    "from": "Episode",
+    "to": "Entity",
+    "columns": {}
+   }
+  },
+  "indexes": [
+   {
+    "name": "episode_content",
+    "kind": "fulltext",
+    "label": "Episode",
+    "property": "content"
+   },
+   {
+    "name": "entity_embedding",
+    "kind": "vector",
+    "label": "Entity",
+    "property": "embedding"
+   }
+  ],
+  "notes": [
+   "FACT.predicate is one of works_at, lives_in, based_in, maintains, manages.",
+   "A fact is valid at time t when valid_at <= t and (invalid_at is null or t < invalid_at). A fact is current when invalid_at is null."
+  ]
+ },
+ "chat": {
+  "about": "A conversation memory: users, their sessions, and the messages in each session.",
+  "nodes": {
+   "User": {
+    "table": "user_account",
+    "columns": {
+     "id": "text",
+     "name": "text"
+    }
+   },
+   "Session": {
+    "table": "session",
+    "columns": {
+     "id": "text",
+     "title": "text",
+     "started_at": "datetime"
+    }
+   },
+   "Message": {
+    "table": "message",
+    "columns": {
+     "id": "text",
+     "role": "text",
+     "content": "text",
+     "created_at": "datetime",
+     "embedding": "vector4"
+    }
+   }
+  },
+  "relationships": {
+   "HAS_SESSION": {
+    "table": "has_session",
+    "from": "User",
+    "to": "Session",
+    "columns": {}
+   },
+   "HAS_MESSAGE": {
+    "table": "has_message",
+    "from": "Session",
+    "to": "Message",
+    "columns": {}
+   }
+  },
+  "indexes": [
+   {
+    "name": "message_content",
+    "kind": "fulltext",
+    "label": "Message",
+    "property": "content"
+   },
+   {
+    "name": "message_embedding",
+    "kind": "vector",
+    "label": "Message",
+    "property": "embedding"
+   }
+  ],
+  "notes": [
+   "Message.role is 'user' or 'assistant'.",
+   "A user's messages are all messages in that user's sessions, whatever their role."
+  ]
+ },
+ "store": {
+  "about": "A memory store: short memories per user, their change history, and the core memory blocks of agents.",
+  "nodes": {
+   "Memory": {
+    "table": "memory",
+    "columns": {
+     "id": "text",
+     "user_id": "text",
+     "category": "text",
+     "text": "text",
+     "importance": "integer",
+     "created_at": "datetime",
+     "updated_at": "datetime",
+     "embedding": "vector4"
+    }
+   },
+   "HistoryEntry": {
+    "table": "history_entry",
+    "columns": {
+     "id": "text",
+     "action": "text",
+     "old_text": "text",
+     "new_text": "text",
+     "at": "datetime"
+    }
+   },
+   "Block": {
+    "table": "block",
+    "columns": {
+     "id": "text",
+     "agent_id": "text",
+     "label": "text",
+     "value": "text",
+     "char_limit": "integer"
+    }
+   }
+  },
+  "relationships": {
+   "HAS_HISTORY": {
+    "table": "has_history",
+    "from": "Memory",
+    "to": "HistoryEntry",
+    "columns": {}
+   },
+   "SUPERSEDES": {
+    "table": "supersedes",
+    "from": "Memory",
+    "to": "Memory",
+    "columns": {}
+   }
+  },
+  "indexes": [
+   {
+    "name": "memory_text",
+    "kind": "fulltext",
+    "label": "Memory",
+    "property": "text"
+   },
+   {
+    "name": "memory_embedding",
+    "kind": "vector",
+    "label": "Memory",
+    "property": "embedding"
+   }
+  ],
+  "notes": [
+   "Users and agents are identified by the text columns user_id and agent_id.",
+   "HistoryEntry.action is 'ADD' or 'UPDATE'."
+  ]
+ }
+}

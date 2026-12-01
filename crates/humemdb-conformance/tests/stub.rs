@@ -16,6 +16,15 @@ const CASES: [(&str, usize); 4] = [
 #[test]
 fn every_suite_has_its_cases() {
     for (name, n) in CASES {
+        // graph-ab also holds one case per line of fixtures/graph-ab/hand-written.jsonl
+        let n = if name == "graph-ab" {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fixtures/graph-ab/hand-written.jsonl");
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            n + text.lines().filter(|l| !l.trim().is_empty()).count()
+        } else {
+            n
+        };
         let suite = Suite::load(name).unwrap();
         assert_eq!(suite.cases.len(), n, "{name}");
         let mut ids: Vec<&str> = suite.cases.iter().map(|c| c.id.as_str()).collect();

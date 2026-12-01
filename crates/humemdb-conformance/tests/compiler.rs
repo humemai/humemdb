@@ -15,7 +15,12 @@ fn every_case_keeps_its_outcome() {
     for suite in Suite::all().unwrap() {
         for r in run(&suite, &mut Compiler).unwrap() {
             if r.outcome == Outcome::Wrong {
-                wrong.push(format!("{}/{}: {}", r.suite, r.id, r.detail.replace('\n', " ")));
+                wrong.push(format!(
+                    "{}/{}: {}",
+                    r.suite,
+                    r.id,
+                    r.detail.replace('\n', " ")
+                ));
             }
             let detail: String = r
                 .detail

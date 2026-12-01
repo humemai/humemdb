@@ -205,6 +205,16 @@ graph-ab	hunt.param_bool_eq_int	same answer
 graph-ab	hunt.param_contains_int	same answer	
 graph-ab	hunt.param_to_integer_text	same answer	
 graph-ab	hunt.int_overflow	same answer	
+graph-ab	hunt.in_literal_strings	same answer	
+graph-ab	hunt.in_bool_int	same answer	
+graph-ab	hunt.case_simple_cross_type	same answer	
+graph-ab	hunt.upper_unicode	same answer	
+graph-ab	hunt.union_distinct	same answer	
+graph-ab	hunt.param_bool_roundtrip	same answer	
+graph-ab	hunt.param_list_roundtrip	same answer	
+graph-ab	hunt.param_unwind_bool	same answer	
+graph-ab	hunt.param_add_int_string	same answer	
+graph-ab	hunt.param_bool_text	same answer	
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

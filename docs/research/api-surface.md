@@ -13,6 +13,23 @@ Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-11-3
 
 What the code has to change. [#136](https://github.com/humemai/humemdb/pull/136) built, in `crates/humemdb/src/lib.rs`, a `Database` plus connections from `Database::connect`: model B on the surface, chosen only as the least code. Its `Database` is already cheap to clone and shares the cache of compiled programs and the mapping between threads, but every `connect()` opens its own read-write SQLite connection, with `begin`, `commit`, and `rollback` on it. So `Database::connect` cannot stay as the path of the Python `Connection`: each Python connection would be a writer of its own. To reach model A, `Database` opens and owns one writer (the writer thread of [#13](https://github.com/humemai/humemdb/issues/13)) and the readers, and gains `execute`, `query`, `cypher`, and a transaction block, while `connect()`, `begin`, `commit`, and `rollback` leave the public API. The current `Connection` can stay inside the crate as what the writer and the readers are made of, since it already holds one SQLite connection and runs SQL and Cypher on it in the same transaction.
 
+**Built in Rust on 2026-12-01** (`crates/humemdb`, the Python binding is still to come). `Database` owns the writer (a pool of one connection), up to `Options::readers` read-only connections (4 by default, opened when first needed, with `PRAGMA query_only`; none in memory, where every call runs on the writer), the cache of compiled programs, and the mapping. `connect`, `begin`, `commit`, and `rollback` are gone from the public API; `Connection` is private.
+
+```rust
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> Result<Database>; // also open_with, open_in_memory(_with)
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize>;
+    pub fn execute_batch(&self, sql: &str) -> Result<()>;
+    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows>;
+    pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows>;
+    pub fn transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T>;
+    pub fn cache_stats(&self) -> CacheStats;
+}
+// Transaction<'_>: execute, execute_batch, query, cypher, inside the block's transaction
+```
+
+Outside a block each call is its own transaction. `query` runs on a reader when the text starts with `SELECT`, `WITH`, or `VALUES` and SQLite says the statement does not write; `cypher` compiles on a reader and runs there when the program only reads, and on the writer otherwise; everything else runs on the writer. `transaction` runs the closure on the writer in `BEGIN IMMEDIATE`, commits on `Ok`, and rolls back on `Err` or a panic; it is named after the Python `with conn.transaction():`, and the draft's `read` block (several reads on one snapshot) is not built. SQL that leaves a transaction open outside a block or ends the block's, and a call on the `Database` that needs the writer from inside its own block, fail with `Error::Misuse`, which names the fix; a block returns `Error::Rollback` to roll back. Not built yet: the writer thread and queue of [#13](https://github.com/humemai/humemdb/issues/13) (writers on several threads take the writer in turn), `info()`, the engine in each result, and the durability classes of [#17](https://github.com/humemai/humemdb/issues/17).
+
 ## Recommendation
 
 1. One `Database` handle per file and process. It is thread-safe, cheap to clone, and owns the single writer, the readers, and the engines. Callers never get a raw SQLite or DuckDB connection.

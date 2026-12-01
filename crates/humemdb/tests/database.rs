@@ -1,9 +1,12 @@
-//! The minimal database of #21: a file or memory, the bundled SQLite with FTS5 and vec1, SQL
-//! and Cypher in one transaction, and the program cache of #131.
+//! The database of #21 with the connection model of #19 (model A): a file or memory, the
+//! bundled SQLite with FTS5 and vec1, one writer and a pool of readers behind one handle, SQL
+//! and Cypher in one transaction block, and the program cache of #131.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use humemdb::{Database, Error, Options, Value};
+use humemdb::{Database, Error, Options, Transaction, Value};
 
 /// A file name in the temporary directory, removed with its WAL files when dropped.
 struct TempFile(PathBuf);
@@ -30,41 +33,60 @@ fn one(rows: &humemdb::Rows) -> Value {
     rows.rows[0][0].clone()
 }
 
+fn count(db: &Database, table: &str) -> Value {
+    one(&db
+        .query(&format!("SELECT count(*) FROM {table}"), &[])
+        .unwrap())
+}
+
+/// What a block returns to be rolled back.
+fn undo<T>() -> humemdb::Result<T> {
+    Err(Error::Rollback("undo".into()))
+}
+
+#[test]
+fn the_handle_is_shared_between_threads() {
+    fn shared<T: Send + Sync + Clone + 'static>() {}
+    shared::<Database>();
+}
+
 #[test]
 fn a_file_opens_in_wal_mode_with_foreign_keys_on_the_bundled_sqlite() {
     let f = TempFile::new("open");
     let db = Database::open(&f.0).unwrap();
     assert_eq!(db.path(), Some(f.0.as_path()));
-    let conn = db.connect().unwrap();
-    let q = |sql: &str| one(&conn.query(sql, &[]).unwrap());
+    let q = |sql: &str| one(&db.query(sql, &[]).unwrap());
     assert_eq!(q("PRAGMA journal_mode"), Value::from("wal"));
     assert_eq!(q("PRAGMA foreign_keys"), Value::from(1));
     assert_eq!(q("PRAGMA busy_timeout"), Value::from(5000));
+    // on a reader
     assert_eq!(q("SELECT sqlite_version()"), Value::from("3.54.1"));
     assert_eq!(
         q("SELECT count(*) FROM pragma_compile_options WHERE compile_options = 'ENABLE_FTS5'"),
         Value::from(1)
     );
     // foreign keys are enforced
-    conn.execute_batch(
+    db.execute_batch(
         "CREATE TABLE a(id INTEGER PRIMARY KEY); CREATE TABLE b(id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a(id));",
     )
     .unwrap();
-    assert!(conn.execute("INSERT INTO b VALUES (1, 99)", &[]).is_err());
-    drop(conn);
-    // the file keeps WAL, and a second handle opens it
-    let again = Database::open(&f.0).unwrap().connect().unwrap();
-    assert_eq!(
-        one(&again.query("SELECT count(*) FROM a", &[]).unwrap()),
-        Value::from(0)
-    );
+    assert!(db.execute("INSERT INTO b VALUES (1, 99)", &[]).is_err());
+    // a query that writes runs on the writer, and commits
+    let id = db
+        .query("INSERT INTO a VALUES (7) RETURNING id", &[])
+        .unwrap();
+    assert_eq!(one(&id), Value::from(7));
+    drop(db);
+    // the file keeps WAL, and a new handle opens it
+    let again = Database::open(&f.0).unwrap();
+    assert_eq!(count(&again, "a"), Value::from(1));
 }
 
 #[test]
-fn fts5_and_vec1_need_no_extension_load() {
-    let db = Database::open_in_memory().unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(
+fn fts5_and_vec1_need_no_extension_load_on_the_writer_and_the_readers() {
+    let f = TempFile::new("search");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(
         "CREATE VIRTUAL TABLE notes USING fts5(body);
          INSERT INTO notes(rowid, body) VALUES (1, 'the cat sat'), (2, 'a dog ran');
          CREATE VIRTUAL TABLE vecs USING vec1(vector);
@@ -72,38 +94,37 @@ fn fts5_and_vec1_need_no_extension_load() {
            (2, vec1_from_json('[0, 1, 0]')), (3, vec1_from_json('[0.9, 0.1, 0]'));",
     )
     .unwrap();
-    let hit = conn
+    let hit = db
         .query("SELECT rowid FROM notes WHERE notes MATCH 'dog'", &[])
         .unwrap();
     assert_eq!(one(&hit), Value::from(2));
-    let near = conn
-        .query(
-            "SELECT rowid FROM vecs(vec1_from_json(?1), '{K: 2}') ORDER BY distance",
-            &["[1, 0, 0]".into()],
-        )
+    let near =
+        |rows: humemdb::Rows| -> Vec<Value> { rows.rows.iter().map(|r| r[0].clone()).collect() };
+    let sql = "SELECT rowid FROM vecs(vec1_from_json(?1), '{K: 2}') ORDER BY distance";
+    let want = vec![Value::from(1), Value::from(3)];
+    // on a reader
+    assert_eq!(near(db.query(sql, &["[1, 0, 0]".into()]).unwrap()), want);
+    // and on the writer, in a block
+    let in_block = db
+        .transaction(|tx| tx.query(sql, &["[1, 0, 0]".into()]))
         .unwrap();
-    let ids: Vec<Value> = near.rows.iter().map(|r| r[0].clone()).collect();
-    assert_eq!(ids, vec![Value::from(1), Value::from(3)]);
-    // a second connection has vec1 too
-    let other = db.connect().unwrap();
-    assert_eq!(
-        one(&other.query("SELECT count(*) FROM vecs", &[]).unwrap()),
-        Value::from(3)
-    );
+    assert_eq!(near(in_block), want);
 }
 
 #[test]
-fn connections_to_one_database_in_memory_share_it_and_two_databases_do_not() {
+fn clones_share_one_database_in_memory_and_two_databases_do_not() {
     let a = Database::open_in_memory().unwrap();
     let b = Database::open_in_memory().unwrap();
     assert_eq!(a.path(), None);
-    a.connect()
-        .unwrap()
+    a.clone()
         .execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1)")
         .unwrap();
-    let seen = a.connect().unwrap().query("SELECT x FROM t", &[]).unwrap();
-    assert_eq!(one(&seen), Value::from(1));
-    assert!(b.connect().unwrap().query("SELECT x FROM t", &[]).is_err());
+    assert_eq!(count(&a, "t"), Value::from(1));
+    assert!(b.query("SELECT x FROM t", &[]).is_err());
+    // the last clone keeps it
+    let c = a.clone();
+    drop(a);
+    assert_eq!(count(&c, "t"), Value::from(1));
 }
 
 const SCHEMA: &str = "
@@ -115,69 +136,61 @@ INSERT INTO knows VALUES (1, 2);
 
 const NAMES: &str = "MATCH (p:person) RETURN p.name AS name ORDER BY name";
 
-fn names(conn: &humemdb::Connection) -> Vec<Value> {
-    conn.cypher(NAMES, &[])
-        .unwrap()
-        .rows
-        .into_iter()
-        .map(|r| r[0].clone())
-        .collect()
+fn names(db: &Database) -> Vec<Value> {
+    column(db.cypher(NAMES, &[]).unwrap())
 }
 
-fn index_count(conn: &humemdb::Connection) -> Value {
-    one(&conn
-        .query(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND sql LIKE '%person%'",
-            &[],
-        )
-        .unwrap())
+fn names_in(tx: &Transaction<'_>) -> Vec<Value> {
+    column(tx.cypher(NAMES, &[]).unwrap())
 }
+
+fn column(rows: humemdb::Rows) -> Vec<Value> {
+    rows.rows.into_iter().map(|r| r[0].clone()).collect()
+}
+
+const INDEXES: &str =
+    "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND sql LIKE '%person%'";
 
 #[test]
-fn cypher_reads_the_transactions_own_sql_writes_and_rollback_undoes_both() {
+fn cypher_reads_the_blocks_own_sql_writes_and_rollback_undoes_both() {
     let f = TempFile::new("txn");
     let db = Database::open(&f.0).unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
-    let other = db.connect().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
 
-    conn.begin().unwrap();
-    assert!(conn.in_transaction());
-    conn.execute(
-        "INSERT INTO person VALUES (?1, ?2)",
-        &[3.into(), "Barbara".into()],
-    )
-    .unwrap();
-    conn.execute("INSERT INTO knows VALUES (2, 3)", &[])
-        .unwrap();
-    // the Cypher read sees the uncommitted SQL rows, and follows the new relationship
+    let err = db
+        .transaction(|tx| {
+            tx.execute(
+                "INSERT INTO person VALUES (?1, ?2)",
+                &[3.into(), "Barbara".into()],
+            )?;
+            tx.execute("INSERT INTO knows VALUES (2, 3)", &[])?;
+            // the Cypher read sees the uncommitted SQL rows, and follows the new relationship
+            assert_eq!(
+                names_in(tx),
+                vec!["Ada".into(), "Barbara".into(), "Grace".into()]
+            );
+            let friend = tx.cypher(
+                "MATCH (a:person {name: $n})-[:knows]->(b:person) RETURN b.name AS b",
+                &[("n", "Grace".into())],
+            )?;
+            assert_eq!(one(&friend), Value::from("Barbara"));
+            // a Cypher schema command in the same transaction
+            tx.cypher(
+                "CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)",
+                &[],
+            )?;
+            assert_eq!(one(&tx.query(INDEXES, &[])?), Value::from(1));
+            // a read on the `Database` runs on a reader and sees none of it
+            assert_eq!(names(&db), vec!["Ada".into(), "Grace".into()]);
+            undo::<()>()
+        })
+        .unwrap_err();
+    // the block's error comes back as it was returned
+    assert!(matches!(&err, Error::Rollback(r) if r == "undo"), "{err:?}");
+    assert_eq!(names(&db), vec!["Ada".into(), "Grace".into()]);
+    assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(0));
     assert_eq!(
-        names(&conn),
-        vec!["Ada".into(), "Barbara".into(), "Grace".into()]
-    );
-    let friend = conn
-        .cypher(
-            "MATCH (a:person {name: $n})-[:knows]->(b:person) RETURN b.name AS b",
-            &[("n", "Grace".into())],
-        )
-        .unwrap();
-    assert_eq!(one(&friend), Value::from("Barbara"));
-    // a Cypher schema command in the same transaction
-    conn.cypher(
-        "CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(index_count(&conn), Value::from(1));
-    // another connection sees none of it
-    assert_eq!(names(&other), vec!["Ada".into(), "Grace".into()]);
-
-    conn.rollback().unwrap();
-    assert!(!conn.in_transaction());
-    assert_eq!(names(&conn), vec!["Ada".into(), "Grace".into()]);
-    assert_eq!(index_count(&conn), Value::from(0));
-    assert_eq!(
-        one(&conn
+        one(&db
             .query(
                 "SELECT count(*) FROM sqlite_schema WHERE name = 'humemdb_objects'",
                 &[]
@@ -186,74 +199,243 @@ fn cypher_reads_the_transactions_own_sql_writes_and_rollback_undoes_both() {
         Value::from(0)
     );
 
-    // and commit keeps both
-    conn.begin().unwrap();
-    conn.execute("INSERT INTO person VALUES (3, 'Barbara')", &[])
+    // and Ok commits both
+    let value = db
+        .transaction(|tx| {
+            tx.execute("INSERT INTO person VALUES (3, 'Barbara')", &[])?;
+            tx.cypher(
+                "CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)",
+                &[],
+            )?;
+            Ok(42)
+        })
         .unwrap();
-    conn.cypher(
-        "CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)",
-        &[],
-    )
-    .unwrap();
-    conn.commit().unwrap();
+    assert_eq!(value, 42);
+    let other = db.clone();
     assert_eq!(
         names(&other),
         vec!["Ada".into(), "Barbara".into(), "Grace".into()]
     );
-    assert_eq!(index_count(&other), Value::from(1));
+    assert_eq!(one(&other.query(INDEXES, &[]).unwrap()), Value::from(1));
     // DROP reads the record that the committed command wrote
     other.cypher("DROP INDEX person_name", &[]).unwrap();
-    assert_eq!(index_count(&conn), Value::from(0));
+    assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(0));
 }
 
 #[test]
 fn a_failed_cypher_statement_rolls_back_only_itself() {
     let db = Database::open_in_memory().unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
-    conn.begin().unwrap();
-    conn.execute("INSERT INTO person VALUES (3, 'Ada')", &[])
-        .unwrap();
-    // a uniqueness constraint over repeated names fails as Neo4j's does
-    let err = conn
-        .cypher(
-            "CREATE CONSTRAINT person_name IF NOT EXISTS FOR (p:person) REQUIRE p.name IS UNIQUE",
-            &[],
-        )
-        .unwrap_err();
-    match err {
-        Error::Statement { code, .. } => {
-            assert_eq!(code, "Neo.ClientError.Schema.ConstraintCreationFailed")
+    db.execute_batch(SCHEMA).unwrap();
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO person VALUES (3, 'Ada')", &[])?;
+        // a uniqueness constraint over repeated names fails as Neo4j's does
+        let err = tx
+            .cypher(
+                "CREATE CONSTRAINT person_name IF NOT EXISTS FOR (p:person) REQUIRE p.name IS UNIQUE",
+                &[],
+            )
+            .unwrap_err();
+        match err {
+            Error::Statement { code, .. } => {
+                assert_eq!(code, "Neo.ClientError.Schema.ConstraintCreationFailed")
+            }
+            other => panic!("{other:?}"),
         }
+        // the transaction and its SQL row are still there
+        assert_eq!(names_in(tx), vec!["Ada".into(), "Ada".into(), "Grace".into()]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(names(&db), vec!["Ada".into(), "Ada".into(), "Grace".into()]);
+}
+
+#[test]
+fn a_block_that_errors_rolls_back_sql_and_cypher() {
+    let f = TempFile::new("err");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let err = db
+        .transaction(|tx| {
+            tx.execute("INSERT INTO person VALUES (3, 'Barbara')", &[])?;
+            tx.cypher(
+                "CREATE FULLTEXT INDEX person_names IF NOT EXISTS FOR (p:person) ON EACH [p.name]",
+                &[],
+            )?;
+            // a failing statement, passed on with `?`
+            tx.execute("INSERT INTO person VALUES (1, 'again')", &[])?;
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Sqlite(_)), "{err:?}");
+    assert_eq!(count(&db, "person"), Value::from(2));
+    assert_eq!(
+        one(&db
+            .query(
+                "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'person_names%'",
+                &[]
+            )
+            .unwrap()),
+        Value::from(0)
+    );
+    // the writer is free again
+    db.execute("INSERT INTO person VALUES (3, 'Barbara')", &[])
+        .unwrap();
+    assert_eq!(count(&db, "person"), Value::from(3));
+}
+
+#[test]
+fn a_panic_in_a_block_rolls_back_and_frees_the_writer() {
+    let f = TempFile::new("panic");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        db.transaction(|tx| -> humemdb::Result<()> {
+            tx.execute("INSERT INTO person VALUES (3, 'Barbara')", &[])?;
+            panic!("a bug in the caller's block");
+        })
+    }));
+    assert!(caught.is_err());
+    assert_eq!(count(&db, "person"), Value::from(2));
+    // the writer works, from this thread and from another
+    db.execute("INSERT INTO person VALUES (3, 'Barbara')", &[])
+        .unwrap();
+    let other = db.clone();
+    std::thread::spawn(move || {
+        other
+            .transaction(|tx| tx.execute("INSERT INTO person VALUES (4, 'Edsger')", &[]))
+            .unwrap()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(count(&db, "person"), Value::from(4));
+}
+
+#[test]
+fn misuse_names_the_fix_and_leaves_no_transaction_open() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    // a transaction begun in SQL outside a block is rolled back
+    for sql in ["BEGIN", "SAVEPOINT s"] {
+        match db.execute(sql, &[]) {
+            Err(Error::Misuse(fix)) => assert!(fix.contains("Database::transaction"), "{fix}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    match db.execute_batch("BEGIN; INSERT INTO person VALUES (3, 'Barbara')") {
+        Err(Error::Misuse(_)) => {}
         other => panic!("{other:?}"),
     }
-    // the transaction and its SQL row are still there
-    assert!(conn.in_transaction());
-    assert_eq!(
-        names(&conn),
-        vec!["Ada".into(), "Ada".into(), "Grace".into()]
-    );
-    conn.commit().unwrap();
+    assert_eq!(count(&db, "person"), Value::from(2));
+    // one that ends in the same text is its own transaction
+    db.execute_batch("BEGIN; INSERT INTO person VALUES (3, 'Barbara'); COMMIT")
+        .unwrap();
+    assert_eq!(count(&db, "person"), Value::from(3));
+
+    db.transaction(|tx| {
+        // the writer is the block's: a write on the `Database` fails instead of waiting
+        match db.execute("INSERT INTO person VALUES (4, 'Edsger')", &[]) {
+            Err(Error::Misuse(fix)) => assert!(fix.contains("Transaction"), "{fix}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(db.transaction(|_| Ok(())), Err(Error::Misuse(_))));
+        // ending the block's transaction in SQL is refused
+        assert!(matches!(tx.execute("COMMIT", &[]), Err(Error::Misuse(_))));
+        Ok(())
+    })
+    .unwrap();
+    // nothing is held after the block
+    db.execute("INSERT INTO person VALUES (4, 'Edsger')", &[])
+        .unwrap();
+    assert_eq!(count(&db, "person"), Value::from(4));
+}
+
+#[test]
+fn readers_run_beside_a_writer_that_commits() {
+    let f = TempFile::new("readers");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+         CREATE TABLE pair(id INTEGER PRIMARY KEY, half INTEGER NOT NULL);",
+    )
+    .unwrap();
+
+    // a read is not held up by an open block: it runs on a reader and sees the last commit
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO person VALUES (1, 'Ada')", &[])?;
+        let (send, recv) = mpsc::channel();
+        let reader = db.clone();
+        std::thread::spawn(move || {
+            let _ = send.send((
+                count(&reader, "person"),
+                column(reader.cypher(NAMES, &[]).unwrap()),
+            ));
+        });
+        let (n, seen) = recv
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a read waited for the writer");
+        assert_eq!(n, Value::from(0));
+        assert!(seen.is_empty(), "{seen:?}");
+        Ok(())
+    })
+    .unwrap();
+
+    // readers on several threads while a writer commits pairs of rows: a reader sees whole
+    // commits only (an even count), never fewer rows than before
+    const COMMITS: i64 = 100;
+    std::thread::scope(|s| {
+        let writer = db.clone();
+        s.spawn(move || {
+            for i in 0..COMMITS {
+                writer
+                    .transaction(|tx| {
+                        tx.execute("INSERT INTO pair(half) VALUES (?1)", &[i.into()])?;
+                        tx.execute("INSERT INTO pair(half) VALUES (?1)", &[i.into()])
+                    })
+                    .unwrap();
+            }
+        });
+        for t in 0..4 {
+            let reader = db.clone();
+            s.spawn(move || {
+                let mut last = 0;
+                for k in 0..200 {
+                    let n = if (t + k) % 2 == 0 {
+                        count(&reader, "pair")
+                    } else {
+                        one(&reader
+                            .cypher("MATCH (p:pair) RETURN count(p) AS n", &[])
+                            .unwrap())
+                    };
+                    let Value::Integer(n) = n else {
+                        panic!("{n:?}")
+                    };
+                    assert_eq!(n % 2, 0, "a reader saw half a commit");
+                    assert!(n >= last, "{n} after {last}");
+                    last = n;
+                }
+            });
+        }
+    });
+    assert_eq!(count(&db, "pair"), Value::from(2 * COMMITS));
 }
 
 #[test]
 fn errors_name_the_fix() {
     let db = Database::open_in_memory().unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
     // refused by the compiler: the support matrix row and the fix
-    match conn.cypher("MATCH (p:person) SET p.name = 'x'", &[]) {
+    match db.cypher("MATCH (p:person) SET p.name = 'x'", &[]) {
         Err(Error::Refused { feature, .. }) => assert!(!feature.is_empty()),
         other => panic!("{other:?}"),
     }
-    match conn.cypher("RETURN vector.similarity.cosine([1.0], [1.0]) AS s", &[]) {
+    match db.cypher("RETURN vector.similarity.cosine([1.0], [1.0]) AS s", &[]) {
         Err(Error::Refused { fix, .. }) => {
             assert!(fix.contains("db.index.vector.queryNodes"), "{fix}")
         }
         other => panic!("{other:?}"),
     }
     // an error of meaning names the fix too
-    match conn.cypher(
+    match db.cypher(
         "CALL db.index.vector.queryNodes('nothing', 2, [1.0, 0.0]) YIELD node RETURN node",
         &[],
     ) {
@@ -264,23 +446,23 @@ fn errors_name_the_fix() {
         other => panic!("{other:?}"),
     }
     // refused by a check step, which reads the record: the user's own index stays
-    conn.execute("CREATE INDEX mine ON person(name)", &[])
+    db.execute("CREATE INDEX mine ON person(name)", &[])
         .unwrap();
-    match conn.cypher("DROP INDEX mine", &[]) {
+    match db.cypher("DROP INDEX mine", &[]) {
         Err(Error::Refused { feature, fix }) => {
             assert_eq!(feature, "schema.drop.user");
             assert!(!fix.is_empty());
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(index_count(&conn), Value::from(1));
+    assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(1));
     // a parameter that was not given
-    match conn.cypher("MATCH (p:person) WHERE p.id = $id RETURN p.name", &[]) {
+    match db.cypher("MATCH (p:person) WHERE p.id = $id RETURN p.name", &[]) {
         Err(Error::ParameterMissing(name)) => assert_eq!(name, "id"),
         other => panic!("{other:?}"),
     }
     // the parameter check of a LIMIT runs before any step
-    match conn.cypher(
+    match db.cypher(
         "MATCH (p:person) RETURN p.name LIMIT $n",
         &[("n", (-1).into())],
     ) {
@@ -290,7 +472,7 @@ fn errors_name_the_fix() {
         }
         other => panic!("{other:?}"),
     }
-    let limited = conn
+    let limited = db
         .cypher(
             "MATCH (p:person) RETURN p.name AS n ORDER BY n LIMIT $n",
             &[("n", 1.into())],
@@ -298,7 +480,7 @@ fn errors_name_the_fix() {
         .unwrap();
     assert_eq!(one(&limited), Value::from("Ada"));
     // a label the mapping does not have matches nothing, with a notice
-    let none = conn.cypher("MATCH (x:nobody) RETURN x", &[]).unwrap();
+    let none = db.cypher("MATCH (x:nobody) RETURN x", &[]).unwrap();
     assert!(none.rows.is_empty());
     assert_eq!(none.notices.len(), 1, "{none:?}");
 }
@@ -306,9 +488,8 @@ fn errors_name_the_fix() {
 #[test]
 fn values_come_back_typed() {
     let db = Database::open_in_memory().unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
-    let r = conn
+    db.execute_batch(SCHEMA).unwrap();
+    let r = db
         .cypher(
             "MATCH (p:person {id: $id}) RETURN p, p.id = 1 AS yes, [p.id, 2] AS l, {k: 1.5} AS m",
             &[("id", 1.into())],
@@ -334,56 +515,88 @@ fn values_come_back_typed() {
 #[test]
 fn the_program_cache_hits_and_a_schema_change_invalidates_it() {
     let db = Database::open_in_memory().unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
     let q = "MATCH (n:thing) RETURN count(n) AS c";
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(0));
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(0));
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(0));
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(0));
     let s = db.cache_stats();
     assert_eq!((s.misses, s.hits), (1, 1), "{s:?}");
-    // a second connection shares the cache
-    let other = db.connect().unwrap();
+    // a clone shares the cache
+    let other = db.clone();
     other.cypher(q, &[]).unwrap();
     assert_eq!(db.cache_stats().hits, 2);
 
     // a new table: the label exists now, so the statement compiles again and finds the rows
-    conn.execute_batch(
+    db.execute_batch(
         "CREATE TABLE thing(id INTEGER PRIMARY KEY); INSERT INTO thing VALUES (1), (2);",
     )
     .unwrap();
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(2));
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
     let s = db.cache_stats();
     assert_eq!((s.misses, s.hits), (2, 2), "{s:?}");
     assert_eq!(one(&other.cypher(q, &[]).unwrap()), Value::from(2));
     assert_eq!(db.cache_stats().hits, 3);
 
     // a schema change inside a transaction is not cached: rollback takes it back
-    conn.begin().unwrap();
-    conn.execute_batch("DROP TABLE thing").unwrap();
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(0));
-    assert_eq!(db.cache_stats().bypasses, 1);
-    conn.rollback().unwrap();
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(2));
-    // a transaction begun in SQL is tracked too
-    conn.execute("BEGIN", &[]).unwrap();
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(2));
-    conn.execute_batch("CREATE TABLE other(id INTEGER PRIMARY KEY)")
-        .unwrap();
-    assert_eq!(one(&conn.cypher(q, &[]).unwrap()), Value::from(2));
-    conn.execute("ROLLBACK", &[]).unwrap();
+    db.transaction(|tx| {
+        tx.execute_batch("DROP TABLE thing")?;
+        assert_eq!(one(&tx.cypher(q, &[])?), Value::from(0));
+        assert_eq!(db.cache_stats().bypasses, 1);
+        undo::<()>()
+    })
+    .unwrap_err();
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    // before the change the block's statement hits; after it, it compiles uncached
+    db.transaction(|tx| {
+        assert_eq!(one(&tx.cypher(q, &[])?), Value::from(2));
+        tx.execute_batch("CREATE TABLE other(id INTEGER PRIMARY KEY)")?;
+        assert_eq!(one(&tx.cypher(q, &[])?), Value::from(2));
+        undo::<()>()
+    })
+    .unwrap_err();
     let s = db.cache_stats();
-    assert_eq!(s.bypasses, 2, "{s:?}");
+    assert_eq!((s.bypasses, s.hits), (2, 5), "{s:?}");
 
     // the record of a schema command is part of the mapping version
     let search = "CALL db.index.fulltext.queryNodes('person_names', 'ada') YIELD node \
                   RETURN node.name AS name";
-    assert!(conn.cypher(search, &[]).is_err());
-    conn.cypher(
+    assert!(db.cypher(search, &[]).is_err());
+    db.cypher(
         "CREATE FULLTEXT INDEX person_names IF NOT EXISTS FOR (p:person) ON EACH [p.name]",
         &[],
     )
     .unwrap();
-    assert_eq!(one(&conn.cypher(search, &[]).unwrap()), Value::from("Ada"));
+    assert_eq!(one(&db.cypher(search, &[]).unwrap()), Value::from("Ada"));
+}
+
+#[test]
+fn the_cache_hits_across_clones_threads_and_readers() {
+    let f = TempFile::new("cache");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) RETURN count(p) AS c";
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let clones: Vec<_> = (0..4)
+        .map(|_| {
+            let db = db.clone();
+            std::thread::spawn(move || one(&db.cypher(q, &[]).unwrap()))
+        })
+        .collect();
+    for c in clones {
+        assert_eq!(c.join().unwrap(), Value::from(2));
+    }
+    // and in a block on the writer, whose mapping version is the readers'
+    db.transaction(|tx| tx.cypher(q, &[])).unwrap();
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.hits, s.bypasses), (1, 5, 0), "{s:?}");
+    // a schema command compiled on a reader runs on the writer, compiled once
+    db.cypher(
+        "CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(db.cache_stats().misses, 2);
+    assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(1));
 }
 
 #[test]
@@ -391,15 +604,14 @@ fn the_cache_evicts_the_least_recently_used() {
     let mut options = Options::default();
     options.cache_entries = 2;
     let db = Database::open_in_memory_with(options).unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(SCHEMA).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
     for q in [
         "MATCH (p:person) RETURN p.id",
         "MATCH (p:person) RETURN p.name",
         "MATCH (p:person) RETURN p.id",
         "MATCH (p:person) RETURN count(p)",
     ] {
-        conn.cypher(q, &[]).unwrap();
+        db.cypher(q, &[]).unwrap();
     }
     let s = db.cache_stats();
     assert_eq!(
@@ -408,6 +620,6 @@ fn the_cache_evicts_the_least_recently_used() {
         "{s:?}"
     );
     // `p.name` was the least recently used
-    conn.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
+    db.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
     assert_eq!(db.cache_stats().hits, 2);
 }

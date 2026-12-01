@@ -1,32 +1,47 @@
 //! HumemDB: an embedded database for agent memory, over one SQLite file.
 //!
 //! **Pre-release. Everything here is unstable and will change without notice**: the public API
-//! is decided in [#19](https://github.com/humemai/humemdb/issues/19), and this is the minimal
-//! base of [#21](https://github.com/humemai/humemdb/issues/21) that it builds on.
+//! follows the connection model decided in [#19](https://github.com/humemai/humemdb/issues/19)
+//! (model A), on the minimal base of [#21](https://github.com/humemai/humemdb/issues/21).
 //!
-//! A [`Database`] is one file, or one database in memory. A [`Connection`] runs SQL (SQLite's
-//! dialect) with [`Connection::execute`] and [`Connection::query`], and Cypher with
-//! [`Connection::cypher`], in the same transactions. HumemDB always runs its own bundled SQLite
-//! (3.54.1), with FTS5 and `vec1` built in, so keyword and vector search never load an
-//! extension. Cypher compiles with `humemdb-cypher` against the mapping read from the database
-//! (inferred from its tables, or declared at open, plus the record of what HumemDB's schema
-//! commands created), and compiled programs are cached per statement text and mapping version.
+//! A [`Database`] is one file, or one database in memory, and the only handle on it: cheap to
+//! clone and shared between threads, it owns the one writer connection, a small pool of
+//! read-only connections, and the cache of compiled programs. SQL (SQLite's dialect) runs with
+//! [`Database::execute`] and [`Database::query`], and Cypher with [`Database::cypher`]. Outside
+//! a transaction, each call is its own transaction: a read runs on a reader beside the writer
+//! (on a file), anything else on the writer. [`Database::transaction`] runs a closure on the
+//! writer in one transaction that SQL and Cypher share, committed when the closure returns `Ok`
+//! and rolled back when it returns `Err` or panics; the [`Transaction`] it hands the closure
+//! reads the transaction's own writes.
+//!
+//! HumemDB always runs its own bundled SQLite (3.54.1), with FTS5 and `vec1` built in, so
+//! keyword and vector search never load an extension. Cypher compiles with `humemdb-cypher`
+//! against the mapping read from the database (inferred from its tables, or declared at open,
+//! plus the record of what HumemDB's schema commands created), and compiled programs are cached
+//! per statement text and mapping version.
+//!
+//! Open one `Database` per file in a process and share it by cloning: a second handle on the
+//! same file is a second writer, which waits on SQLite's lock. Do not open the same file with
+//! another SQLite library in the same process: on Linux the two libraries drop each other's
+//! file locks, and a commit can be lost (`docs/research/analytics-path.md`).
 //!
 //! ```
 //! use humemdb::{Database, Value};
 //!
 //! let db = Database::open_in_memory()?;
-//! let conn = db.connect()?;
-//! conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)", &[])?;
-//! conn.begin()?;
-//! conn.execute("INSERT INTO person VALUES (?1, ?2)", &[1.into(), "Ada".into()])?;
-//! // Cypher sees the transaction's own SQL writes
-//! let rows = conn.cypher(
-//!     "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name",
-//!     &[("id", 1.into())],
-//! )?;
-//! assert_eq!(rows.rows, vec![vec![Value::from("Ada")]]);
-//! conn.rollback()?;
+//! db.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)", &[])?;
+//! db.transaction(|tx| {
+//!     tx.execute("INSERT INTO person VALUES (?1, ?2)", &[1.into(), "Ada".into()])?;
+//!     // Cypher sees the transaction's own SQL writes
+//!     let rows = tx.cypher(
+//!         "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name",
+//!         &[("id", 1.into())],
+//!     )?;
+//!     assert_eq!(rows.rows, vec![vec![Value::from("Ada")]]);
+//!     Ok(())
+//! })?;
+//! let count = db.query("SELECT count(*) FROM person", &[])?;
+//! assert_eq!(count.rows, vec![vec![Value::from(1)]]);
 //! # Ok::<(), humemdb::Error>(())
 //! ```
 
@@ -38,7 +53,8 @@ mod value;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use humemdb_cypher::resolve::{Notice, Type};
@@ -75,6 +91,9 @@ pub struct Options {
     /// HumemDB's schema commands created is still read from the database and added to it. Held
     /// by the handle only: storing the mapping in the file is not built yet.
     pub mapping: Option<Mapping>,
+    /// The most read-only connections that run reads beside the writer, opened when first
+    /// needed (#13). 0 runs every read on the writer. A database in memory has none.
+    pub readers: usize,
 }
 
 impl Default for Options {
@@ -82,6 +101,7 @@ impl Default for Options {
         Options {
             cache_entries: 256,
             mapping: None,
+            readers: 4,
         }
     }
 }
@@ -107,8 +127,9 @@ pub struct Rows {
     pub notices: Vec<String>,
 }
 
-/// One database: a file, or a database in memory that lives as long as this handle. Cheap to
-/// clone and shared between threads; each thread opens its own [`Connection`].
+/// One database: a file, or a database in memory that lives as long as a clone of this handle.
+/// Cheap to clone and shared between threads. It owns the one writer connection and a pool of
+/// read-only connections; callers never get a SQLite connection.
 #[derive(Clone)]
 pub struct Database {
     shared: Arc<Shared>,
@@ -118,23 +139,30 @@ struct Shared {
     /// The file, or the `memdb` URI of a database in memory.
     target: String,
     path: Option<PathBuf>,
-    /// A database in memory lives while a connection to it is open: this one.
-    _keep: Option<Mutex<rusqlite::Connection>>,
     declared: Option<Mapping>,
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
+    /// The single writer: a pool of at most one connection.
+    writer: Pool,
+    readers: Pool,
+    /// The thread inside [`Database::transaction`], which holds the writer: a call on the
+    /// `Database` from that thread that needs the writer would wait for itself.
+    holder: Mutex<Option<ThreadId>>,
+    /// A database in memory lives while a connection to it is open: this one.
+    _keep: Option<Mutex<rusqlite::Connection>>,
 }
 
 impl std::fmt::Debug for Database {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Database")
             .field("target", &self.shared.target)
+            .field("readers", &self.shared.readers.max)
             .finish_non_exhaustive()
     }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn check_floor() -> Result<()> {
@@ -146,14 +174,29 @@ fn check_floor() -> Result<()> {
     Ok(())
 }
 
+/// Whether the text is a query that a read-only connection can answer: it starts with
+/// `SELECT`, `WITH`, or `VALUES`, and SQLite says the statement does not write
+/// ([`rusqlite::Statement::readonly`]). A `PRAGMA` is not one: it may set the connection.
+fn starts_as_read(sql: &str) -> bool {
+    let word: String = sql
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
+    ["select", "with", "values"]
+        .iter()
+        .any(|w| word.eq_ignore_ascii_case(w))
+}
+
 impl Database {
-    /// Open the file, creating it when it does not exist, in WAL mode with foreign keys on.
+    /// Open the file, creating it when it does not exist, in WAL mode with foreign keys on. The
+    /// writer opens now; the readers open when reads first need them.
     pub fn open(path: impl AsRef<Path>) -> Result<Database> {
         Database::open_with(path, Options::default())
     }
 
-    /// A new database in memory, gone when the last handle and connection to it close. Its
-    /// journal stays in memory (no WAL).
+    /// A new database in memory, gone when the last clone of the handle is dropped. Its
+    /// journal stays in memory (no WAL), and every call runs on the writer.
     pub fn open_in_memory() -> Result<Database> {
         Database::open_in_memory_with(Options::default())
     }
@@ -166,8 +209,8 @@ impl Database {
             .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
             .to_owned();
         let db = Database::new(target, Some(path), None, options);
-        // set the file up once: WAL is kept in the file
-        db.connect()?;
+        // open the writer: it sets the file up (WAL is kept in the file)
+        drop(db.writer()?);
         Ok(db)
     }
 
@@ -182,7 +225,9 @@ impl Database {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let keep = open_sqlite(&target, false)?;
-        Ok(Database::new(target, None, Some(keep), options))
+        let db = Database::new(target, None, Some(keep), options);
+        drop(db.writer()?);
+        Ok(db)
     }
 
     fn new(
@@ -191,14 +236,19 @@ impl Database {
         keep: Option<rusqlite::Connection>,
         options: Options,
     ) -> Database {
+        // in memory there is no WAL, so a reader would wait on the writer's lock: none
+        let readers = if path.is_some() { options.readers } else { 0 };
         Database {
             shared: Arc::new(Shared {
                 target,
                 path,
-                _keep: keep.map(Mutex::new),
                 declared: options.mapping,
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
+                writer: Pool::new(1, false),
+                readers: Pool::new(readers, true),
+                holder: Mutex::new(None),
+                _keep: keep.map(Mutex::new),
             }),
         }
     }
@@ -208,20 +258,269 @@ impl Database {
         self.shared.path.as_deref()
     }
 
-    /// A new connection, with `vec1` registered, foreign keys on, and a busy timeout of
-    /// [`BUSY_TIMEOUT`].
-    pub fn connect(&self) -> Result<Connection> {
-        let conn = open_sqlite(&self.shared.target, self.shared.path.is_some())?;
-        Ok(Connection {
-            conn,
-            shared: self.shared.clone(),
-            txn_start: Cell::new(None),
-        })
+    /// Run one SQL statement that returns no rows, on the writer, as its own transaction; the
+    /// number of rows it changed.
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        self.on_writer(|c| c.execute(sql, params))
     }
 
-    /// The counts of the program cache.
+    /// Run SQL statements separated by semicolons, without parameters, on the writer. A
+    /// transaction the text begins must end in the same text.
+    pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        self.on_writer(|c| c.execute_batch(sql))
+    }
+
+    /// Run one SQL query; its rows as SQLite stored them. A `SELECT`, `WITH`, or `VALUES` that
+    /// does not write runs on a reader and sees the last commit; any other statement runs on
+    /// the writer as its own transaction.
+    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        if starts_as_read(sql)
+            && let Some(reader) = self.reader()?
+        {
+            let mut st = reader.conn.prepare(sql)?;
+            if st.readonly() {
+                return rows(&mut st, params);
+            }
+        }
+        self.on_writer(|c| c.query(sql, params))
+    }
+
+    /// Run one Cypher statement, a read or a schema command, with its parameters by name, as
+    /// its own transaction. It compiles with `humemdb-cypher` against the mapping read from the
+    /// database; a read runs on a reader, a schema command on the writer.
+    pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        let sh = &*self.shared;
+        let mut prior = None;
+        if let Some(reader) = self.reader()? {
+            match reader.cypher(sh, query, params, true, None)? {
+                Ran::Rows(rows) => return Ok(rows),
+                // compiled on the reader: the writer runs it when its mapping is the same
+                Ran::NotRead(version, program) => prior = Some((version, program)),
+            }
+        }
+        self.on_writer(|c| c.cypher(sh, query, params, false, prior)?.rows())
+    }
+
+    /// Run `f` on the writer in one transaction that SQL and Cypher share (`BEGIN IMMEDIATE`):
+    /// committed when `f` returns `Ok`, rolled back when it returns `Err` or panics. Other
+    /// writes wait for it; reads on the `Database` go on beside it and see the last commit.
+    /// Inside `f`, run statements on the [`Transaction`]: a call on the `Database` that needs
+    /// the writer fails with [`Error::Misuse`] instead of waiting for itself.
+    pub fn transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let conn = self.writer()?;
+        conn.begin()?;
+        // dropped before `conn`, whose drop rolls back a transaction still open
+        let _holder = Holder::set(&self.shared.holder);
+        let value = f(&Transaction {
+            conn: &conn,
+            shared: &self.shared,
+        })?;
+        if conn.in_transaction() {
+            conn.commit()?;
+        }
+        Ok(value)
+    }
+
+    /// The counts of the program cache, shared by every clone of the handle.
     pub fn cache_stats(&self) -> CacheStats {
         lock(&self.shared.programs).stats()
+    }
+
+    fn writer(&self) -> Result<Lease<'_>> {
+        let sh = &*self.shared;
+        if *lock(&sh.holder) == Some(std::thread::current().id()) {
+            return Err(Error::Misuse(
+                "this thread is inside Database::transaction, which holds the writer: run the \
+                 statement on the block's Transaction"
+                    .into(),
+            ));
+        }
+        sh.writer.get(&sh.target, sh.path.is_some())
+    }
+
+    fn reader(&self) -> Result<Option<Lease<'_>>> {
+        let sh = &*self.shared;
+        if sh.readers.max == 0 {
+            return Ok(None);
+        }
+        sh.readers.get(&sh.target, true).map(Some)
+    }
+
+    /// Run a call on the writer as its own transaction: a transaction that the call began and
+    /// left open is rolled back.
+    fn on_writer<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self.writer()?;
+        let out = run(&conn);
+        if conn.in_transaction() {
+            let undone = conn.rollback();
+            out?;
+            undone?;
+            return Err(Error::Misuse(
+                "the statement began a transaction and did not end it, so it was rolled back: \
+                 run a transaction with Database::transaction"
+                    .into(),
+            ));
+        }
+        out
+    }
+}
+
+/// The handle of a [`Database::transaction`] block: SQL and Cypher on the writer, inside the
+/// block's transaction, which they read and write.
+pub struct Transaction<'a> {
+    conn: &'a Connection,
+    shared: &'a Shared,
+}
+
+impl std::fmt::Debug for Transaction<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transaction")
+            .field("target", &self.shared.target)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Transaction<'_> {
+    /// Run one SQL statement that returns no rows; the number of rows it changed.
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        self.still_open(self.conn.execute(sql, params))
+    }
+
+    /// Run SQL statements separated by semicolons, without parameters.
+    pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        self.still_open(self.conn.execute_batch(sql))
+    }
+
+    /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
+    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.still_open(self.conn.query(sql, params))
+    }
+
+    /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
+    /// back: a failed statement leaves the transaction and its earlier writes in place.
+    pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        let ran = self.conn.cypher(self.shared, query, params, false, None);
+        self.still_open(ran.and_then(Ran::rows))
+    }
+
+    /// A statement that ended the block's transaction (`COMMIT`, `ROLLBACK`) is an error: the
+    /// block ends it.
+    fn still_open<T>(&self, out: Result<T>) -> Result<T> {
+        let value = out?;
+        if !self.conn.in_transaction() {
+            return Err(Error::Misuse(
+                "the statement ended the block's transaction: return Ok from the block to \
+                 commit, or Err to roll back"
+                    .into(),
+            ));
+        }
+        Ok(value)
+    }
+}
+
+/// Marks the thread that holds the writer in a transaction block, until dropped.
+struct Holder<'a>(&'a Mutex<Option<ThreadId>>);
+
+impl<'a> Holder<'a> {
+    fn set(slot: &'a Mutex<Option<ThreadId>>) -> Holder<'a> {
+        *lock(slot) = Some(std::thread::current().id());
+        Holder(slot)
+    }
+}
+
+impl Drop for Holder<'_> {
+    fn drop(&mut self) {
+        *lock(self.0) = None;
+    }
+}
+
+/// Connections of one kind, the writer or the readers, lent out one caller at a time: at most
+/// `max` open, each opened when first needed. A caller waits when all are lent.
+struct Pool {
+    idle: Mutex<Idle>,
+    freed: Condvar,
+    max: usize,
+    readonly: bool,
+}
+
+struct Idle {
+    conns: Vec<Connection>,
+    open: usize,
+}
+
+impl Pool {
+    fn new(max: usize, readonly: bool) -> Pool {
+        Pool {
+            idle: Mutex::new(Idle {
+                conns: Vec::new(),
+                open: 0,
+            }),
+            freed: Condvar::new(),
+            max,
+            readonly,
+        }
+    }
+
+    fn get(&self, target: &str, file: bool) -> Result<Lease<'_>> {
+        let mut idle = lock(&self.idle);
+        loop {
+            if let Some(conn) = idle.conns.pop() {
+                return Ok(Lease {
+                    pool: self,
+                    slot: Some(conn),
+                });
+            }
+            if idle.open < self.max {
+                idle.open += 1;
+                drop(idle);
+                return match Connection::open(target, file, self.readonly) {
+                    Ok(conn) => Ok(Lease {
+                        pool: self,
+                        slot: Some(conn),
+                    }),
+                    Err(e) => {
+                        lock(&self.idle).open -= 1;
+                        self.freed.notify_one();
+                        Err(e)
+                    }
+                };
+            }
+            idle = self
+                .freed
+                .wait(idle)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// A connection lent by a [`Pool`]. Dropped, it rolls back a transaction left open (an error
+/// or a panic) and goes back to the pool, or is closed when the rollback fails.
+struct Lease<'a> {
+    pool: &'a Pool,
+    slot: Option<Connection>,
+}
+
+impl std::ops::Deref for Lease<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.slot.as_ref().expect("held until the lease is dropped")
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let conn = self
+            .slot
+            .take()
+            .filter(|c| !c.in_transaction() || c.rollback().is_ok());
+        let mut idle = lock(&self.pool.idle);
+        match conn {
+            Some(c) => idle.conns.push(c),
+            None => idle.open -= 1,
+        }
+        drop(idle);
+        self.pool.freed.notify_one();
     }
 }
 
@@ -277,116 +576,103 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
     Ok(conn)
 }
 
-/// A connection: SQL and Cypher on one SQLite connection, in its transactions. Used from one
-/// thread at a time.
-pub struct Connection {
+/// The rows of a prepared query, as SQLite stored them.
+fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
+    let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
+    let n = columns.len();
+    let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut out = Vec::new();
+    while let Some(r) = found.next()? {
+        let mut row = Vec::with_capacity(n);
+        for i in 0..n {
+            row.push(Value::from_sql(r.get_ref(i)?));
+        }
+        out.push(row);
+    }
+    Ok(Rows {
+        columns,
+        rows: out,
+        notices: Vec::new(),
+    })
+}
+
+/// What a Cypher call on a connection gave: rows, or, on a reader, a program that is not a read,
+/// for the writer to run.
+enum Ran {
+    Rows(Rows),
+    NotRead(MappingVersion, Arc<Program>),
+}
+
+impl Ran {
+    fn rows(self) -> Result<Rows> {
+        match self {
+            Ran::Rows(rows) => Ok(rows),
+            Ran::NotRead(..) => Err(Error::Program("a write was not run".into())),
+        }
+    }
+}
+
+/// SQL and Cypher on one SQLite connection, in its transactions: what the writer and the
+/// readers are made of. Used by one thread at a time (`rusqlite`'s connection is `Send`, not
+/// `Sync`), lent out by a [`Pool`].
+struct Connection {
     conn: rusqlite::Connection,
-    shared: Arc<Shared>,
     /// The mapping version when the open transaction started, when known. A program compiled
     /// in a transaction that has changed the schema is not cached: a rollback takes the change
     /// back, and the next change would reuse the same schema version.
     txn_start: Cell<Option<MappingVersion>>,
 }
 
-impl std::fmt::Debug for Connection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connection")
-            .field("target", &self.shared.target)
-            .field("in_transaction", &self.in_transaction())
-            .finish_non_exhaustive()
-    }
-}
-
-/// Whether a SQL text starts a transaction (`BEGIN`, `SAVEPOINT`).
-fn starts_transaction(sql: &str) -> bool {
-    let word: String = sql
-        .trim_start()
-        .chars()
-        .take_while(char::is_ascii_alphabetic)
-        .collect();
-    word.eq_ignore_ascii_case("begin") || word.eq_ignore_ascii_case("savepoint")
-}
-
 impl Connection {
-    /// Run one SQL statement that returns no rows; the number of rows it changed.
-    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        self.tracked(sql, || {
-            Ok(self
-                .conn
-                .execute(sql, rusqlite::params_from_iter(params.iter()))?)
+    /// A connection with `vec1` registered, foreign keys on, and a busy timeout of
+    /// [`BUSY_TIMEOUT`]; a reader refuses writes (`query_only`).
+    fn open(target: &str, file: bool, readonly: bool) -> Result<Connection> {
+        let conn = open_sqlite(target, file)?;
+        if readonly {
+            conn.execute_batch("PRAGMA query_only = ON")?;
+        }
+        Ok(Connection {
+            conn,
+            txn_start: Cell::new(None),
         })
     }
 
-    /// Run SQL statements separated by semicolons, without parameters.
-    pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.tracked(sql, || Ok(self.conn.execute_batch(sql)?))
+    fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute(sql, rusqlite::params_from_iter(params.iter()))?)
     }
 
-    /// Run one SQL query; its rows as SQLite stored them.
-    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        self.tracked(sql, || {
-            let mut st = self.conn.prepare(sql)?;
-            let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
-            let n = columns.len();
-            let mut rows = st.query(rusqlite::params_from_iter(params.iter()))?;
-            let mut out = Vec::new();
-            while let Some(r) = rows.next()? {
-                let mut row = Vec::with_capacity(n);
-                for i in 0..n {
-                    row.push(Value::from_sql(r.get_ref(i)?));
-                }
-                out.push(row);
-            }
-            Ok(Rows {
-                columns,
-                rows: out,
-                notices: Vec::new(),
-            })
-        })
+    fn execute_batch(&self, sql: &str) -> Result<()> {
+        Ok(self.conn.execute_batch(sql)?)
+    }
+
+    fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        rows(&mut self.conn.prepare(sql)?, params)
     }
 
     /// Start a transaction that SQL and Cypher share, taking the write lock at once
     /// (`BEGIN IMMEDIATE`).
-    pub fn begin(&self) -> Result<()> {
+    fn begin(&self) -> Result<()> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.txn_start.set(Some(self.mapping_version()?));
         Ok(())
     }
 
-    pub fn commit(&self) -> Result<()> {
+    fn commit(&self) -> Result<()> {
         self.conn.execute_batch("COMMIT")?;
         self.txn_start.set(None);
         Ok(())
     }
 
-    /// Undo everything the transaction did, in SQL and in Cypher.
-    pub fn rollback(&self) -> Result<()> {
+    fn rollback(&self) -> Result<()> {
         self.conn.execute_batch("ROLLBACK")?;
         self.txn_start.set(None);
         Ok(())
     }
 
-    pub fn in_transaction(&self) -> bool {
+    fn in_transaction(&self) -> bool {
         !self.conn.is_autocommit()
-    }
-
-    /// Run SQL and keep track of a transaction it starts, so that the program cache knows when
-    /// the schema changed inside it.
-    fn tracked<T>(&self, sql: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
-        let was_auto = self.conn.is_autocommit();
-        let before = if was_auto && starts_transaction(sql) {
-            Some(self.mapping_version()?)
-        } else {
-            None
-        };
-        let out = run();
-        if self.conn.is_autocommit() {
-            self.txn_start.set(None);
-        } else if was_auto {
-            // started here: known when the text began it, else unknown (never cached)
-            self.txn_start.set(before);
-        }
-        out
     }
 
     fn mapping_version(&self) -> Result<MappingVersion> {
@@ -404,70 +690,93 @@ impl Connection {
         })
     }
 
-    /// Run one Cypher statement, a read or a schema command, with its parameters by name.
-    /// It compiles with `humemdb-cypher` against the mapping read from the database and runs
-    /// on this connection, inside the open transaction if there is one, under a savepoint that
-    /// a failure rolls back.
-    pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+    /// Run one Cypher statement on this connection, inside the open transaction if there is
+    /// one, under a savepoint that a failure rolls back. With `reads_only`, a program that is
+    /// not a read comes back unrun. `prior` is a program compiled on another connection, used
+    /// when its mapping version is this connection's.
+    fn cypher(
+        &self,
+        sh: &Shared,
+        query: &str,
+        params: &[(&str, Value)],
+        reads_only: bool,
+        prior: Option<(MappingVersion, Arc<Program>)>,
+    ) -> Result<Ran> {
         let was_auto = self.conn.is_autocommit();
         if was_auto {
             self.txn_start.set(None);
         }
         self.conn.execute_batch("SAVEPOINT humemdb_program")?;
-        let out = self.compile_and_run(query, params, was_auto);
+        let out = self.compile_and_run(sh, query, params, was_auto, reads_only, prior);
         let end = match &out {
             Ok(_) => self.conn.execute_batch("RELEASE humemdb_program"),
             Err(_) => self
                 .conn
                 .execute_batch("ROLLBACK TO humemdb_program; RELEASE humemdb_program"),
         };
-        let rows = out?;
+        let ran = out?;
         end?;
-        Ok(rows)
+        Ok(ran)
     }
 
     fn compile_and_run(
         &self,
+        sh: &Shared,
         query: &str,
         params: &[(&str, Value)],
         was_auto: bool,
-    ) -> Result<Rows> {
+        reads_only: bool,
+        prior: Option<(MappingVersion, Arc<Program>)>,
+    ) -> Result<Ran> {
         // read inside the savepoint, so that the mapping and the program see one snapshot
         let version = self.mapping_version()?;
         let clean = was_auto || self.txn_start.get() == Some(version);
-        let program = if clean {
-            let cached = lock(&self.shared.programs).get(query, version);
-            match cached {
-                Some(p) => p,
-                None => {
-                    let p = Arc::new(self.compile(query, version, true)?);
-                    lock(&self.shared.programs).insert(query, version, p.clone());
-                    p
+        let program = match prior {
+            Some((v, p)) if clean && v == version => p,
+            _ if clean => {
+                let cached = lock(&sh.programs).get(query, version);
+                match cached {
+                    Some(p) => p,
+                    None => {
+                        let p = Arc::new(self.compile(sh, query, version, true)?);
+                        lock(&sh.programs).insert(query, version, p.clone());
+                        p
+                    }
                 }
             }
-        } else {
-            lock(&self.shared.programs).bypass();
-            Arc::new(self.compile(query, version, false)?)
+            _ => {
+                lock(&sh.programs).bypass();
+                Arc::new(self.compile(sh, query, version, false)?)
+            }
         };
-        self.run(&program, params)
+        if reads_only && program.access != Access::ReadOnly {
+            return Ok(Ran::NotRead(version, program));
+        }
+        Ok(Ran::Rows(self.run(&program, params)?))
     }
 
-    fn compile(&self, query: &str, version: MappingVersion, clean: bool) -> Result<Program> {
+    fn compile(
+        &self,
+        sh: &Shared,
+        query: &str,
+        version: MappingVersion,
+        clean: bool,
+    ) -> Result<Program> {
         let mapping = if clean {
-            let held = lock(&self.shared.mapping)
+            let held = lock(&sh.mapping)
                 .as_ref()
                 .filter(|(v, _)| *v == version)
                 .map(|(_, m)| m.clone());
             match held {
                 Some(m) => m,
                 None => {
-                    let m = Arc::new(catalog::mapping(&self.conn, self.shared.declared.as_ref())?);
-                    *lock(&self.shared.mapping) = Some((version, m.clone()));
+                    let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+                    *lock(&sh.mapping) = Some((version, m.clone()));
                     m
                 }
             }
         } else {
-            Arc::new(catalog::mapping(&self.conn, self.shared.declared.as_ref())?)
+            Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?)
         };
         Ok(humemdb_cypher::compile(
             query,
@@ -565,11 +874,6 @@ impl Connection {
             rows,
             notices: program.notes.iter().map(notice).collect(),
         })
-    }
-
-    /// The counts of the program cache of the database.
-    pub fn cache_stats(&self) -> CacheStats {
-        lock(&self.shared.programs).stats()
     }
 }
 

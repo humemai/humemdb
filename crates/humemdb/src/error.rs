@@ -26,6 +26,13 @@ pub enum Error {
     Open(String),
     /// A compiled program with a step or check this version cannot run.
     Program(String),
+    /// A call the handle cannot take where it was made, with the fix: a statement on the
+    /// `Database` from inside its own transaction block, or SQL that begins or ends a
+    /// transaction where the handle manages it.
+    Misuse(String),
+    /// For a transaction block to return when it wants its transaction rolled back; the text
+    /// is the caller's reason.
+    Rollback(String),
 }
 
 impl fmt::Display for Error {
@@ -50,6 +57,8 @@ impl fmt::Display for Error {
             ),
             Error::Open(e) => write!(f, "open: {e}"),
             Error::Program(e) => write!(f, "program: {e}"),
+            Error::Misuse(e) => write!(f, "misuse: {e}"),
+            Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
         }
     }
 }

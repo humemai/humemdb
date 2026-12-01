@@ -10,9 +10,9 @@
 //! Per workload it records the load time and the file size, per part the peak RSS.
 //!
 //! With `--warm 1` (#131) it measures only the end-to-end time of each pair, with the compiled
-//! side through the `humemdb` `Database` and its connection's `cypher()`, whose cache of
-//! compiled programs is warmed by one untimed call per statement; the hand-written side is the
-//! same as in the cold arm. It records the cache's hits and misses around the timed calls and
+//! side through `humemdb`'s `Database::cypher()`, which runs a read on one of the handle's
+//! read-only connections, and whose cache of compiled programs is warmed by one untimed call
+//! per statement; the hand-written side is the same as in the cold arm. It records the cache's hits and misses around the timed calls and
 //! fails when a timed call does not hit.
 //!
 //! Usage: `humemdb-overhead --part <part> --out <file.jsonl> [--budget-ms N] [--dir D]
@@ -418,7 +418,7 @@ enum Source<'a> {
     Cypher(&'a str, &'a Adapted, &'a Value),
     Sql(&'a str, &'a Binds),
     Database(
-        &'a humemdb::Connection,
+        &'a humemdb::Database,
         &'a str,
         &'a [(&'a str, humemdb::Value)],
     ),
@@ -460,10 +460,11 @@ impl E2e {
 
 fn e2e_one(db: &Connection, src: &Source<'_>, acc: &mut E2e) -> Result<u64, String> {
     let err = |e: rusqlite::Error| e.to_string();
-    if let Source::Database(conn, q, params) = src {
-        // one call: savepoint, cache lookup, binds, step, rows to owned values; no parts
+    if let Source::Database(hdb, q, params) = src {
+        // one call: a reader from the handle's pool, savepoint, cache lookup, binds, step,
+        // rows to owned values; no parts
         let t0 = Instant::now();
-        let rows = conn.cypher(q, params).map_err(|e| e.to_string())?;
+        let rows = hdb.cypher(q, params).map_err(|e| e.to_string())?;
         let ns = t0.elapsed().as_nanos() as u64;
         drop(std::hint::black_box(rows));
         acc.total.push(ns);
@@ -595,18 +596,16 @@ struct Ctx<'a> {
 }
 
 /// The warm arm's handle on a workload's file: a `Database` with the workload's own mapping
-/// declared, so that it compiles the same SQL as the cold arm, and one connection.
+/// declared, so that it compiles the same SQL as the cold arm. Its reads run on its readers.
 struct Warm {
     db: humemdb::Database,
-    conn: humemdb::Connection,
 }
 
 impl Warm {
     fn open(file: &Path, ad: &Adapted) -> Result<Warm, String> {
         let options = humemdb::Options::with_mapping(ad.mapping.clone());
         let db = humemdb::Database::open_with(file, options).map_err(|e| e.to_string())?;
-        let conn = db.connect().map_err(|e| e.to_string())?;
-        Ok(Warm { db, conn })
+        Ok(Warm { db })
     }
 }
 
@@ -661,7 +660,7 @@ fn measure_warm(
         .map(|(k, v)| (k.as_str(), humemdb::Value::from_json(v.clone())))
         .collect();
     let before = w.db.cache_stats();
-    let first = w.conn.cypher(&p.cypher, &params);
+    let first = w.db.cypher(&p.cypher, &params);
     let warmed = w.db.cache_stats();
     let (c, h) = (answer(&sql, &binds), answer(hand, &hand_binds));
     let (c, h, first) = match (c, h, first) {
@@ -686,7 +685,7 @@ fn measure_warm(
         rec["hand"] = json!({"sql": hand, "rows": h.0, "digest": h.1});
         return write(cx, &rec);
     }
-    let a = Source::Database(&w.conn, &p.cypher, &params);
+    let a = Source::Database(&w.db, &p.cypher, &params);
     let b = Source::Sql(hand, &hand_binds);
     let (ea, eb) = e2e_timing(db, &a, Some(&b), cx.cfg.budget_ns)?;
     let after = w.db.cache_stats();

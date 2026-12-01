@@ -1,0 +1,18 @@
+INSERT INTO Tag(id, name) VALUES (1, 'alpha'), (2, 'beta');
+INSERT INTO Slug(id, slug) VALUES (1, 'a'), (2, 'b');
+INSERT INTO Muted(id, text) VALUES (1, 'one');
+INSERT INTO Shout(id, text) VALUES (1, 'LOUD');
+INSERT INTO Word(name, uses) VALUES ('alice', 1);
+INSERT INTO Loose(code, v) VALUES ('x', 1);
+INSERT INTO Folder(id, name) VALUES (1, 'inbox'), (2, 'empty');
+INSERT INTO File(id, name, folder_id) VALUES (1, 'a.txt', 1), (2, 'b.txt', 1);
+INSERT INTO Owner(id, name) VALUES (1, 'Ada');
+INSERT INTO Task(id, title, owner_id) VALUES (1, 'write', 1);
+INSERT INTO Score(id, value) VALUES (1, 1.5);
+INSERT INTO audit(entry) VALUES ('start');
+CREATE TRIGGER muted_insert BEFORE INSERT ON Muted BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER muted_update BEFORE UPDATE ON Muted BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER muted_delete BEFORE DELETE ON Muted BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER shout_insert AFTER INSERT ON Shout BEGIN UPDATE Shout SET text = upper(new.text) WHERE id = new.id; END;
+CREATE TRIGGER shout_update AFTER UPDATE OF text ON Shout WHEN new.text <> upper(new.text) BEGIN UPDATE Shout SET text = upper(new.text) WHERE id = new.id; END;
+CREATE TRIGGER score_audit AFTER UPDATE ON Score BEGIN INSERT INTO audit(entry) VALUES ('score ' || new.id); END;

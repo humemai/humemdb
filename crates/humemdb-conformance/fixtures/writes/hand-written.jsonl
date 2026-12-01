@@ -1,0 +1,113 @@
+{"id": "semantics.create_node", "fixture": "toy", "title": "CREATE of a node is one INSERT", "statement": "CREATE (:Person {id: 7, name: 'Gus'})"}
+{"id": "semantics.create_edge_table", "fixture": "toy", "title": "CREATE of a relationship backed by an edge table is one INSERT per matched pair", "statement": "MATCH (a:Person {id: 5}), (b:Person) WHERE b.id < 3 CREATE (a)-[:KNOWS {id: 100 + b.id, since: 2026}]->(b)"}
+{"id": "semantics.create_fk_edge", "fixture": "toy", "title": "CREATE of a foreign-key relationship is an UPDATE of an empty column", "statement": "MATCH (p:Person {id: 3}), (c:City {id: 3}) CREATE (p)-[:LIVES_IN]->(c)"}
+{"id": "semantics.delete_edge", "fixture": "toy", "title": "DELETE of an edge-table relationship deletes its row", "statement": "MATCH (:Person {id: 1})-[r:KNOWS]->(:Person {id: 2}) DELETE r"}
+{"id": "semantics.delete_fk_edge", "fixture": "toy", "title": "DELETE of a foreign-key relationship sets the column to null", "statement": "MATCH (:Person {id: 1})-[r:LIVES_IN]->(:City) DELETE r"}
+{"id": "semantics.set_property", "fixture": "toy", "title": "SET of a property is an UPDATE", "statement": "MATCH (p:Person) WHERE p.age > 28 SET p.age = p.age + 1"}
+{"id": "semantics.set_null", "fixture": "toy", "title": "SET to null and REMOVE clear the column", "statement": "MATCH (p:Person {id: 1}) SET p.age = null"}
+{"id": "semantics.set_item_order", "fixture": "toy", "title": "SET items apply from left to right, a later item sees an earlier one", "statement": "MATCH (a:Person {id:1}), (b:Person {id:3}) SET a.age = b.age, b.age = a.age"}
+{"id": "semantics.detach_delete", "fixture": "toy", "title": "DETACH DELETE removes incident rows first, then the node", "statement": "MATCH (p:Person {id: 1}) DETACH DELETE p"}
+{"id": "semantics.delete_connected", "fixture": "toy", "title": "DELETE of a node that has relationships is an error", "statement": "MATCH (p:Person {id: 1}) DELETE p"}
+{"id": "semantics.delete_fk_only", "fixture": "toy", "title": "a node whose only relationship is its own foreign key is still connected", "statement": "MATCH (p:Person {id: 6}) DELETE p"}
+{"id": "semantics.delete_target_fk", "fixture": "toy", "title": "DETACH DELETE of a foreign-key target nulls the referencing column", "statement": "MATCH (c:City {id: 1}) DETACH DELETE c"}
+{"id": "semantics.merge_node_create", "fixture": "toy", "title": "MERGE on a unique key creates when absent", "statement": "MERGE (c:City {name: 'Leiden'}) ON CREATE SET c.id = 4 ON MATCH SET c.name = 'x'"}
+{"id": "semantics.merge_node_match", "fixture": "toy", "title": "MERGE on a unique key matches when present", "statement": "MERGE (c:City {name: 'Delft'}) ON CREATE SET c.id = 4 ON MATCH SET c.name = 'Delft!'"}
+{"id": "semantics.merge_rows", "fixture": "toy", "title": "MERGE for several input rows creates once", "statement": "UNWIND ['Leiden', 'Leiden', 'Delft'] AS n MERGE (c:City {name: n}) ON CREATE SET c.id = 4"}
+{"id": "semantics.merge_edge", "fixture": "toy", "title": "MERGE of a relationship between bound nodes inserts when no match exists", "statement": "MATCH (a:Person {id: 4}), (b:Person {id: 5}) MERGE (a)-[r:KNOWS {since: 2026}]->(b) ON CREATE SET r.id = 200"}
+{"id": "report.second_set", "fixture": "toy", "title": "AGE 2629: a second SET of one entity", "statement": "MATCH (p:Person {id: 1}) SET p.age = 1 SET p.name = 'x' RETURN p.age AS age, p.name AS name"}
+{"id": "report.write_before_empty_read", "fixture": "toy", "title": "AGE 2494: a write before a read that finds nothing", "statement": "CREATE (:City {id: 4, name: 'Leiden'}) WITH 1 AS one MATCH (p:Person {id: 99}) RETURN p.id AS id"}
+{"id": "report.merge_on_create_again", "fixture": "toy", "title": "AGE 2620: MERGE of an entity the same statement created", "statement": "UNWIND [4, 5] AS i MERGE (c:City {name: 'Leiden'}) ON CREATE SET c.id = i ON MATCH SET c.id = c.id + 10 RETURN i, c.id AS id"}
+{"id": "report.merge_repeated_keys", "fixture": "toy", "title": "LadybugDB 1418: MERGE over UNWIND rows that repeat a key", "statement": "UNWIND ['Leiden', 'Leiden', 'Delft', 'Leiden'] AS n MERGE (c:City {name: n}) ON CREATE SET c.id = 4 RETURN n, c.id AS id"}
+{"id": "report.read_between_writes", "fixture": "toy", "title": "Memgraph 5072: a read between two writes", "statement": "CREATE (:City {id: 4, name: 'Leiden'}) WITH 1 AS one MATCH (c:City) WITH count(c) AS n CREATE (:City {id: 5, name: 'Gouda'}) RETURN n"}
+{"id": "report.merge_after_delete", "fixture": "toy", "title": "FalkorDB 3576: MERGE after the relationship was deleted", "statement": "MATCH (a:Person {id: 4})-[r:KNOWS]->(b:Person {id: 1}) DELETE r WITH a, b MERGE (a)-[s:KNOWS {id: 15}]->(b) ON CREATE SET s.since = 1 ON MATCH SET s.since = 2 RETURN s.since AS since"}
+{"id": "report.plain_delete_keeps_relationships", "fixture": "toy", "title": "FalkorDB 2573: DELETE of a node that has only an incoming relationship", "statement": "MATCH (c:City {id: 2}) DELETE c"}
+{"id": "record.return_after_sets", "fixture": "toy", "title": "RETURN after two SETs of one property", "statement": "MATCH (p:Person {id: 1}) SET p.age = 31 SET p.age = p.age + 1 RETURN p.age AS age, p"}
+{"id": "record.return_after_rows", "fixture": "toy", "title": "RETURN per row after several rows wrote one entity", "statement": "UNWIND [1, 2, 3] AS x MATCH (p:Person {id: 1}) SET p.age = p.age + x RETURN x, p.age AS age"}
+{"id": "record.return_old_and_new", "fixture": "toy", "title": "a value projected before the write, and the entity after it", "statement": "MATCH (p:Person {id: 1}) WITH p, p.age AS before SET p.age = 99 REMOVE p.name RETURN before, p.age AS after, p.name AS name, p"}
+{"id": "record.return_aggregate_after_writes", "fixture": "toy", "title": "an aggregate and a LIMIT after writes", "statement": "MATCH (p:Person) SET p.age = 1 RETURN count(p) AS n, sum(p.age) AS s"}
+{"id": "record.return_limit_after_writes", "fixture": "toy", "title": "LIMIT in RETURN does not limit the writes", "statement": "MATCH (p:Person) SET p.age = p.id RETURN p.id AS id ORDER BY id LIMIT 2"}
+{"id": "record.two_rows_two_values", "fixture": "toy", "title": "two rows set one property to different values", "statement": "UNWIND [1, 2] AS v MATCH (p:Person {id: 1}) SET p.age = v RETURN v, p.age AS age"}
+{"id": "record.two_matches_two_values", "fixture": "toy", "title": "two matches of one target, no defined order", "statement": "MATCH (p:Person {id: 1}), (c:City) SET p.age = c.id RETURN p.age AS age"}
+{"id": "record.deleted_node", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN p"}
+{"id": "record.deleted_node_property", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN p.name AS v"}
+{"id": "record.deleted_node_labels", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN labels(p) AS v"}
+{"id": "record.deleted_node_properties", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN properties(p) AS v"}
+{"id": "record.deleted_node_id_function", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN id(p) AS v"}
+{"id": "record.deleted_node_count", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN count(p) AS v"}
+{"id": "record.deleted_node_is_null", "fixture": "toy", "title": "a deleted node in RETURN", "statement": "MATCH (p:Person {id: 5}) DELETE p RETURN p IS NULL AS v"}
+{"id": "record.deleted_relationship", "fixture": "toy", "title": "a deleted relationship in RETURN", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() DELETE r RETURN r"}
+{"id": "record.deleted_relationship_property", "fixture": "toy", "title": "a deleted relationship in RETURN", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() DELETE r RETURN r.since AS v"}
+{"id": "record.deleted_relationship_type", "fixture": "toy", "title": "a deleted relationship in RETURN", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() DELETE r RETURN type(r) AS v"}
+{"id": "record.deleted_relationship_count", "fixture": "toy", "title": "a deleted relationship in RETURN", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() DELETE r RETURN count(r) AS v"}
+{"id": "record.deleted_relationship_end", "fixture": "toy", "title": "a deleted relationship in RETURN", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() DELETE r RETURN endNode(r) AS v"}
+{"id": "record.set_after_delete", "fixture": "toy", "title": "SET on a deleted node", "statement": "MATCH (p:Person {id: 5}) DELETE p SET p.age = 1"}
+{"id": "record.delete_twice", "fixture": "toy", "title": "one node deleted twice in a clause", "statement": "MATCH (p:Person {id: 5}) DELETE p, p"}
+{"id": "record.delete_rows_repeat", "fixture": "toy", "title": "one relationship matched twice and deleted", "statement": "MATCH (:Person {id: 3})-[r:KNOWS]-() DELETE r"}
+{"id": "record.delete_null_node", "fixture": "toy", "title": "DELETE of an unmatched node", "statement": "OPTIONAL MATCH (p:Person {id: 99}) DELETE p RETURN p"}
+{"id": "record.detach_delete_null", "fixture": "toy", "title": "DETACH DELETE of an unmatched node", "statement": "OPTIONAL MATCH (p:Person {id: 99}) DETACH DELETE p RETURN count(*) AS n"}
+{"id": "record.delete_null_relationship", "fixture": "toy", "title": "DELETE of an unmatched relationship", "statement": "MATCH (p:Person {id: 5}) OPTIONAL MATCH (p)-[r:KNOWS]->() DELETE r RETURN r"}
+{"id": "record.delete_null_literal", "fixture": "toy", "title": "DELETE null", "statement": "DELETE null"}
+{"id": "record.set_null_target", "fixture": "toy", "title": "SET and REMOVE on a null target", "statement": "OPTIONAL MATCH (p:Person {id: 99}) SET p.age = 1, p += {name: 'x'} REMOVE p.age RETURN p"}
+{"id": "record.create_rel_null_end", "fixture": "toy", "title": "CREATE of a relationship to an unmatched node", "statement": "MATCH (p:Person {id: 3}) OPTIONAL MATCH (c:City {id: 99}) CREATE (p)-[:LIVES_IN]->(c)"}
+{"id": "record.create_rel_null_start", "fixture": "toy", "title": "CREATE of a relationship from an unmatched node", "statement": "OPTIONAL MATCH (a:Person {id: 99}) MATCH (b:Person {id: 1}) CREATE (a)-[:KNOWS {id: 300}]->(b)"}
+{"id": "record.merge_rel_null_end", "fixture": "toy", "title": "MERGE of a relationship to an unmatched node", "statement": "MATCH (p:Person {id: 3}) OPTIONAL MATCH (c:City {id: 99}) MERGE (p)-[:LIVES_IN]->(c)"}
+{"id": "record.create_rel_null_second_row", "fixture": "toy", "title": "the second row has a null end: nothing of the first stays", "statement": "UNWIND [1, 99] AS i OPTIONAL MATCH (c:City {id: i}) MATCH (p:Person {id: 3}) CREATE (p)-[:LIVES_IN]->(c)"}
+{"id": "record.delete_leaves_relationships", "fixture": "toy", "title": "DELETE of a node that keeps relationships", "statement": "MATCH (p:Person {id: 4}) DELETE p RETURN 1 AS one"}
+{"id": "record.delete_node_then_relationships", "fixture": "toy", "title": "the node first, its relationships in a later clause", "statement": "MATCH (p:Person {id: 4})-[r]-() DELETE p DELETE r"}
+{"id": "record.delete_node_and_some_relationships", "fixture": "toy", "title": "the node and one of its two relationships", "statement": "MATCH (p:Person {id: 4})-[r:KNOWS]->() DELETE p, r"}
+{"id": "record.block_delete_across_statements", "fixture": "toy", "title": "a node in one statement of a block, its relationship in the next", "block": [{"statement": "MATCH (c:City {id: 2}) DELETE c"}, {"statement": "MATCH (:Person {id: 2})-[r:LIVES_IN]->() DELETE r"}]}
+{"id": "record.block_delete_never_cleaned", "fixture": "toy", "title": "a block commits with a relationship left", "block": [{"statement": "MATCH (p:Person {id: 4}) DELETE p"}]}
+{"id": "record.block_constraint_error", "fixture": "toy", "title": "a constraint error in the second of three statements", "block": [{"statement": "CREATE (:City {id: 4, name: 'Leiden'})"}, {"statement": "CREATE (:City {id: 5, name: 'Delft'})"}, {"statement": "CREATE (:City {id: 6, name: 'Gouda'})"}]}
+{"id": "record.block_runtime_error", "fixture": "toy", "title": "a division by zero in the second of three statements", "block": [{"statement": "CREATE (:City {id: 4, name: 'Leiden'})"}, {"statement": "MATCH (p:Person {id: 1}) SET p.age = 1 / 0"}, {"statement": "MATCH (c:City) RETURN count(c) AS n"}]}
+{"id": "record.block_syntax_error", "fixture": "toy", "title": "a syntax error in the second of two statements", "block": [{"statement": "CREATE (:City {id: 4, name: 'Leiden'})"}, {"statement": "CREATE ("}]}
+{"id": "record.block_reads_own_writes", "fixture": "toy", "title": "a block that succeeds", "block": [{"statement": "CREATE (:City {id: 4, name: 'Leiden'})"}, {"statement": "MATCH (p:Person {id: 3}), (c:City {id: 4}) CREATE (p)-[:LIVES_IN]->(c)"}, {"statement": "MATCH (p:Person {id: 3})-[:LIVES_IN]->(c) RETURN c.name AS name"}]}
+{"id": "atomic.create_last_row", "fixture": "toy", "title": "a repeated key in the last row of a CREATE", "statement": "UNWIND [4, 5, 4] AS i CREATE (:City {id: i, name: 'c' + toString(i)})"}
+{"id": "atomic.set_last_row", "fixture": "toy", "title": "a division by zero in the last row of a SET", "statement": "MATCH (p:Person) WITH p ORDER BY p.id SET p.age = 10 / (p.id - 6)"}
+{"id": "atomic.second_clause", "fixture": "toy", "title": "the second write clause fails", "statement": "CREATE (:City {id: 4, name: 'Leiden'}) CREATE (:City {id: 5, name: 'Delft'})"}
+{"id": "atomic.merge_on_match_fails", "fixture": "toy", "title": "ON MATCH of the last row fails", "statement": "UNWIND ['Leiden', 'Delft'] AS n MERGE (c:City {name: n}) ON CREATE SET c.id = 4 ON MATCH SET c.id = 1"}
+{"id": "form.create_node_returns", "fixture": "toy", "title": "CREATE returns the node", "statement": "CREATE (c:City {id: $id, name: $name}) RETURN c, c.name AS name", "params": {"id": 4, "name": "Leiden"}}
+{"id": "form.create_null_property", "fixture": "toy", "title": "a property given as null is not set", "statement": "CREATE (p:Person {id: 7, name: 'Gus', age: null}) RETURN p"}
+{"id": "form.create_per_row", "fixture": "toy", "title": "CREATE runs once per row", "statement": "MATCH (c:City) CREATE (:Person {id: 100 + c.id, name: c.name})"}
+{"id": "form.create_no_rows", "fixture": "toy", "title": "no row, no write", "statement": "MATCH (p:Person {id: 99}) CREATE (:City {id: 4, name: 'Leiden'})"}
+{"id": "form.create_path", "fixture": "toy", "title": "CREATE of two nodes and a relationship", "statement": "CREATE (p:Person {id: 7, name: 'Gus'})-[:LIVES_IN]->(c:City {id: 4, name: 'Leiden'}) RETURN p.id AS p, c.id AS c"}
+{"id": "form.create_rel_returns", "fixture": "toy", "title": "CREATE returns the relationship", "statement": "MATCH (a:Person {id: 5}), (b:Person {id: 6}) CREATE (a)-[r:KNOWS {id: 200, since: 2026}]->(b) RETURN r"}
+{"id": "form.set_same_value", "fixture": "toy", "title": "SET of the value a property has", "statement": "MATCH (p:Person {id: 1}) SET p.age = 30"}
+{"id": "form.set_null_absent", "fixture": "toy", "title": "SET to null of an absent property", "statement": "MATCH (p:Person {id: 2}) SET p.age = null"}
+{"id": "form.remove_property", "fixture": "toy", "title": "REMOVE of a property", "statement": "MATCH (p:Person {id: 1}) REMOVE p.age RETURN p"}
+{"id": "form.remove_unknown", "fixture": "toy", "title": "REMOVE of a property no node has", "statement": "MATCH (p:Person {id: 1}) REMOVE p.nickname RETURN p"}
+{"id": "form.set_add_map", "fixture": "toy", "title": "SET += map keeps other properties", "statement": "MATCH (p:Person {id: 1}) SET p += $m RETURN p", "params": {"m": {"name": "Al", "age": null}}}
+{"id": "form.set_add_empty_map", "fixture": "toy", "title": "SET += empty map", "statement": "MATCH (p:Person {id: 1}) SET p += {} RETURN p"}
+{"id": "form.set_replace_map", "fixture": "toy", "title": "SET = map removes other properties", "statement": "MATCH (p:Person {id: 1}) SET p = {id: 1, name: 'Al'} RETURN p"}
+{"id": "form.set_relationship", "fixture": "toy", "title": "SET of a relationship property", "statement": "MATCH ()-[r:KNOWS {id: 10}]->() SET r.since = 1999 RETURN r.since AS since"}
+{"id": "form.set_new_property", "fixture": "toy", "title": "SET of a property the table has no column for", "statement": "MATCH (p:Person {id: 1}) SET p.nickname = 'Al' RETURN p"}
+{"id": "form.set_other_type", "fixture": "toy", "title": "SET of another type", "statement": "MATCH (p:Person {id: 1}) SET p.age = 'old' RETURN p.age AS age"}
+{"id": "form.set_label", "fixture": "toy", "title": "SET of a label", "statement": "MATCH (p:Person {id: 1}) SET p:Admin RETURN labels(p) AS l"}
+{"id": "form.set_key", "fixture": "toy", "title": "SET of a key", "statement": "MATCH (p:Person {id: 6}) SET p.id = 60 RETURN p.id AS id"}
+{"id": "form.detach_delete_relationships", "fixture": "toy", "title": "DETACH DELETE of two nodes that share relationships", "statement": "MATCH (p:Person) WHERE p.id IN [1, 2] DETACH DELETE p"}
+{"id": "form.merge_node_return", "fixture": "toy", "title": "MERGE returns the matched node", "statement": "MERGE (c:City {name: 'Delft'}) RETURN c"}
+{"id": "form.merge_null", "fixture": "toy", "title": "MERGE on a null property", "statement": "MERGE (c:City {name: null}) RETURN c"}
+{"id": "form.merge_match_many", "fixture": "toy", "title": "MERGE binds every match", "statement": "MATCH (a:Person {id: 1}), (b:Person {id: 2}) MERGE (a)-[r:KNOWS]->(b) ON MATCH SET r.since = 2000 RETURN r.id AS id, r.since AS since"}
+{"id": "form.merge_rel_create", "fixture": "toy", "title": "MERGE of a relationship that is absent", "statement": "MATCH (a:Person {id: 5}), (b:Person {id: 6}) MERGE (a)-[r:KNOWS {id: 200}]->(b) ON CREATE SET r.since = 1 RETURN r"}
+{"id": "form.merge_foreign_key", "fixture": "toy", "title": "MERGE of a second foreign key relationship", "statement": "MATCH (p:Person {id: 1}), (c:City {id: 2}) MERGE (p)-[:LIVES_IN]->(c)"}
+{"id": "form.create_foreign_key_occupied", "fixture": "toy", "title": "CREATE where the foreign key column is full", "statement": "MATCH (p:Person {id: 1}), (c:City {id: 2}) CREATE (p)-[:LIVES_IN]->(c)"}
+{"id": "hostile.replace_create", "fixture": "hostile", "title": "ON CONFLICT REPLACE: a repeated unique value", "statement": "CREATE (:Tag {id: 3, name: 'alpha'})"}
+{"id": "hostile.replace_set", "fixture": "hostile", "title": "ON CONFLICT REPLACE: SET to a taken value", "statement": "MATCH (t:Tag {id: 2}) SET t.name = 'alpha'"}
+{"id": "hostile.replace_key", "fixture": "hostile", "title": "a repeated key", "statement": "CREATE (:Tag {id: 1, name: 'gamma'})"}
+{"id": "hostile.ignore_create", "fixture": "hostile", "title": "ON CONFLICT IGNORE: a repeated unique value", "statement": "CREATE (s:Slug {id: 3, slug: 'a'}) RETURN s.id AS id"}
+{"id": "hostile.ignore_set", "fixture": "hostile", "title": "ON CONFLICT IGNORE: SET to a taken value", "statement": "MATCH (s:Slug {id: 2}) SET s.slug = 'a' RETURN s.slug AS slug"}
+{"id": "hostile.trigger_ignore_create", "fixture": "hostile", "title": "RAISE(IGNORE) on insert", "statement": "CREATE (m:Muted {id: 2, text: 'two'}) RETURN m.id AS id"}
+{"id": "hostile.trigger_ignore_set", "fixture": "hostile", "title": "RAISE(IGNORE) on update", "statement": "MATCH (m:Muted {id: 1}) SET m.text = 'changed' RETURN m.text AS text"}
+{"id": "hostile.trigger_ignore_delete", "fixture": "hostile", "title": "RAISE(IGNORE) on delete", "statement": "MATCH (m:Muted {id: 1}) DELETE m"}
+{"id": "hostile.trigger_rewrites_create", "fixture": "hostile", "title": "a trigger rewrites an inserted value", "statement": "CREATE (s:Shout {id: 2, text: 'quiet'}) RETURN s.text AS text"}
+{"id": "hostile.trigger_rewrites_set", "fixture": "hostile", "title": "a trigger rewrites an updated value", "statement": "MATCH (s:Shout {id: 1}) SET s.text = 'quiet' RETURN s.text AS text"}
+{"id": "hostile.trigger_other_work", "fixture": "hostile", "title": "a trigger writes another table", "statement": "MATCH (s:Score {id: 1}) SET s.value = 2.5 RETURN s.value AS v"}
+{"id": "hostile.nocase_key_match", "fixture": "hostile", "title": "a NOCASE key matches exactly", "statement": "MATCH (w:Word {name: 'ALICE'}) SET w.uses = 9 RETURN w.name AS name"}
+{"id": "hostile.nocase_key_merge", "fixture": "hostile", "title": "MERGE over a NOCASE key", "statement": "MERGE (w:Word {name: 'ALICE'}) ON CREATE SET w.uses = 1 ON MATCH SET w.uses = w.uses + 1 RETURN w.name AS name, w.uses AS uses"}
+{"id": "hostile.nocase_key_merge_match", "fixture": "hostile", "title": "MERGE of the stored spelling", "statement": "MERGE (w:Word {name: 'alice'}) ON CREATE SET w.uses = 1 ON MATCH SET w.uses = w.uses + 1 RETURN w.name AS name, w.uses AS uses"}
+{"id": "hostile.null_text_key", "fixture": "hostile", "title": "a node without its nullable text key", "statement": "CREATE (l:Loose {v: 2}) RETURN l"}
+{"id": "hostile.cascade_delete", "fixture": "hostile", "title": "a node that a cascading foreign key points to", "statement": "MATCH (f:Folder {id: 1}) DELETE f"}
+{"id": "hostile.cascade_detach_delete", "fixture": "hostile", "title": "DETACH DELETE keeps the nodes a cascade would remove", "statement": "MATCH (f:Folder {id: 1}) DETACH DELETE f"}
+{"id": "hostile.deferred_detach_delete", "fixture": "hostile", "title": "DETACH DELETE of the target of a NOT NULL deferred key", "statement": "MATCH (o:Owner {id: 1}) DETACH DELETE o"}
+{"id": "hostile.deferred_create_without", "fixture": "hostile", "title": "a node without its NOT NULL relationship", "statement": "CREATE (:Task {id: 2, title: 'alone'})"}
+{"id": "hostile.deferred_create_with", "fixture": "hostile", "title": "a node and its NOT NULL relationship in two clauses", "statement": "MATCH (o:Owner {id: 1}) CREATE (t:Task {id: 2, title: 'read'}) CREATE (t)-[:OWNED_BY]->(o)"}
+{"id": "hostile.integer_into_float", "fixture": "hostile", "title": "an integer written to a float property", "statement": "MATCH (s:Score {id: 1}) SET s.value = 2 RETURN s.value AS v"}

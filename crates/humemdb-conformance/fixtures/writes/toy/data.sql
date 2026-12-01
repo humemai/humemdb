@@ -1,0 +1,16 @@
+INSERT INTO "city" ("id", "name") VALUES (1, 'Amsterdam');
+INSERT INTO "city" ("id", "name") VALUES (2, 'Utrecht');
+INSERT INTO "city" ("id", "name") VALUES (3, 'Delft');
+INSERT INTO "person" ("id", "name", "age", "city_id") VALUES (1, 'Alice', 30, 1);
+INSERT INTO "person" ("id", "name", "age", "city_id") VALUES (2, 'bob', NULL, 2);
+INSERT INTO "person" ("id", "name", "age", "city_id") VALUES (3, 'Émile', 25, NULL);
+INSERT INTO "person" ("id", "name", "age", "city_id") VALUES (4, 'Dana_100%', 30, 1);
+INSERT INTO "person" ("id", "name", "age", "city_id") VALUES (5, 'Eve', 41, NULL);
+INSERT INTO "person" ("id", "name", "age", "city_id") VALUES (6, 'Fay', 50, 3);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (10, 1, 2, 2020);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (11, 1, 2, 2021);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (12, 2, 3, 2019);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (13, 3, 1, NULL);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (14, 3, 3, 2022);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (15, 4, 1, 2018);
+INSERT INTO "knows" ("id", "a", "b", "since") VALUES (16, 2, 1, 2023);

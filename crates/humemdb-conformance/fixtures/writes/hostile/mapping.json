@@ -1,0 +1,280 @@
+{
+ "nodes": [
+  {
+   "table": "Tag",
+   "labels": [
+    "Tag"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Slug",
+   "labels": [
+    "Slug"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "slug",
+     "column": "slug",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Muted",
+   "labels": [
+    "Muted"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Shout",
+   "labels": [
+    "Shout"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Word",
+   "labels": [
+    "Word"
+   ],
+   "key": [
+    "name"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "uses",
+     "column": "uses",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "table": "Loose",
+   "labels": [
+    "Loose"
+   ],
+   "key": [
+    "code"
+   ],
+   "properties": [
+    {
+     "name": "code",
+     "column": "code",
+     "type": "string"
+    },
+    {
+     "name": "v",
+     "column": "v",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "table": "Folder",
+   "labels": [
+    "Folder"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "File",
+   "labels": [
+    "File"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Owner",
+   "labels": [
+    "Owner"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Task",
+   "labels": [
+    "Task"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "title",
+     "column": "title",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "Score",
+   "labels": [
+    "Score"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "value",
+     "column": "value",
+     "type": "float"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "IN_FOLDER",
+   "kind": "foreign_key",
+   "table": "File",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "File",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "Folder",
+    "columns": [
+     "folder_id"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "OWNED_BY",
+   "kind": "foreign_key",
+   "table": "Task",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "Task",
+    "columns": [
+     "id"
+    ]
+   },
+   "to": {
+    "table": "Owner",
+    "columns": [
+     "owner_id"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": []
+}

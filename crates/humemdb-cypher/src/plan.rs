@@ -1213,6 +1213,7 @@ impl Planner<'_> {
                 // a write plans its reading part only (`plan_write`)
                 Clause::Create { .. }
                 | Clause::Merge { .. }
+                | Clause::MergeRelationship { .. }
                 | Clause::Set(_)
                 | Clause::Delete { .. } => {
                     return Err(self.refuse(

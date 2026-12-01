@@ -52,7 +52,7 @@ write.remove.property,REMOVE n.p,v0,33,,,sets the column to null
 write.delete,DELETE,v0,48,,,refused while relationships exist
 write.detach_delete,DETACH DELETE,v0,9,,,refused where a referencing column is NOT NULL
 write.merge.node,"MERGE of one node on a unique key, ON CREATE, ON MATCH",v0,81,,yes,last write step; refused without a unique constraint
-write.merge.rel,MERGE of relationships and longer patterns,later,,,yes,
+write.merge.rel,MERGE of one relationship between two bound nodes,v0,,,yes,longer and undirected patterns refused
 write.multipart,several writing parts joined by WITH,later,,,,
 write.duckdb_postgres,writes on DuckDB or PostgreSQL,refused,,,,version 0 writes on SQLite only
 schema.index.create,CREATE INDEX ... IF NOT EXISTS on a property of a mapped label,v0,,,,"compiles to CREATE INDEX IF NOT EXISTS (#113); SQLite's IF NOT EXISTS is silent, so no notice says that the index was there"

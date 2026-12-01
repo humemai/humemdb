@@ -23,7 +23,8 @@ mod merging;
 mod removal;
 
 pub use linking::{Fill, Link};
-pub use merging::{Merge, merge};
+use merging::Last;
+pub use merging::{Made, Merge, merge};
 pub use removal::{Delete, GONE, Removal, delete};
 
 use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
@@ -31,8 +32,8 @@ use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
     self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
-    Expr, Func, MERGE_NODE, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE,
-    SetOp, Type, UnaryOp, VarId, VarKind,
+    Expr, Func, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY,
+    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -255,35 +256,56 @@ pub fn create<H: Host>(host: &mut H, create: &Create) -> Result<Created, Stopped
         for link in &create.relationships {
             match link {
                 Link::Row(insert) => insert_row(host, insert, &row, &mut done)?,
-                Link::Column(fill) => {
-                    let at = format!(
-                        "{}:{}: CREATE {}",
-                        fill.line, fill.column, fill.relationship
-                    );
-                    let failed = |error: H::Error| Stopped::Write {
-                        error,
-                        clause: format!("CREATE {}", fill.relationship),
-                        line: fill.line,
-                        column: fill.column,
-                    };
-                    run_before(host, &fill.before, &row, failed)?;
-                    host.rows(&fill.update, &row).map_err(failed)?;
-                    let changed = host.changes();
-                    if changed != 1 {
-                        return Err(Stopped::Refused {
-                            feature: CREATE_REL,
-                            fix: format!(
-                                "{at}: the update changed {changed} rows of the table {} where it must change one: a trigger may have skipped it; check the table's triggers",
-                                fill.table
-                            ),
-                        });
-                    }
-                    done.counters.relationships_created += 1;
-                }
+                Link::Column(fill) => fill_row(host, fill, &row, &mut done)?,
             }
         }
     }
     Ok(done)
+}
+
+/// The update that fills the columns of one foreign key relationship, for the held row `row`.
+fn fill_row<H: Host>(
+    host: &mut H,
+    fill: &Fill,
+    row: &[H::Value],
+    done: &mut Created,
+) -> Result<(), Stopped<H::Error>> {
+    let at = format!(
+        "{}:{}: {} {}",
+        fill.line,
+        fill.column,
+        verb(fill.feature),
+        fill.relationship
+    );
+    let failed = |error: H::Error| Stopped::Write {
+        error,
+        clause: format!("{} {}", verb(fill.feature), fill.relationship),
+        line: fill.line,
+        column: fill.column,
+    };
+    run_before(host, &fill.before, row, failed)?;
+    host.rows(&fill.update, row).map_err(failed)?;
+    let changed = host.changes();
+    if changed != 1 {
+        return Err(Stopped::Refused {
+            feature: fill.feature,
+            fix: format!(
+                "{at}: the update changed {changed} rows of the table {} where it must change one: a trigger may have skipped it; check the table's triggers",
+                fill.table
+            ),
+        });
+    }
+    done.counters.relationships_created += 1;
+    Ok(())
+}
+
+/// What a write is called in a message: `MERGE` or `CREATE`.
+fn verb(feature: &str) -> &'static str {
+    if feature.starts_with("write.merge") {
+        "MERGE"
+    } else {
+        "CREATE"
+    }
 }
 
 fn run_before<H: Host>(
@@ -321,11 +343,7 @@ fn insert_row<H: Host>(
     row: &[H::Value],
     done: &mut Created,
 ) -> Result<(), Stopped<H::Error>> {
-    let verb = if node.feature == MERGE_NODE {
-        "MERGE"
-    } else {
-        "CREATE"
-    };
+    let verb = verb(node.feature);
     let refused = |why: &str| Stopped::Refused {
         feature: node.feature,
         fix: format!("{}:{}: {verb} {}: {why}", node.line, node.column, node.node),
@@ -1539,9 +1557,9 @@ impl<'a> Writer<'a> {
         let mut filling: Vec<Written> = Vec::new();
         let mut linked = Vec::new();
         for (rel, edge) in fills {
-            let (steps, columns) = self.references(rel, edge, created)?;
+            let (steps, columns) = self.references(CREATE_REL, rel, edge, created)?;
             before.extend(steps);
-            linked.push(self.folded(rel, edge, &columns, created)?);
+            linked.push(self.folded(CREATE_REL, rel, edge, &columns, created)?);
             filling.extend(columns);
         }
         self.feature = feature;
@@ -1738,6 +1756,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
             Clause::Create { .. }
             | Clause::Merge { .. }
+            | Clause::MergeRelationship { .. }
             | Clause::Set(_)
             | Clause::Delete { .. } => {}
         }
@@ -2348,6 +2367,16 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Every relationship that the statement writes, where a `CREATE` or a `MERGE` does.
+fn all_links<'p, 'a>(parts: &'p [Part<'a>]) -> impl Iterator<Item = &'p linking::Linked<'a>> {
+    parts.iter().flat_map(Part::relationships).chain(
+        parts
+            .iter()
+            .filter_map(Part::merge)
+            .filter_map(|m| m.linked.as_ref()),
+    )
+}
+
 /// Whether a value of `properties` reads a node or a relationship.
 fn reads_entity(bound: &Bound, properties: &[(usize, Expr)]) -> bool {
     properties.iter().any(|(_, value)| {
@@ -2633,6 +2662,7 @@ pub(crate) fn compile(
                 c,
                 Clause::Create { .. }
                     | Clause::Merge { .. }
+                    | Clause::MergeRelationship { .. }
                     | Clause::Set(_)
                     | Clause::Delete { .. }
             )
@@ -2645,6 +2675,7 @@ pub(crate) fn compile(
         match c {
             Clause::Create { .. }
             | Clause::Merge { .. }
+            | Clause::MergeRelationship { .. }
             | Clause::Set(_)
             | Clause::Delete { .. }
                 if returning.is_none() =>
@@ -2705,6 +2736,7 @@ pub(crate) fn compile(
         .iter()
         .filter_map(|c| match c {
             Clause::Merge { node, .. } => Some(node.var),
+            Clause::MergeRelationship { rel, .. } => Some(rel.var),
             _ => None,
         })
         .collect();
@@ -2776,7 +2808,7 @@ pub(crate) fn compile(
                 }
                 let mut links = Vec::new();
                 for (rel, edge) in &place.links {
-                    let (link, relationship) = w.link(rel, edge, &new_nodes)?;
+                    let (link, relationship) = w.link(CREATE_REL, rel, edge, &new_nodes)?;
                     links.push(link);
                     linked.push(relationship);
                 }
@@ -2815,7 +2847,24 @@ pub(crate) fn compile(
                     ));
                 }
                 set_before |= !on_match.is_empty();
-                let merge = w.merge(node, *pattern, on_match, s, &new_nodes)?;
+                let merge = w.merge_node(node, *pattern, on_match, s, &new_nodes)?;
+                parts.push(Part::Merge(Box::new(merge)));
+            }
+            Clause::MergeRelationship {
+                rel,
+                pattern,
+                on_match,
+                ..
+            } => {
+                if set_before && reads_entity(bound, &rel.properties) {
+                    return Err(w.refuse_at(
+                        MERGE_REL,
+                        rel.span,
+                        "a MERGE after a SET cannot read a node or relationship yet: send it as a statement of its own, in the same transaction block".to_owned(),
+                    ));
+                }
+                set_before |= !on_match.is_empty();
+                let merge = w.merge_link(rel, *pattern, on_match, s, &new_nodes)?;
                 parts.push(Part::Merge(Box::new(merge)));
             }
             Clause::Delete {
@@ -2963,6 +3012,7 @@ pub(crate) fn compile(
         .chain(relationships.iter().map(|r| (r.rel.var, &r.rel.properties)))
         .chain(writes.iter().filter_map(|c| match c {
             Clause::Merge { node, .. } => Some((node.var, &node.properties)),
+            Clause::MergeRelationship { rel, .. } => Some((rel.var, &rel.properties)),
             _ => None,
         }));
     for (var, properties) in written {
@@ -2996,15 +3046,17 @@ pub(crate) fn compile(
         }
     }
     for part in parts.iter().filter_map(Part::merge) {
-        w.keys.insert(part.var);
-        let Some((column, _)) = part.step.insert.key.first() else {
+        // a row without a key could not be addressed
+        let (Last::Node, Made::Insert(insert)) = (&part.last, &part.step.made) else {
+            if part.keys().len() == 1 && matches!(part.last, Last::Edge { .. }) {
+                w.keys.insert(part.var);
+            }
             continue;
         };
-        matched.push((
-            part.step.insert.table.clone(),
-            column.clone(),
-            held_key(part.var, 0),
-        ));
+        w.keys.insert(part.var);
+        if let Some((column, _)) = insert.key.first() {
+            matched.push((insert.table.clone(), column.clone(), held_key(part.var, 0)));
+        }
     }
     let mut computes = Vec::new();
     for part in &mut parts {
@@ -3100,12 +3152,11 @@ pub(crate) fn compile(
     for (_, c) in parts.iter().flat_map(Part::nodes) {
         all.extend(c.insert.key.iter().map(|(_, k)| k.clone()));
     }
-    for r in parts.iter().flat_map(Part::relationships) {
+    for r in all_links(&parts) {
         all.extend(r.held.iter().cloned());
     }
     for merge in parts.iter().filter_map(Part::merge) {
-        // a statement may read the key of the node, which another list holds already
-        for (_, k) in &merge.step.insert.key {
+        for k in merge.keys() {
             if !all.contains(k) {
                 all.push(k.clone());
             }
@@ -3221,9 +3272,7 @@ pub(crate) fn compile(
     // the guards, over what the tables hold after every write
     // the rows by which each relationship that the statement creates is held: the new row of
     // an edge table, or the row at the start of a foreign key
-    let own_rows: Vec<(usize, Vec<(String, String)>)> = parts
-        .iter()
-        .flat_map(Part::relationships)
+    let own_rows: Vec<(usize, Vec<(String, String)>)> = all_links(&parts)
         .map(|r| {
             let source = &mapping.relationships[r.rel.source];
             let rows = if matches!(source.origin, RelationshipOrigin::ForeignKey { .. }) {
@@ -3269,35 +3318,76 @@ pub(crate) fn compile(
         .map(|p| (p.items(), p.merge().is_some()))
         .collect();
     steps.extend(final_read_back(&sets));
-    // a node that a MERGE inserted still holds what the insert wrote, but for what a later
-    // item changes
+    // what a MERGE inserted still holds what the insert wrote, but for what a later item
+    // changes, and what it found is still there
     for (i, part) in parts.iter().enumerate() {
         let Some(merge) = part.merge() else { continue };
-        let insert = &merge.step.insert;
+        let feature = merge.step.feature;
+        let table = &merge.step.table;
         let changed: Vec<&str> = parts[i..]
             .iter()
             .flat_map(Part::items)
-            .filter(|item| item.update.table.eq_ignore_ascii_case(&insert.table))
+            .filter(|item| item.update.table.eq_ignore_ascii_case(table))
             .flat_map(|item| item.update.columns.iter().map(|c| c.column.as_str()))
             .collect();
-        let mut same = vec![same_key("w", &insert.key)];
-        same.extend(
-            insert
-                .columns
-                .iter()
-                .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
-                .map(Written::kept),
+        let fix = format!(
+            "a row that the statement wrote into {table} does not hold what was written, or is gone: a trigger, or another part of the schema, changed or removed it; check the table's triggers"
         );
-        steps.push(check_step(refusal(
-            MERGE_NODE,
-            &format!("a row that the statement inserted into {} does not hold what was written: a trigger, or another part of the schema, changed or removed it; check the table's triggers", insert.table),
-            &format!(
-                "FROM {HELD_SQL} AS h WHERE h.{} IS NOT NULL AND (SELECT count(*) FROM main.{} AS w WHERE {}) <> 1",
-                quote(&merge.inserted),
-                quote(&insert.table),
-                same.join(" AND ")
-            ),
-        )));
+        match (&merge.last, &merge.step.made) {
+            (Last::Node, Made::Insert(insert)) => {
+                let mut same = vec![same_key("w", &insert.key)];
+                same.extend(
+                    insert
+                        .columns
+                        .iter()
+                        .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
+                        .map(Written::kept),
+                );
+                steps.push(check_step(refusal(
+                    feature,
+                    &fix,
+                    &format!(
+                        "FROM {HELD_SQL} AS h WHERE h.{} IS NOT NULL AND (SELECT count(*) FROM main.{} AS w WHERE {}) <> 1",
+                        quote(&merge.inserted),
+                        quote(table),
+                        same.join(" AND ")
+                    ),
+                )));
+            }
+            (Last::Edge { from, start, end }, Made::Insert(insert)) => {
+                let mut row = vec![same_key("w", &insert.key)];
+                row.extend(
+                    insert
+                        .columns
+                        .iter()
+                        .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
+                        .map(Written::kept),
+                );
+                let ends = format!("{} AND {}", same_key("a", start), same_key("b", end));
+                let exists = |row: &str, flag: &str| {
+                    format!(
+                        "h.{} IS NOT NULL AND (SELECT count(*) FROM {from} WHERE {row} AND {ends}) <> 1",
+                        quote(flag)
+                    )
+                };
+                // a row that this MERGE made is one relationship, with what it wrote; a row it
+                // found is still one relationship between the two nodes
+                steps.push(check_step(refusal(
+                    feature,
+                    &fix,
+                    &format!(
+                        "FROM {HELD_SQL} AS h WHERE {} OR {}",
+                        exists(&row.join(" AND "), &merge.inserted),
+                        exists(&row[0], &merge.found)
+                    ),
+                )));
+            }
+            (_, _) => {
+                if let Some(linked) = &merge.linked {
+                    steps.push(linked.read_back.clone());
+                }
+            }
+        }
     }
     // by table: the key of each insert, with the held column that is set on the rows that made
     // it, where not all do
@@ -3318,9 +3408,11 @@ pub(crate) fn compile(
             .push((&insert.key, None));
     }
     for merge in parts.iter().filter_map(Part::merge) {
-        keys.entry(&merge.step.insert.table)
-            .or_default()
-            .push((&merge.step.insert.key, Some(merge.inserted.as_str())));
+        if let Made::Insert(insert) = &merge.step.made {
+            keys.entry(&insert.table)
+                .or_default()
+                .push((&insert.key, Some(merge.inserted.as_str())));
+        }
     }
     for (table, inserts) in &keys {
         let columns: Vec<String> = (0..inserts[0].0.len()).map(|i| format!("c{i}")).collect();
@@ -3368,7 +3460,7 @@ pub(crate) fn compile(
     for item in parts.iter().flat_map(Part::items) {
         written.insert(&item.update.table);
     }
-    for r in parts.iter().flat_map(Part::relationships) {
+    for r in all_links(&parts) {
         written.insert(&r.table);
     }
     let tables: Vec<String> = written.iter().map(|t| text(t)).collect();
@@ -3384,7 +3476,7 @@ pub(crate) fn compile(
             tables.join(", ")
         ),
     });
-    for r in parts.iter().flat_map(Part::relationships) {
+    for r in all_links(&parts) {
         for notice in &r.notices {
             if !steps.contains(notice) {
                 steps.push(notice.clone());

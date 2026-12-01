@@ -170,6 +170,36 @@ fn the_judge_forgives_a_generated_key_and_only_that() {
     let id = "merge.generated_key_node";
     assert_eq!(outcome(id, insert, node("Leiden")), Outcome::SameAnswer);
     assert_eq!(outcome(id, insert, node("Leyden")), Outcome::Wrong);
+    // a relationship too
+    let id = "merge_rel.generated_key";
+    let relationship = |rel_type: &str| WriteResponse::Done {
+        columns: vec!["r".into()],
+        rows: vec![vec![serde_json::json!({"$relationship": {
+            "type": rel_type, "properties": {"id": 17}}})]],
+        counters: Counters {
+            relationships_created: 1,
+            ..Counters::default()
+        },
+    };
+    let insert_edge = "INSERT INTO knows(a, b) VALUES (5, 6)";
+    assert_eq!(
+        outcome(id, insert_edge, relationship("KNOWS")),
+        Outcome::SameAnswer
+    );
+    assert_eq!(
+        outcome(
+            id,
+            "INSERT INTO knows(a, b) VALUES (6, 5)",
+            relationship("KNOWS")
+        ),
+        Outcome::Wrong,
+        "another pair"
+    );
+    assert_eq!(
+        outcome(id, insert_edge, relationship("LIKES")),
+        Outcome::Wrong,
+        "another type"
+    );
     // a key that Neo4j's node holds is not forgiven
     let id = "merge.on_create_reads_new_node";
     let nine = WriteResponse::Done {

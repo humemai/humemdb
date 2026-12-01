@@ -26,6 +26,7 @@
 - Integers are 64-bit, as SQLite stores them.
 - SQLite does not check what a column holds.
 - A `NaN` parameter, and a list or dict parameter that holds `NaN` or an infinity, are refused, since they would arrive as null.
+- A result that is `NaN`, such as `0.0 / 0.0`, `Infinity - Infinity`, or the sum of both infinities, is refused, since SQLite stores `NaN` as null. So is an `avg()` that is not finite, and a division by a literal zero that Neo4j answers with an infinity or `NaN`. Test the operands first, as in `CASE WHEN d = 0 THEN null ELSE x / d END`. An infinite result stays one, in a list or a map too.
 - Dates and datetimes follow [one stored form](dates.md), with at most microseconds.
 
 ## Files and processes

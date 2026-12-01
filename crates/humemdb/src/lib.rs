@@ -1481,7 +1481,7 @@ impl Connection {
                 .map(|b| {
                     let v = value(&b.parameter).unwrap_or(&Value::Null);
                     if b.json {
-                        rusqlite::types::Value::Text(v.to_json().to_string())
+                        rusqlite::types::Value::Text(value::json_text(v))
                     } else {
                         sql_value(v)
                     }
@@ -1608,10 +1608,9 @@ fn sql_value(v: &Value) -> rusqlite::types::Value {
 fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
     let value = match v {
         ValueRef::Integer(i) if *ty == Type::Boolean => Value::Boolean(i != 0),
-        ValueRef::Text(t) if ty.is_json() => match serde_json::from_slice(t) {
-            Ok(j) => Value::from_json(j),
-            Err(_) => Value::from_sql(v),
-        },
+        ValueRef::Text(t) if ty.is_json() => {
+            value::from_json_text(t).unwrap_or_else(|| Value::from_sql(v))
+        }
         v => Value::from_sql(v),
     };
     match v {

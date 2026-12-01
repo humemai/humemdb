@@ -111,6 +111,101 @@ impl rusqlite::ToSql for Value {
     }
 }
 
+/// A parameter that a statement puts into a list or a map, as the JSON text SQLite reads. An
+/// infinite float is written as SQLite writes one, since JSON has no word for it (#215); a list
+/// or a map that holds one was refused by [`check_parameter`].
+pub(crate) fn json_text(v: &Value) -> String {
+    match v {
+        Value::Real(f) if f.is_infinite() => {
+            let sign = if *f < 0.0 { "-" } else { "" };
+            format!("{sign}9.0e+999")
+        }
+        v => v.to_json().to_string(),
+    }
+}
+
+/// The value of the JSON text of a result, or `None` when it is not JSON. SQLite writes an
+/// infinite float as `9.0e+999`, a number too large for `serde_json`, so such a text is read
+/// twice, with two stand-ins for each such number: where the two readings differ stood an
+/// infinity.
+pub(crate) fn from_json_text(text: &[u8]) -> Option<Value> {
+    if let Ok(j) = serde_json::from_slice(text) {
+        return Some(Value::from_json(j));
+    }
+    let read = |stand_in: u8| -> Option<serde_json::Value> {
+        serde_json::from_slice(&without_infinities(text, stand_in)?).ok()
+    };
+    Some(with_infinities(read(b'1')?, read(b'2')?))
+}
+
+/// `text` with each number outside a string that reads as an infinity replaced by the digit
+/// `stand_in` with its sign, or `None` when there is no such number.
+fn without_infinities(text: &[u8], stand_in: u8) -> Option<Vec<u8>> {
+    let numeric = |c: &u8| c.is_ascii_digit() || b"+-.eE".contains(c);
+    let mut out = Vec::with_capacity(text.len());
+    let (mut i, mut in_string, mut found) = (0, false, false);
+    while i < text.len() {
+        let c = text[i];
+        if in_string {
+            // an escape takes the byte after it, a quote too
+            let n = if c == b'\\' { 2 } else { 1 };
+            out.extend_from_slice(&text[i..(i + n).min(text.len())]);
+            in_string = c != b'"';
+            i += n;
+        } else if c == b'-' || c.is_ascii_digit() {
+            let n = text[i..].iter().take_while(|c| numeric(c)).count();
+            let token = &text[i..i + n];
+            let infinite = std::str::from_utf8(token)
+                .ok()
+                .and_then(|t| t.parse::<f64>().ok())
+                .is_some_and(f64::is_infinite);
+            if infinite {
+                found = true;
+                if c == b'-' {
+                    out.push(b'-');
+                }
+                out.push(stand_in);
+            } else {
+                out.extend_from_slice(token);
+            }
+            i += n;
+        } else {
+            in_string = c == b'"';
+            out.push(c);
+            i += 1;
+        }
+    }
+    found.then_some(out)
+}
+
+/// The value of two readings of one JSON text that differ only where an infinity stood.
+fn with_infinities(a: serde_json::Value, b: serde_json::Value) -> Value {
+    use serde_json::Value as J;
+    match (a, b) {
+        (J::Number(a), J::Number(b)) if a != b => {
+            let negative = a.as_i64().is_some_and(|n| n < 0);
+            Value::Real(if negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            })
+        }
+        (J::Array(a), J::Array(b)) => Value::List(
+            a.into_iter()
+                .zip(b)
+                .map(|(a, b)| with_infinities(a, b))
+                .collect(),
+        ),
+        (J::Object(a), J::Object(b)) => Value::Map(
+            a.into_iter()
+                .zip(b)
+                .map(|((k, a), (_, b))| (k, with_infinities(a, b)))
+                .collect(),
+        ),
+        (a, _) => Value::from_json(a),
+    }
+}
+
 /// Check one parameter of a Cypher statement, inside lists and maps too: its dates and
 /// datetimes, and its floats that are not finite.
 pub(crate) fn check_parameter(name: &str, v: &Value) -> crate::Result<()> {

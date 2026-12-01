@@ -646,6 +646,9 @@ impl Renderer {
             SqlFn::CheckedAdd => named(functions::ADD),
             SqlFn::CheckedSub => named(functions::SUB),
             SqlFn::CheckedMul => named(functions::MUL),
+            SqlFn::CheckedDiv => named(functions::DIV),
+            SqlFn::SumNan => named(functions::SUM_NAN),
+            SqlFn::CheckedAvg => named(functions::AVG),
             SqlFn::CheckedNeg => named(functions::NEG),
             SqlFn::TypeOf => named("typeof"),
             SqlFn::Keys => format!(

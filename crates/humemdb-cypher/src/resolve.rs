@@ -194,6 +194,20 @@ pub enum Clause {
     Create(Vec<NewNode>),
     /// One `SET` or `REMOVE` clause: its items, in the order written.
     Set(Vec<SetOp>),
+    /// One `DELETE` or `DETACH DELETE` clause: the variables it removes. A target that is the
+    /// literal null is left out.
+    Delete {
+        detach: bool,
+        targets: Vec<DeleteTarget>,
+        span: Span,
+    },
+}
+
+/// A node or relationship variable that a `DELETE` removes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeleteTarget {
+    pub var: VarId,
+    pub span: Span,
 }
 
 /// One item of a `SET` or a `REMOVE`, on a node or relationship variable.
@@ -603,6 +617,7 @@ pub fn resolve_with(
             ast::Clause::Call(c) => r.call_clause(c)?,
             ast::Clause::Create(c) => r.create_clause(c)?,
             ast::Clause::Set(c) => r.set_clause(c)?,
+            ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
             ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
         });
@@ -623,6 +638,10 @@ const CREATE_REL_FIX: &str = "CREATE of a relationship is not built yet; insert 
 pub(crate) const SET_PROPERTY: &str = "write.set.property";
 pub(crate) const SET_REPLACE: &str = "write.set.replace";
 pub(crate) const REMOVE_PROPERTY: &str = "write.remove.property";
+/// The support matrix ids of `DELETE` and `DETACH DELETE`.
+pub(crate) const DELETE: &str = "write.delete";
+pub(crate) const DETACH_DELETE: &str = "write.detach_delete";
+const DELETE_FIX: &str = "DELETE takes variables that a MATCH binds to nodes or relationships: match what to delete, as in MATCH (n:Label {key: $key}) DELETE n, or UNWIND the list and match each";
 
 /// The labels of a node source.
 fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
@@ -831,6 +850,37 @@ impl Resolver<'_> {
         }
         self.created.extend(nodes.iter().map(|n| n.var));
         Ok(Clause::Create(nodes))
+    }
+
+    /// One `DELETE`. Its targets are node and relationship variables of the reading part, or
+    /// the literal null, which removes nothing.
+    fn delete_clause(&mut self, c: &ast::Delete) -> Result<Clause, Error> {
+        let feature = if c.detach { DETACH_DELETE } else { DELETE };
+        let mut targets = Vec::new();
+        for written in &c.targets {
+            match self.expr(written, false)? {
+                Expr::Null => {}
+                Expr::Var(var) if !matches!(self.vars[var].kind, VarKind::Value(_)) => {
+                    if self.created.contains(&var) {
+                        return Err(self.refuse(
+                            feature,
+                            written.span,
+                            "DELETE does not remove what the same statement creates yet: send separate statements in one transaction block",
+                        ));
+                    }
+                    targets.push(DeleteTarget {
+                        var,
+                        span: written.span,
+                    });
+                }
+                _ => return Err(self.refuse(feature, written.span, DELETE_FIX)),
+            }
+        }
+        Ok(Clause::Delete {
+            detach: c.detach,
+            targets,
+            span: c.span,
+        })
     }
 
     fn set_clause(&mut self, c: &ast::Set) -> Result<Clause, Error> {

@@ -1075,3 +1075,238 @@ fn a_set_that_could_leave_another_graph_than_neo4j_is_refused_and_changes_nothin
     );
     assert_eq!(everyone(&db), before);
 }
+
+/// Two people who know one another and live in cities, and a pet that must have an owner.
+fn town() -> (TempFile, Database) {
+    let (file, db) = database();
+    db.execute_batch(
+        "CREATE TABLE town(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE folk(id INTEGER PRIMARY KEY, name TEXT, home INTEGER REFERENCES town(id));
+         CREATE TABLE pals(a INTEGER NOT NULL REFERENCES folk(id), b INTEGER NOT NULL REFERENCES folk(id), PRIMARY KEY (a, b));
+         CREATE TABLE pet(id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES folk(id));
+         INSERT INTO town VALUES (1, 'Delft'), (2, 'Gouda');
+         INSERT INTO folk VALUES (1, 'Ada', 1), (2, 'Bo', 1), (3, 'Cy', NULL);
+         INSERT INTO pals VALUES (1, 2), (2, 1), (3, 3);
+         INSERT INTO pet VALUES (1, 2)",
+    )
+    .unwrap();
+    (file, db)
+}
+
+fn contents(db: &Database) -> Vec<Vec<Vec<Value>>> {
+    ["town", "folk", "pals", "pet"]
+        .iter()
+        .map(|t| {
+            db.query(&format!("SELECT * FROM {t} ORDER BY 1, 2"), &[])
+                .unwrap()
+                .rows
+        })
+        .collect()
+}
+
+/// The fix of a refused delete.
+fn kept(db: &Database, query: &str) -> String {
+    match db.cypher(query, &[]) {
+        Err(Error::Refused { fix, .. }) => fix,
+        other => panic!("{query}: expected a refusal, got {other:?}"),
+    }
+}
+
+fn deleted(rows: &Rows) -> (u64, u64) {
+    let c = rows.counters.unwrap();
+    (c.nodes_deleted, c.relationships_deleted)
+}
+
+#[test]
+fn a_delete_counts_each_node_and_relationship_once() {
+    let (_file, db) = town();
+    // both directions of an undirected match, and the relationship of a node to itself
+    let done = db
+        .cypher("MATCH (:folk)-[r:pals]-(:folk) DELETE r, r", &[])
+        .unwrap();
+    assert_eq!(deleted(&done), (0, 3));
+    // the relationships of a foreign key become null, and the node column that shows them is named
+    let done = db
+        .cypher(
+            "MATCH (f:folk)-[:home]->(t:town {id: 1}) DETACH DELETE t RETURN count(t) AS towns, count(f) AS folk",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(done.rows, vec![vec![Value::from(2), Value::from(2)]]);
+    assert_eq!(deleted(&done), (1, 2));
+    assert!(
+        done.notices.iter().any(|n| n.contains("column home")),
+        "{:?}",
+        done.notices
+    );
+    assert_eq!(
+        db.query("SELECT count(home) FROM folk", &[]).unwrap().rows,
+        vec![vec![Value::from(0)]]
+    );
+    // a row that goes keeps the column it requires: the pet and its owner leave together
+    let done = db
+        .cypher("MATCH (p:pet)-[o:owner]->(f:folk) DELETE o, p, f", &[])
+        .unwrap();
+    assert_eq!(deleted(&done), (2, 1));
+    // nothing to delete
+    let none = db
+        .cypher("OPTIONAL MATCH (f:folk {id: 9}) DETACH DELETE f", &[])
+        .unwrap();
+    assert_eq!(none.counters, Some(Counters::default()));
+}
+
+#[test]
+fn a_node_that_keeps_a_relationship_is_not_deleted() {
+    let (_file, db) = town();
+    let before = contents(&db);
+    for query in [
+        "MATCH (f:folk {id: 1}) DELETE f",
+        // its own foreign key is a relationship too
+        "MATCH (f:folk {id: 1})-[r:pals]-() DELETE r, f",
+        "MATCH (t:town {id: 1}) DELETE t",
+        "MATCH (a:folk {id: 1})-[r:pals]->(:folk {id: 2}) DELETE a, r",
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Statement { code, .. }) => {
+                assert!(code.ends_with("ConstraintValidationFailed"), "{code}")
+            }
+            other => panic!("{query}: {other:?}"),
+        }
+        assert_eq!(contents(&db), before, "{query}");
+    }
+    // relationships first or after, in one statement
+    db.cypher("MATCH (f:folk {id: 3})-[r:pals]->() DELETE f DELETE r", &[])
+        .unwrap();
+    // in a block the statement is refused, since Neo4j would wait for the commit
+    let block: Result<(), Error> = db.transaction(|tx| {
+        match tx.cypher("MATCH (t:town {id: 1}) DELETE t", &[]) {
+            Err(Error::Refused { feature, fix }) => {
+                assert_eq!(feature, "write.delete");
+                assert!(fix.contains("commit"), "{fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+        tx.cypher("MATCH (t:town {id: 2}) DELETE t", &[])?;
+        Ok(())
+    });
+    block.unwrap();
+    assert_eq!(count(&db, "town"), Value::from(1));
+}
+
+#[test]
+fn a_delete_that_the_schema_would_change_is_refused_and_changes_nothing() {
+    let (_file, db) = town();
+    let unchanged = |query: &str, part: &str| {
+        let before = contents(&db);
+        let fix = kept(&db, query);
+        assert!(fix.contains(part), "{query}: {fix}");
+        assert_eq!(contents(&db), before, "{query}");
+    };
+    // the pet must keep an owner
+    unchanged("MATCH (f:folk {id: 2}) DETACH DELETE f", "NOT NULL");
+    // a trigger that skips the delete
+    db.execute_batch(
+        "CREATE TRIGGER stay BEFORE DELETE ON town WHEN old.id = 2 BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    unchanged("MATCH (t:town {id: 2}) DELETE t", "trigger");
+    // a trigger that makes a relationship to the node that goes
+    db.execute("DROP TRIGGER stay", &[]).unwrap();
+    db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER back AFTER DELETE ON town BEGIN UPDATE folk SET home = old.id WHERE id = 3; END",
+    )
+    .unwrap();
+    unchanged("MATCH (t:town {id: 2}) DELETE t", "refers to a node");
+    // a row that refers to the node without being a relationship, since its other end is gone
+    db.execute("DROP TRIGGER back", &[]).unwrap();
+    db.execute("INSERT INTO pals VALUES (1, 99)", &[]).unwrap();
+    unchanged("MATCH (f:folk {id: 1}) DETACH DELETE f", "still refers");
+    db.execute("DELETE FROM pals WHERE b = 99", &[]).unwrap();
+    db.execute("PRAGMA foreign_keys = ON", &[]).unwrap();
+    // a variable that was deleted is read inside count() only
+    for query in [
+        "MATCH (f:folk {id: 3}) DETACH DELETE f RETURN f.name AS name",
+        "MATCH (f:folk {id: 3}) DETACH DELETE f RETURN f",
+        "MATCH (f:folk {id: 3}) DETACH DELETE f SET f.name = 'x'",
+        "MATCH (f:folk {id: 3}) SET f.name = 'x' DETACH DELETE f",
+        "MATCH (a:folk {id: 3}), (b:folk {id: 3}) DETACH DELETE a RETURN b.name AS name",
+    ] {
+        let before = contents(&db);
+        kept(&db, query);
+        assert_eq!(contents(&db), before, "{query}");
+    }
+    // an action on a table outside the graph (this one has no key) runs, and a notice names it
+    db.execute_batch(
+        "CREATE TABLE log(town INTEGER REFERENCES town(id) ON DELETE CASCADE);
+         INSERT INTO log VALUES (2)",
+    )
+    .unwrap();
+    let done = db.cypher("MATCH (t:town {id: 2}) DELETE t", &[]).unwrap();
+    assert_eq!(deleted(&done), (1, 0));
+    assert!(
+        done.notices.iter().any(|n| n.contains("ON DELETE CASCADE")),
+        "{:?}",
+        done.notices
+    );
+    assert_eq!(count(&db, "log"), Value::from(0));
+}
+
+#[test]
+fn an_action_on_a_table_of_the_graph_that_is_no_relationship_is_refused() {
+    let node = |table: &str| NodeSource {
+        labels: vec![table.into()],
+        table: table.into(),
+        key: vec!["id".into()],
+        properties: vec![Property {
+            name: "id".into(),
+            column: "id".into(),
+            value_type: ValueType::Integer,
+        }],
+    };
+    // the mapping leaves the foreign key of `shop` out
+    let declared = Mapping {
+        nodes: vec![node("town"), node("shop")],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE town(id INTEGER PRIMARY KEY);
+         CREATE TABLE shop(id INTEGER PRIMARY KEY, town INTEGER REFERENCES town(id) ON DELETE CASCADE);
+         INSERT INTO town VALUES (1);
+         INSERT INTO shop VALUES (1, 1)",
+    )
+    .unwrap();
+    match db.cypher("MATCH (t:town) DETACH DELETE t", &[]) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.detach_delete");
+            assert!(fix.contains("shop"), "{fix}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&db, "town"), Value::from(1));
+    assert_eq!(count(&db, "shop"), Value::from(1));
+}
+
+#[test]
+fn a_delete_works_on_keys_of_two_columns() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TABLE word(lang TEXT, text TEXT, PRIMARY KEY (lang, text));
+         CREATE TABLE tag(id INTEGER PRIMARY KEY);
+         CREATE TABLE marks(tag INTEGER NOT NULL REFERENCES tag(id), lang TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (tag, lang, text), FOREIGN KEY (lang, text) REFERENCES word(lang, text));
+         INSERT INTO word VALUES ('en', 'a'), ('nl', 'a'), ('en', 'b');
+         INSERT INTO tag VALUES (1), (2);
+         INSERT INTO marks VALUES (1, 'en', 'a'), (2, 'en', 'a'), (1, 'nl', 'a')",
+    )
+    .unwrap();
+    let done = db
+        .cypher(
+            "MATCH (w:word {lang: 'en', text: 'a'}) DETACH DELETE w",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(deleted(&done), (1, 2));
+    assert_eq!(count(&db, "word"), Value::from(2));
+    assert_eq!(count(&db, "marks"), Value::from(1));
+}

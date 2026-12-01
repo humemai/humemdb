@@ -35,6 +35,15 @@ pub enum Clause {
     Create(Create),
     /// `SET` or `REMOVE`.
     Set(Set),
+    Delete(Delete),
+}
+
+/// `DELETE` or `DETACH DELETE`, with its targets as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delete {
+    pub detach: bool,
+    pub targets: Vec<Expr>,
+    pub span: Span,
 }
 
 /// The items of a `SET` or a `REMOVE`, in the order written.

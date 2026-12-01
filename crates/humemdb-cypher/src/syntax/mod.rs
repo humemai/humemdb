@@ -451,8 +451,6 @@ mod tests {
             ("MATCH (n) SET n:Done", "write.set.label"),
             ("MATCH (n) REMOVE n:Done", "write.set.label"),
             ("MATCH (n) SET n.x = 1, n:Done", "write.set.label"),
-            ("MATCH (n) DELETE n", "write.delete"),
-            ("MATCH (n) DETACH DELETE n", "write.detach_delete"),
             (
                 "MATCH (n) WITH n SET n.x = 1 WITH n RETURN n",
                 "write.multipart",

@@ -401,7 +401,12 @@ impl<'a> Planner<'a> {
     /// The held rows of a write, with each of `vars` as it is now: a node or a relationship
     /// of one table is joined to that table again by its key, which the held column keeps; a
     /// value is the held column. Returns the relation and the alias of the held table.
-    fn held_rows(&mut self, held: &str, vars: &[(VarId, String)]) -> (Plan, String) {
+    fn held_rows(
+        &mut self,
+        held: &str,
+        vars: &[(VarId, String)],
+        deleted: &BTreeSet<VarId>,
+    ) -> (Plan, String) {
         let (m, b) = (self.m, self.b);
         let alias = self.name("h");
         let mut rel = Plan::Scan {
@@ -412,6 +417,8 @@ impl<'a> Planner<'a> {
         for (v, column) in vars {
             let kept = col(&alias, column);
             let lay = match &b.vars[*v].kind {
+                // its row is gone: only its key is left, which `count()` reads
+                _ if deleted.contains(v) => Layout::value(kept),
                 VarKind::Node { labels } if labels.len() == 1 => {
                     let n = &m.nodes[labels[0]];
                     let t = self.name("n");
@@ -542,7 +549,7 @@ pub(crate) struct PlannedWrite {
 /// Plan a write: the reading part, whose rows a runner holds in the table `held` with the
 /// columns `names`, and the `RETURN` over those rows once the writes are done. A node that
 /// `RETURN` reads is joined to its table again, by its key, so that it shows what the table
-/// holds then.
+/// holds then, unless it is in `deleted`.
 #[allow(clippy::too_many_arguments)] // the parts of one statement
 pub(crate) fn plan_write(
     text: &str,
@@ -552,6 +559,7 @@ pub(crate) fn plan_write(
     keep: &[(Keep<'_>, String)],
     held: &str,
     returning: Option<(&Projection, &[(VarId, String)])>,
+    deleted: &BTreeSet<VarId>,
     computes: &[Compute<'_>],
 ) -> Result<PlannedWrite, Error> {
     let mut p = Planner::new(text, bound, mapping);
@@ -583,7 +591,7 @@ pub(crate) fn plan_write(
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
-            let (rel, _) = p.held_rows(held, vars);
+            let (rel, _) = p.held_rows(held, vars, deleted);
             let mut plan = p.projection(rel, projection)?;
             p.prune(&mut plan)?;
             Some((plan, std::mem::take(&mut p.binds)))
@@ -591,7 +599,7 @@ pub(crate) fn plan_write(
     };
     let mut computed = Vec::new();
     for c in computes {
-        let (rel, alias) = p.held_rows(held, &c.vars);
+        let (rel, alias) = p.held_rows(held, &c.vars, &BTreeSet::new());
         let value = if c.list {
             p.list(c.expr)?
         } else {
@@ -1203,7 +1211,7 @@ impl Planner<'_> {
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
                 // a write plans its reading part only (`plan_write`)
-                Clause::Create(_) | Clause::Set(_) => {
+                Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. } => {
                     return Err(self.refuse(
                         "write.multipart",
                         "end the statement after its writes and an optional RETURN",

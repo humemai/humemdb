@@ -64,7 +64,7 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use humemdb_cypher::resolve::Notice;
-use humemdb_cypher::write::{self, HELD};
+use humemdb_cypher::write::{self, GONE, HELD};
 use humemdb_cypher::{
     Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step,
 };
@@ -1053,6 +1053,8 @@ struct Connection {
     writer: bool,
     /// This connection's `foreign_keys` setting.
     foreign_keys: Cell<bool>,
+    /// A write runs in a transaction of its own, which no later statement can add to.
+    own_write: Cell<bool>,
 }
 
 /// What a connection's authorizer saw while SQLite prepared statements on it (#176).
@@ -1102,7 +1104,11 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
     };
     match ctx.action {
         A::CreateTempTable { table_name } | A::DropTempTable { table_name }
-            if table_name == HELD && seen.writing.load(Ordering::Relaxed) => {}
+            if (table_name == HELD || table_name == GONE)
+                && seen.writing.load(Ordering::Relaxed) => {}
+        // the index of its primary key
+        A::CreateTempIndex { table_name, .. }
+            if table_name == GONE && seen.writing.load(Ordering::Relaxed) => {}
         A::CreateTempIndex { .. }
         | A::CreateTempTable { .. }
         | A::CreateTempTrigger { .. }
@@ -1209,6 +1215,7 @@ impl Connection {
             seen,
             writer,
             foreign_keys: Cell::new(true),
+            own_write: Cell::new(false),
         })
     }
 
@@ -1396,18 +1403,19 @@ impl Connection {
         prior: (MappingVersion, Arc<Program>),
     ) -> Result<Ran> {
         self.begin()?;
-        let out = self
-            .in_savepoint(sh, query, params, false, false, Some(prior))
-            .and_then(|ran| {
-                self.commit().map_err(|e| match e {
-                    Error::Sqlite(e) if is_constraint(&e) => Error::Statement {
-                        code: CONSTRAINT_FAILED.into(),
-                        message: format!("at the commit of the statement: {e}"),
-                    },
-                    e => e,
-                })?;
-                Ok(ran)
-            });
+        self.own_write.set(true);
+        let ran = self.in_savepoint(sh, query, params, false, false, Some(prior));
+        self.own_write.set(false);
+        let out = ran.and_then(|ran| {
+            self.commit().map_err(|e| match e {
+                Error::Sqlite(e) if is_constraint(&e) => Error::Statement {
+                    code: CONSTRAINT_FAILED.into(),
+                    message: format!("at the commit of the statement: {e}"),
+                },
+                e => e,
+            })?;
+            Ok(ran)
+        });
         if self.in_transaction() {
             let undone = self.rollback();
             let ran = out?;
@@ -1625,6 +1633,29 @@ impl Connection {
                         write::set(&mut WriteHost(&self.conn), set, &binds).map_err(write_error)?;
                     if let Some(c) = &mut counters {
                         c.properties_set += done.properties_set;
+                    }
+                }
+                Step::Delete(delete) => {
+                    let done =
+                        write::delete(&mut WriteHost(&self.conn), delete).map_err(write_error)?;
+                    if let Some(c) = &mut counters {
+                        c.nodes_deleted += done.nodes_deleted;
+                        c.relationships_deleted += done.relationships_deleted;
+                    }
+                }
+                Step::Guard { sql, feature, fix } => {
+                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut found = st.query([])?;
+                    if let Some(r) = found.next()? {
+                        // in a block of the caller's, a later statement could repair this
+                        return Err(if self.own_write.get() {
+                            stopped(r.get(0)?, r.get(1)?)
+                        } else {
+                            Error::Refused {
+                                feature: (*feature).to_owned(),
+                                fix: fix.clone(),
+                            }
+                        });
                     }
                 }
                 Step::Notice { sql } => {

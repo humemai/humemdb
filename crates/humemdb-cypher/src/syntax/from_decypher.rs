@@ -26,7 +26,7 @@ pub(super) enum Refusal {
 type R<T> = Result<T, Refusal>;
 
 const WRITE_FIX: Option<&str> = Some(
-    "of the writes, CREATE of nodes, SET, and REMOVE are built; write to the mapped table in SQL, in the same transaction if you like",
+    "of the writes, CREATE of nodes, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
 );
 const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
 
@@ -759,12 +759,13 @@ fn writes_at(c: &Clause) -> Option<Span> {
     match c {
         Clause::Create(c) => Some(c.span),
         Clause::Set(s) => Some(s.span),
+        Clause::Delete(d) => Some(d.span),
         _ => None,
     }
 }
 
-/// A writing clause that is built: `CREATE` of nodes, `SET`, and `REMOVE`. Every other one is
-/// refused.
+/// A writing clause that is built: `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and
+/// `DETACH DELETE`. Every other one is refused.
 fn write(u: &dq::UpdatingClause) -> R<Clause> {
     match u {
         dq::UpdatingClause::Create(c) => {
@@ -814,6 +815,11 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                 })
                 .collect::<R<Vec<_>>>()?,
             span: sp(r.span),
+        })),
+        dq::UpdatingClause::Delete(d) => Ok(Clause::Delete(Delete {
+            detach: d.detach,
+            targets: d.targets.iter().map(expr).collect::<R<Vec<_>>>()?,
+            span: sp(d.span),
         })),
         _ => Err(updating(u)),
     }

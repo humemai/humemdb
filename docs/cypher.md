@@ -1,6 +1,6 @@
 # Cypher support
 
-HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE` of nodes, `SET`, and `REMOVE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
+HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
 
 The list of every feature, with its id, is the [support matrix](https://github.com/humemai/humemdb/blob/main/docs/research/cypher-support-matrix.csv). The matrix also lists what is planned, so check a feature here first. How the answers are compared with Neo4j's is described in the [conformance tests](https://github.com/humemai/humemdb/blob/main/crates/humemdb-conformance/README.md).
 
@@ -95,7 +95,7 @@ print(result.notices)
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
 
-Not built yet: creating relationships (so a node whose table requires one cannot be created), `DELETE`, `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing a node that the same statement creates.
+Not built yet: creating relationships (so a node whose table requires one cannot be created), `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing a node that the same statement creates.
 
 ## SET and REMOVE
 
@@ -138,6 +138,46 @@ A map is written out (`{p: $value}`), a parameter (`$map`), a row of `UNWIND $ro
 
 `SET n:Label` and `REMOVE n:Label` are refused, since the label is the table.
 
+## DELETE and DETACH DELETE
+
+`DELETE` removes the nodes and relationships that the reading clauses bind, and `DETACH DELETE` also removes every relationship of a node it deletes. A relationship of an edge table is a row, which is deleted. A relationship over a foreign key is a column, which becomes null. The `DELETE` clauses end the writes of a statement.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+memory.execute(
+    "CREATE TABLE knows(a INTEGER REFERENCES person(id), "
+    "b INTEGER REFERENCES person(id), PRIMARY KEY (a, b))"
+)
+memory.execute("INSERT INTO person VALUES (1, 'Ada'), (2, 'Alan')")
+memory.execute("INSERT INTO knows VALUES (1, 2)")
+try:
+    memory.cypher("MATCH (p:person {id: 1}) DELETE p")
+except humemdb.IntegrityError as error:
+    print(error.code)
+result = memory.cypher("MATCH (p:person {id: 1}) DETACH DELETE p RETURN count(p) AS gone")
+print(result.data())
+print(memory.execute("SELECT count(*) FROM knows").fetchall())
+```
+
+```text
+Neo.ClientError.Schema.ConstraintValidationFailed
+[{'gone': 1}]
+[(0,)]
+```
+
+| Rule | What happens otherwise |
+|---|---|
+| Each target is a variable that a `MATCH` binds to a node or a relationship; null removes nothing | refused |
+| A deleted node keeps no relationship, its own foreign key too. The relationships may go in the same clause or a later one | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust. Neo4j checks this at the commit, so in a [block](transactions.md) it lets a later statement delete them; HumemDB checks at the end of each statement, and in a block it refuses |
+| What is deleted twice, or by two rows, is deleted and counted once | |
+| After a `DELETE` come only more `DELETE` clauses and a `RETURN`, which reads a deleted variable inside `count()` only | refused |
+| A foreign key column that is `NOT NULL` is emptied only where the statement deletes its row too | refused |
+| A column that a relationship over a foreign key fills, and that is also a property of the node, reads as null afterwards | a notice names it |
+| An `ON DELETE` action never changes a table of the graph beyond what the statement names | refused before anything runs, naming the foreign key |
+| An `ON DELETE` action on a table outside the graph runs, as do the table's own triggers | notices name them |
+| Each statement of the write changes exactly the rows it should, and none of them comes back; no row is left that refers to a deleted node | refused, with the table to check |
+
 ## What is refused
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.
@@ -176,8 +216,6 @@ for query in [
     "CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})",
     "MERGE (p:person {id: 9})",
     "MATCH (p:person) SET p:Admin",
-    "MATCH (p:person) DELETE p",
-    "MATCH (p:person) DETACH DELETE p",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
     "RETURN [x IN [1, 2] | x * 2] AS doubled",
     "RETURN any(x IN [1, 2] WHERE x = 1) AS found",
@@ -201,8 +239,6 @@ for query in [
 write.create.rel | CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})
 write.merge.node | MERGE (p:person {id: 9})
 write.set.label | MATCH (p:person) SET p:Admin
-write.delete | MATCH (p:person) DELETE p
-write.detach_delete | MATCH (p:person) DETACH DELETE p
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
 read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
 read.quantifier | RETURN any(x IN [1, 2] WHERE x = 1) AS found
@@ -217,7 +253,7 @@ schema.show | SHOW INDEXES
 
 Not supported today:
 
-- **Writes other than [`CREATE` of nodes](#creating-nodes) and [`SET` and `REMOVE`](#set-and-remove)**: `CREATE` of relationships, `MERGE`, `DELETE`, and `DETACH DELETE`. Write with SQL, in the [same transaction](transactions.md) if you like.
+- **Writes other than [`CREATE` of nodes](#creating-nodes), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `CREATE` of relationships and `MERGE`. Write with SQL, in the [same transaction](transactions.md) if you like.
 - Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`

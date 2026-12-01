@@ -3,8 +3,8 @@
 Inputs (JSON lines):
   --statements  one object per (task_id, run): task_id, run, model, prompt_sha256, response
                 (the model's reply, verbatim)
-  --humemdb     one object per (task_id, run): task_id, run, status "ok" or "error", and
-                rows (read task) or state (write task), or error
+  --humemdb     from run_humemdb.py: one object per (task_id, run): task_id, run, status "ok"
+                or "error", and rows (read task) or state (write task), or error
   --neo4j       the same, from run_neo4j.py; needed for every Cypher reply
 
 Outputs: --out (JSON) and, with --md, a Markdown summary. The README defines the verdicts.
@@ -31,12 +31,14 @@ def parse_response(text):
     try:
         reply = json.loads(text)
         language = reply["language"].lower()
-        statements = [{"text": s["text"], "params": s.get("params") or {}} for s in reply["statements"]]
+        # Cypher takes parameters by name, HumemDB's SQL takes them in order (? placeholders)
+        none = [] if language == "sql" else {}
+        statements = [{"text": s["text"], "params": s.get("params") or none} for s in reply["statements"]]
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     if language not in ("sql", "cypher") or not statements:
         return None
-    if not all(isinstance(s["text"], str) and isinstance(s["params"], dict) for s in statements):
+    if not all(isinstance(s["text"], str) and isinstance(s["params"], type(none)) for s in statements):
         return None
     return {"language": language, "statements": statements}
 
@@ -120,7 +122,10 @@ def score(statements, humemdb, neo4j):
     complete = models == [common.GATE_MODEL] and sorted(map(int, runs)) == list(common.GATE_RUNS) \
         and not any("missing" in d["counts"] for d in runs.values())
     median = statistics.median(d["share"] for d in runs.values()) if runs else None
+    gaps = sorted({g for row in humemdb.values() for g in row.get("setup_gaps", [])})
     return {"set_digest": common.digest(), "models": models, "gate_run": complete, "median_share": median,
+            "humemdb_versions": sorted({row["humemdb_version"] for row in humemdb.values() if "humemdb_version" in row}),
+            "setup_gaps": gaps,
             "task_gate": ("met" if median >= common.BAR else "not met") if complete else "not evaluated",
             "divergences": divergences, "runs": runs}
 
@@ -139,6 +144,9 @@ def markdown(result):
             c = d["groups"].get(group)
             cells.append(f"{c['passed']} of {c['total']}" if c else "-")
         lines.append(f"| {group} | " + " | ".join(cells) + " |")
+    if result["setup_gaps"]:
+        lines += ["", "What HumemDB could not set up (the statements ran without it):", "",
+                  *(f"- {gap}" for gap in result["setup_gaps"])]
     return "\n".join(lines) + "\n"
 
 

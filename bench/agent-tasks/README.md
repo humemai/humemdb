@@ -1,16 +1,18 @@
 # Agent memory tasks (first draft)
 
-100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. **This is a draft, not frozen, and nothing has been scored.** No model was asked to write statements, and HumemDB was not run.
+100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. **This is a draft, not frozen, and nothing has been scored.** No model was asked to write statements. HumemDB has run only the reference statements, in CI, to test the runner.
 
 ## Files
 
 | file | what it holds |
 |---|---|
 | `schema.json`, `fixtures.json` | four mapped schemas (SQL tables and the property graph over them) and their data |
-| `tasks.jsonl` | `id`, `schema`, `op`, `task`: all a prompt may use |
+| `tasks.jsonl` | `id`, `schema`, `op`, `task`: with the schema and the documentation, all a prompt may use |
 | `answers.jsonl` | expected rows or change, reference SQL and Cypher, ability, search kind, and the source each task is modelled on |
-| `prompt.py` | renders the prompt of a task from `schema.json` and `tasks.jsonl` only |
+| `docs_pin.json` | the commit and the documentation pages that go into every prompt |
+| `prompt.py` | renders the prompt of a task from the pinned pages, `schema.json`, and `tasks.jsonl` only |
 | `validate.py` | checks the set on SQLite (standard library only) |
+| `run_humemdb.py` | runs model-written statements through the installed HumemDB package |
 | `run_neo4j.py` | checks the reference Cypher on Neo4j, and runs model-written Cypher there; it wipes that database |
 | `score.py`, `common.py` | the verdicts and the comparison rules |
 
@@ -19,7 +21,7 @@ uv run --no-project python bench/agent-tasks/validate.py
 uv run --no-project python bench/agent-tasks/prompt.py --task K01
 ```
 
-The `agent-tasks` workflow runs both checks and the reference Cypher on Neo4j 2026.10.2.
+Both read the pinned documentation from git, so a shallow clone needs `git fetch --depth=1 origin <commit of docs_pin.json>` first. The `agent-tasks` workflow runs both checks and the reference Cypher on Neo4j 2026.10.2. The `ci` workflow runs `run_humemdb.py` on the wheel it builds, with the reference SQL and the reference Cypher as the replies.
 
 | schema | modelled on |
 |---|---|
@@ -71,15 +73,33 @@ All task text and data were written for this set. No benchmark question, dialogu
 
 I (a Claude model) did not read HumemDB's compiler, its refused list, its conformance statements, its agent Cypher corpus, or its Cypher and limits pages while choosing tasks. The choice was not fully blind: I had read #226, including its table of missing features, and the opening of the repository README, and I took the Neo4j image digest from the conformance workflow. Tasks were not added or removed to suit what HumemDB does.
 
+A second Claude session read all 100 tasks once for ambiguity on 2026-12-02, with their reference answers and data. It had read HumemDB's documentation and parts of its compiler and Python binding to write the runner, so it was independent of the author but not blind to HumemDB. It changed no task, answer, or row of data. It changed the shared text of the prompt where a task could be answered in two ways, or only in a way the package does not accept:
+
+| in the prompt | before | now |
+|---|---|---|
+| how an SQL table stores a vector | not said (`VECTOR(4)`) | `TEXT (vector)`: JSON text, with an example |
+| SQL parameters | `:name`, with an object, which the package refuses | `?`, with a list |
+| which database answers | "an embedded database" | HumemDB, through its Python package |
+
 ## Protocol for the statements
 
-The statements are written later, by agents that see only the schema and the task.
+The statements are written later, by agents that see only the HumemDB documentation, the schema, and the task.
 
-- **Input:** the output of `prompt.py` for one task, unchanged. No HumemDB documentation, examples, database access, tools, repository, instruction files, agent memory, or other tasks. (#226 proposed also giving the published docs. This protocol leaves them out.)
+- **Input:** the output of `prompt.py` for one task, unchanged: the documentation pages below, the schema, and the task. No other documentation or examples, no database access, tools, repository, instruction files, agent memory, or other tasks. Giving the documentation was decided on 2026-12-01 ([#226](https://github.com/humemai/humemdb/issues/226)), as a real agent would have it.
 - **Model:** `claude-sonnet-5-5` at high effort. Another model may be reported beside it but does not decide the bar.
 - **Attempts:** one per task per run, in a fresh context. No retry, follow-up, error message, or hint. A call may be repeated only when the service returned no reply, before anything is scored, and the report says so.
 - **Runs:** three, all written before any is scored. All are reported and none is dropped. The median decides.
-- **Timing:** the code under test is fixed first. Replies that were used to change HumemDB are spent: the next gate run needs new ones.
+- **Timing:** the code under test is fixed first, and `docs_pin.json` then names that same commit, so that the pages describe the code that answers. Replies that were used to change HumemDB or its documentation are spent: the next gate run needs new ones.
+
+### The documentation in the prompt
+
+The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `9f49a20c03995724d1731a536e61719fdc98a1d0`):
+
+`docs/index.md`, `docs/install.md`, `docs/quickstart-python.md`, `docs/quickstart-rust.md`, `docs/mapping.md`, `docs/cypher.md`, `docs/dates.md`, `docs/transactions.md`, and `docs/limits.md`.
+
+Nothing that a page links to goes in: no research note, support matrix, or source file. `validate.py` fails if the list differs from the site's pages at that commit. A new pin changes every prompt and the set digest.
+
+The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index: no page describes searching from SQL, the reference SQL needs no index, and HumemDB creates none on these schemas today (below). For vectors, no page names an SQL function either.
 
 A command that should give this isolation, run from an empty directory. **It has not been run.** Before the first gate run, check that the context holds nothing but these two prompts.
 
@@ -93,8 +113,8 @@ env -u ANTHROPIC_API_KEY claude -p --safe-mode --tools "" --strict-mcp-config --
 ```
 uv run --no-project python prompt.py --out prompts.jsonl
 # write statements.jsonl as above, then:
+uv run --no-project --with <humemdb wheel> python run_humemdb.py --statements statements.jsonl --out results.humemdb.jsonl
 NEO4J_PASSWORD=... uv run --no-project --with neo4j==6.4.1 python run_neo4j.py --statements statements.jsonl --out results.neo4j.jsonl
-# produce results.humemdb.jsonl (see below), then:
 uv run --no-project python score.py --statements statements.jsonl --humemdb results.humemdb.jsonl \
   --neo4j results.neo4j.jsonl --out score.json --md score.md
 ```
@@ -102,9 +122,9 @@ uv run --no-project python score.py --statements statements.jsonl --humemdb resu
 | input | one JSON line per task and run |
 |---|---|
 | `statements.jsonl` | `task_id`, `run`, `model`, `prompt_sha256`, `response` (the reply, verbatim) |
-| `results.humemdb.jsonl`, `results.neo4j.jsonl` | `task_id`, `run`, `status` (`ok` or `error`), then `rows` (read), `state` (write: `{table: [{column: value}]}` for every table of the schema), or `error` |
+| `results.humemdb.jsonl`, `results.neo4j.jsonl` | `task_id`, `run`, `status` (`ok` or `error`), then `rows` (read), `state` (write: `{table: [{column: value}]}` for every table of the schema), or `error`. HumemDB's lines also hold `humemdb_version`, `setup_gaps`, `error_type`, and the Cypher `notices` |
 
-`score.json` holds the set digest, the models, each run's pass count, share, verdict per task, and counts by operation, ability, search kind, schema, and language, the median share, the task gate (`met`, `not met`, or `not evaluated` unless all three runs of the named model are complete), and every divergence. `--md` writes the same as tables.
+`score.json` holds the set digest, the models, each run's pass count, share, verdict per task, and counts by operation, ability, search kind, schema, and language, the HumemDB version and set-up gaps, the median share, the task gate (`met`, `not met`, or `not evaluated` unless all three runs of the named model are complete), and every divergence. `--md` writes the same as tables.
 
 | verdict | meaning | passes |
 |---|---|---|
@@ -112,17 +132,39 @@ uv run --no-project python score.py --statements statements.jsonl --humemdb resu
 | `wrong` | the statement is wrong: HumemDB differs from the expected result (for Cypher, Neo4j agrees with HumemDB) | no |
 | `divergence` | Cypher: HumemDB answered without an error and differs from Neo4j. Any one is a candidate silent wrong answer, the second condition of #226 | no |
 | `neo4j_error` | Cypher: HumemDB answered, Neo4j refused the statement, so there is no reference. Read these by hand | no |
-| `refused` | HumemDB raised an error | no |
+| `refused` | HumemDB raised an error, crashed, or gave no result within 60 seconds | no |
 | `invalid_reply` | the reply is not the JSON asked for (one code fence around it is allowed) | no |
 | `missing` | no reply for the task in this run | no |
 
 Comparison: columns by position (names are ignored), rows in order only where the task asks for an order, numbers within 0.000001, datetimes as UTC instants (`Z` and `+00:00` are the same), a string never equal to a number, and nothing equal to null but null. A write is judged by the whole end state of the schema's tables: an extra node, relationship, property, or changed row fails it. All statements of a reply run in one transaction on a fresh copy of the data.
 
-**Not written yet:** the program that produces `results.humemdb.jsonl`. For each task and run it must create a new file with the schema, data, mapping, and search indexes, run the reply through the installed Python package in one transaction, and write the rows or the table contents (vectors as lists of floats). Before the set is frozen, the schema text in `prompt.py` must also show how HumemDB names its vector and full-text indexes in SQL, if that differs from what it shows now.
+### The HumemDB runner
+
+`run_humemdb.py` gives each task and run a new file in a process of its own and runs the reply through the installed package in one transaction. It reads `schema.json`, `fixtures.json`, `tasks.jsonl`, and the statements, never the answers, and it judges nothing. The file holds:
+
+| part | how |
+|---|---|
+| tables and data | as the prompt lists them: `id TEXT PRIMARY KEY`, vectors as JSON text, no foreign keys |
+| mapping | declared at `connect()`: every node table with its label and property types (`datetime`, and `json` for a vector) |
+| datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such node property |
+| search indexes | HumemDB's `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` |
+
+In CI the reference statements stand in for the replies. Every reference SQL statement without a vector search must give the expected result. Those with one call `cosine()`, which `validate.py` adds to SQLite and HumemDB does not have, so they may be refused. Every reference Cypher write must be refused with `NotSupportedError` until writes are built, and right after that. These checks test the runner. They are not a score.
+
+### What HumemDB cannot set up today
+
+The runner records both in `setup_gaps`, and the statements run without them. The verdicts count what follows as failures, so a score today would measure these gaps too.
+
+| gap | effect |
+|---|---|
+| The Python package declares node tables only, so no relationship of any schema is in the mapping | a Cypher pattern with a relationship matches nothing, with a notice. If Neo4j finds rows, the verdict is `divergence` |
+| A search index needs a node table with one integer key, and every `id` here is text | all search index commands are refused, so the Cypher search procedures find no index. SQL on the tables is not affected |
+
+When the package takes relationships in a declared mapping, the runner stops and asks for them to be added to it. That changes the set digest but no prompt, and a report after such a change names both digests. Before the set is frozen, decide whether these gaps are closed first or count against HumemDB.
 
 ## Checks against ambiguity
 
-`validate.py` fails unless the reference SQL gives the hand-written expected result (also with SQLite's unordered scans reversed), every read expects at least one row with a value a wrong name could not produce, every write changes the data and leaves no dangling relationship, each searched word matches the same rows as a word and as a substring, and each vector search has clear gaps between neighbours on unit vectors, so cosine and Euclidean order agree. CI also requires the reference Cypher to give the same results on Neo4j. These checks do not prove that a sentence has one reading. That still needs a human or a second reader.
+`validate.py` fails unless the reference SQL gives the hand-written expected result (also with SQLite's unordered scans reversed), every read expects at least one row with a value a wrong name could not produce, every write changes the data and leaves no dangling relationship, each searched word matches the same rows as a word and as a substring, and each vector search has clear gaps between neighbours on unit vectors, so cosine and Euclidean order agree. CI also requires the reference Cypher to give the same results on Neo4j. These checks do not prove that a sentence has one reading. A second reader has read every task once ([above](#how-the-set-was-chosen)); no human has.
 
 ## Limits
 

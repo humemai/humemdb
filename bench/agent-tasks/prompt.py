@@ -1,31 +1,55 @@
-"""Renders what a statement-writing model sees: the schema and one task, and nothing else.
+"""Renders what a statement-writing model sees: the HumemDB documentation, the schema, and one task.
 
-This script reads schema.json and tasks.jsonl only. It never opens the answers or the data.
+This script reads schema.json, tasks.jsonl, docs_pin.json, and the documentation pages at the
+commit that docs_pin.json names (from git, so the checkout must hold that commit). It never opens
+the answers or the data.
 
     uv run --no-project python prompt.py --task K01
     uv run --no-project python prompt.py --out prompts.jsonl
 """
 
 import argparse
+import functools
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SQL_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT (datetime)", "vector4": "VECTOR(4)"}
+SQL_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT (datetime)", "vector4": "TEXT (vector)"}
 
-INTRO = """You answer one request against an embedded database. The same data is available as SQL tables and as a property graph. Write either SQLite SQL or Cypher.
+INTRO = """You answer one request against a HumemDB database. The same data is available as SQL tables and as a property graph. Write either SQL (SQLite's dialect) or Cypher. Your statements run through HumemDB's Python package.
+
+The documentation of HumemDB comes first, then the schema of this database and the task.
 """
 
 CONVENTIONS = """Conventions:
 - A datetime is in UTC. SQL tables store it as text in the form 2026-01-31T09:30:00+00:00. In the graph it is a datetime value.
-- VECTOR(4) is a vector of 4 floating-point numbers, a list of 4 floats in the graph.
+- A vector is 4 floating-point numbers. SQL tables store it as JSON text, as in [0.6, 0.0, 0.8, 0.0]. In the graph it is a list of 4 floats.
 """
 
 ANSWER_FORMAT = """Reply with one JSON object and nothing else:
-{"language": "sql" or "cypher", "statements": [{"text": "...", "params": {}}]}
-The statements run in order in one transaction. For a question, the rows of the last statement are the answer. Parameters are optional: write $name in Cypher or :name in SQL and give the values in "params".
+{"language": "sql" or "cypher", "statements": [{"text": "...", "params": ...}]}
+The statements run in order in one transaction. For a question, the rows of the last statement are the answer. "params" is optional. In Cypher, write $name and give "params" as an object of names and values. In SQL, write ? and give "params" as a list of the values in order.
 """
+
+
+def git_show(commit, path):
+    """The text of one file at a commit."""
+    done = subprocess.run(["git", "-C", str(HERE), "show", f"{commit}:{path}"], capture_output=True)
+    if done.returncode:
+        sys.exit(f"cannot read {path} at {commit}. Fetch it first: git fetch --depth=1 origin {commit}\n"
+                 + done.stderr.decode(errors="replace"))
+    return done.stdout.decode("utf-8")
+
+
+@functools.cache
+def documentation():
+    """The pinned documentation pages, unchanged, in the order of the pin file."""
+    pin = json.loads((HERE / "docs_pin.json").read_text(encoding="utf-8"))
+    pages = (f"===== {page} =====\n\n{git_show(pin['commit'], page)}" for page in pin["pages"])
+    return "Documentation of HumemDB:\n\n" + "\n".join(pages) + "\n===== end of the documentation =====\n"
 
 
 def render_schema(spec):
@@ -51,7 +75,8 @@ def render_schema(spec):
 
 
 def render(schema, task):
-    return "\n".join([INTRO, render_schema(schema[task["schema"]]), CONVENTIONS, f"Task: {task['task']}", "", ANSWER_FORMAT])
+    return "\n".join([INTRO, documentation(), render_schema(schema[task["schema"]]), CONVENTIONS,
+                      f"Task: {task['task']}", "", ANSWER_FORMAT])
 
 
 def prompts():

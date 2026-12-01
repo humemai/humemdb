@@ -85,11 +85,10 @@ fn response(r: Result<humemdb::Rows, Error>) -> Response {
 fn answer(case: &Case, fixture: &Fixture) -> Response {
     let ad = adapt(&fixture.mapping);
     let db = Database::open_in_memory_with(Options::with_mapping(ad.mapping)).unwrap();
-    let conn = db.connect().unwrap();
-    conn.execute_batch(&fixture.schema).unwrap();
-    conn.execute_batch(&fixture.data).unwrap();
+    db.execute_batch(&fixture.schema).unwrap();
+    db.execute_batch(&fixture.data).unwrap();
     for s in &case.setup {
-        match response(conn.cypher(s, &[])) {
+        match response(db.cypher(s, &[])) {
             Response::Rows { .. } => {}
             other => return other,
         }
@@ -103,7 +102,7 @@ fn answer(case: &Case, fixture: &Fixture) -> Response {
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
-    response(conn.cypher(&case.statement, &params))
+    response(db.cypher(&case.statement, &params))
 }
 
 fn mask(columns: &[String], rows: &mut [Vec<Json>], scores: &[String]) {

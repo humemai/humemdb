@@ -138,6 +138,8 @@ hostile.trigger_ignore_set	refused with a named fix	write.set.property: of the w
 hostile.trigger_other_work	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 hostile.trigger_rewrites_create	refused with a named fix	write.create.node: a row that the statement inserted into Shout does not hold what was written: a trigger, a column's type, or another part of the schema changed or removed it; check the table's triggers and declared types
 hostile.trigger_rewrites_set	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+map.floats	same answer	3 rows
+map.integer_into_float	refused with a named fix	write.create.node: a value of the property value, read under the key `value`, is not a float: pass a float, as 2.0 and not 2, since Neo4j would keep an integer here
 langchain.module.8-7	refused with a named fix	ext.load_csv: read the file in the host and send UNWIND $rows
 langchain-neo4j._build_delete_query.294	wrong	statement 1: raised SyntaxError (1:28: unexpected token `{`, expected clause) where Neo4j answered
 langchain-neo4j._build_import_query.606	same error	SyntaxError
@@ -202,6 +204,18 @@ form.set_other_type	refused with a named fix	write.set.property: of the writes, 
 form.set_relationship	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 form.set_replace_map	refused with a named fix	write.set.replace: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 form.set_same_value	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+map.boolean_into_string	refused with a named fix	write.create.node: a value of the property name, read under the key `name`, is not a string: pass a string
+map.one_row_not_a_map	refused with a named fix	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+map.parameter_map	same answer	1 rows
+map.rows_create	same answer	2 rows
+map.rows_empty	same answer	0 rows
+map.rows_index	same answer	0 rows
+map.rows_missing_and_null	same answer	3 rows
+map.rows_through_with	same answer	1 rows
+map.second_row_other_type	refused with a named fix	write.create.node: a value of the property name, read under the key `name`, is not a string: pass a string
+map.string_into_integer	refused with a named fix	write.create.node: a value of the property age, read under the key `age`, is not an integer: pass an integer of 64 bits
+map.text_like_json	same answer	2 rows
+map.value_map	same error	TypeError
 record.block_constraint_error	same error	ConstraintValidationFailed
 record.block_delete_across_statements	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 record.block_delete_never_cleaned	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like

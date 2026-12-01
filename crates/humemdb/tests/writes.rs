@@ -787,9 +787,50 @@ fn a_value_read_under_a_key_of_a_map_arrives_as_it_was_passed() {
 
 #[test]
 fn a_value_under_a_key_that_a_column_would_change_is_refused() {
-    let (_file, db) = database();
+    // declared, since a column's SQL type names no list and no date
+    let table = |name: &str, columns: &[(&str, ValueType)]| NodeSource {
+        labels: vec![name.into()],
+        table: name.into(),
+        key: vec!["id".into()],
+        properties: columns
+            .iter()
+            .map(|(column, value_type)| Property {
+                name: (*column).into(),
+                column: (*column).into(),
+                value_type: *value_type,
+            })
+            .collect(),
+    };
+    let declared = Mapping {
+        nodes: vec![
+            table(
+                "person",
+                &[
+                    ("name", ValueType::String),
+                    ("age", ValueType::Integer),
+                    ("score", ValueType::Float),
+                ],
+            ),
+            table(
+                "note",
+                &[("body", ValueType::String), ("loose", ValueType::Any)],
+            ),
+            table(
+                "flag",
+                &[
+                    ("raised", ValueType::Boolean),
+                    ("tags", ValueType::Json),
+                    ("day", ValueType::Date),
+                ],
+            ),
+        ],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
     db.execute_batch(
-        "CREATE TABLE flag(id INTEGER PRIMARY KEY, raised BOOLEAN, tags JSON, day DATE)",
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL);
+         CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT, loose);
+         CREATE TABLE flag(id INTEGER PRIMARY KEY, raised BOOLEAN, tags TEXT, day TEXT)",
     )
     .unwrap();
     let batch = |label: &str, property: &str| {

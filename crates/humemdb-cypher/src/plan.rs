@@ -1211,7 +1211,7 @@ impl Planner<'_> {
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
                 // a write plans its reading part only (`plan_write`)
-                Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. } => {
+                Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. } => {
                     return Err(self.refuse(
                         "write.multipart",
                         "end the statement after its writes and an optional RETURN",

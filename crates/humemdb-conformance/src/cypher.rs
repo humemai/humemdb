@@ -1045,6 +1045,7 @@ fn write_steps(
                 let done = humemdb_cypher::write::create(&mut Host(db), create)
                     .map_err(|e| write_stopped(e, "CREATE"))?;
                 counters.nodes_created += done.counters.nodes_created;
+                counters.relationships_created += done.counters.relationships_created;
                 counters.properties_set += done.counters.properties_set;
             }
             Step::Set(set) => {

@@ -50,7 +50,7 @@ refused inside a block
 
 - When SQLite rolls a block's transaction back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error such as a full disk), the statement raises its own error, `in_transaction` turns `False`, every later statement in the block raises `OperationalError` without running, and so does leaving the block without an exception. Nothing of the block is committed.
 - A Cypher statement that fails inside a block rolls back only itself. The block and its earlier writes stay.
-- A Cypher write ([`CREATE` of nodes](cypher.md#creating-nodes), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete)) outside a block takes the write lock before it reads (`BEGIN IMMEDIATE`) and commits when it succeeds. A deferred foreign key that is still broken at that commit rolls the statement back.
+- A Cypher write (`CREATE` of [nodes](cypher.md#creating-nodes) and [relationships](cypher.md#creating-relationships), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete)) outside a block takes the write lock before it reads (`BEGIN IMMEDIATE`) and commits when it succeeds. A deferred foreign key that is still broken at that commit rolls the statement back.
 - `executemany` runs in one transaction.
 
 ## Threads and several handles

@@ -1373,3 +1373,146 @@ fn declared_by_name() -> (TempFile, Database) {
     let db = Database::open_with(&file.0, Options::with_mapping(declared)).unwrap();
     (file, db)
 }
+
+fn created(rows: &Rows) -> (u64, u64) {
+    let c = rows.counters.unwrap();
+    (c.nodes_created, c.relationships_created)
+}
+
+#[test]
+fn a_create_writes_relationships_of_both_kinds() {
+    let (_file, db) = town();
+    // a NOT NULL foreign key of a new node goes into its insert, whichever clause names it
+    let done = db
+        .cypher(
+            "MATCH (f:folk {id: 3}) CREATE (p:pet {id: 7}) CREATE (p)-[:owner]->(f) RETURN p.owner AS owner",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(done.rows, vec![vec![Value::from(3)]]);
+    assert!(
+        done.notices.iter().any(|n| n.contains("column owner")),
+        "{:?}",
+        done.notices
+    );
+    assert_eq!(created(&done), (1, 1));
+    assert_eq!(done.counters.unwrap().properties_set, 1);
+    // the node at the end is inserted first, wherever the pattern names it
+    let done = db
+        .cypher(
+            "CREATE (:folk {id: 8, name: 'Di'})-[:home]->(:town {id: 9, name: 'Leiden'})",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(created(&done), (2, 1));
+    // a row of an edge table for each row, between matched and new nodes, one to itself too
+    let done = db
+        .cypher(
+            "MATCH (a:folk) WHERE a.id < 3 CREATE (n:folk {id: 10 + a.id}), (a)-[:pals]->(n), (n)-[:pals]->(n)",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(created(&done), (2, 4));
+    // a foreign key of a row that is there
+    let done = db
+        .cypher(
+            "MATCH (f:folk {id: 3}), (t:town {id: 2}) CREATE (f)-[:home]->(t)",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(created(&done), (0, 1));
+    assert_eq!(
+        db.query(
+            "SELECT id, home FROM folk WHERE id IN (3, 8) ORDER BY id",
+            &[]
+        )
+        .unwrap()
+        .rows,
+        vec![
+            vec![Value::from(3), Value::from(2)],
+            vec![Value::from(8), Value::from(9)]
+        ]
+    );
+}
+
+#[test]
+fn a_create_of_a_relationship_that_the_tables_cannot_hold_changes_nothing() {
+    let (_file, db) = town();
+    let before = contents(&db);
+    for (query, part) in [
+        // a second relationship where the foreign key holds one
+        (
+            "MATCH (f:folk {id: 1}), (t:town {id: 2}) CREATE (f)-[:home]->(t)",
+            "already holds",
+        ),
+        (
+            "MATCH (f:folk {id: 3}), (t:town) CREATE (f)-[:home]->(t)",
+            "already holds",
+        ),
+        (
+            "CREATE (f:folk {id: 8}) CREATE (f)-[:home]->(:town {id: 9}), (f)-[:home]->(:town {id: 10})",
+            "already holds",
+        ),
+        // a second relationship between two nodes where the table holds one for each pair
+        (
+            "MATCH (a:folk {id: 1}), (b:folk {id: 2}) CREATE (a)-[:pals]->(b)",
+            "one relationship for each",
+        ),
+        (
+            "MATCH (a:folk {id: 1}), (b:folk {id: 3}) CREATE (a)-[:pals]->(b), (a)-[:pals]->(b)",
+            "one relationship for each",
+        ),
+        // a required relationship that the statement does not give, or gives too late
+        ("CREATE (:pet {id: 7})", "NOT NULL"),
+        (
+            "CREATE (p:pet {id: 7}) CREATE (f:folk {id: 8}) CREATE (p)-[:owner]->(f)",
+            "NOT NULL",
+        ),
+        (
+            "MATCH (f:folk {id: 1}), (t:town {id: 2}) CREATE (f)-[:home {since: 1}]->(t)",
+            "since",
+        ),
+        (
+            "MATCH (f:folk {id: 1}), (t:town {id: 2}) CREATE (t)-[:home]->(f)",
+            "from the second to the first",
+        ),
+    ] {
+        let fix = kept(&db, query);
+        assert!(fix.contains(part), "{query}: {fix}");
+        assert_eq!(contents(&db), before, "{query}");
+    }
+    // a null end is Neo4j's error, and undoes the rows before it
+    match db.cypher(
+        "UNWIND [2, 99] AS i MATCH (f:folk {id: 3}) OPTIONAL MATCH (t:town {id: i}) CREATE (f)-[:home]->(t)",
+        &[],
+    ) {
+        Err(Error::Statement { code, .. }) => assert!(code.ends_with("ArgumentError"), "{code}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(contents(&db), before);
+    // a row that refers to a new key already, but for the relationships that are created
+    db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+    db.execute("INSERT INTO pals VALUES (20, 1)", &[]).unwrap();
+    let before = contents(&db);
+    let fix = kept(
+        &db,
+        "MATCH (a:folk {id: 3}) CREATE (a)-[:pals]->(:folk {id: 20})",
+    );
+    assert!(fix.contains("already refers"), "{fix}");
+    assert_eq!(contents(&db), before);
+    db.execute("DELETE FROM pals WHERE a = 20", &[]).unwrap();
+    // a trigger that adds a relationship to a new node, or moves a created one
+    for trigger in [
+        "CREATE TRIGGER more AFTER INSERT ON pals WHEN new.a = 3 AND new.b = 21 BEGIN INSERT INTO pals VALUES (1, 21); END",
+        "CREATE TRIGGER more AFTER INSERT ON pals WHEN new.b = 21 BEGIN UPDATE pals SET b = 1 WHERE a = new.a AND b = new.b; END",
+    ] {
+        db.execute_batch(trigger).unwrap();
+        let before = contents(&db);
+        kept(
+            &db,
+            "MATCH (a:folk {id: 3}) CREATE (a)-[:pals]->(:folk {id: 21})",
+        );
+        assert_eq!(contents(&db), before, "{trigger}");
+        db.execute("DROP TRIGGER more", &[]).unwrap();
+    }
+}

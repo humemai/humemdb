@@ -71,7 +71,7 @@ pub enum SetItem {
     },
 }
 
-/// `CREATE` of nodes: each pattern is one node, with no relationship.
+/// `CREATE`: its patterns, each a node or a chain of nodes and relationships.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Create {
     pub patterns: Vec<PathPattern>,

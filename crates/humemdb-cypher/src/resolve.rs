@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mapping::{Mapping, RelationshipOrigin, SearchKind, ValueType};
+use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchKind, ValueType};
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::{Error, Semantic};
@@ -190,8 +190,11 @@ pub enum Clause {
     Project(Projection),
     /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`.
     Search(Search),
-    /// One `CREATE` clause: its nodes, in the order written.
-    Create(Vec<NewNode>),
+    /// One `CREATE` clause: its new nodes and relationships, each in the order written.
+    Create {
+        nodes: Vec<NewNode>,
+        relationships: Vec<NewRel>,
+    },
     /// One `SET` or `REMOVE` clause: its items, in the order written.
     Set(Vec<SetOp>),
     /// One `DELETE` or `DETACH DELETE` clause: the variables it removes. A target that is the
@@ -236,6 +239,21 @@ pub struct NewNode {
     /// The properties written, each an index into the source's properties, with its value.
     /// A property that is written as the literal null, or that the mapping does not have and
     /// is written as null, is left out: Neo4j sets neither.
+    pub properties: Vec<(usize, Expr)>,
+    pub span: Span,
+}
+
+/// A relationship that a `CREATE` makes, one for each row of the reading part: a row of the
+/// edge table of `source`, or the filled columns of its foreign key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewRel {
+    pub var: VarId,
+    /// The relationship source (an index into `Mapping::relationships`).
+    pub source: usize,
+    /// The node variables at the source's `from` and `to` ends, bound before or created.
+    pub from: VarId,
+    pub to: VarId,
+    /// The properties written, as in [`NewNode::properties`].
     pub properties: Vec<(usize, Expr)>,
     pub span: Span,
 }
@@ -631,9 +649,9 @@ pub fn resolve_with(
     })
 }
 
-/// The support matrix id of `CREATE` of a node.
+/// The support matrix ids of `CREATE` of a node and of a relationship.
 pub(crate) const CREATE_NODE: &str = "write.create.node";
-const CREATE_REL_FIX: &str = "CREATE of a relationship is not built yet; insert the relationship's row in SQL, in the same transaction if you like";
+pub(crate) const CREATE_REL: &str = "write.create.rel";
 /// The support matrix ids of `SET` and `REMOVE` of a property, and of `SET x = map`.
 pub(crate) const SET_PROPERTY: &str = "write.set.property";
 pub(crate) const SET_REPLACE: &str = "write.set.replace";
@@ -750,106 +768,329 @@ impl Resolver<'_> {
         syntax::refuse_with(self.text, CREATE_NODE, span, fix).into()
     }
 
-    /// One `CREATE` of nodes. Each takes the node table with exactly the labels written, and
-    /// its properties are columns of that table. A value is read from what the reading part
-    /// bound: a node that the statement creates cannot be read yet.
+    /// One `CREATE`. Each new node takes the node table with exactly the labels written, and
+    /// each relationship the one relationship source of its type between the tables of its
+    /// ends. Their properties are columns of those tables. A value is read from what the
+    /// reading part bound: what the statement creates cannot be read yet.
     fn create_clause(&mut self, c: &ast::Create) -> Result<Clause, Error> {
-        let mut nodes = Vec::new();
+        let mut nodes: Vec<NewNode> = Vec::new();
+        let mut relationships: Vec<NewRel> = Vec::new();
         for pattern in &c.patterns {
-            if !pattern.steps.is_empty() {
-                return Err(self.refuse("write.create.rel", pattern.span, CREATE_REL_FIX));
+            let alone = pattern.steps.is_empty();
+            let mut left = self.create_node(&pattern.start, alone, &mut nodes, &relationships)?;
+            for (rp, np) in &pattern.steps {
+                let right = self.create_node(np, false, &mut nodes, &relationships)?;
+                let rel = self.create_rel(rp, left, right, &nodes, &relationships)?;
+                relationships.push(rel);
+                left = right;
             }
-            let np = &pattern.start;
-            if let Some(n) = &np.variable
-                && self.scope.contains_key(&n.text)
-            {
+        }
+        self.created.extend(nodes.iter().map(|n| n.var));
+        self.created.extend(relationships.iter().map(|r| r.var));
+        Ok(Clause::Create {
+            nodes,
+            relationships,
+        })
+    }
+
+    /// A node of a `CREATE` pattern: the variable that is bound already, as an end of a
+    /// relationship, or a new node, which is added to `nodes`.
+    fn create_node(
+        &mut self,
+        np: &ast::NodePattern,
+        alone: bool,
+        nodes: &mut Vec<NewNode>,
+        relationships: &[NewRel],
+    ) -> Result<VarId, Error> {
+        if let Some(n) = &np.variable
+            && let Some(&var) = self.scope.get(&n.text)
+        {
+            if alone || !np.labels.is_empty() || np.properties.is_some() {
                 return Err(self.semantic(
                     "SyntaxError",
                     format!("variable `{}` already declared", n.text),
                     n.span,
                 ));
             }
-            let source = self.created_source(np)?;
-            let entries = match &np.properties {
-                None => &[][..],
-                Some(ast::Properties::Map(entries)) => entries.as_slice(),
-                Some(ast::Properties::Parameter(p)) => {
-                    return Err(self.refuse(
-                        CREATE_NODE,
-                        p.span,
-                        "write the properties in the pattern, as in {key: $value}",
-                    ));
-                }
+            return match self.vars[var].kind {
+                VarKind::Node { .. } => Ok(var),
+                VarKind::Relationship { .. } => Err(self.semantic(
+                    "SyntaxError",
+                    format!("variable `{}` is not a node", n.text),
+                    n.span,
+                )),
+                VarKind::Value(_) => Err(self.refuse(
+                    CREATE_REL,
+                    n.span,
+                    "bind both ends of the relationship with MATCH, and carry the nodes on with WITH",
+                )),
             };
-            let mut properties = Vec::new();
-            let mut seen = BTreeSet::new();
-            for (key, written) in entries {
-                if !seen.insert(key.text.as_str()) {
-                    return Err(self.refuse(CREATE_NODE, key.span, "write each property once"));
-                }
-                let value = self.expr(written, false)?;
-                if self.created.iter().any(|&v| mentions(&value, v))
-                    || nodes.iter().any(|n: &NewNode| mentions(&value, n.var))
-                {
-                    return Err(self.refuse(
-                        CREATE_NODE,
-                        written.span,
-                        "a CREATE cannot read a node that the same statement creates yet: bind the value with WITH before the CREATE, or send separate statements in one transaction block",
-                    ));
-                }
-                if reads_graph(&value) {
-                    return Err(self.refuse(
-                        CREATE_NODE,
-                        written.span,
-                        "match the pattern before the CREATE and write the value that WITH gives it",
-                    ));
-                }
-                let n = &self.m.nodes[source];
-                match n.properties.iter().position(|p| p.name == key.text) {
-                    _ if value == Expr::Null => {
-                        if !n.properties.iter().any(|p| p.name == key.text) {
-                            self.notices.push(Notice::UnknownProperty {
-                                variable: np
-                                    .variable
-                                    .as_ref()
-                                    .map_or_else(String::new, |v| v.text.clone()),
-                                property: key.text.clone(),
-                            });
-                        }
-                    }
-                    Some(i) => properties.push((i, value)),
-                    None => {
-                        let fix = format!(
-                            "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
-                            quote(&n.table),
-                            quote(&key.text),
-                            table = n.table,
-                            name = key.text,
-                        );
-                        return Err(self.refuse_create(key.span, fix));
-                    }
-                }
-            }
-            let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
-            let var = self.push(
-                name,
-                VarKind::Node {
-                    labels: vec![source],
-                },
-                np.variable.is_none(),
-            );
-            if np.variable.is_some() {
-                self.scope.insert(name.to_string(), var);
-            }
-            nodes.push(NewNode {
-                var,
-                source,
-                properties,
-                span: np.span,
-            });
         }
-        self.created.extend(nodes.iter().map(|n| n.var));
-        Ok(Clause::Create(nodes))
+        let source = self.created_source(np)?;
+        let entries = match &np.properties {
+            None => &[][..],
+            Some(ast::Properties::Map(entries)) => entries.as_slice(),
+            Some(ast::Properties::Parameter(p)) => {
+                return Err(self.refuse(
+                    CREATE_NODE,
+                    p.span,
+                    "write the properties in the pattern, as in {key: $value}",
+                ));
+            }
+        };
+        let m: &Mapping = self.m;
+        let node = &m.nodes[source];
+        let properties = self.created_properties(
+            CREATE_NODE,
+            entries,
+            &node.properties,
+            &node.table,
+            np.variable.as_ref(),
+            (nodes, relationships),
+        )?;
+        let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
+        let var = self.push(
+            name,
+            VarKind::Node {
+                labels: vec![source],
+            },
+            np.variable.is_none(),
+        );
+        if np.variable.is_some() {
+            self.scope.insert(name.to_string(), var);
+        }
+        nodes.push(NewNode {
+            var,
+            source,
+            properties,
+            span: np.span,
+        });
+        Ok(var)
+    }
+
+    /// A relationship of a `CREATE` pattern, between the nodes `left` and `right`.
+    fn create_rel(
+        &mut self,
+        rp: &ast::RelationshipPattern,
+        left: VarId,
+        right: VarId,
+        nodes: &[NewNode],
+        relationships: &[NewRel],
+    ) -> Result<NewRel, Error> {
+        let wrong = |message: &str| self.semantic("SyntaxError", message.to_owned(), rp.span);
+        if rp.length.is_some() {
+            return Err(wrong(
+                "Variable length relationships cannot be used in CREATE",
+            ));
+        }
+        let [rel_type] = rp.types.as_slice() else {
+            return Err(wrong(
+                "Exactly one relationship type must be specified for CREATE",
+            ));
+        };
+        let (from, to) = match rp.direction {
+            ast::Direction::Out => (left, right),
+            ast::Direction::In => (right, left),
+            ast::Direction::Either => {
+                return Err(wrong("Only directed relationships are supported in CREATE"));
+            }
+        };
+        if let Some(n) = &rp.variable
+            && self.scope.contains_key(&n.text)
+        {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("variable `{}` already declared", n.text),
+                n.span,
+            ));
+        }
+        let m: &Mapping = self.m;
+        let table_of = |v: VarId| match &self.vars[v].kind {
+            VarKind::Node { labels } => match labels.as_slice() {
+                [one] => Some(*one),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (table_of(from), table_of(to)) else {
+            return Err(self.refuse(
+                CREATE_REL,
+                rp.span,
+                "a relationship is created between nodes of one table each: match each end with the labels of its table",
+            ));
+        };
+        let (start, end) = (&m.nodes[a].table, &m.nodes[b].table);
+        let between = |a: &str, b: &str| -> Vec<usize> {
+            m.relationships
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    r.from.table.eq_ignore_ascii_case(a) && r.to.table.eq_ignore_ascii_case(b)
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let fitting: Vec<usize> = between(start, end)
+            .into_iter()
+            .filter(|&i| m.relationships[i].rel_type == rel_type.text)
+            .collect();
+        let source = match fitting.as_slice() {
+            [one] => *one,
+            found => {
+                let pattern = |i: usize| {
+                    labels_of(m, i)
+                        .iter()
+                        .fold("(".to_string(), |s, l| s + ":" + l)
+                        + ")"
+                };
+                let types = |sources: Vec<usize>| {
+                    let all: BTreeSet<&str> = sources
+                        .iter()
+                        .map(|&i| m.relationships[i].rel_type.as_str())
+                        .collect();
+                    if all.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        all.into_iter().collect::<Vec<_>>().join(", ")
+                    }
+                };
+                let why = if found.is_empty() {
+                    format!(
+                        "the mapping has no relationship of the type {} from {} to {}; the types from the first to the second are: {}; from the second to the first: {}",
+                        rel_type.text,
+                        pattern(a),
+                        pattern(b),
+                        types(between(start, end)),
+                        types(between(end, start))
+                    )
+                } else {
+                    format!(
+                        "more than one table or foreign key holds the type {} from {} to {}: write the one you mean in SQL",
+                        rel_type.text,
+                        pattern(a),
+                        pattern(b)
+                    )
+                };
+                return Err(syntax::refuse_with(self.text, CREATE_REL, rp.span, why).into());
+            }
+        };
+        let entries = match &rp.properties {
+            None => &[][..],
+            Some(ast::Properties::Map(entries)) => entries.as_slice(),
+            Some(ast::Properties::Parameter(p)) => {
+                return Err(self.refuse(
+                    CREATE_REL,
+                    p.span,
+                    "write the properties in the pattern, as in {key: $value}",
+                ));
+            }
+        };
+        let r = &m.relationships[source];
+        let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
+            &r.origin;
+        let properties = self.created_properties(
+            CREATE_REL,
+            entries,
+            &r.properties,
+            table,
+            rp.variable.as_ref(),
+            (nodes, relationships),
+        )?;
+        if matches!(r.origin, RelationshipOrigin::ForeignKey { .. }) && !properties.is_empty() {
+            return Err(self.refuse(
+                CREATE_REL,
+                rp.span,
+                "a foreign key relationship holds no property: use an edge table, or leave the properties out",
+            ));
+        }
+        let name = rp.variable.as_ref().map_or("", |n| n.text.as_str());
+        let var = self.push(
+            name,
+            VarKind::Relationship {
+                sources: vec![source],
+                start: None,
+                end: None,
+            },
+            rp.variable.is_none(),
+        );
+        if rp.variable.is_some() {
+            self.scope.insert(name.to_string(), var);
+        }
+        Ok(NewRel {
+            var,
+            source,
+            from,
+            to,
+            properties,
+            span: rp.span,
+        })
+    }
+
+    /// The properties that a `CREATE` writes in `table`, which has the mapped properties
+    /// `mapped`: each with its index there. `clause` holds what the clause created before.
+    fn created_properties(
+        &mut self,
+        feature: &'static str,
+        entries: &[(ast::Name, ast::Expr)],
+        mapped: &[Property],
+        table: &str,
+        variable: Option<&ast::Name>,
+        clause: (&[NewNode], &[NewRel]),
+    ) -> Result<Vec<(usize, Expr)>, Error> {
+        let mut properties = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (key, written) in entries {
+            if !seen.insert(key.text.as_str()) {
+                return Err(self.refuse(feature, key.span, "write each property once"));
+            }
+            let value = self.expr(written, false)?;
+            let new = clause
+                .0
+                .iter()
+                .map(|n| n.var)
+                .chain(clause.1.iter().map(|r| r.var));
+            if self
+                .created
+                .iter()
+                .copied()
+                .chain(new)
+                .any(|v| mentions(&value, v))
+            {
+                return Err(self.refuse(
+                    feature,
+                    written.span,
+                    "a CREATE cannot read what the same statement creates yet: bind the value with WITH before the CREATE, or send separate statements in one transaction block",
+                ));
+            }
+            if reads_graph(&value) {
+                return Err(self.refuse(
+                    feature,
+                    written.span,
+                    "match the pattern before the CREATE and write the value that WITH gives it",
+                ));
+            }
+            match mapped.iter().position(|p| p.name == key.text) {
+                _ if value == Expr::Null => {
+                    if !mapped.iter().any(|p| p.name == key.text) {
+                        self.notices.push(Notice::UnknownProperty {
+                            variable: variable.map_or_else(String::new, |v| v.text.clone()),
+                            property: key.text.clone(),
+                        });
+                    }
+                }
+                Some(i) => properties.push((i, value)),
+                None => {
+                    let fix = format!(
+                        "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
+                        quote(table),
+                        quote(&key.text),
+                        name = key.text,
+                    );
+                    return Err(syntax::refuse_with(self.text, feature, key.span, fix).into());
+                }
+            }
+        }
+        Ok(properties)
     }
 
     /// One `DELETE`. Its targets are node and relationship variables of the reading part, or

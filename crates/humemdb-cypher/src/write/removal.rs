@@ -154,13 +154,14 @@ struct At {
 
 /// A relationship source with the table that holds it and the columns that tell its rows apart:
 /// the key of an edge table, or the key of the node table of a foreign key.
-struct Edge<'a> {
-    index: usize,
-    source: &'a RelationshipSource,
-    table: &'a str,
-    key: Vec<String>,
+#[derive(Clone)]
+pub(super) struct Edge<'a> {
+    pub index: usize,
+    pub source: &'a RelationshipSource,
+    pub table: &'a str,
+    pub key: Vec<String>,
     /// The node source of the table, for a foreign key.
-    holder: Option<usize>,
+    pub holder: Option<usize>,
 }
 
 impl<'a> Edge<'a> {
@@ -220,7 +221,7 @@ fn entry_of(g: &str, code: i64, alias: &str, key: &[String]) -> String {
 /// The tables and conditions of the relationships of `edge`: the row `w` that holds one, and
 /// the nodes `a` and `b` at its ends, joined as a `MATCH` joins them. For a foreign key the
 /// holder is the node at the start. Returns the `FROM`, and the aliases of the two ends.
-fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
+pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
     let foreign_key = edge.holder.is_some();
     let start = if foreign_key { "w" } else { "a" };
     let on = |end: &End, alias: &str| -> Vec<String> {
@@ -315,7 +316,7 @@ impl<'a> Writer<'a> {
     }
 
     /// The relationship source `j` as the table that holds it.
-    fn edge(&self, j: usize, at: &At) -> Result<Edge<'a>, Error> {
+    fn edge(&self, j: usize, feature: &'static str, span: Span) -> Result<Edge<'a>, Error> {
         let m = self.m;
         let source = &m.relationships[j];
         match &source.origin {
@@ -331,14 +332,16 @@ impl<'a> Writer<'a> {
                     .node_of(table)
                     .filter(|&n| own_end(&source.from, &m.nodes[n]));
                 let Some(n) = holder else {
-                    return Err(syntax_refusal(
+                    return Err(crate::syntax::refuse_with(
                         self.text,
-                        at,
+                        feature,
+                        span,
                         format!(
                             "the foreign key relationship {} of {table} does not start at its own row by the key of {table}: change the row in SQL",
                             source.rel_type
                         ),
-                    ));
+                    )
+                    .into());
                 };
                 Ok(Edge {
                     index: j,
@@ -351,13 +354,18 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The relationship source `j`, whose relationships a `DELETE` removes: its rows or its
-    /// columns are its own, so that removing it changes nothing else of the graph.
-    fn doomed_edge(&mut self, j: usize, at: &At) -> Result<Edge<'a>, Error> {
+    /// The relationship source `j`, whose relationships a statement writes: its rows or its
+    /// columns are its own, so that writing it changes nothing else of the graph.
+    pub(super) fn writable_edge(
+        &mut self,
+        j: usize,
+        feature: &'static str,
+        span: Span,
+    ) -> Result<Edge<'a>, Error> {
         let m = self.m;
-        let edge = self.edge(j, at)?;
-        self.feature = at.feature;
-        let facts = self.facts(edge.table, &edge.key, at.span)?;
+        let edge = self.edge(j, feature, span)?;
+        self.feature = feature;
+        let facts = self.facts(edge.table, &edge.key, span)?;
         let rel_type = &edge.source.rel_type;
         let table = edge.table;
         let Some(holder) = edge.holder else {
@@ -368,8 +376,8 @@ impl<'a> Writer<'a> {
             });
             if shared || m.node_of(table).is_some() {
                 return Err(self.refuse(
-                    at.span,
-                    format!("a row of the table {table} is more than one relationship of the type {rel_type} in the mapping, so deleting it would remove something that the statement does not name: delete it in SQL"),
+                    span,
+                    format!("a row of the table {table} is more than one relationship of the type {rel_type} in the mapping, so writing it would change something that the statement does not name: write the row in SQL"),
                 ));
             }
             return Ok(edge);
@@ -382,7 +390,7 @@ impl<'a> Writer<'a> {
                 .find(|f| f.name.eq_ignore_ascii_case(c))
             else {
                 return Err(self.refuse(
-                    at.span,
+                    span,
                     format!("the table {table} has no column {c}: correct the mapping"),
                 ));
             };
@@ -405,8 +413,8 @@ impl<'a> Writer<'a> {
                 .any(|e| e.table.eq_ignore_ascii_case(table) && has(&e.referenced, c));
             if has(&node.key, c) || shared || referred || column.generated {
                 return Err(self.refuse(
-                    at.span,
-                    format!("the column {c} of {table} holds the relationship {rel_type} and is also a key, a generated column, or part of another relationship, so it is not emptied: change the row in SQL"),
+                    span,
+                    format!("the column {c} of {table} holds the relationship {rel_type} and is also a key, a generated column, or part of another relationship, so it is not written: change the row in SQL"),
                 ));
             }
         }
@@ -489,7 +497,7 @@ impl<'a> Writer<'a> {
         }
         let mut doomed: BTreeMap<usize, (Edge<'a>, At)> = BTreeMap::new();
         for (&j, at) in &edges {
-            doomed.insert(j, (self.doomed_edge(j, at)?, at.clone()));
+            doomed.insert(j, (self.writable_edge(j, at.feature, at.span)?, at.clone()));
         }
         let width = doomed_nodes
             .values()
@@ -681,7 +689,7 @@ impl<'a> Writer<'a> {
                     if !end.table.eq_ignore_ascii_case(&node.table) {
                         continue;
                     }
-                    let edge = self.edge(j, at)?;
+                    let edge = self.edge(j, at.feature, at.span)?;
                     let (from, ends) = joined(&edge);
                     let mut rest = format!(
                         "FROM {from} JOIN {GONE_SQL} AS g ON g.\"s\" = {n} AND g.\"d\" = 0 AND {}",
@@ -829,7 +837,7 @@ impl<'a> Writer<'a> {
                     if !end.table.eq_ignore_ascii_case(&node.table) || (foreign_key && i == 0) {
                         continue;
                     }
-                    let edge = self.edge(j, at)?;
+                    let edge = self.edge(j, at.feature, at.span)?;
                     let on: Vec<String> = end
                         .columns
                         .iter()
@@ -1163,8 +1171,4 @@ fn columns_bare(names: &[String]) -> String {
         .map(|c| quote(c))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn syntax_refusal(text: &str, at: &At, fix: String) -> Error {
-    crate::syntax::refuse_with(text, at.feature, at.span, fix).into()
 }

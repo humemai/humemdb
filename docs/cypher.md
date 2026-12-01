@@ -1,6 +1,6 @@
 # Cypher support
 
-HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
+HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
 
 The list of every feature, with its id, is the [support matrix](https://github.com/humemai/humemdb/blob/main/docs/research/cypher-support-matrix.csv). The matrix also lists what is planned, so check a feature here first. How the answers are compared with Neo4j's is described in the [conformance tests](https://github.com/humemai/humemdb/blob/main/crates/humemdb-conformance/README.md).
 
@@ -91,11 +91,58 @@ print(result.notices)
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
-| Every written row holds what was written, and no relationship | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
+| Every written row holds what was written, and no relationship that the statement does not create | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
 
-Not built yet: creating relationships (so a node whose table requires one cannot be created), `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing a node that the same statement creates.
+Not built yet: `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing what the same statement creates.
+
+## Creating relationships
+
+A `CREATE` pattern may hold relationships, each with one type and a direction, between nodes that the reading clauses bind and nodes that the statement creates. The type and the tables of the two nodes pick one relationship of the mapping. A relationship of an edge table is a new row. A relationship over a foreign key fills the column of the row at its start; where that row is a new node, the column goes into the node's insert, so a `NOT NULL` column works.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE user(id TEXT PRIMARY KEY)")
+memory.execute("CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT)")
+memory.execute(
+    "CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT, "
+    "about_id INTEGER NOT NULL REFERENCES topic(id))"
+)
+memory.execute(
+    "CREATE TABLE remembers(user TEXT REFERENCES user(id), "
+    "memory INTEGER REFERENCES memory(id), PRIMARY KEY (user, memory))"
+)
+memory.execute("INSERT INTO user VALUES ('u1')")
+memory.execute("INSERT INTO topic VALUES (1, 'travel')")
+result = memory.cypher(
+    "MATCH (u:user {id: $user}), (t:topic {name: $topic}) "
+    "CREATE (m:memory {text: $text})-[:about]->(t) "
+    "CREATE (u)-[:remembers]->(m) RETURN m.id AS id",
+    user="u1",
+    topic="travel",
+    text="Flies to Lisbon in May",
+)
+print(result.data())
+print(memory.execute("SELECT * FROM remembers").fetchall())
+```
+
+```text
+[{'id': 1}]
+[('u1', 1)]
+```
+
+| Rule | What happens otherwise |
+|---|---|
+| Each end is a node of one table, and exactly one relationship of the type goes from the table of the start to the table of the end | refused, with the types between the two tables |
+| Both ends are there on every row | `DataError` in Python, `ArgumentError` in Rust, as in Neo4j, and nothing is written |
+| The properties of a relationship are columns of its edge table, with the value rules of nodes. A foreign key holds none | refused |
+| A foreign key holds one relationship for each row at its start: its column is empty before | refused, where Neo4j would add a second relationship |
+| An edge table whose key or unique constraint allows one relationship for each pair, or each node, has none there yet | refused, where Neo4j would add a second one |
+| A `NOT NULL` foreign key of a new node: the node at its other end is bound, or created in an earlier pattern or the same `CREATE` | refused |
+| A column that a relationship over a foreign key fills, and that is also a property of the node, shows as that property | a notice names it |
+| Every created relationship is read back as one relationship between its two nodes, and no other row refers to a new node | refused: a trigger or a column that is not unique changed it |
+
 
 ## SET and REMOVE
 
@@ -213,7 +260,6 @@ Each of these statements is refused, with the id shown:
 
 ```python
 for query in [
-    "CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})",
     "MERGE (p:person {id: 9})",
     "MATCH (p:person) SET p:Admin",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
@@ -236,7 +282,6 @@ for query in [
 ```
 
 ```text
-write.create.rel | CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})
 write.merge.node | MERGE (p:person {id: 9})
 write.set.label | MATCH (p:person) SET p:Admin
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
@@ -253,7 +298,7 @@ schema.show | SHOW INDEXES
 
 Not supported today:
 
-- **Writes other than [`CREATE` of nodes](#creating-nodes), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `CREATE` of relationships and `MERGE`. Write with SQL, in the [same transaction](transactions.md) if you like.
+- **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE`. Write with SQL, in the [same transaction](transactions.md) if you like.
 - Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`

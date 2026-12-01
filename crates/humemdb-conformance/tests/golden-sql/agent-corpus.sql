@@ -60,7 +60,7 @@ SELECT "m10"."c5" AS "c11", CASE WHEN ("m10"."c6" >= 4) THEN 'high' WHEN ("m10".
 
 -- case agent.map_projection (fixture agent)
 -- query, binds ?1=$kind
-SELECT CASE WHEN ("m10"."c1" IS NULL) THEN NULL ELSE json_set(json_object(), '$."id"', "m10"."c5", '$."text"', "m10"."c8", '$."importance"', "m10"."c6") END AS "c11" FROM (SELECT "n9"."_key" AS "c1", "n9"."id" AS "c5", "n9"."importance" AS "c6", "n9"."kind" AS "c7", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE ("m10"."c7" = ?1) ORDER BY json_extract("c11", '$."id"') ASC NULLS LAST;
+SELECT CASE WHEN ("m10"."c1" IS NULL) THEN NULL ELSE json_set(json_object(), '$."id"', "m10"."c5", '$."text"', "m10"."c8", '$."importance"', "m10"."c6") END AS "c11" FROM (SELECT "n9"."_key" AS "c1", "n9"."id" AS "c5", "n9"."importance" AS "c6", "n9"."kind" AS "c7", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE ("m10"."c7" = ?1) ORDER BY CASE typeof(json_extract("c11", '$."id"')) WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, json_extract("c11", '$."id"') ASC NULLS LAST;
 
 -- case agent.default_role (fixture agent)
 -- query

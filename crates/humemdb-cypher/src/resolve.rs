@@ -416,11 +416,15 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
         }
         Expr::IsNull(..) | Expr::Exists(..) => Type::Boolean,
         Expr::Call(f, args) => match f {
-            Func::Coalesce => args
-                .iter()
-                .map(t)
-                .find(|x| *x != Type::Null)
-                .unwrap_or(Type::Null),
+            // arguments of two types give a value of either type
+            Func::Coalesce => {
+                let ts: Vec<Type> = args.iter().map(t).filter(|x| *x != Type::Null).collect();
+                match ts.first() {
+                    None => Type::Null,
+                    Some(f) if ts.iter().all(|x| x == f) => f.clone(),
+                    Some(_) => Type::Any,
+                }
+            }
             Func::ToLower
             | Func::ToUpper
             | Func::Trim

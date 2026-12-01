@@ -642,6 +642,7 @@ impl Renderer {
             SqlFn::CheckedSub => named(functions::SUB),
             SqlFn::CheckedMul => named(functions::MUL),
             SqlFn::CheckedNeg => named(functions::NEG),
+            SqlFn::TypeOf => named("typeof"),
             SqlFn::Keys => format!(
                 "CASE WHEN {0} IS NULL THEN NULL ELSE (SELECT json_group_array(key) FROM (SELECT key FROM json_each({0}) ORDER BY key)) END",
                 a(0)

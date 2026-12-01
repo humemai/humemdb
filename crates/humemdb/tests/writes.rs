@@ -1228,6 +1228,7 @@ fn a_delete_that_the_schema_would_change_is_refused_and_changes_nothing() {
     for query in [
         "MATCH (f:folk {id: 3}) DETACH DELETE f RETURN f.name AS name",
         "MATCH (f:folk {id: 3}) DETACH DELETE f RETURN f",
+        "MATCH ()-[r:pals]->() DELETE r RETURN endNode(r) AS e",
         "MATCH (f:folk {id: 3}) DETACH DELETE f SET f.name = 'x'",
         "MATCH (f:folk {id: 3}) SET f.name = 'x' DETACH DELETE f",
         "MATCH (a:folk {id: 3}), (b:folk {id: 3}) DETACH DELETE a RETURN b.name AS name",

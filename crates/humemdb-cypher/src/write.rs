@@ -2397,6 +2397,24 @@ pub(crate) fn compile(
             .chain(p.order_by.iter().map(|(e, _)| e))
             .collect();
         let before = bound_by(reading);
+        // `startNode(r)` and `endNode(r)` read a variable that no pattern writes
+        for kind in bound.vars.iter().map(|var| &var.kind) {
+            let VarKind::Relationship { start, end, .. } = kind else {
+                continue;
+            };
+            let unbound = [*start, *end]
+                .into_iter()
+                .flatten()
+                .filter(|e| !before.contains(e) && !created.contains_key(e));
+            for e in unbound {
+                if read.iter().any(|x| resolve::mentions(x, e)) {
+                    return Err(w.refuse(
+                        Span::default(),
+                        "RETURN after a write does not read the ends of a relationship: name the nodes in the pattern, and return them".to_owned(),
+                    ));
+                }
+            }
+        }
         for v in before.iter().chain(created.keys()).copied() {
             if !read.iter().any(|e| resolve::mentions(e, v)) {
                 continue;

@@ -597,6 +597,16 @@ fn connect(
         mapping: mapping.clone(),
     };
     let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
+        if database.to_str().is_some_and(|s| s.starts_with("file:")) {
+            // refused before the registry is read, as Database::open refuses it (#179)
+            return Err(Ok(humemdb::Error::Open(format!(
+                "{}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a \
+                 path: pass the plain path (for a file whose name starts with `file:`, write \
+                 `./{}`)",
+                database.display(),
+                database.display()
+            ))));
+        }
         if database.as_os_str() == ":memory:" {
             let db = Database::open_in_memory_with(options.clone()).map_err(Ok)?;
             return Ok(Arc::new(new(db)));

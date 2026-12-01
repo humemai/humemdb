@@ -50,6 +50,20 @@ def test_options_must_match_the_open_database(path):
     humemdb.connect(path, readers=1).close()
 
 
+def test_a_file_uri_is_refused_and_its_path_opens_one_database(path):
+    with pytest.raises(humemdb.OperationalError, match="plain path"):
+        humemdb.connect(f"file:{path}", cache_entries=7)
+    # nothing was made at the path the URI names
+    assert not path.exists()
+    first = humemdb.connect(path, cache_entries=7)
+    try:
+        # the name is refused before the open database of the file is looked up
+        with pytest.raises(humemdb.OperationalError, match="plain path"):
+            humemdb.connect(f"file:{path}")
+    finally:
+        first.close()
+
+
 def test_memory_databases_are_separate():
     a = humemdb.connect(":memory:")
     b = humemdb.connect(":memory:")

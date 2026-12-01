@@ -1,0 +1,12 @@
+CREATE TABLE "genre" (_key INTEGER PRIMARY KEY, "name" TEXT);
+CREATE TABLE "movie" (_key INTEGER PRIMARY KEY, "id" TEXT, "imdbRating" REAL, "released" TEXT, "title" TEXT);
+CREATE TABLE "person" (_key INTEGER PRIMARY KEY, "name" TEXT);
+CREATE TABLE "acted_in" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person"(_key), _to INTEGER NOT NULL REFERENCES "movie"(_key));
+CREATE INDEX "acted_in_from" ON "acted_in"(_from);
+CREATE INDEX "acted_in_to" ON "acted_in"(_to);
+CREATE TABLE "directed" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person"(_key), _to INTEGER NOT NULL REFERENCES "movie"(_key));
+CREATE INDEX "directed_from" ON "directed"(_from);
+CREATE INDEX "directed_to" ON "directed"(_to);
+CREATE TABLE "in_genre" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "movie"(_key), _to INTEGER NOT NULL REFERENCES "genre"(_key));
+CREATE INDEX "in_genre_from" ON "in_genre"(_from);
+CREATE INDEX "in_genre_to" ON "in_genre"(_to);

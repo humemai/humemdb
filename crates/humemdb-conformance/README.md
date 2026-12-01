@@ -44,6 +44,50 @@ Every case gets exactly one outcome, and nothing leaves the count.
 
 The TCK listing uses the four outcomes of the note: passed (same answer or same error), failed (wrong), unsupported (refused with a named fix), and not representable (a table per label set, built from the scenario's setup, cannot hold the graph: a node without a label, a property with two types on one label set, a list or map property, or a setup computed with `UNWIND` or `FOREACH`). It reports four counts per TCK group and no single percentage.
 
+## Write cases
+
+`fixtures/writes` holds 267 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. Today the compiler refuses 249 of them with a named fix, raises Neo4j's error on 5, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
+
+| group | what | cases |
+|---|---|---:|
+| framework, agent-written, prompt-example | writing statements of the agent corpus, on the graph of their corpus fixture | 143 + 10 + 1 |
+| `semantics` | the hand-written writes of the [semantics note](../../docs/research/cypher-semantics-and-writes.md#writes), from its experiment | 16 |
+| `report` | the open reports on other engines ([survey](../../docs/research/cypher-writes-survey.md#reports-that-become-test-cases)) | 7 |
+| `record` | edge cases to record before the code that depends on them | 40 |
+| `atomic` | statements that fail on a later row or clause | 4 |
+| `form` | forms the write design accepts or refuses | 25 |
+| `hostile` | tables that can change or drop a write: conflict clauses, triggers, `NOCASE` and nullable keys, cascades, deferred foreign keys, a float column | 21 |
+
+| path | what |
+|---|---|
+| `fixtures/writes/cases.jsonl` | one case per line: `statements` (more than one only in a `block`, which runs in one transaction), Neo4j's `answers` (columns, rows, and the counters nodes and relationships created and deleted and properties set, or the error), the error of a block's `commit`, and the `graph` after the case (`null`: unchanged) |
+| `fixtures/writes/graphs.json` | the graph Neo4j held for each fixture before a case |
+| `fixtures/writes/hand-written.jsonl` | the cases that are not from the corpus: `id`, `fixture`, `title`, `params`, and `statement` or `block` |
+| `fixtures/writes/toy`, `fixtures/writes/hostile` | hand-written fixtures; `setup.cypher` builds Neo4j's copy, with a uniqueness constraint for each key and unique column |
+| `fixtures/writes/<other>` | the tables of a corpus fixture, written by the recorder |
+| `tools/record_writes.py` | records the cases; `record.sh` calls it with the other suites, and the nightly `--check` covers it |
+| `src/writes.rs`, `tests/writes.rs`, `tests/writes-outcomes.tsv` | the judge and runner, the checks, and the outcome each case must keep (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test writes`) |
+
+A write path plugs in through `writes::WriteSubject`, one statement at a time. The outcomes are the four above, with these additions:
+
+- **same answer** needs the same columns, rows, counters, and graph. The graph is exported from the tables through `mapping.json` and compared without ids: each node by its labels, properties, and the relationships around it. A test holds that each fixture exports to the graph Neo4j held.
+- A case where nothing ran (refused or failed) must leave every row of every table, mapped or not, as it was. After every case `foreign_key_check` and `integrity_check` must pass, and no transaction stays open outside a block.
+- A block stops after its first refused statement, and after the first statement Neo4j failed. Neo4j then fails the whole transaction, where HumemDB undoes that statement only ([transactions](../../docs/transactions.md)), so the commit and the graph of such a block are not compared.
+- A value that differs from run to run is recorded as `{"$now": kind}` or `{"$random": "uuid"}`, and the lists of a `collect()` without `ORDER BY` compare sorted. The judge does not read the two markers yet, so the change that builds `datetime()` and `timestamp()` has to add that.
+
+What Neo4j 2026.10.2 answered to the edge cases of the design (the `record` group):
+
+| case | answer |
+|---|---|
+| `RETURN` after several writes to one entity | every row shows the final state; a value projected before the write keeps the old one |
+| a deleted entity in `RETURN` | `count()`, `id()`, `IS NULL`, and `type()` of a relationship answer; a deleted node returned whole has no labels and no properties; reading a property, `labels()`, or `properties()` raises `EntityNotFound` |
+| `DELETE` of null | nothing happens, with no error |
+| a relationship `CREATE` or `MERGE` with a null end | `ArgumentError`, and the statement changes nothing |
+| a delete that leaves relationships | `Neo.ClientError.Schema.ConstraintValidationFailed` at commit; deleting the relationships in a later clause, or a later statement of the same transaction, is allowed |
+| a failed statement inside an explicit transaction | the later statements and the commit fail, and nothing is written |
+
+Not in these cases yet: the write scenarios of the openCypher TCK, and each statement with a failure forced on its last row, which needs a write path to force it in.
+
 ## The TCK runner
 
 `src/tck.rs` runs every scenario of the listing that a table per label set can hold through the subject, on SQLite, and judges it against the scenario's own expected rows or error, never against Neo4j's answer. `tools/tck_record.sh` built the cases once: a throwaway Neo4j runs each scenario's setup (the named graph, then every `having executed` block, as `CYPHER 5`, since Cypher 25 refuses some of the TCK's older setups) on an empty database, and the graph is exported into tables by the rules of the agent corpus (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`). Scenarios with the same setup share one fixture. The scenario's parameters and result table are read from the feature file, in the README's tagged JSON. A table cell is read as Gherkin reads it (`\\` is one backslash, `\|` a bar), and comment lines outside a query block are skipped (the census parser of `tools/tck_scope.py` skips them too, since #124, so the commented-out [15] of `Literals3.feature` and `Literals7.feature` no longer hides their [16]). Before any step, the runner applies the parameter checks of the program, as the crate docs of `humemdb-cypher` ask of every runner: a `SKIP` or `LIMIT` parameter that is negative or not an integer raises `ArgumentError` (`TypeError` for null), as Neo4j 2026.10.2 does, and its message starts with the TCK's detail (`NegativeIntegerArgument`, `InvalidArgumentType`).
@@ -166,4 +210,4 @@ openCypher at `677cbafabb8c`: 1689 of 3880 scenarios are in the version 0 subset
 - `id()` is mapped to a fixture row only in a result column of the form `id(x) AS name` or `id(x)`, and only for nodes.
 - The agent corpus answers come from that note's parameters and fixtures, so many reads return few rows (61 of 158 return none).
 - Neo4j answered in its default language, `CYPHER 25`.
-- TCK scenarios that write, and those that use a feature kept out of version 0, are not in the listing. Side effects are not compared, since every listed scenario is a read.
+- TCK scenarios that write, and those that use a feature kept out of version 0, are not in the listing. Side effects are not compared there, since every listed scenario is a read.

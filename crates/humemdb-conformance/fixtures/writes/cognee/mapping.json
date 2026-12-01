@@ -1,0 +1,410 @@
+{
+ "nodes": [
+  {
+   "table": "documentchunk_node",
+   "labels": [
+    "DocumentChunk",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "belongs_to_set",
+     "column": "belongs_to_set",
+     "type": "list"
+    },
+    {
+     "name": "chunk_index",
+     "column": "chunk_index",
+     "type": "integer"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "entity_node",
+   "labels": [
+    "Entity",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "belongs_to_set",
+     "column": "belongs_to_set",
+     "type": "list"
+    },
+    {
+     "name": "description",
+     "column": "description",
+     "type": "string"
+    },
+    {
+     "name": "feedback_weight",
+     "column": "feedback_weight",
+     "type": "float"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "entitytype_node",
+   "labels": [
+    "EntityType",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "nodeset_node",
+   "labels": [
+    "NodeSet",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "textdocument_node",
+   "labels": [
+    "TextDocument",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "belongs_to_set",
+     "column": "belongs_to_set",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    },
+    {
+     "name": "updated_at",
+     "column": "updated_at",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "table": "timestamp_node",
+   "labels": [
+    "Timestamp",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "time_at",
+     "column": "time_at",
+     "type": "integer"
+    },
+    {
+     "name": "timestamp_str",
+     "column": "timestamp_str",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "belongs_to_set",
+   "kind": "junction",
+   "table": "belongs_to_set",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "nodeset_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "relationship_name",
+     "column": "relationship_name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "contains",
+   "kind": "junction",
+   "table": "contains",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "documentchunk_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "edge_object_id",
+     "column": "edge_object_id",
+     "type": "string"
+    },
+    {
+     "name": "feedback_weight",
+     "column": "feedback_weight",
+     "type": "float"
+    },
+    {
+     "name": "relationship_name",
+     "column": "relationship_name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "is_a",
+   "kind": "junction",
+   "table": "is_a",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entitytype_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "edge_object_id",
+     "column": "edge_object_id",
+     "type": "string"
+    },
+    {
+     "name": "relationship_name",
+     "column": "relationship_name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "is_part_of",
+   "kind": "junction",
+   "table": "is_part_of",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "documentchunk_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "textdocument_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "edge_object_id",
+     "column": "edge_object_id",
+     "type": "string"
+    },
+    {
+     "name": "relationship_name",
+     "column": "relationship_name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "knows",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "edge_object_id",
+     "column": "edge_object_id",
+     "type": "string"
+    },
+    {
+     "name": "relationship_name",
+     "column": "relationship_name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "made_from",
+   "kind": "junction",
+   "table": "made_from",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "documentchunk_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "timestamp_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "relationship_name",
+     "column": "relationship_name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "needs": [
+  "a label on several tables",
+  "a list property",
+  "several labels on one table"
+ ]
+}

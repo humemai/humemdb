@@ -1,0 +1,2343 @@
+{
+ "agent": {
+  "nodes": [
+   {
+    "labels": [
+     "Memory"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-03-01T09:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.9,
+      0.1,
+      0.0,
+      0.0
+     ],
+     "id": "mem1",
+     "importance": 5,
+     "kind": "preference",
+     "text": "Taylor prefers vegetarian food"
+    }
+   },
+   {
+    "labels": [
+     "Memory"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-03-02T09:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.1,
+      0.9,
+      0.0,
+      0.0
+     ],
+     "id": "mem2",
+     "importance": 4,
+     "kind": "fact",
+     "text": "Alice is Taylor's manager"
+    }
+   },
+   {
+    "labels": [
+     "Memory"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-03-05T18:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.0,
+      0.1,
+      0.9,
+      0.0
+     ],
+     "id": "mem3",
+     "importance": 2,
+     "kind": "event",
+     "text": "Bob and Taylor play chess on Fridays"
+    }
+   },
+   {
+    "labels": [
+     "Memory"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-03-07T12:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.0,
+      0.8,
+      0.2,
+      0.0
+     ],
+     "id": "mem4",
+     "importance": 3,
+     "kind": "fact",
+     "text": "Project deadline moved to April"
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "It moved to April.",
+     "id": "msg2",
+     "role": "assistant",
+     "ts": {
+      "$datetime": "2026-03-07T12:00:05.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "Thanks, remind me next week.",
+     "id": "msg3",
+     "role": "user",
+     "ts": {
+      "$datetime": "2026-03-07T12:00:20.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "When is the deadline?",
+     "id": "msg1",
+     "role": "user",
+     "ts": {
+      "$datetime": "2026-03-07T12:00:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Alice",
+     "role": "manager"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Bob",
+     "role": "engineer"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Carol"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Dan",
+     "role": "designer"
+    }
+   },
+   {
+    "labels": [
+     "Session"
+    ],
+    "properties": {
+     "id": "sess1",
+     "started_at": {
+      "$datetime": "2026-03-07T12:00:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Topic"
+    ],
+    "properties": {
+     "name": "chess"
+    }
+   },
+   {
+    "labels": [
+     "Topic"
+    ],
+    "properties": {
+     "name": "food"
+    }
+   },
+   {
+    "labels": [
+     "Topic"
+    ],
+    "properties": {
+     "name": "travel"
+    }
+   },
+   {
+    "labels": [
+     "Topic"
+    ],
+    "properties": {
+     "name": "work"
+    }
+   },
+   {
+    "labels": [
+     "User"
+    ],
+    "properties": {
+     "id": "u1",
+     "name": "Taylor"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 0,
+    "properties": {},
+    "start": 16,
+    "type": "REMEMBERS"
+   },
+   {
+    "end": 1,
+    "properties": {},
+    "start": 16,
+    "type": "REMEMBERS"
+   },
+   {
+    "end": 10,
+    "properties": {},
+    "start": 8,
+    "type": "KNOWS"
+   },
+   {
+    "end": 10,
+    "properties": {},
+    "start": 9,
+    "type": "KNOWS"
+   },
+   {
+    "end": 11,
+    "properties": {},
+    "start": 16,
+    "type": "HAS_SESSION"
+   },
+   {
+    "end": 12,
+    "properties": {
+     "strength": 0.4
+    },
+    "start": 16,
+    "type": "PREFERS"
+   },
+   {
+    "end": 12,
+    "properties": {},
+    "start": 2,
+    "type": "ABOUT"
+   },
+   {
+    "end": 13,
+    "properties": {
+     "strength": 0.9
+    },
+    "start": 16,
+    "type": "PREFERS"
+   },
+   {
+    "end": 13,
+    "properties": {},
+    "start": 0,
+    "type": "ABOUT"
+   },
+   {
+    "end": 15,
+    "properties": {},
+    "start": 1,
+    "type": "ABOUT"
+   },
+   {
+    "end": 15,
+    "properties": {},
+    "start": 3,
+    "type": "ABOUT"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 16,
+    "type": "REMEMBERS"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 16,
+    "type": "REMEMBERS"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 11,
+    "type": "HAS_MESSAGE"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 6,
+    "type": "NEXT"
+   },
+   {
+    "end": 5,
+    "properties": {},
+    "start": 11,
+    "type": "HAS_MESSAGE"
+   },
+   {
+    "end": 5,
+    "properties": {},
+    "start": 4,
+    "type": "NEXT"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 11,
+    "type": "HAS_MESSAGE"
+   },
+   {
+    "end": 7,
+    "properties": {
+     "since": {
+      "$date": "2024-05-01"
+     }
+    },
+    "start": 16,
+    "type": "KNOWS"
+   },
+   {
+    "end": 7,
+    "properties": {},
+    "start": 1,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 8,
+    "properties": {
+     "since": {
+      "$date": "2025-09-01"
+     }
+    },
+    "start": 16,
+    "type": "KNOWS"
+   },
+   {
+    "end": 8,
+    "properties": {},
+    "start": 2,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 9,
+    "properties": {},
+    "start": 7,
+    "type": "KNOWS"
+   }
+  ]
+ },
+ "agent-memory": {
+  "nodes": [
+   {
+    "labels": [
+     "Conversation"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "id": "c1",
+     "session_id": "s1",
+     "title": "first chat",
+     "updated_at": {
+      "$datetime": "2026-01-01T00:10:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Entity",
+     "Object"
+    ],
+    "properties": {
+     "aliases": [],
+     "confidence": 0.8,
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "id": "e2",
+     "name": "pizza",
+     "name_key": "pizza",
+     "surface_keys": "|pizza|",
+     "type": "OBJECT"
+    }
+   },
+   {
+    "labels": [
+     "Entity",
+     "Person"
+    ],
+    "properties": {
+     "aliases": [],
+     "confidence": 0.9,
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "e1",
+     "location": {
+      "$point": {
+       "coordinates": [
+        4.9,
+        52.37
+       ],
+       "srid": 4326
+      }
+     },
+     "name": "Alice",
+     "name_key": "alice",
+     "subtype": "INDIVIDUAL",
+     "surface_keys": "|alice|",
+     "type": "PERSON"
+    }
+   },
+   {
+    "labels": [
+     "Fact"
+    ],
+    "properties": {
+     "confidence": 0.9,
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "id": "f1",
+     "object": "pizza",
+     "predicate": "likes",
+     "subject": "Alice"
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "I am Alice and I like pizza",
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "m1",
+     "metadata": "{}",
+     "role": "user",
+     "timestamp": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "Nice to meet you Alice",
+     "embedding": [
+      0.2,
+      0.2,
+      0.3,
+      0.3
+     ],
+     "id": "m2",
+     "metadata": "{}",
+     "role": "assistant",
+     "timestamp": {
+      "$datetime": "2026-01-01T00:01:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Preference"
+    ],
+    "properties": {
+     "category": "food",
+     "confidence": 0.9,
+     "context": "chat",
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "id": "p1",
+     "preference": "likes pizza"
+    }
+   },
+   {
+    "labels": [
+     "ReasoningStep"
+    ],
+    "properties": {
+     "action": "search",
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "st1",
+     "step_number": 1,
+     "thought": "look up Alice"
+    }
+   },
+   {
+    "labels": [
+     "ReasoningTrace"
+    ],
+    "properties": {
+     "completed_at": {
+      "$datetime": "2026-01-01T00:03:00.000000000+00:00"
+     },
+     "id": "t1",
+     "outcome": "answered",
+     "session_id": "s1",
+     "started_at": {
+      "$datetime": "2026-01-01T00:02:00.000000000+00:00"
+     },
+     "success": true,
+     "task": "answer a question",
+     "task_embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ]
+    }
+   },
+   {
+    "labels": [
+     "Tool"
+    ],
+    "properties": {
+     "failed_calls": 0,
+     "name": "search",
+     "successful_calls": 1,
+     "total_calls": 1,
+     "total_duration_ms": 12
+    }
+   },
+   {
+    "labels": [
+     "ToolCall"
+    ],
+    "properties": {
+     "arguments": "{}",
+     "duration_ms": 12,
+     "id": "tc1",
+     "result": "Alice",
+     "status": "success",
+     "tool_name": "search"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 1,
+    "properties": {
+     "confidence": 0.8,
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "relation_type": "LIKES"
+    },
+    "start": 2,
+    "type": "RELATED_TO"
+   },
+   {
+    "end": 1,
+    "properties": {
+     "confidence": 0.8,
+     "end_pos": 27,
+     "start_pos": 22
+    },
+    "start": 4,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 10,
+    "properties": {},
+    "start": 7,
+    "type": "USES_TOOL"
+   },
+   {
+    "end": 2,
+    "properties": {
+     "confidence": 0.9,
+     "end_pos": 10,
+     "start_pos": 5
+    },
+    "start": 4,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 0,
+    "type": "FIRST_MESSAGE"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 0,
+    "type": "HAS_MESSAGE"
+   },
+   {
+    "end": 5,
+    "properties": {},
+    "start": 0,
+    "type": "HAS_MESSAGE"
+   },
+   {
+    "end": 5,
+    "properties": {},
+    "start": 4,
+    "type": "NEXT_MESSAGE"
+   },
+   {
+    "end": 7,
+    "properties": {},
+    "start": 8,
+    "type": "HAS_STEP"
+   },
+   {
+    "end": 8,
+    "properties": {},
+    "start": 0,
+    "type": "HAS_TRACE"
+   },
+   {
+    "end": 9,
+    "properties": {},
+    "start": 10,
+    "type": "INSTANCE_OF"
+   }
+  ]
+ },
+ "cognee": {
+  "nodes": [
+   {
+    "labels": [
+     "DocumentChunk",
+     "__Node__"
+    ],
+    "properties": {
+     "belongs_to_set": [
+      "set1"
+     ],
+     "chunk_index": 0,
+     "id": "c1",
+     "name": "chunk 1",
+     "text": "Alice met Bob",
+     "type": "DocumentChunk"
+    }
+   },
+   {
+    "labels": [
+     "Entity",
+     "__Node__"
+    ],
+    "properties": {
+     "belongs_to_set": [
+      "set1"
+     ],
+     "description": "a person",
+     "feedback_weight": 0.5,
+     "id": "n1",
+     "name": "alice",
+     "type": "Entity"
+    }
+   },
+   {
+    "labels": [
+     "Entity",
+     "__Node__"
+    ],
+    "properties": {
+     "belongs_to_set": [
+      "set1"
+     ],
+     "description": "a person",
+     "feedback_weight": 0.5,
+     "id": "n2",
+     "name": "bob",
+     "type": "Entity"
+    }
+   },
+   {
+    "labels": [
+     "EntityType",
+     "__Node__"
+    ],
+    "properties": {
+     "id": "n3",
+     "name": "person",
+     "type": "EntityType"
+    }
+   },
+   {
+    "labels": [
+     "NodeSet",
+     "__Node__"
+    ],
+    "properties": {
+     "id": "ns1",
+     "name": "set1",
+     "type": "NodeSet"
+    }
+   },
+   {
+    "labels": [
+     "TextDocument",
+     "__Node__"
+    ],
+    "properties": {
+     "belongs_to_set": [
+      "set1"
+     ],
+     "id": "d1",
+     "name": "notes.txt",
+     "type": "TextDocument",
+     "updated_at": 1767225600000
+    }
+   },
+   {
+    "labels": [
+     "Timestamp",
+     "__Node__"
+    ],
+    "properties": {
+     "id": "n4",
+     "name": "2026-01-01",
+     "time_at": 1767225600000,
+     "timestamp_str": "2026-01-01",
+     "type": "Timestamp"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 1,
+    "properties": {
+     "edge_object_id": "r1",
+     "feedback_weight": 0.5,
+     "relationship_name": "contains"
+    },
+    "start": 0,
+    "type": "contains"
+   },
+   {
+    "end": 2,
+    "properties": {
+     "edge_object_id": "r2",
+     "feedback_weight": 0.5,
+     "relationship_name": "contains"
+    },
+    "start": 0,
+    "type": "contains"
+   },
+   {
+    "end": 2,
+    "properties": {
+     "edge_object_id": "r5",
+     "relationship_name": "knows"
+    },
+    "start": 1,
+    "type": "knows"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "edge_object_id": "r3",
+     "relationship_name": "is_a"
+    },
+    "start": 1,
+    "type": "is_a"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "edge_object_id": "r4",
+     "relationship_name": "is_a"
+    },
+    "start": 2,
+    "type": "is_a"
+   },
+   {
+    "end": 4,
+    "properties": {
+     "relationship_name": "belongs_to_set"
+    },
+    "start": 1,
+    "type": "belongs_to_set"
+   },
+   {
+    "end": 5,
+    "properties": {
+     "edge_object_id": "r0",
+     "relationship_name": "is_part_of"
+    },
+    "start": 0,
+    "type": "is_part_of"
+   },
+   {
+    "end": 6,
+    "properties": {
+     "relationship_name": "made_from"
+    },
+    "start": 0,
+    "type": "made_from"
+   }
+  ]
+ },
+ "graphiti": {
+  "nodes": [
+   {
+    "labels": [
+     "Community"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-05T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "name": "chess people",
+     "name_embedding": [
+      0.3,
+      0.3,
+      0.2,
+      0.2
+     ],
+     "summary": "people who play chess",
+     "uuid": "c1"
+    }
+   },
+   {
+    "labels": [
+     "Entity",
+     "Person"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "name": "Alice",
+     "name_embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "summary": "Alice is an engineer",
+     "uuid": "n1"
+    }
+   },
+   {
+    "labels": [
+     "Entity",
+     "Person"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-02T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "name": "Bob",
+     "name_embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "summary": "Bob likes chess",
+     "uuid": "n2"
+    }
+   },
+   {
+    "labels": [
+     "Entity"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-03T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "name": "Chess club",
+     "name_embedding": [
+      0.2,
+      0.2,
+      0.2,
+      0.2
+     ],
+     "summary": "a club",
+     "uuid": "n3"
+    }
+   },
+   {
+    "labels": [
+     "Episodic"
+    ],
+    "properties": {
+     "content": "Alice met Bob at the chess club",
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "entity_edges": [
+      "r1"
+     ],
+     "group_id": "g1",
+     "name": "chat 1",
+     "source": "message",
+     "source_description": "chat",
+     "uuid": "ep1",
+     "valid_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Episodic"
+    ],
+    "properties": {
+     "content": "Bob joined the chess club",
+     "created_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     },
+     "entity_edges": [
+      "r2"
+     ],
+     "group_id": "g1",
+     "name": "chat 2",
+     "source": "message",
+     "source_description": "chat",
+     "uuid": "ep2",
+     "valid_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     }
+    }
+   },
+   {
+    "labels": [
+     "Saga"
+    ],
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "first_episode_uuid": "ep1",
+     "group_id": "g1",
+     "last_episode_uuid": "ep2",
+     "name": "trip",
+     "summary": "a saga",
+     "uuid": "s1"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 1,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "m1"
+    },
+    "start": 4,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 1,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-05T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "h1"
+    },
+    "start": 0,
+    "type": "HAS_MEMBER"
+   },
+   {
+    "end": 2,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "episodes": [
+      "ep1"
+     ],
+     "fact": "Alice knows Bob",
+     "fact_embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "group_id": "g1",
+     "name": "KNOWS",
+     "uuid": "r1",
+     "valid_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     }
+    },
+    "start": 1,
+    "type": "RELATES_TO"
+   },
+   {
+    "end": 2,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "m2"
+    },
+    "start": 4,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 2,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-05T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "h2"
+    },
+    "start": 0,
+    "type": "HAS_MEMBER"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     },
+     "episodes": [
+      "ep2"
+     ],
+     "fact": "Bob is a member of the chess club",
+     "fact_embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "group_id": "g1",
+     "name": "MEMBER_OF",
+     "uuid": "r2",
+     "valid_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     }
+    },
+    "start": 2,
+    "type": "RELATES_TO"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "m3"
+    },
+    "start": 5,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 4,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-01-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "he1"
+    },
+    "start": 6,
+    "type": "HAS_EPISODE"
+   },
+   {
+    "end": 5,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "he2"
+    },
+    "start": 6,
+    "type": "HAS_EPISODE"
+   },
+   {
+    "end": 5,
+    "properties": {
+     "created_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     },
+     "group_id": "g1",
+     "uuid": "ne1"
+    },
+    "start": 4,
+    "type": "NEXT_EPISODE"
+   }
+  ]
+ },
+ "graphrag": {
+  "nodes": [
+   {
+    "labels": [
+     "Person",
+     "__Entity__"
+    ],
+    "properties": {
+     "description": "a person",
+     "human_readable_id": 1,
+     "id": "e1",
+     "name": "ALICE"
+    }
+   },
+   {
+    "labels": [
+     "Person",
+     "__Entity__"
+    ],
+    "properties": {
+     "description": "a person",
+     "human_readable_id": 2,
+     "id": "e2",
+     "name": "BOB"
+    }
+   },
+   {
+    "labels": [
+     "__Chunk__"
+    ],
+    "properties": {
+     "id": "t1",
+     "n_tokens": 3,
+     "text": "Alice met Bob"
+    }
+   },
+   {
+    "labels": [
+     "__Community__"
+    ],
+    "properties": {
+     "community": 1,
+     "level": 0,
+     "title": "community 1"
+    }
+   },
+   {
+    "labels": [
+     "__Document__"
+    ],
+    "properties": {
+     "id": "d1",
+     "title": "doc 1"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 0,
+    "properties": {},
+    "start": 2,
+    "type": "HAS_ENTITY"
+   },
+   {
+    "end": 1,
+    "properties": {
+     "description": "they met",
+     "id": "rel1",
+     "rank": 1,
+     "weight": 1.0
+    },
+    "start": 0,
+    "type": "RELATED"
+   },
+   {
+    "end": 1,
+    "properties": {},
+    "start": 2,
+    "type": "HAS_ENTITY"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 0,
+    "type": "IN_COMMUNITY"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 1,
+    "type": "IN_COMMUNITY"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 2,
+    "type": "PART_OF"
+   }
+  ]
+ },
+ "hostile": {
+  "nodes": [
+   {
+    "labels": [
+     "File"
+    ],
+    "properties": {
+     "id": 1,
+     "name": "a.txt"
+    }
+   },
+   {
+    "labels": [
+     "File"
+    ],
+    "properties": {
+     "id": 2,
+     "name": "b.txt"
+    }
+   },
+   {
+    "labels": [
+     "Folder"
+    ],
+    "properties": {
+     "id": 1,
+     "name": "inbox"
+    }
+   },
+   {
+    "labels": [
+     "Folder"
+    ],
+    "properties": {
+     "id": 2,
+     "name": "empty"
+    }
+   },
+   {
+    "labels": [
+     "Loose"
+    ],
+    "properties": {
+     "code": "x",
+     "v": 1
+    }
+   },
+   {
+    "labels": [
+     "Muted"
+    ],
+    "properties": {
+     "id": 1,
+     "text": "one"
+    }
+   },
+   {
+    "labels": [
+     "Owner"
+    ],
+    "properties": {
+     "id": 1,
+     "name": "Ada"
+    }
+   },
+   {
+    "labels": [
+     "Score"
+    ],
+    "properties": {
+     "id": 1,
+     "value": 1.5
+    }
+   },
+   {
+    "labels": [
+     "Shout"
+    ],
+    "properties": {
+     "id": 1,
+     "text": "LOUD"
+    }
+   },
+   {
+    "labels": [
+     "Slug"
+    ],
+    "properties": {
+     "id": 1,
+     "slug": "a"
+    }
+   },
+   {
+    "labels": [
+     "Slug"
+    ],
+    "properties": {
+     "id": 2,
+     "slug": "b"
+    }
+   },
+   {
+    "labels": [
+     "Tag"
+    ],
+    "properties": {
+     "id": 1,
+     "name": "alpha"
+    }
+   },
+   {
+    "labels": [
+     "Tag"
+    ],
+    "properties": {
+     "id": 2,
+     "name": "beta"
+    }
+   },
+   {
+    "labels": [
+     "Task"
+    ],
+    "properties": {
+     "id": 1,
+     "title": "write"
+    }
+   },
+   {
+    "labels": [
+     "Word"
+    ],
+    "properties": {
+     "name": "alice",
+     "uses": 1
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 2,
+    "properties": {},
+    "start": 0,
+    "type": "IN_FOLDER"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 1,
+    "type": "IN_FOLDER"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 13,
+    "type": "OWNED_BY"
+   }
+  ]
+ },
+ "langchain": {
+  "nodes": [
+   {
+    "labels": [
+     "Genre"
+    ],
+    "properties": {
+     "name": "Action"
+    }
+   },
+   {
+    "labels": [
+     "Genre"
+    ],
+    "properties": {
+     "name": "Comedy"
+    }
+   },
+   {
+    "labels": [
+     "Genre"
+    ],
+    "properties": {
+     "name": "Drama"
+    }
+   },
+   {
+    "labels": [
+     "Movie"
+    ],
+    "properties": {
+     "id": "1",
+     "imdbRating": 8.8,
+     "released": {
+      "$date": "1994-07-06"
+     },
+     "title": "Forrest Gump"
+    }
+   },
+   {
+    "labels": [
+     "Movie"
+    ],
+    "properties": {
+     "id": "2",
+     "imdbRating": 8.2,
+     "released": {
+      "$date": "1995-11-22"
+     },
+     "title": "Casino"
+    }
+   },
+   {
+    "labels": [
+     "Movie"
+    ],
+    "properties": {
+     "id": "3",
+     "imdbRating": 9.0,
+     "released": {
+      "$date": "1993-12-15"
+     },
+     "title": "Schindler's List"
+    }
+   },
+   {
+    "labels": [
+     "Movie"
+    ],
+    "properties": {
+     "id": "4",
+     "imdbRating": 8.1,
+     "released": {
+      "$date": "1998-03-06"
+     },
+     "title": "Big Lebowski"
+    }
+   },
+   {
+    "labels": [
+     "Movie"
+    ],
+    "properties": {
+     "id": "5",
+     "imdbRating": 8.3,
+     "released": {
+      "$date": "1995-11-22"
+     },
+     "title": "Toy Story"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "John Cusack"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "John Goodman"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "John Travolta"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Martin Scorsese"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Robert De Niro"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Robert Zemeckis"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Robin Wright"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Steven Spielberg"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "name": "Tom Hanks"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 0,
+    "properties": {},
+    "start": 6,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 0,
+    "properties": {},
+    "start": 7,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 1,
+    "properties": {},
+    "start": 3,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 1,
+    "properties": {},
+    "start": 6,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 3,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 4,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 5,
+    "type": "IN_GENRE"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 13,
+    "type": "DIRECTED"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 14,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 16,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 11,
+    "type": "DIRECTED"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 12,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 5,
+    "properties": {},
+    "start": 15,
+    "type": "DIRECTED"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 10,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 13,
+    "type": "DIRECTED"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 16,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 8,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 9,
+    "type": "ACTED_IN"
+   },
+   {
+    "end": 7,
+    "properties": {},
+    "start": 16,
+    "type": "ACTED_IN"
+   }
+  ]
+ },
+ "langchain-neo4j": {
+  "nodes": [
+   {
+    "labels": [
+     "Chunk"
+    ],
+    "properties": {
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "k1",
+     "source": "doc1",
+     "text": "Alice met Bob"
+    }
+   },
+   {
+    "labels": [
+     "Chunk"
+    ],
+    "properties": {
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "id": "k2",
+     "source": "doc1",
+     "text": "Bob plays chess"
+    }
+   },
+   {
+    "labels": [
+     "Chunk"
+    ],
+    "properties": {
+     "id": "k3",
+     "source": "doc2",
+     "text": "no embedding yet"
+    }
+   },
+   {
+    "labels": [
+     "Document"
+    ],
+    "properties": {
+     "id": "doc1",
+     "text": "Alice met Bob"
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "hello Alice",
+     "type": "ai"
+    }
+   },
+   {
+    "labels": [
+     "Message"
+    ],
+    "properties": {
+     "content": "hi",
+     "type": "human"
+    }
+   },
+   {
+    "labels": [
+     "Person",
+     "__Entity__"
+    ],
+    "properties": {
+     "id": "Alice"
+    }
+   },
+   {
+    "labels": [
+     "Person",
+     "__Entity__"
+    ],
+    "properties": {
+     "id": "Bob"
+    }
+   },
+   {
+    "labels": [
+     "Session"
+    ],
+    "properties": {
+     "id": "s1"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 4,
+    "properties": {},
+    "start": 5,
+    "type": "NEXT"
+   },
+   {
+    "end": 4,
+    "properties": {},
+    "start": 8,
+    "type": "LAST_MESSAGE"
+   },
+   {
+    "end": 6,
+    "properties": {},
+    "start": 3,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 7,
+    "properties": {},
+    "start": 3,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 7,
+    "properties": {},
+    "start": 6,
+    "type": "KNOWS"
+   }
+  ]
+ },
+ "llama-index": {
+  "nodes": [
+   {
+    "labels": [
+     "Chunk",
+     "__Node__"
+    ],
+    "properties": {
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "chunk1",
+     "text": "Alice met Bob at the chess club"
+    }
+   },
+   {
+    "labels": [
+     "ORGANIZATION",
+     "__Entity__",
+     "__Node__"
+    ],
+    "properties": {
+     "embedding": [
+      0.2,
+      0.2,
+      0.2,
+      0.2
+     ],
+     "id": "chess club",
+     "name": "chess club"
+    }
+   },
+   {
+    "labels": [
+     "PERSON",
+     "__Entity__",
+     "__Node__"
+    ],
+    "properties": {
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "alice",
+     "name": "alice",
+     "triplet_source_id": "chunk1"
+    }
+   },
+   {
+    "labels": [
+     "PERSON",
+     "__Entity__",
+     "__Node__"
+    ],
+    "properties": {
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "id": "bob",
+     "name": "bob",
+     "triplet_source_id": "chunk1"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 1,
+    "properties": {
+     "triplet_source_id": "chunk1"
+    },
+    "start": 3,
+    "type": "MEMBER_OF"
+   },
+   {
+    "end": 1,
+    "properties": {},
+    "start": 0,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 0,
+    "type": "MENTIONS"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "triplet_source_id": "chunk1"
+    },
+    "start": 2,
+    "type": "KNOWS"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 0,
+    "type": "MENTIONS"
+   }
+  ]
+ },
+ "mcp-neo4j": {
+  "nodes": [
+   {
+    "labels": [
+     "Memory",
+     "organization"
+    ],
+    "properties": {
+     "name": "Acme",
+     "observations": [
+      "a company"
+     ],
+     "type": "organization"
+    }
+   },
+   {
+    "labels": [
+     "Memory",
+     "person"
+    ],
+    "properties": {
+     "name": "Alice",
+     "observations": [
+      "likes coffee",
+      "works at Acme"
+     ],
+     "type": "person"
+    }
+   },
+   {
+    "labels": [
+     "Memory",
+     "person"
+    ],
+    "properties": {
+     "name": "Bob",
+     "observations": [
+      "plays chess"
+     ],
+     "type": "person"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 0,
+    "properties": {},
+    "start": 1,
+    "type": "WORKS_AT"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 1,
+    "type": "KNOWS"
+   }
+  ]
+ },
+ "mem0": {
+  "nodes": [
+   {
+    "labels": [
+     "__Entity__"
+    ],
+    "properties": {
+     "created": 1767225600000,
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "mentions": 1,
+     "name": "carol",
+     "user_id": "u2"
+    }
+   },
+   {
+    "labels": [
+     "__Entity__"
+    ],
+    "properties": {
+     "created": 1767225600000,
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "mentions": 2,
+     "name": "alice",
+     "user_id": "u1"
+    }
+   },
+   {
+    "labels": [
+     "__Entity__"
+    ],
+    "properties": {
+     "created": 1767225600000,
+     "embedding": [
+      0.11,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "mentions": 1,
+     "name": "bob",
+     "user_id": "u1"
+    }
+   },
+   {
+    "labels": [
+     "__Entity__"
+    ],
+    "properties": {
+     "created": 1767225600000,
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "mentions": 1,
+     "name": "pizza",
+     "user_id": "u1"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 2,
+    "properties": {
+     "created_at": 1767225600000,
+     "mentions": 1,
+     "valid": true
+    },
+    "start": 1,
+    "type": "KNOWS"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "created_at": 1767225600000,
+     "invalidated_at": {
+      "$datetime": "2026-02-01T00:00:00.000000000+00:00"
+     },
+     "mentions": 1,
+     "valid": false
+    },
+    "start": 2,
+    "type": "LIKES"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "created_at": 1767225600000,
+     "mentions": 1,
+     "valid": true
+    },
+    "start": 1,
+    "type": "LIKES"
+   }
+  ]
+ },
+ "neo4j-graphrag-python": {
+  "nodes": [
+   {
+    "labels": [
+     "Chunk"
+    ],
+    "properties": {
+     "embedding": [
+      0.1,
+      0.2,
+      0.3,
+      0.4
+     ],
+     "id": "k1",
+     "text": "Alice met Bob"
+    }
+   },
+   {
+    "labels": [
+     "Chunk"
+    ],
+    "properties": {
+     "embedding": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+     ],
+     "id": "k2",
+     "text": "Bob plays chess"
+    }
+   },
+   {
+    "labels": [
+     "Person",
+     "__Entity__",
+     "__KGBuilder__"
+    ],
+    "properties": {
+     "__tmp_internal_id": "x1",
+     "name": "Alice"
+    }
+   },
+   {
+    "labels": [
+     "Person",
+     "__Entity__",
+     "__KGBuilder__"
+    ],
+    "properties": {
+     "__tmp_internal_id": "x2",
+     "name": "Bob"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 0,
+    "properties": {},
+    "start": 2,
+    "type": "FROM_CHUNK"
+   },
+   {
+    "end": 0,
+    "properties": {},
+    "start": 3,
+    "type": "FROM_CHUNK"
+   },
+   {
+    "end": 3,
+    "properties": {},
+    "start": 2,
+    "type": "KNOWS"
+   }
+  ]
+ },
+ "toy": {
+  "nodes": [
+   {
+    "labels": [
+     "City"
+    ],
+    "properties": {
+     "id": 1,
+     "name": "Amsterdam"
+    }
+   },
+   {
+    "labels": [
+     "City"
+    ],
+    "properties": {
+     "id": 2,
+     "name": "Utrecht"
+    }
+   },
+   {
+    "labels": [
+     "City"
+    ],
+    "properties": {
+     "id": 3,
+     "name": "Delft"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 25,
+     "id": 3,
+     "name": "Émile"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 30,
+     "id": 1,
+     "name": "Alice"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 30,
+     "id": 4,
+     "name": "Dana_100%"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 41,
+     "id": 5,
+     "name": "Eve"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 50,
+     "id": 6,
+     "name": "Fay"
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "id": 2,
+     "name": "bob"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "end": 0,
+    "properties": {},
+    "start": 4,
+    "type": "LIVES_IN"
+   },
+   {
+    "end": 0,
+    "properties": {},
+    "start": 5,
+    "type": "LIVES_IN"
+   },
+   {
+    "end": 1,
+    "properties": {},
+    "start": 8,
+    "type": "LIVES_IN"
+   },
+   {
+    "end": 2,
+    "properties": {},
+    "start": 7,
+    "type": "LIVES_IN"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "id": 12,
+     "since": 2019
+    },
+    "start": 8,
+    "type": "KNOWS"
+   },
+   {
+    "end": 3,
+    "properties": {
+     "id": 14,
+     "since": 2022
+    },
+    "start": 3,
+    "type": "KNOWS"
+   },
+   {
+    "end": 4,
+    "properties": {
+     "id": 13
+    },
+    "start": 3,
+    "type": "KNOWS"
+   },
+   {
+    "end": 4,
+    "properties": {
+     "id": 15,
+     "since": 2018
+    },
+    "start": 5,
+    "type": "KNOWS"
+   },
+   {
+    "end": 4,
+    "properties": {
+     "id": 16,
+     "since": 2023
+    },
+    "start": 8,
+    "type": "KNOWS"
+   },
+   {
+    "end": 8,
+    "properties": {
+     "id": 10,
+     "since": 2020
+    },
+    "start": 4,
+    "type": "KNOWS"
+   },
+   {
+    "end": 8,
+    "properties": {
+     "id": 11,
+     "since": 2021
+    },
+    "start": 4,
+    "type": "KNOWS"
+   }
+  ]
+ }
+}

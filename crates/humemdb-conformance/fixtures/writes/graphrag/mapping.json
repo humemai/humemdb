@@ -1,0 +1,219 @@
+{
+ "nodes": [
+  {
+   "table": "person_entity",
+   "labels": [
+    "Person",
+    "__Entity__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "description",
+     "column": "description",
+     "type": "string"
+    },
+    {
+     "name": "human_readable_id",
+     "column": "human_readable_id",
+     "type": "integer"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "chunk",
+   "labels": [
+    "__Chunk__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "n_tokens",
+     "column": "n_tokens",
+     "type": "integer"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "community",
+   "labels": [
+    "__Community__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "community",
+     "column": "community",
+     "type": "integer"
+    },
+    {
+     "name": "level",
+     "column": "level",
+     "type": "integer"
+    },
+    {
+     "name": "title",
+     "column": "title",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "document",
+   "labels": [
+    "__Document__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "title",
+     "column": "title",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "HAS_ENTITY",
+   "kind": "junction",
+   "table": "has_entity",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "chunk",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person_entity",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "IN_COMMUNITY",
+   "kind": "junction",
+   "table": "in_community",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person_entity",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "community",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "PART_OF",
+   "kind": "junction",
+   "table": "part_of",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "chunk",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "document",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "RELATED",
+   "kind": "junction",
+   "table": "related",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person_entity",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person_entity",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "description",
+     "column": "description",
+     "type": "string"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "rank",
+     "column": "rank",
+     "type": "integer"
+    },
+    {
+     "name": "weight",
+     "column": "weight",
+     "type": "float"
+    }
+   ]
+  }
+ ],
+ "needs": [
+  "several labels on one table"
+ ]
+}

@@ -1,0 +1,17 @@
+INSERT INTO "community" ("_key", "created_at", "group_id", "name", "name_embedding", "summary", "uuid") VALUES (1, '2026-01-05T00:00:00+00:00', 'g1', 'chess people', '[0.3, 0.3, 0.2, 0.2]', 'people who play chess', 'c1');
+INSERT INTO "entity" ("_key", "created_at", "group_id", "name", "name_embedding", "summary", "uuid") VALUES (1, '2026-01-03T00:00:00+00:00', 'g1', 'Chess club', '[0.2, 0.2, 0.2, 0.2]', 'a club', 'n3');
+INSERT INTO "entity_person" ("_key", "created_at", "group_id", "name", "name_embedding", "summary", "uuid") VALUES (1, '2026-01-02T00:00:00+00:00', 'g1', 'Bob', '[0.4, 0.3, 0.2, 0.1]', 'Bob likes chess', 'n2');
+INSERT INTO "entity_person" ("_key", "created_at", "group_id", "name", "name_embedding", "summary", "uuid") VALUES (2, '2026-01-01T00:00:00+00:00', 'g1', 'Alice', '[0.1, 0.2, 0.3, 0.4]', 'Alice is an engineer', 'n1');
+INSERT INTO "episodic" ("_key", "content", "created_at", "entity_edges", "group_id", "name", "source", "source_description", "uuid", "valid_at") VALUES (1, 'Alice met Bob at the chess club', '2026-01-01T00:00:00+00:00', '["r1"]', 'g1', 'chat 1', 'message', 'chat', 'ep1', '2026-01-01T00:00:00+00:00');
+INSERT INTO "episodic" ("_key", "content", "created_at", "entity_edges", "group_id", "name", "source", "source_description", "uuid", "valid_at") VALUES (2, 'Bob joined the chess club', '2026-02-01T00:00:00+00:00', '["r2"]', 'g1', 'chat 2', 'message', 'chat', 'ep2', '2026-02-01T00:00:00+00:00');
+INSERT INTO "saga" ("_key", "created_at", "first_episode_uuid", "group_id", "last_episode_uuid", "name", "summary", "uuid") VALUES (1, '2026-01-01T00:00:00+00:00', 'ep1', 'g1', 'ep2', 'trip', 'a saga', 's1');
+INSERT INTO "has_episode" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (1, 1, 1, '2026-01-01T00:00:00+00:00', 'g1', 'he1');
+INSERT INTO "has_episode" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (2, 1, 2, '2026-02-01T00:00:00+00:00', 'g1', 'he2');
+INSERT INTO "has_member" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (1, 1, 2, '2026-01-05T00:00:00+00:00', 'g1', 'h1');
+INSERT INTO "has_member" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (2, 1, 1, '2026-01-05T00:00:00+00:00', 'g1', 'h2');
+INSERT INTO "mentions__episodic__entity" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (1, 2, 1, '2026-02-01T00:00:00+00:00', 'g1', 'm3');
+INSERT INTO "mentions__episodic__entity_person" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (1, 1, 1, '2026-01-01T00:00:00+00:00', 'g1', 'm2');
+INSERT INTO "mentions__episodic__entity_person" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (2, 1, 2, '2026-01-01T00:00:00+00:00', 'g1', 'm1');
+INSERT INTO "next_episode" ("_key", "_from", "_to", "created_at", "group_id", "uuid") VALUES (1, 1, 2, '2026-02-01T00:00:00+00:00', 'g1', 'ne1');
+INSERT INTO "relates_to__entity_person__entity" ("_key", "_from", "_to", "created_at", "episodes", "fact", "fact_embedding", "group_id", "name", "uuid", "valid_at") VALUES (1, 1, 1, '2026-02-01T00:00:00+00:00', '["ep2"]', 'Bob is a member of the chess club', '[0.4, 0.3, 0.2, 0.1]', 'g1', 'MEMBER_OF', 'r2', '2026-02-01T00:00:00+00:00');
+INSERT INTO "relates_to__entity_person__entity_person" ("_key", "_from", "_to", "created_at", "episodes", "fact", "fact_embedding", "group_id", "name", "uuid", "valid_at") VALUES (1, 2, 1, '2026-01-01T00:00:00+00:00', '["ep1"]', 'Alice knows Bob', '[0.1, 0.2, 0.3, 0.4]', 'g1', 'KNOWS', 'r1', '2026-01-01T00:00:00+00:00');

@@ -1,0 +1,729 @@
+{
+ "nodes": [
+  {
+   "table": "conversation",
+   "labels": [
+    "Conversation"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "session_id",
+     "column": "session_id",
+     "type": "string"
+    },
+    {
+     "name": "title",
+     "column": "title",
+     "type": "string"
+    },
+    {
+     "name": "updated_at",
+     "column": "updated_at",
+     "type": "datetime"
+    }
+   ]
+  },
+  {
+   "table": "entity_object",
+   "labels": [
+    "Entity",
+    "Object"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "aliases",
+     "column": "aliases",
+     "type": "list"
+    },
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "name_key",
+     "column": "name_key",
+     "type": "string"
+    },
+    {
+     "name": "surface_keys",
+     "column": "surface_keys",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "entity_person",
+   "labels": [
+    "Entity",
+    "Person"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "aliases",
+     "column": "aliases",
+     "type": "list"
+    },
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "location",
+     "column": "location",
+     "type": "point"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "name_key",
+     "column": "name_key",
+     "type": "string"
+    },
+    {
+     "name": "subtype",
+     "column": "subtype",
+     "type": "string"
+    },
+    {
+     "name": "surface_keys",
+     "column": "surface_keys",
+     "type": "string"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "fact",
+   "labels": [
+    "Fact"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "object",
+     "column": "object",
+     "type": "string"
+    },
+    {
+     "name": "predicate",
+     "column": "predicate",
+     "type": "string"
+    },
+    {
+     "name": "subject",
+     "column": "subject",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "message",
+   "labels": [
+    "Message"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "content",
+     "column": "content",
+     "type": "string"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "metadata",
+     "column": "metadata",
+     "type": "string"
+    },
+    {
+     "name": "role",
+     "column": "role",
+     "type": "string"
+    },
+    {
+     "name": "timestamp",
+     "column": "timestamp",
+     "type": "datetime"
+    }
+   ]
+  },
+  {
+   "table": "preference",
+   "labels": [
+    "Preference"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "category",
+     "column": "category",
+     "type": "string"
+    },
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "context",
+     "column": "context",
+     "type": "string"
+    },
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "preference",
+     "column": "preference",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "reasoningstep",
+   "labels": [
+    "ReasoningStep"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "action",
+     "column": "action",
+     "type": "string"
+    },
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "step_number",
+     "column": "step_number",
+     "type": "integer"
+    },
+    {
+     "name": "thought",
+     "column": "thought",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "reasoningtrace",
+   "labels": [
+    "ReasoningTrace"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "completed_at",
+     "column": "completed_at",
+     "type": "datetime"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "outcome",
+     "column": "outcome",
+     "type": "string"
+    },
+    {
+     "name": "session_id",
+     "column": "session_id",
+     "type": "string"
+    },
+    {
+     "name": "started_at",
+     "column": "started_at",
+     "type": "datetime"
+    },
+    {
+     "name": "success",
+     "column": "success",
+     "type": "boolean"
+    },
+    {
+     "name": "task",
+     "column": "task",
+     "type": "string"
+    },
+    {
+     "name": "task_embedding",
+     "column": "task_embedding",
+     "type": "list"
+    }
+   ]
+  },
+  {
+   "table": "tool",
+   "labels": [
+    "Tool"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "failed_calls",
+     "column": "failed_calls",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "successful_calls",
+     "column": "successful_calls",
+     "type": "integer"
+    },
+    {
+     "name": "total_calls",
+     "column": "total_calls",
+     "type": "integer"
+    },
+    {
+     "name": "total_duration_ms",
+     "column": "total_duration_ms",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "table": "toolcall",
+   "labels": [
+    "ToolCall"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "arguments",
+     "column": "arguments",
+     "type": "string"
+    },
+    {
+     "name": "duration_ms",
+     "column": "duration_ms",
+     "type": "integer"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "result",
+     "column": "result",
+     "type": "string"
+    },
+    {
+     "name": "status",
+     "column": "status",
+     "type": "string"
+    },
+    {
+     "name": "tool_name",
+     "column": "tool_name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "FIRST_MESSAGE",
+   "kind": "junction",
+   "table": "first_message",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "conversation",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "message",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "HAS_MESSAGE",
+   "kind": "junction",
+   "table": "has_message",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "conversation",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "message",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "HAS_STEP",
+   "kind": "junction",
+   "table": "has_step",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "reasoningtrace",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "reasoningstep",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "HAS_TRACE",
+   "kind": "junction",
+   "table": "has_trace",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "conversation",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "reasoningtrace",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "INSTANCE_OF",
+   "kind": "junction",
+   "table": "instance_of",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "toolcall",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "tool",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions__message__entity_object",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_object",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "end_pos",
+     "column": "end_pos",
+     "type": "integer"
+    },
+    {
+     "name": "start_pos",
+     "column": "start_pos",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions__message__entity_person",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "end_pos",
+     "column": "end_pos",
+     "type": "integer"
+    },
+    {
+     "name": "start_pos",
+     "column": "start_pos",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "NEXT_MESSAGE",
+   "kind": "junction",
+   "table": "next_message",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "message",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "message",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "RELATED_TO",
+   "kind": "junction",
+   "table": "related_to",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity_person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_object",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "confidence",
+     "column": "confidence",
+     "type": "float"
+    },
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "relation_type",
+     "column": "relation_type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "USES_TOOL",
+   "kind": "junction",
+   "table": "uses_tool",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "reasoningstep",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "toolcall",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": [
+  "a datetime property",
+  "a label on several tables",
+  "a list property",
+  "a point property",
+  "a relationship type on several tables",
+  "several labels on one table"
+ ]
+}

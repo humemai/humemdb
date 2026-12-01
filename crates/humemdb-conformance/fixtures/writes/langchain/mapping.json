@@ -1,0 +1,135 @@
+{
+ "nodes": [
+  {
+   "table": "genre",
+   "labels": [
+    "Genre"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "movie",
+   "labels": [
+    "Movie"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "imdbRating",
+     "column": "imdbRating",
+     "type": "float"
+    },
+    {
+     "name": "released",
+     "column": "released",
+     "type": "date"
+    },
+    {
+     "name": "title",
+     "column": "title",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "person",
+   "labels": [
+    "Person"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "ACTED_IN",
+   "kind": "junction",
+   "table": "acted_in",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "movie",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "DIRECTED",
+   "kind": "junction",
+   "table": "directed",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "movie",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "IN_GENRE",
+   "kind": "junction",
+   "table": "in_genre",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "movie",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "genre",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": [
+  "a date property"
+ ]
+}

@@ -1,0 +1,14 @@
+INSERT INTO "chunk" ("_key", "embedding", "id", "source", "text") VALUES (1, '[0.1, 0.2, 0.3, 0.4]', 'k1', 'doc1', 'Alice met Bob');
+INSERT INTO "chunk" ("_key", "embedding", "id", "source", "text") VALUES (2, '[0.4, 0.3, 0.2, 0.1]', 'k2', 'doc1', 'Bob plays chess');
+INSERT INTO "chunk" ("_key", "embedding", "id", "source", "text") VALUES (3, NULL, 'k3', 'doc2', 'no embedding yet');
+INSERT INTO "document" ("_key", "id", "text") VALUES (1, 'doc1', 'Alice met Bob');
+INSERT INTO "message" ("_key", "content", "type") VALUES (1, 'hello Alice', 'ai');
+INSERT INTO "message" ("_key", "content", "type") VALUES (2, 'hi', 'human');
+INSERT INTO "person_entity" ("_key", "id") VALUES (1, 'Alice');
+INSERT INTO "person_entity" ("_key", "id") VALUES (2, 'Bob');
+INSERT INTO "session" ("_key", "id") VALUES (1, 's1');
+INSERT INTO "knows" ("_key", "_from", "_to") VALUES (1, 1, 2);
+INSERT INTO "last_message" ("_key", "_from", "_to") VALUES (1, 1, 1);
+INSERT INTO "mentions" ("_key", "_from", "_to") VALUES (1, 1, 1);
+INSERT INTO "mentions" ("_key", "_from", "_to") VALUES (2, 1, 2);
+INSERT INTO "next" ("_key", "_from", "_to") VALUES (1, 2, 1);

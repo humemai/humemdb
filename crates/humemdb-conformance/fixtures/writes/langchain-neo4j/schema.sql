@@ -1,0 +1,17 @@
+CREATE TABLE "chunk" (_key INTEGER PRIMARY KEY, "embedding" TEXT, "id" TEXT, "source" TEXT, "text" TEXT);
+CREATE TABLE "document" (_key INTEGER PRIMARY KEY, "id" TEXT, "text" TEXT);
+CREATE TABLE "message" (_key INTEGER PRIMARY KEY, "content" TEXT, "type" TEXT);
+CREATE TABLE "person_entity" (_key INTEGER PRIMARY KEY, "id" TEXT);
+CREATE TABLE "session" (_key INTEGER PRIMARY KEY, "id" TEXT);
+CREATE TABLE "knows" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person_entity"(_key), _to INTEGER NOT NULL REFERENCES "person_entity"(_key));
+CREATE INDEX "knows_from" ON "knows"(_from);
+CREATE INDEX "knows_to" ON "knows"(_to);
+CREATE TABLE "last_message" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "session"(_key), _to INTEGER NOT NULL REFERENCES "message"(_key));
+CREATE INDEX "last_message_from" ON "last_message"(_from);
+CREATE INDEX "last_message_to" ON "last_message"(_to);
+CREATE TABLE "mentions" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "document"(_key), _to INTEGER NOT NULL REFERENCES "person_entity"(_key));
+CREATE INDEX "mentions_from" ON "mentions"(_from);
+CREATE INDEX "mentions_to" ON "mentions"(_to);
+CREATE TABLE "next" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "message"(_key), _to INTEGER NOT NULL REFERENCES "message"(_key));
+CREATE INDEX "next_from" ON "next"(_from);
+CREATE INDEX "next_to" ON "next"(_to);

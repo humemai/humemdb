@@ -1,0 +1,196 @@
+{
+ "nodes": [
+  {
+   "table": "chunk_node",
+   "labels": [
+    "Chunk",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "text",
+     "column": "text",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "organization_entity_node",
+   "labels": [
+    "ORGANIZATION",
+    "__Entity__",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "person_entity_node",
+   "labels": [
+    "PERSON",
+    "__Entity__",
+    "__Node__"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "embedding",
+     "column": "embedding",
+     "type": "list"
+    },
+    {
+     "name": "id",
+     "column": "id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "triplet_source_id",
+     "column": "triplet_source_id",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person_entity_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person_entity_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "triplet_source_id",
+     "column": "triplet_source_id",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "MEMBER_OF",
+   "kind": "junction",
+   "table": "member_of",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "person_entity_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "organization_entity_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "triplet_source_id",
+     "column": "triplet_source_id",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions__chunk_node__organization_entity_node",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "chunk_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "organization_entity_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions__chunk_node__person_entity_node",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "chunk_node",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "person_entity_node",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": [
+  "a label on several tables",
+  "a list property",
+  "a relationship type on several tables",
+  "several labels on one table"
+ ]
+}

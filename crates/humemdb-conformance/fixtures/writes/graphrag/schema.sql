@@ -1,0 +1,16 @@
+CREATE TABLE "person_entity" (_key INTEGER PRIMARY KEY, "description" TEXT, "human_readable_id" INTEGER, "id" TEXT, "name" TEXT);
+CREATE TABLE "chunk" (_key INTEGER PRIMARY KEY, "id" TEXT, "n_tokens" INTEGER, "text" TEXT);
+CREATE TABLE "community" (_key INTEGER PRIMARY KEY, "community" INTEGER, "level" INTEGER, "title" TEXT);
+CREATE TABLE "document" (_key INTEGER PRIMARY KEY, "id" TEXT, "title" TEXT);
+CREATE TABLE "has_entity" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "chunk"(_key), _to INTEGER NOT NULL REFERENCES "person_entity"(_key));
+CREATE INDEX "has_entity_from" ON "has_entity"(_from);
+CREATE INDEX "has_entity_to" ON "has_entity"(_to);
+CREATE TABLE "in_community" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person_entity"(_key), _to INTEGER NOT NULL REFERENCES "community"(_key));
+CREATE INDEX "in_community_from" ON "in_community"(_from);
+CREATE INDEX "in_community_to" ON "in_community"(_to);
+CREATE TABLE "part_of" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "chunk"(_key), _to INTEGER NOT NULL REFERENCES "document"(_key));
+CREATE INDEX "part_of_from" ON "part_of"(_from);
+CREATE INDEX "part_of_to" ON "part_of"(_to);
+CREATE TABLE "related" (_key INTEGER PRIMARY KEY, _from INTEGER NOT NULL REFERENCES "person_entity"(_key), _to INTEGER NOT NULL REFERENCES "person_entity"(_key), "description" TEXT, "id" TEXT, "rank" INTEGER, "weight" REAL);
+CREATE INDEX "related_from" ON "related"(_from);
+CREATE INDEX "related_to" ON "related"(_to);

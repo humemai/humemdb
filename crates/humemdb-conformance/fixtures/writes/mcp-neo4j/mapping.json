@@ -1,0 +1,107 @@
+{
+ "nodes": [
+  {
+   "table": "memory_organization",
+   "labels": [
+    "Memory",
+    "organization"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "observations",
+     "column": "observations",
+     "type": "list"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "memory_person",
+   "labels": [
+    "Memory",
+    "person"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "observations",
+     "column": "observations",
+     "type": "list"
+    },
+    {
+     "name": "type",
+     "column": "type",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "memory_person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "memory_person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  },
+  {
+   "type": "WORKS_AT",
+   "kind": "junction",
+   "table": "works_at",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "memory_person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "memory_organization",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": []
+  }
+ ],
+ "needs": [
+  "a label on several tables",
+  "a list property",
+  "several labels on one table"
+ ]
+}

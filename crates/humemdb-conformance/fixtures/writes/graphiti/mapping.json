@@ -1,0 +1,548 @@
+{
+ "nodes": [
+  {
+   "table": "community",
+   "labels": [
+    "Community"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "name_embedding",
+     "column": "name_embedding",
+     "type": "list"
+    },
+    {
+     "name": "summary",
+     "column": "summary",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "entity",
+   "labels": [
+    "Entity"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "name_embedding",
+     "column": "name_embedding",
+     "type": "list"
+    },
+    {
+     "name": "summary",
+     "column": "summary",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "entity_person",
+   "labels": [
+    "Entity",
+    "Person"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "name_embedding",
+     "column": "name_embedding",
+     "type": "list"
+    },
+    {
+     "name": "summary",
+     "column": "summary",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "episodic",
+   "labels": [
+    "Episodic"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "content",
+     "column": "content",
+     "type": "string"
+    },
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "entity_edges",
+     "column": "entity_edges",
+     "type": "list"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "source",
+     "column": "source",
+     "type": "string"
+    },
+    {
+     "name": "source_description",
+     "column": "source_description",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    },
+    {
+     "name": "valid_at",
+     "column": "valid_at",
+     "type": "datetime"
+    }
+   ]
+  },
+  {
+   "table": "saga",
+   "labels": [
+    "Saga"
+   ],
+   "key": [
+    "_key"
+   ],
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "first_episode_uuid",
+     "column": "first_episode_uuid",
+     "type": "string"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "last_episode_uuid",
+     "column": "last_episode_uuid",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "summary",
+     "column": "summary",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "HAS_EPISODE",
+   "kind": "junction",
+   "table": "has_episode",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "saga",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "episodic",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "HAS_MEMBER",
+   "kind": "junction",
+   "table": "has_member",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "community",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions__episodic__entity",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "episodic",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "MENTIONS",
+   "kind": "junction",
+   "table": "mentions__episodic__entity_person",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "episodic",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "NEXT_EPISODE",
+   "kind": "junction",
+   "table": "next_episode",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "episodic",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "episodic",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "type": "RELATES_TO",
+   "kind": "junction",
+   "table": "relates_to__entity_person__entity",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity_person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "episodes",
+     "column": "episodes",
+     "type": "list"
+    },
+    {
+     "name": "fact",
+     "column": "fact",
+     "type": "string"
+    },
+    {
+     "name": "fact_embedding",
+     "column": "fact_embedding",
+     "type": "list"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    },
+    {
+     "name": "valid_at",
+     "column": "valid_at",
+     "type": "datetime"
+    }
+   ]
+  },
+  {
+   "type": "RELATES_TO",
+   "kind": "junction",
+   "table": "relates_to__entity_person__entity_person",
+   "key": [
+    "_key"
+   ],
+   "from": {
+    "table": "entity_person",
+    "columns": [
+     "_from"
+    ]
+   },
+   "to": {
+    "table": "entity_person",
+    "columns": [
+     "_to"
+    ]
+   },
+   "properties": [
+    {
+     "name": "created_at",
+     "column": "created_at",
+     "type": "datetime"
+    },
+    {
+     "name": "episodes",
+     "column": "episodes",
+     "type": "list"
+    },
+    {
+     "name": "fact",
+     "column": "fact",
+     "type": "string"
+    },
+    {
+     "name": "fact_embedding",
+     "column": "fact_embedding",
+     "type": "list"
+    },
+    {
+     "name": "group_id",
+     "column": "group_id",
+     "type": "string"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    },
+    {
+     "name": "uuid",
+     "column": "uuid",
+     "type": "string"
+    },
+    {
+     "name": "valid_at",
+     "column": "valid_at",
+     "type": "datetime"
+    }
+   ]
+  }
+ ],
+ "needs": [
+  "a datetime property",
+  "a label on several tables",
+  "a list property",
+  "a relationship type on several tables",
+  "several labels on one table"
+ ]
+}

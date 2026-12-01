@@ -73,11 +73,15 @@ impl Type {
     }
 
     /// The type of a list value from the types of its elements, nulls aside: their one type,
-    /// `Any` when they differ, and `Json` when booleans, lists, or maps are among types that
-    /// differ (SQL would read those booleans as 0 and 1, and `UNWIND` refuses the list).
+    /// `Any` when they differ, and `Json` when booleans, bytes, lists, or maps are among types
+    /// that differ (SQL would read those booleans as 0 and 1 and those bytes as a list, and
+    /// `UNWIND` refuses the list).
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
         let odd = |t: &Type| {
-            matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json) || t.is_temporal()
+            matches!(
+                t,
+                Type::Boolean | Type::Bytes | Type::List(_) | Type::Map | Type::Json
+            ) || t.is_temporal()
         };
         let mut items = items.into_iter().filter(|t| *t != Type::Null);
         let Some(first) = items.next() else {

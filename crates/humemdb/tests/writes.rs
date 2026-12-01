@@ -368,6 +368,9 @@ fn a_write_reads_before_it_writes_and_keeps_values_exactly() {
         batch,
         &[("items", Value::List(vec!["a".into(), 1.into()]))],
     );
+    // bytes among other values would come out of a list as text
+    let mixed = Value::List(vec![Value::Blob(vec![1, 2]), "a".into()]);
+    assert!(db.cypher(batch, &[("items", mixed)]).is_err());
     assert_eq!(count(&db, "note"), Value::from(0));
     // the reading part is complete before the first write
     db.execute("INSERT INTO note(body) VALUES ('seed')", &[])

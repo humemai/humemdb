@@ -1734,10 +1734,15 @@ impl Planner<'_> {
             B::Power => {
                 // the resolver admits literal exponents 0 to 16 only; the result is a float
                 let n = if let Expr::Int(n) = b { *n } else { 0 };
-                let base = SExpr::Call(SqlFn::CastReal, vec![x.clone()]);
                 if n == 0 {
-                    SExpr::Float(1.0)
+                    // 1.0 for any number, and null for null
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
+                        otherwise: Some(Box::new(SExpr::Float(1.0))),
+                    }
                 } else {
+                    let base = SExpr::Call(SqlFn::CastReal, vec![x.clone()]);
                     (1..n).fold(base, |acc, _| bin(SqlOp::Mul, acc, x.clone()))
                 }
             }

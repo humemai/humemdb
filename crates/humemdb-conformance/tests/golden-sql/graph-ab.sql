@@ -325,3 +325,11 @@ SELECT "m7"."c3" AS "c8", count(*) AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "
 -- case hunt2.list_concat (fixture toy)
 -- refused: read.map_list
 
+-- case hunt2.pow_zero_null (fixture toy)
+-- query
+SELECT CASE WHEN ("m7"."c5" IS NULL) THEN NULL ELSE 1.0 END AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 2);
+
+-- case hunt.pow_zero (fixture toy)
+-- query
+SELECT CASE WHEN ("m7"."c5" IS NULL) THEN NULL ELSE 1.0 END AS "c8", CASE WHEN (2 IS NULL) THEN NULL ELSE 1.0 END AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+

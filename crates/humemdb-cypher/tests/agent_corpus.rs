@@ -70,10 +70,10 @@ fn every_version_0_statement_becomes_a_tree() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// Of the writes, only `CREATE` of nodes becomes a tree; every other one is refused with a
+/// Of the writes, only those that are built become a tree; every other one is refused with a
 /// write row or an earlier refusal.
 #[test]
-fn every_write_but_create_of_nodes_is_refused() {
+fn every_write_that_is_not_built_is_refused() {
     let mut writes = 0;
     for s in corpus() {
         if !s.features.iter().any(|f| f.starts_with("write.")) {
@@ -84,15 +84,13 @@ fn every_write_but_create_of_nodes_is_refused() {
             Ok(tree) => assert!(
                 tree.clauses
                     .iter()
-                    .any(|c| matches!(c, Clause::Create(_) | Clause::Set(_)))
+                    .any(|c| matches!(c, Clause::Create(_) | Clause::Set(_) | Clause::Delete(_)))
                     && s.features
                         .iter()
                         .filter(|f| f.starts_with("write."))
                         .all(|f| ![
                             "write.merge.node",
                             "write.merge.rel",
-                            "write.delete",
-                            "write.detach_delete",
                             "write.create.rel",
                             "write.set.label"
                         ]

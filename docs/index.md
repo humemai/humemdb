@@ -15,7 +15,7 @@ HumemDB is pre-alpha and not released. The only way to get it today is to [build
 |---|---|
 | SQL in SQLite's dialect, through a Python interface that follows PEP 249 and a Rust API | works |
 | [Cypher reads](cypher.md) over your own tables, through a [mapping](mapping.md) | works |
-| Cypher [`CREATE` of nodes](cypher.md#creating-nodes), [`SET`, and `REMOVE`](cypher.md#set-and-remove); other Cypher writes are refused | works |
+| Cypher [`CREATE` of nodes](cypher.md#creating-nodes), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete); other Cypher writes are refused | works |
 | Cypher commands that create and drop indexes and uniqueness constraints | works |
 | Keyword search (FTS5) and vector search (`vec1`), through procedures named as in Neo4j | works |
 | [Transactions](transactions.md) that SQL and Cypher share | works |

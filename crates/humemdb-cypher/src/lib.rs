@@ -118,6 +118,19 @@ pub enum Step {
     Create(write::Create),
     /// Update the rows of one `SET` or `REMOVE`, row by row, with [`write::set`].
     Set(write::Set),
+    /// Remove rows, or empty relationship columns, for the `DELETE` clauses, with
+    /// [`write::delete`].
+    Delete(write::Delete),
+    /// Run `sql`, which takes no values. A row of it means that the statement breaks a rule
+    /// that Neo4j checks at the commit: its first column is the Neo4j code and its second the
+    /// message. A statement that runs in a transaction of its own stops with that error. In a
+    /// transaction block of the caller's, where Neo4j would let a later statement repair it, it
+    /// stops with a refusal instead, of `feature` and with `fix`.
+    Guard {
+        sql: String,
+        feature: &'static str,
+        fix: String,
+    },
     /// Run `sql`, which takes no values; the first column of each row is a notice of the
     /// result.
     Notice { sql: String },
@@ -136,8 +149,8 @@ pub enum Access {
     /// Creates or drops indexes, search tables, and triggers, and writes the record: `Execute`
     /// steps, after the `Check` steps that may stop them, and no rows come back.
     Schema,
-    /// Writes rows of the mapped tables ([`write`]): `Check`, `Execute`, `Create`, `Set`, and
-    /// `Notice` steps, and a `Query` when the statement has a `RETURN`.
+    /// Writes rows of the mapped tables ([`write`]): `Check`, `Execute`, `Create`, `Set`,
+    /// `Delete`, `Guard`, and `Notice` steps, and a `Query` when the statement has a `RETURN`.
     Write,
 }
 
@@ -326,7 +339,9 @@ pub fn compile_with_types(
     if tree.clauses.iter().any(|c| {
         matches!(
             c,
-            syntax::ast::Clause::Create(_) | syntax::ast::Clause::Set(_)
+            syntax::ast::Clause::Create(_)
+                | syntax::ast::Clause::Set(_)
+                | syntax::ast::Clause::Delete(_)
         )
     }) {
         return write::compile(query, &bound, mapping, dialect);

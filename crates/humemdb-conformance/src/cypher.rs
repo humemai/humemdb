@@ -250,6 +250,7 @@ impl Uses {
                     }
                     ast::SetItem::Map { value, .. } => u.expr(value),
                 }),
+                ast::Clause::Delete(d) => d.targets.iter().for_each(|t| u.expr(t)),
                 ast::Clause::Call(c) => {
                     c.arguments.iter().for_each(|a| u.expr(a));
                     c.where_clause.iter().for_each(|w| u.expr(w));
@@ -970,7 +971,7 @@ pub(crate) fn write(
     }
     db.execute_batch("SAVEPOINT humemdb_program")
         .map_err(failed)?;
-    let out = write_steps(program, params, ad, db, id_columns).and_then(|written| {
+    let out = write_steps(program, params, ad, db, id_columns, own).and_then(|written| {
         db.execute_batch("RELEASE humemdb_program")
             .map_err(failed)?;
         if own {
@@ -1009,6 +1010,7 @@ fn write_steps(
     ad: &Adapted,
     db: &Connection,
     id_columns: &[usize],
+    own: bool,
 ) -> Result<Written, Response> {
     let values = |binds: &[Bind]| -> Vec<Sql> {
         binds
@@ -1049,6 +1051,32 @@ fn write_steps(
                 let done = humemdb_cypher::write::set(&mut Host(db), set, &values)
                     .map_err(|e| write_stopped(e, "SET"))?;
                 counters.properties_set += done.properties_set;
+            }
+            Step::Delete(delete) => {
+                let done = humemdb_cypher::write::delete(&mut Host(db), delete)
+                    .map_err(|e| write_stopped(e, "DELETE"))?;
+                counters.nodes_deleted += done.nodes_deleted;
+                counters.relationships_deleted += done.relationships_deleted;
+            }
+            Step::Guard { sql, feature, fix } => {
+                let row = db
+                    .prepare(sql)
+                    .and_then(|mut st| {
+                        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                            .next()
+                            .transpose()
+                    })
+                    .map_err(|e| sqlite_error(&e, sql))?;
+                if let Some((code, message)) = row {
+                    return Err(if own {
+                        stopped_by(code, message)
+                    } else {
+                        Response::Refused {
+                            feature: (*feature).into(),
+                            fix: fix.clone(),
+                        }
+                    });
+                }
             }
             Step::Notice { sql } => {
                 db.prepare(sql)

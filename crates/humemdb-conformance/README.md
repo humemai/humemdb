@@ -46,7 +46,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 
 ## Write cases
 
-`fixtures/writes` holds 309 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE` of nodes, `SET`, and `REMOVE` are built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 56 of them, raises Neo4j's error on 18, refuses 222 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
+`fixtures/writes` holds 309 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` are built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 96 of them, raises Neo4j's error on 24, refuses 176 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
 
 | group | what | cases |
 |---|---|---:|

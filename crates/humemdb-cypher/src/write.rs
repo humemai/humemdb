@@ -1,4 +1,4 @@
-//! Writes: `CREATE` of nodes, `SET`, and `REMOVE` (#48).
+//! Writes: `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` (#48).
 //!
 //! A statement is read in full before it writes. Its [`Program`] holds the rows of the reading
 //! part, with the keys and values that the writes need, in the temporary table [`HELD`]; checks
@@ -11,16 +11,22 @@
 //! a block) and a savepoint that a failure rolls back.
 //!
 //! This module does no I/O. [`create`] is the loop of a [`Step::Create`] and [`set`] that of a
-//! [`Step::Set`], run through the [`Host`] that a runner implements over its connection.
+//! [`Step::Set`], run through the [`Host`] that a runner implements over its connection. The
+//! `DELETE` clauses end the writes of a statement and are compiled apart (see [`Delete`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+
+mod removal;
+
+pub use removal::{Delete, GONE, Removal, delete};
 
 use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
 use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
-    self, Agg, BinaryOp, Bound, CREATE_NODE, Change, Clause, Expr, Func, NewNode, Notice,
-    REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind,
+    self, Agg, BinaryOp, Bound, CREATE_NODE, Change, Clause, DELETE, DETACH_DELETE, Expr, Func,
+    NewNode, Notice, REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE, SetOp, Type, UnaryOp, VarId,
+    VarKind,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -1192,7 +1198,7 @@ impl<'a> Writer<'a> {
                 format!("the table {table} is not described to the compiler, so it cannot be written (Mapping::describe)"),
             ));
         };
-        if facts.view || table.eq_ignore_ascii_case(HELD) {
+        if facts.view || table.eq_ignore_ascii_case(HELD) || table.eq_ignore_ascii_case(GONE) {
             return Err(self.refuse(
                 span,
                 format!("{table} is not an ordinary table: write to the tables behind it in SQL"),
@@ -1461,10 +1467,20 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             }
             Clause::Search(s) => out.extend([s.node, s.score]),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
-            Clause::Create(_) | Clause::Set(_) => {}
+            Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. } => {}
         }
     }
     out
+}
+
+/// Whether `e` reads the variable `v` inside `count()` only.
+fn only_counted(e: &Expr, v: VarId) -> bool {
+    match e {
+        Expr::Agg(Agg::Count, _, Some(x)) if **x == Expr::Var(v) => true,
+        Expr::Var(x) | Expr::Prop(x, _) => *x != v,
+        Expr::MapProjection(..) | Expr::Exists(..) => !resolve::mentions(e, v),
+        e => resolve::children(e).into_iter().all(|x| only_counted(x, v)),
+    }
 }
 
 /// Whether a value of this type comes back from a held column as it went in.
@@ -1545,6 +1561,16 @@ impl<'a> Writer<'a> {
                     relationship_columns(m, source)
                         .into_iter()
                         .map(|(c, _)| (c, "a relationship")),
+                );
+                // a relationship may refer to another column than the key, and a change of it
+                // would move or drop the relationship, with no foreign key to say so
+                fixed.extend(
+                    m.relationships
+                        .iter()
+                        .flat_map(|r| [&r.from, &r.to])
+                        .filter(|e| e.table.eq_ignore_ascii_case(&source.table))
+                        .flat_map(|e| &e.referenced)
+                        .map(|c| (c.clone(), "what a relationship refers to")),
                 );
                 Ok(Entity {
                     table: source.table.clone(),
@@ -2251,14 +2277,21 @@ pub(crate) fn compile(
     let first = bound
         .clauses
         .iter()
-        .position(|c| matches!(c, Clause::Create(_) | Clause::Set(_)))
+        .position(|c| {
+            matches!(
+                c,
+                Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. }
+            )
+        })
         .unwrap_or(bound.clauses.len());
     let (reading, rest) = bound.clauses.split_at(first);
     let mut writes: Vec<&Clause> = Vec::new();
     let mut returning = None;
     for c in rest {
         match c {
-            Clause::Create(_) | Clause::Set(_) if returning.is_none() => writes.push(c),
+            Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. } if returning.is_none() => {
+                writes.push(c)
+            }
             Clause::Project(p) if p.last && returning.is_none() => returning = Some(p),
             _ => {
                 return Err(syntax::refuse(
@@ -2282,7 +2315,27 @@ pub(crate) fn compile(
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
     let mut set_before = false;
+    // the `DELETE` clauses, which end the writes, and the variables they remove
+    let mut deletes: Vec<removal::Clause<'_>> = Vec::new();
+    let deleted: BTreeSet<VarId> = writes
+        .iter()
+        .filter_map(|c| match c {
+            Clause::Delete { targets, .. } => Some(targets),
+            _ => None,
+        })
+        .flatten()
+        .map(|t| t.var)
+        .collect();
     for (s, clause) in writes.iter().enumerate() {
+        if let Some(first) = deletes.first()
+            && !matches!(clause, Clause::Delete { .. })
+        {
+            w.feature = if first.detach { DETACH_DELETE } else { DELETE };
+            return Err(w.refuse(
+                first.span,
+                "a CREATE or SET after a DELETE is not built yet: write it before the DELETE, or send it as a statement of its own, in the same transaction block".to_owned(),
+            ));
+        }
         match clause {
             Clause::Create(nodes) => {
                 w.feature = CREATE_NODE;
@@ -2311,9 +2364,25 @@ pub(crate) fn compile(
                 let mut items = Vec::new();
                 for (i, op) in ops.iter().enumerate() {
                     items.push(w.item(op, s, i)?);
+                    if deleted.contains(&op.target) {
+                        return Err(w.refuse(
+                            op.span,
+                            "the statement also deletes what this writes: leave the SET out"
+                                .to_owned(),
+                        ));
+                    }
                 }
                 parts.push(Part::Set(items));
             }
+            Clause::Delete {
+                detach,
+                targets,
+                span,
+            } => deletes.push(removal::Clause {
+                detach: *detach,
+                targets,
+                span: *span,
+            }),
             _ => {}
         }
     }
@@ -2338,11 +2407,47 @@ pub(crate) fn compile(
             .chain(p.order_by.iter().map(|(e, _)| e))
             .collect();
         let before = bound_by(reading);
+        // `startNode(r)` and `endNode(r)` read a variable that no pattern writes
+        if !deleted.is_empty() {
+            w.feature = DELETE;
+        }
+        for kind in bound.vars.iter().map(|var| &var.kind) {
+            let VarKind::Relationship { start, end, .. } = kind else {
+                continue;
+            };
+            let unbound = [*start, *end]
+                .into_iter()
+                .flatten()
+                .filter(|e| !before.contains(e) && !created.contains_key(e));
+            for e in unbound {
+                if read.iter().any(|x| resolve::mentions(x, e)) {
+                    return Err(w.refuse(
+                        Span::default(),
+                        "RETURN after a write does not read the ends of a relationship: name the nodes in the pattern, and return them".to_owned(),
+                    ));
+                }
+            }
+        }
         for v in before.iter().chain(created.keys()).copied() {
             if !read.iter().any(|e| resolve::mentions(e, v)) {
                 continue;
             }
             let no = |fix: &str| w.refuse(Span::default(), fix.to_owned());
+            if deleted.contains(&v) {
+                if !read.iter().all(|e| only_counted(e, v)) {
+                    return Err(syntax::refuse_with(
+                        text_,
+                        DELETE,
+                        Span::default(),
+                        "RETURN reads what the statement deletes inside count() only: take the other values before the DELETE, as in WITH n, n.name AS name DELETE n RETURN name".to_owned(),
+                    )
+                    .into());
+                }
+                let held = removal::held_id(v);
+                keep.push((Keep::Key(v), held.clone()));
+                returned.push((v, held));
+                continue;
+            }
             match &bound.vars[v].kind {
                 VarKind::Node { labels } => {
                     let [label] = labels.as_slice() else {
@@ -2421,6 +2526,12 @@ pub(crate) fn compile(
     }
     // what the SETs need of the reading part: keys, values, and keys of maps
     let kept = |keep: &[(Keep<'_>, String)], name: &str| keep.iter().any(|(_, n)| n == name);
+    for &v in &deleted {
+        let held = removal::held_id(v);
+        if !kept(&keep, &held) {
+            keep.push((Keep::Key(v), held));
+        }
+    }
     for &v in &w.keys {
         let held = held_key(v, 0);
         if !kept(&keep, &held) {
@@ -2468,6 +2579,7 @@ pub(crate) fn compile(
         &keep,
         HELD,
         returning.map(|p| (p, returned.as_slice())),
+        &deleted,
         &computes,
     )?;
     let mut computed = planned.computes.iter();
@@ -2589,6 +2701,8 @@ pub(crate) fn compile(
             }
         }
     }
+    let removal = w.deletes(&deletes)?;
+    steps.extend(removal.before);
     for part in &parts {
         steps.push(match part {
             Part::Create(c) => Step::Create(Create {
@@ -2599,6 +2713,7 @@ pub(crate) fn compile(
             }),
         });
     }
+    steps.extend(removal.steps);
     // the guards, over what the tables hold after every write
     for (_, c) in parts.iter().filter_map(Part::created).flatten() {
         steps.push(check_step(c.read_back.clone()));
@@ -2657,7 +2772,9 @@ pub(crate) fn compile(
             ),
         )));
     }
+    steps.extend(removal.after);
     let mut written: BTreeSet<&str> = keys.keys().copied().collect();
+    written.extend(removal.tables.iter().map(String::as_str));
     for item in parts.iter().filter_map(Part::set).flatten() {
         written.insert(&item.update.table);
     }
@@ -2674,6 +2791,8 @@ pub(crate) fn compile(
             tables.join(", ")
         ),
     });
+    steps.extend(removal.notices);
+    steps.extend(removal.end);
     let mut binds: Vec<Bind> = planned.reading_binds.clone();
     if let Some((plan, b)) = &planned.returning {
         steps.push(Step::Query {

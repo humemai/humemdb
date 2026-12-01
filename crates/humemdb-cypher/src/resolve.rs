@@ -66,6 +66,41 @@ impl Type {
         )
     }
 
+    /// The type of a list value from the types of its elements, nulls aside: their one type,
+    /// `Any` when they differ, and `Json` when booleans, lists, or maps are among types that
+    /// differ (SQL would read those booleans as 0 and 1, and `UNWIND` refuses the list).
+    pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
+        let odd = |t: &Type| matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json);
+        let mut items = items.into_iter().filter(|t| *t != Type::Null);
+        let Some(first) = items.next() else {
+            return Type::List(Box::new(Type::Any));
+        };
+        let (mut same, mut any_odd) = (true, odd(&first));
+        for t in items {
+            same &= t == first;
+            any_odd |= odd(&t);
+        }
+        Type::List(Box::new(match (same, any_odd) {
+            (true, _) => first,
+            (false, true) => Type::Json,
+            (false, false) => Type::Any,
+        }))
+    }
+
+    /// The type of a parameter's value given as plain JSON, for [`crate::compile_with_types`].
+    pub fn of_json(v: &serde_json::Value) -> Type {
+        use serde_json::Value as J;
+        match v {
+            J::Null => Type::Null,
+            J::Bool(_) => Type::Boolean,
+            J::Number(n) if n.is_i64() => Type::Integer,
+            J::Number(_) => Type::Float,
+            J::String(_) => Type::String,
+            J::Array(items) => Type::list_of(items.iter().map(Type::of_json)),
+            J::Object(_) => Type::Map,
+        }
+    }
+
     pub fn element(&self) -> Type {
         match self {
             Type::List(t) => (**t).clone(),
@@ -204,7 +239,9 @@ pub enum Expr {
     Str(String),
     List(Vec<Expr>),
     Map(Vec<(String, Expr)>),
-    Param(String),
+    /// A parameter and the type of its value, when the caller gave it ([`crate::compile_with_types`]),
+    /// else `Any`.
+    Param(String, Type),
     Var(VarId),
     /// A mapped property of a node or relationship variable.
     Prop(VarId, String),
@@ -379,7 +416,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             }))
         }
         Expr::Map(_) | Expr::MapProjection(..) => Type::Map,
-        Expr::Param(_) => Type::Any,
+        Expr::Param(_, t) => t.clone(),
         Expr::Field(base, key) => key_type(m, vars, base, key),
         Expr::Var(v) => match &vars[*v].kind {
             VarKind::Node { .. } => Type::Node,
@@ -466,12 +503,24 @@ fn not_number(t: &Type) -> bool {
 }
 
 pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Bound, Error> {
+    resolve_with(text, query, mapping, &BTreeMap::new())
+}
+
+/// [`resolve`], with the types of the parameters' values: a parameter is then typed like a
+/// literal of that type, so the rules that compare, add, and convert across types apply to it.
+pub fn resolve_with(
+    text: &str,
+    query: &ast::Query,
+    mapping: &Mapping,
+    param_types: &BTreeMap<String, Type>,
+) -> Result<Bound, Error> {
     let mut r = Resolver {
         text,
         m: mapping,
         vars: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
+        param_types,
         count_params: BTreeSet::new(),
         notices: Vec::new(),
         unknown: Vec::new(),
@@ -569,6 +618,8 @@ struct Resolver<'a> {
     vars: Vec<Var>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
+    /// The types of the parameters' values, when the caller knows them.
+    param_types: &'a BTreeMap<String, Type>,
     /// Parameters that are the whole of a `SKIP` or `LIMIT`.
     count_params: BTreeSet<String>,
     notices: Vec<Notice>,
@@ -1317,7 +1368,7 @@ impl Resolver<'_> {
             match e {
                 // SQL cannot raise the error of a negative or float value: SQLite reads a
                 // negative LIMIT as no limit, so the runner checks the value first
-                Expr::Param(name) => {
+                Expr::Param(name, _) => {
                     self.count_params.insert(name.clone());
                 }
                 Expr::Int(_) => {}
@@ -1377,6 +1428,8 @@ impl Resolver<'_> {
     fn mixed(&self, e: &Expr) -> bool {
         match e {
             Expr::Var(v) => self.mixed_vars.contains(v),
+            // a list parameter that mixes booleans, lists, or maps with other values
+            Expr::Param(_, Type::List(t)) => **t == Type::Json,
             Expr::List(xs) => {
                 let ts: Vec<Type> = xs
                     .iter()
@@ -1452,7 +1505,8 @@ impl Resolver<'_> {
             }
             K::Parameter(name) => {
                 self.params.insert(name.clone());
-                Expr::Param(name.clone())
+                let t = self.param_types.get(name).cloned().unwrap_or(Type::Any);
+                Expr::Param(name.clone(), t)
             }
             K::Variable(name) => Expr::Var(self.lookup(name, e.span)?),
             K::Property(base, key) => match self.expr(base, agg)? {

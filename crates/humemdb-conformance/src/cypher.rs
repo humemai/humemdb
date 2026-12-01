@@ -18,7 +18,7 @@ use humemdb_cypher::mapping::{
 use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
 use humemdb_cypher::{
-    Access, CheckedValue, Dialect, Error, Options, REFUSAL_PREFIX, Step, compile,
+    Access, CheckedValue, Dialect, Error, Options, REFUSAL_PREFIX, Step, compile_with_types,
 };
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -254,6 +254,16 @@ impl Uses {
 }
 
 /// A parameter as SQLite takes it: temporal values as their ISO text, lists and maps as JSON.
+/// The types of a case's parameter values, which the statement is compiled for.
+pub fn parameter_types(params: &Value) -> BTreeMap<String, humemdb_cypher::resolve::Type> {
+    params
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), humemdb_cypher::resolve::Type::of_json(&plain(v))))
+        .collect()
+}
+
 fn plain(v: &Value) -> Value {
     match v {
         Value::Object(o) if o.len() == 1 && o.keys().all(|k| k.starts_with('$')) => {
@@ -575,7 +585,14 @@ impl Compiler {
                 };
             }
         }
-        let program = match compile(statement, &ad.mapping, Dialect::Sqlite, &Options::default()) {
+        let types = parameter_types(params);
+        let program = match compile_with_types(
+            statement,
+            &ad.mapping,
+            Dialect::Sqlite,
+            &Options::default(),
+            &types,
+        ) {
             Ok(p) => p,
             Err(Error::Unsupported(u)) => {
                 return Response::Refused {

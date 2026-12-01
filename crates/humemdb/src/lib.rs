@@ -56,6 +56,7 @@ mod error;
 mod value;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -1368,22 +1369,29 @@ impl Connection {
         // read inside the savepoint, so that the mapping and the program see one snapshot
         let version = self.mapping_version()?;
         let clean = was_auto || self.txn_start.get() == Some(version);
+        // a program is compiled for the types of the values (#166), so the cache keeps one per
+        // statement and set of types
+        let types: BTreeMap<String, Type> = params
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), value_type(v)))
+            .collect();
         let program = match prior {
             Some((v, p)) if clean && v == version => p,
             _ if clean => {
-                let cached = lock(&sh.programs).get(query, version);
+                let key = cache_key(query, &types);
+                let cached = lock(&sh.programs).get(&key, version);
                 match cached {
                     Some(p) => p,
                     None => {
-                        let p = Arc::new(self.compile(sh, query, version, true)?);
-                        lock(&sh.programs).insert(query, version, p.clone());
+                        let p = Arc::new(self.compile(sh, query, &types, version, true)?);
+                        lock(&sh.programs).insert(&key, version, p.clone());
                         p
                     }
                 }
             }
             _ => {
                 lock(&sh.programs).bypass();
-                Arc::new(self.compile(sh, query, version, false)?)
+                Arc::new(self.compile(sh, query, &types, version, false)?)
             }
         };
         if reads_only && program.access != Access::ReadOnly {
@@ -1396,6 +1404,7 @@ impl Connection {
         &self,
         sh: &Shared,
         query: &str,
+        types: &BTreeMap<String, Type>,
         version: MappingVersion,
         clean: bool,
     ) -> Result<Program> {
@@ -1415,11 +1424,12 @@ impl Connection {
         } else {
             Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?)
         };
-        Ok(humemdb_cypher::compile(
+        Ok(humemdb_cypher::compile_with_types(
             query,
             &mapping,
             Dialect::Sqlite,
             &humemdb_cypher::Options::default(),
+            types,
         )?)
     }
 
@@ -1527,6 +1537,34 @@ fn schema_error(e: rusqlite::Error, access: Access) -> Error {
         };
     }
     e.into()
+}
+
+/// The Cypher type of a parameter's value, which the program is compiled for.
+fn value_type(v: &Value) -> Type {
+    match v {
+        Value::Null => Type::Null,
+        Value::Boolean(_) => Type::Boolean,
+        Value::Integer(_) => Type::Integer,
+        Value::Real(_) => Type::Float,
+        Value::Text(_) => Type::String,
+        Value::Blob(_) => Type::Bytes,
+        Value::List(items) => Type::list_of(items.iter().map(value_type)),
+        Value::Map(_) => Type::Map,
+    }
+}
+
+/// The key of a compiled program in the cache: the statement, and the types of its values.
+fn cache_key<'a>(query: &'a str, types: &BTreeMap<String, Type>) -> std::borrow::Cow<'a, str> {
+    if types.is_empty() {
+        return std::borrow::Cow::Borrowed(query);
+    }
+    let mut key = String::from(query);
+    for (name, t) in types {
+        key.push('\0');
+        key.push_str(name);
+        key.push_str(&format!(":{t:?}"));
+    }
+    std::borrow::Cow::Owned(key)
 }
 
 fn sql_value(v: &Value) -> rusqlite::types::Value {

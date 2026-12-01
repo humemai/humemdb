@@ -572,8 +572,13 @@ impl Renderer {
                 s.push_str(" END");
                 s
             }
-            SExpr::InList(x, list) => format!(
+            SExpr::InList(x, list, None) => format!(
                 "({} IN (SELECT value FROM json_each({})))",
+                self.expr(x),
+                self.expr(list)
+            ),
+            SExpr::InList(x, list, Some(types)) => format!(
+                "({} IN (SELECT value FROM json_each({}) WHERE type IN ({types})))",
                 self.expr(x),
                 self.expr(list)
             ),

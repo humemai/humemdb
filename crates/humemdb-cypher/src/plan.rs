@@ -146,7 +146,9 @@ pub enum SExpr {
         otherwise: Option<Box<SExpr>>,
     },
     /// The left side is an element of the JSON list on the right.
-    InList(Box<SExpr>, Box<SExpr>),
+    /// `x IN` the elements of a JSON list, only those whose JSON type is one of the third
+    /// field's when it is set (SQLite would convert `'1'` to `1` for an `INTEGER` column).
+    InList(Box<SExpr>, Box<SExpr>, Option<&'static str>),
     InValues(Box<SExpr>, Vec<SExpr>),
     Exists(Box<Plan>),
 }
@@ -1541,14 +1543,14 @@ impl Planner<'_> {
     /// A value that is a list or a map: JSON text, and a parameter sent as JSON.
     fn list(&mut self, e: &Expr) -> Result<SExpr, Error> {
         match e {
-            Expr::Param(n) => Ok(self.bind(n, true)),
+            Expr::Param(n, _) => Ok(self.bind(n, true)),
             e => self.value(e),
         }
     }
 
     /// A value inside a JSON list or map.
     fn json(&mut self, e: &Expr) -> Result<SExpr, Error> {
-        if let Expr::Param(n) = e {
+        if let Expr::Param(n, _) = e {
             let p = self.bind(n, true);
             return Ok(SExpr::Call(SqlFn::Json, vec![p]));
         }
@@ -1598,7 +1600,7 @@ impl Planner<'_> {
                 }
                 SExpr::Call(SqlFn::JsonObject, a)
             }
-            Expr::Param(n) => self.bind(n, false),
+            Expr::Param(n, _) => self.bind(n, false),
             Expr::Var(v) => self.layout(*v)?.id.clone(),
             Expr::Prop(v, name) => {
                 self.no_point(*v, Some(name))?;
@@ -1720,7 +1722,21 @@ impl Planner<'_> {
                         SExpr::InValues(Box::new(x), vs)
                     }
                 }
-                b => SExpr::InList(Box::new(x), Box::new(self.list(b)?)),
+                b => {
+                    // the elements of another type than x cannot equal it (#166); nulls stay
+                    let te = tb.element();
+                    let keep = match ta {
+                        Type::Integer | Type::Float
+                            if !matches!(te, Type::Integer | Type::Float) =>
+                        {
+                            Some("'integer', 'real', 'null'")
+                        }
+                        Type::String if te != Type::String => Some("'text', 'null'"),
+                        Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
+                        _ => None,
+                    };
+                    SExpr::InList(Box::new(x), Box::new(self.list(b)?), keep)
+                }
             });
         }
         if let (B::Eq | B::Ne, Expr::Var(va), Expr::Var(vb)) = (op, a, b) {

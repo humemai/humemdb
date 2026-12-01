@@ -30,8 +30,8 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 use humemdb_conformance::Suite;
-use humemdb_conformance::cypher::{Adapted, adapt};
-use humemdb_cypher::{Dialect, Options, Step, compile};
+use humemdb_conformance::cypher::{Adapted, adapt, parameter_types};
+use humemdb_cypher::{Dialect, Options, Step, compile_with_types};
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, Statement, StatementStatus, ffi};
 use serde_json::{Value, json};
@@ -428,8 +428,9 @@ enum Source<'a> {
 
 /// Compile a statement to its first SQL step and the values of its binds.
 fn compile_once(q: &str, ad: &Adapted, params: &Value) -> Result<(String, Binds), String> {
-    let program =
-        compile(q, &ad.mapping, Dialect::Sqlite, &Options::default()).map_err(|e| e.to_string())?;
+    let types = parameter_types(params);
+    let program = compile_with_types(q, &ad.mapping, Dialect::Sqlite, &Options::default(), &types)
+        .map_err(|e| e.to_string())?;
     let Some(Step::Query { sql, binds }) = program.steps.into_iter().next() else {
         return Err("no step".into());
     };
@@ -543,7 +544,8 @@ struct Compiled {
 
 fn compile_side(q: &str, ad: &Adapted, params: &Value, budget_ns: u64) -> Result<Compiled, Value> {
     let opts = Options::default();
-    let go = || compile(q, &ad.mapping, Dialect::Sqlite, &opts);
+    let types = parameter_types(params);
+    let go = || compile_with_types(q, &ad.mapping, Dialect::Sqlite, &opts, &types);
     let program = match go() {
         Ok(p) => p,
         Err(e) => return Err(json!({"ok": false, "error": e.to_string()})),

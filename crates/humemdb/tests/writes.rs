@@ -154,6 +154,19 @@ fn plain(path: &PathBuf) -> rusqlite::Connection {
     db
 }
 
+/// `2026-01-01T00:00:00.000000000+00:00` as a column stores it: a fraction of zeros is not kept.
+fn without_zero_fraction(text: &str) -> String {
+    let Some((head, rest)) = text.split_once('.') else {
+        return text.to_owned();
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let (fraction, tail) = rest.split_at(digits);
+    match fraction.trim_end_matches('0') {
+        "" => format!("{head}{tail}"),
+        kept => format!("{head}.{kept}{tail}"),
+    }
+}
+
 /// The dates of the properties of a node or a relationship in Neo4j's answer, as the text that
 /// the database gives.
 fn entity_times_as_text(v: &mut Json, inside: bool) {
@@ -167,8 +180,8 @@ fn entity_times_as_text(v: &mut Json, inside: bool) {
                 && o.keys()
                     .all(|k| k.starts_with("$date") || k == "$localdatetime") =>
         {
-            if let Some(text) = o.values().next().cloned() {
-                *v = text;
+            if let Some(Json::String(text)) = o.values().next() {
+                *v = Json::String(without_zero_fraction(text));
             }
         }
         Json::Object(o) => {

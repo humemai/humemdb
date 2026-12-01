@@ -26,7 +26,7 @@ pub(super) enum Refusal {
 type R<T> = Result<T, Refusal>;
 
 const WRITE_FIX: Option<&str> = Some(
-    "of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like",
+    "of the writes, CREATE of nodes, SET, and REMOVE are built; write to the mapped table in SQL, in the same transaction if you like",
 );
 const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
 
@@ -658,10 +658,7 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
                         Err(refusal) => refusal,
                         Ok(clause) => Refusal::Feature(
                             "write.multipart",
-                            match clause {
-                                Clause::Create(c) => c.span,
-                                _ => Span::default(),
-                            },
+                            writes_at(&clause).unwrap_or_default(),
                             Some(MULTIPART_FIX),
                         ),
                     });
@@ -717,12 +714,12 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             }
             // the parser may file a reading clause written after a write with the ones before
             // it, which would run it before the write
-            if let Some(Clause::Create(first)) = out.get(reads)
-                && out[..reads].iter().any(|c| starts(c) > first.span.start)
+            if let Some(first) = out.get(reads).and_then(writes_at)
+                && out[..reads].iter().any(|c| starts(c) > first.start)
             {
                 return Err(Refusal::Feature(
                     "write.multipart",
-                    first.span,
+                    first,
                     Some(MULTIPART_FIX),
                 ));
             }
@@ -757,27 +754,138 @@ fn starts(c: &Clause) -> usize {
     }
 }
 
-/// A writing clause that is built: `CREATE` of nodes. Every other one is refused.
-fn write(u: &dq::UpdatingClause) -> R<Clause> {
-    let dq::UpdatingClause::Create(c) = u else {
-        return Err(updating(u));
-    };
-    if c.pattern
-        .parts
-        .iter()
-        .any(|p| has_chain(&p.anonymous.element))
-    {
-        return Err(updating(u));
+/// Where a writing clause is.
+fn writes_at(c: &Clause) -> Option<Span> {
+    match c {
+        Clause::Create(c) => Some(c.span),
+        Clause::Set(s) => Some(s.span),
+        _ => None,
     }
-    Ok(Clause::Create(Create {
-        patterns: c
-            .pattern
-            .parts
-            .iter()
-            .map(pattern_part)
-            .collect::<R<Vec<_>>>()?,
-        span: sp(c.span),
-    }))
+}
+
+/// A writing clause that is built: `CREATE` of nodes, `SET`, and `REMOVE`. Every other one is
+/// refused.
+fn write(u: &dq::UpdatingClause) -> R<Clause> {
+    match u {
+        dq::UpdatingClause::Create(c) => {
+            if c.pattern
+                .parts
+                .iter()
+                .any(|p| has_chain(&p.anonymous.element))
+            {
+                return Err(updating(u));
+            }
+            Ok(Clause::Create(Create {
+                patterns: c
+                    .pattern
+                    .parts
+                    .iter()
+                    .map(pattern_part)
+                    .collect::<R<Vec<_>>>()?,
+                span: sp(c.span),
+            }))
+        }
+        dq::UpdatingClause::Set(s) => Ok(Clause::Set(Set {
+            items: s
+                .items
+                .iter()
+                .map(|item| set_item(item, sp(s.span)))
+                .collect::<R<Vec<_>>>()?,
+            span: sp(s.span),
+        })),
+        dq::UpdatingClause::Remove(r) => Ok(Clause::Set(Set {
+            items: r
+                .items
+                .iter()
+                .map(|item| match item {
+                    dc::RemoveItem::Property(property) => {
+                        property_item(property, None, "write.remove.property", sp(r.span))
+                    }
+                    dc::RemoveItem::Labels { .. } => Err(Refusal::Feature(
+                        "write.set.label",
+                        sp(r.span),
+                        Some(LABEL_FIX),
+                    )),
+                    _ => Err(Refusal::Feature(
+                        "write.remove.property",
+                        sp(r.span),
+                        Some(DYNAMIC_KEY_FIX),
+                    )),
+                })
+                .collect::<R<Vec<_>>>()?,
+            span: sp(r.span),
+        })),
+        _ => Err(updating(u)),
+    }
+}
+
+const LABEL_FIX: &str =
+    "the label is the table: add a column and SET it, or write the row into the other table";
+const DYNAMIC_KEY_FIX: &str = "write the property's name in the text, as in n.name";
+
+fn set_item(item: &dc::SetItem, clause: Span) -> R<SetItem> {
+    match item {
+        dc::SetItem::Property {
+            property,
+            value,
+            operator: dc::SetOperator::Assign,
+        } => {
+            let value = expr(value)?;
+            property_item(property, Some(value), "write.set.property", clause)
+        }
+        dc::SetItem::Variable {
+            variable,
+            value,
+            operator,
+        } => {
+            let value = expr(value)?;
+            let variable = name(&variable.name);
+            let span = Span::new(variable.span.start, value.span.end);
+            Ok(SetItem::Map {
+                variable,
+                span,
+                value,
+                replace: matches!(operator, dc::SetOperator::Assign),
+            })
+        }
+        dc::SetItem::Labels { .. } => {
+            Err(Refusal::Feature("write.set.label", clause, Some(LABEL_FIX)))
+        }
+        _ => Err(Refusal::Feature(
+            "write.set.property",
+            clause,
+            Some(DYNAMIC_KEY_FIX),
+        )),
+    }
+}
+
+/// An item that names one property of a variable.
+fn property_item(
+    property: &de::Expression,
+    value: Option<Expr>,
+    feature: &'static str,
+    clause: Span,
+) -> R<SetItem> {
+    let property = expr(property)?;
+    if let ExprKind::Property(base, key) = &property.kind
+        && let ExprKind::Variable(variable) = &base.kind
+    {
+        let end = value.as_ref().map_or(property.span.end, |v| v.span.end);
+        return Ok(SetItem::Property {
+            variable: Name {
+                text: variable.clone(),
+                span: base.span,
+            },
+            key: key.clone(),
+            value,
+            span: Span::new(property.span.start, end),
+        });
+    }
+    Err(Refusal::Feature(
+        feature,
+        clause,
+        Some("name one property of a node or relationship variable, as in n.name"),
+    ))
 }
 
 fn updating(u: &dq::UpdatingClause) -> Refusal {

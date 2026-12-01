@@ -444,23 +444,18 @@ mod tests {
                 "write.multipart",
             ),
             (
-                "CREATE (n:Person {name: 'Ada'}) SET n.x = 1",
-                "write.set.property",
-            ),
-            (
                 "MATCH (a), (b) CREATE (a)-[:KNOWS]->(b)",
                 "write.create.rel",
             ),
             ("MERGE (n:Person {id: 1})", "write.merge.node"),
-            ("MATCH (n) SET n.x = 1 RETURN n", "write.set.property"),
-            ("MATCH (n) SET n = {x: 1}", "write.set.replace"),
             ("MATCH (n) SET n:Done", "write.set.label"),
-            ("MATCH (n) REMOVE n.x", "write.remove.property"),
+            ("MATCH (n) REMOVE n:Done", "write.set.label"),
+            ("MATCH (n) SET n.x = 1, n:Done", "write.set.label"),
             ("MATCH (n) DELETE n", "write.delete"),
             ("MATCH (n) DETACH DELETE n", "write.detach_delete"),
             (
                 "MATCH (n) WITH n SET n.x = 1 WITH n RETURN n",
-                "write.set.property",
+                "write.multipart",
             ),
             (
                 "CREATE INDEX i IF NOT EXISTS FOR (n:Person) ON (n.name)",

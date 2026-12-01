@@ -1,6 +1,6 @@
 # Cypher support
 
-HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, and `CREATE` of nodes**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
+HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE` of nodes, `SET`, and `REMOVE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
 
 The list of every feature, with its id, is the [support matrix](https://github.com/humemai/humemdb/blob/main/docs/research/cypher-support-matrix.csv). The matrix also lists what is planned, so check a feature here first. How the answers are compared with Neo4j's is described in the [conformance tests](https://github.com/humemai/humemdb/blob/main/crates/humemdb-conformance/README.md).
 
@@ -61,7 +61,7 @@ print(result.data())
 
 ## Creating nodes
 
-`CREATE` of nodes is the one Cypher write that is built. It comes after any reading clauses, may create several nodes, and may end with a `RETURN`, which shows the tables after the writes. Each node is one row of its table, once for every row that the reading part gives. The statement is one transaction, or a part of the open [block](transactions.md): it leaves the graph that Neo4j would, or it fails and changes nothing.
+`CREATE` of nodes comes after any reading clauses, may create several nodes, and may end with a `RETURN`, which shows the tables after the writes. Each node is one row of its table, once for every row that the reading part gives. The statement is one transaction, or a part of the open [block](transactions.md): it leaves the graph that Neo4j would, or it fails and changes nothing.
 
 ```python
 memory = humemdb.connect(":memory:")
@@ -95,7 +95,48 @@ print(result.notices)
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
 
-Not built yet: creating relationships (so a node whose table requires one cannot be created), `SET`, `REMOVE`, `DELETE`, `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, reading a node that the same statement creates, and returning a relationship after a write.
+Not built yet: creating relationships (so a node whose table requires one cannot be created), `DELETE`, `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing a node that the same statement creates.
+
+## SET and REMOVE
+
+`SET` and `REMOVE` change the properties of nodes, and of relationships that an edge table holds, that the reading clauses bind. Clauses and items run in the order written, row by row, and a value reads the properties as they are at that moment. Each write changes one row and is read back; the statement is one transaction, as for `CREATE`.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE memory(id INTEGER PRIMARY KEY, body TEXT, uses INTEGER)")
+memory.execute("INSERT INTO memory VALUES (1, 'Likes tea', 0), (2, 'Lives in Delft', 0)")
+result = memory.cypher(
+    "UNWIND $rows AS row MATCH (m:memory {id: row.id}) "
+    "SET m.uses = m.uses + 1, m += row RETURN m.body AS body, m.uses AS uses",
+    rows=[{"id": 1, "body": "Likes green tea"}],
+)
+print(result.data())
+```
+
+```text
+[{'body': 'Likes green tea', 'uses': 1}]
+```
+
+| Form | What it does |
+|---|---|
+| `SET n.p = value` | writes the column; null removes the property |
+| `SET n += map` | writes the keys the map holds; a null removes its property; other properties stay |
+| `SET n = map` | as `+=`, and every other mapped property is removed. The key and relationship columns have to be in the map, unchanged |
+| `REMOVE n.p` | sets the column to null; a property the mapping does not have does nothing, with a notice |
+
+A map is written out (`{p: $value}`), a parameter (`$map`), a row of `UNWIND $rows AS row`, or one key of either (`row.properties`).
+
+| Rule | What happens otherwise |
+|---|---|
+| The value rules of `CREATE` hold: the declared type, and a type that the statement fixes | refused; an integer in a float property names `toFloat()` |
+| A key of a map that is no property of the table is null | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
+| The key, relationship columns, generated columns, and columns that a foreign key references are not changed | refused: delete the row and create it again |
+| The result does not depend on the order of the rows: no row reads a property that another row writes, and two rows write one property of one node only from the same values | refused: keep one row for each node, or split the statement |
+| The node is matched on one table with a key of one column; a relationship on one edge table with such a key | refused |
+| A table's `ON CONFLICT` clause does not apply, and what was written is read back | a broken constraint fails the statement; a trigger that skips or changes the write is a refusal |
+| A target that is null (`OPTIONAL MATCH` without a match) | nothing happens |
+
+`SET n:Label` and `REMOVE n:Label` are refused, since the label is the table.
 
 ## What is refused
 
@@ -134,8 +175,7 @@ Each of these statements is refused, with the id shown:
 for query in [
     "CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})",
     "MERGE (p:person {id: 9})",
-    "MATCH (p:person) SET p.name = 'x'",
-    "MATCH (p:person) REMOVE p.name",
+    "MATCH (p:person) SET p:Admin",
     "MATCH (p:person) DELETE p",
     "MATCH (p:person) DETACH DELETE p",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
@@ -160,8 +200,7 @@ for query in [
 ```text
 write.create.rel | CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})
 write.merge.node | MERGE (p:person {id: 9})
-write.set.property | MATCH (p:person) SET p.name = 'x'
-write.remove.property | MATCH (p:person) REMOVE p.name
+write.set.label | MATCH (p:person) SET p:Admin
 write.delete | MATCH (p:person) DELETE p
 write.detach_delete | MATCH (p:person) DETACH DELETE p
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
@@ -178,7 +217,7 @@ schema.show | SHOW INDEXES
 
 Not supported today:
 
-- **Writes other than [`CREATE` of nodes](#creating-nodes)**: `CREATE` of relationships, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`. Write with SQL, in the [same transaction](transactions.md) if you like.
+- **Writes other than [`CREATE` of nodes](#creating-nodes) and [`SET` and `REMOVE`](#set-and-remove)**: `CREATE` of relationships, `MERGE`, `DELETE`, and `DETACH DELETE`. Write with SQL, in the [same transaction](transactions.md) if you like.
 - Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`

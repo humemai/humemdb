@@ -923,3 +923,155 @@ fn a_value_under_a_key_that_a_column_would_change_is_refused() {
     let got = db.query("SELECT raised, tags FROM flag", &[]).unwrap();
     assert_eq!(got.rows, vec![vec![1.into(), r#"["a","b"]"#.into()]]);
 }
+
+fn people() -> (TempFile, Database) {
+    let (file, db) = database();
+    db.execute_batch(
+        "INSERT INTO city VALUES (1, 'Delft'), (2, 'Gouda');
+         INSERT INTO person(id, name, age, score, city_id) VALUES (1, 'a', 1, 1.5, 1), (2, 'b', 2, 2.5, 2), (3, 'c', NULL, NULL, NULL)",
+    )
+    .unwrap();
+    (file, db)
+}
+
+fn everyone(db: &Database) -> Vec<Vec<Value>> {
+    db.query("SELECT * FROM person ORDER BY id", &[])
+        .unwrap()
+        .rows
+}
+
+#[test]
+fn a_set_reads_the_values_of_its_moment_and_counts_as_neo4j_does() {
+    let (_file, db) = people();
+    let rows = db
+        .cypher(
+            "MATCH (p:person) WHERE p.id < 3 SET p.age = p.age + 10, p.score = toFloat(p.age) \
+             REMOVE p.name RETURN p.age AS age, p.score AS score, p.name AS name ORDER BY age",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        vec![
+            vec![11.into(), 11.0.into(), Value::Null],
+            vec![12.into(), 12.0.into(), Value::Null],
+        ]
+    );
+    assert_eq!(rows.counters.unwrap().properties_set, 6);
+    // a map is read in full before it is written; what is absent and null is not counted
+    let done = db
+        .cypher(
+            "MATCH (p:person {id: 3}) SET p += {age: coalesce(p.age, 7), score: null, name: null} \
+             RETURN p.age AS age",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(done.rows, vec![vec![Value::from(7)]]);
+    // Neo4j counts each key of a map, a null for an absent property too
+    assert_eq!(done.counters.unwrap().properties_set, 3);
+    // an OPTIONAL MATCH without a match changes nothing
+    let none = db
+        .cypher(
+            "OPTIONAL MATCH (p:person {id: 9}) SET p.age = 1 / $zero",
+            &[("zero", 0.into())],
+        )
+        .unwrap();
+    assert_eq!(none.counters, Some(Counters::default()));
+}
+
+#[test]
+fn a_set_that_could_leave_another_graph_than_neo4j_is_refused_and_changes_nothing() {
+    let (_file, db) = people();
+    let before = everyone(&db);
+    let one = |entries: &[(&str, Value)]| [("m", map(entries))];
+    for (query, params) in [
+        // a key, a relationship column, a column that is no property
+        ("MATCH (p:person {id: 1}) SET p.id = 5", vec![]),
+        ("MATCH (p:person {id: 1}) SET p.colour = 'red'", vec![]),
+        ("MATCH (c:city {id: 1}) REMOVE c.name", vec![]),
+        ("MATCH (p:person {id: 1}) SET p = {name: 'x'}", vec![]),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m",
+            one(&[("id", 5.into())]).to_vec(),
+        ),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m",
+            one(&[("id", true.into())]).to_vec(),
+        ),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m",
+            one(&[("colour", "red".into())]).to_vec(),
+        ),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m",
+            one(&[("score", 1.into())]).to_vec(),
+        ),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m",
+            one(&[("name", Value::Date("2026-01-31".into()))]).to_vec(),
+        ),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m.inner",
+            one(&[("inner", "{\"age\": 5}".into())]).to_vec(),
+        ),
+        (
+            "MATCH (p:person {id: 1}) SET p += $m.inner",
+            one(&[]).to_vec(),
+        ),
+        // the order of the rows would decide
+        (
+            "MATCH (p:person), (c:city) WHERE p.id = 1 SET p.age = c.id",
+            vec![],
+        ),
+        (
+            "MATCH (a:person), (b:person) WHERE b.id = a.id + 1 SET a.age = b.age",
+            vec![],
+        ),
+        (
+            "UNWIND [1, 2] AS x MATCH (p:person {id: 1}) SET p.age = p.age + x",
+            vec![],
+        ),
+    ] {
+        match db.cypher(query, &params) {
+            Err(Error::Refused { .. }) => {}
+            other => panic!("{query}: {other:?}"),
+        }
+        assert_eq!(everyone(&db), before, "{query}");
+    }
+    // a failure on the last row undoes the rows before it
+    assert!(
+        db.cypher(
+            "MATCH (p:person) WITH p ORDER BY p.id SET p.age = 10 / (p.id - 3)",
+            &[]
+        )
+        .is_err()
+    );
+    assert_eq!(everyone(&db), before);
+    // a column that a foreign key references, also from a table that is not matched
+    db.execute_batch("CREATE TABLE fan(idol TEXT REFERENCES city(name) ON UPDATE CASCADE)")
+        .unwrap();
+    match db.cypher("MATCH (c:city {id: 1}) SET c.name = 'x'", &[]) {
+        Err(Error::Refused { fix, .. }) => assert!(fix.contains("foreign key"), "{fix}"),
+        other => panic!("{other:?}"),
+    }
+    // a trigger that skips the update, and one that changes a row written before
+    db.execute_batch(
+        "CREATE TRIGGER skip BEFORE UPDATE OF score ON person BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    assert!(
+        db.cypher("MATCH (p:person {id: 1}) SET p.score = 9.0", &[])
+            .is_err()
+    );
+    db.execute_batch(
+        "DROP TRIGGER skip;
+         CREATE TRIGGER undo AFTER UPDATE OF age ON person WHEN NEW.id = 2 \
+         BEGIN UPDATE person SET age = 0 WHERE id = 1; END",
+    )
+    .unwrap();
+    assert!(
+        db.cypher("MATCH (p:person) WITH p ORDER BY p.id SET p.age = 50", &[])
+            .is_err()
+    );
+    assert_eq!(everyone(&db), before);
+}

@@ -398,6 +398,76 @@ impl<'a> Planner<'a> {
         Ok(())
     }
 
+    /// The held rows of a write, with each of `vars` as it is now: a node or a relationship
+    /// of one table is joined to that table again by its key, which the held column keeps; a
+    /// value is the held column. Returns the relation and the alias of the held table.
+    fn held_rows(&mut self, held: &str, vars: &[(VarId, String)]) -> (Plan, String) {
+        let (m, b) = (self.m, self.b);
+        let alias = self.name("h");
+        let mut rel = Plan::Scan {
+            table: held.to_owned(),
+            alias: alias.clone(),
+        };
+        let mut cols = BTreeMap::new();
+        for (v, column) in vars {
+            let kept = col(&alias, column);
+            let lay = match &b.vars[*v].kind {
+                VarKind::Node { labels } if labels.len() == 1 => {
+                    let n = &m.nodes[labels[0]];
+                    let t = self.name("n");
+                    let lay = self.node_layout(*v, &t, labels[0]);
+                    rel = Plan::Join {
+                        left: Box::new(rel),
+                        right: Box::new(Plan::Scan {
+                            table: n.table.clone(),
+                            alias: t.clone(),
+                        }),
+                        outer: true,
+                        on: eq(self.read(&n.table, &t, &n.key[0]), kept),
+                    };
+                    lay
+                }
+                VarKind::Relationship {
+                    sources,
+                    start,
+                    end,
+                } if sources.len() == 1 => match &m.relationships[sources[0]].origin {
+                    RelationshipOrigin::Table { table, key } if key.len() == 1 => {
+                        let t = self.name("r");
+                        let own = self.read(table, &t, &key[0]);
+                        let ends = (start.unwrap_or(*v), end.unwrap_or(*v));
+                        let at = (sources[0], t.clone(), vec![own.clone()], ends.0, ends.1);
+                        let lay = self.rel_layout(*v, &at);
+                        rel = Plan::Join {
+                            left: Box::new(rel),
+                            right: Box::new(Plan::Scan {
+                                table: table.clone(),
+                                alias: t.clone(),
+                            }),
+                            outer: true,
+                            on: eq(own, kept),
+                        };
+                        lay
+                    }
+                    _ => Layout::value(kept),
+                },
+                _ => Layout::value(kept),
+            };
+            cols.insert(*v, lay);
+        }
+        // a relationship passes through a projection with its ends, which are not read here
+        for (v, _) in vars {
+            if let VarKind::Relationship { start, end, .. } = &b.vars[*v].kind {
+                for end in [*start, *end].into_iter().flatten() {
+                    cols.entry(end)
+                        .or_insert_with(|| Layout::value(SExpr::Null));
+                }
+            }
+        }
+        self.cols = cols;
+        (rel, alias)
+    }
+
     /// The checks to run before the statement.
     fn checks(&self) -> Vec<String> {
         let mut checks = Vec::new();
@@ -439,8 +509,20 @@ pub(crate) enum Keep<'a> {
     Value(VarId),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
-    /// The JSON type of what a map holds under a key, for a value to write that is read from it.
-    EntryType(&'a Expr, &'a str),
+    /// What a map holds at a path of keys, a value to write.
+    Entry(&'a Expr, Vec<&'a str>),
+    /// The JSON type of what a map holds at a path of keys.
+    EntryType(&'a Expr, Vec<&'a str>),
+}
+
+/// A value that a write computes while it runs, from the held row and the tables as they are.
+pub(crate) struct Compute<'a> {
+    pub expr: &'a Expr,
+    /// A list, which is kept as JSON text.
+    pub list: bool,
+    /// The variables the value reads, each with the held column of its key (a node or a
+    /// relationship) or of its value.
+    pub vars: Vec<(VarId, String)>,
 }
 
 /// The two queries of a write.
@@ -450,6 +532,9 @@ pub(crate) struct PlannedWrite {
     pub reading_binds: Vec<Bind>,
     /// The `RETURN`, over the held rows, and its binds.
     pub returning: Option<(Plan, Vec<Bind>)>,
+    /// For each [`Compute`], in order: the query of the columns `r`, the held row's number,
+    /// and `c`, the value, and its binds.
+    pub computes: Vec<(Plan, Vec<Bind>)>,
     /// Checks to run before the statement, without binds.
     pub checks: Vec<String>,
 }
@@ -458,6 +543,7 @@ pub(crate) struct PlannedWrite {
 /// columns `names`, and the `RETURN` over those rows once the writes are done. A node that
 /// `RETURN` reads is joined to its table again, by its key, so that it shows what the table
 /// holds then.
+#[allow(clippy::too_many_arguments)] // the parts of one statement
 pub(crate) fn plan_write(
     text: &str,
     bound: &Bound,
@@ -466,6 +552,7 @@ pub(crate) fn plan_write(
     keep: &[(Keep<'_>, String)],
     held: &str,
     returning: Option<(&Projection, &[(VarId, String)])>,
+    computes: &[Compute<'_>],
 ) -> Result<PlannedWrite, Error> {
     let mut p = Planner::new(text, bound, mapping);
     let rel = p.run(reading)?;
@@ -475,9 +562,13 @@ pub(crate) fn plan_write(
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
-            Keep::EntryType(base, key) => SExpr::Call(
+            Keep::Entry(base, path) => SExpr::Call(
+                SqlFn::JsonGet,
+                vec![p.list(base)?, SExpr::Str(keys_path(path))],
+            ),
+            Keep::EntryType(base, path) => SExpr::Call(
                 SqlFn::JsonType,
-                vec![p.list(base)?, SExpr::Str(key_path(key))],
+                vec![p.list(base)?, SExpr::Str(keys_path(path))],
             ),
         };
         items.push((e, name.clone()));
@@ -492,45 +583,37 @@ pub(crate) fn plan_write(
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
-            let alias = p.name("h");
-            let mut rel = Plan::Scan {
-                table: held.to_owned(),
-                alias: alias.clone(),
-            };
-            let mut cols = BTreeMap::new();
-            for (v, column) in vars {
-                let kept = col(&alias, column);
-                let lay = match &bound.vars[*v].kind {
-                    VarKind::Node { labels } if labels.len() == 1 => {
-                        let n = &mapping.nodes[labels[0]];
-                        let t = p.name("n");
-                        let lay = p.node_layout(*v, &t, labels[0]);
-                        rel = Plan::Join {
-                            left: Box::new(rel),
-                            right: Box::new(Plan::Scan {
-                                table: n.table.clone(),
-                                alias: t.clone(),
-                            }),
-                            outer: true,
-                            on: eq(p.read(&n.table, &t, &n.key[0]), kept),
-                        };
-                        lay
-                    }
-                    _ => Layout::value(kept),
-                };
-                cols.insert(*v, lay);
-            }
-            p.cols = cols;
+            let (rel, _) = p.held_rows(held, vars);
             let mut plan = p.projection(rel, projection)?;
             p.prune(&mut plan)?;
             Some((plan, std::mem::take(&mut p.binds)))
         }
     };
+    let mut computed = Vec::new();
+    for c in computes {
+        let (rel, alias) = p.held_rows(held, &c.vars);
+        let value = if c.list {
+            p.list(c.expr)?
+        } else {
+            p.value(c.expr)?
+        };
+        let mut plan = Plan::Project {
+            input: Box::new(rel),
+            items: vec![
+                (col(&alias, "rowid"), "r".to_owned()),
+                (value, "c".to_owned()),
+            ],
+            distinct: false,
+        };
+        p.prune(&mut plan)?;
+        computed.push((plan, std::mem::take(&mut p.binds)));
+    }
     let checks = p.checks();
     Ok(PlannedWrite {
         reading: read,
         reading_binds,
         returning,
+        computes: computed,
         checks,
     })
 }
@@ -586,6 +669,12 @@ fn null_if_absent(id: &SExpr, value: SExpr) -> SExpr {
         branches: vec![(SExpr::IsNull(false, Box::new(id.clone())), SExpr::Null)],
         otherwise: Some(Box::new(value)),
     }
+}
+
+/// The JSON path of a key of a key, and so on.
+fn keys_path(keys: &[&str]) -> String {
+    keys.iter()
+        .fold("$".to_owned(), |path, key| path + &key_path(key)[1..])
 }
 
 fn key_path(key: &str) -> String {
@@ -1114,7 +1203,7 @@ impl Planner<'_> {
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
                 // a write plans its reading part only (`plan_write`)
-                Clause::Create(_) => {
+                Clause::Create(_) | Clause::Set(_) => {
                     return Err(self.refuse(
                         "write.multipart",
                         "end the statement after its writes and an optional RETURN",

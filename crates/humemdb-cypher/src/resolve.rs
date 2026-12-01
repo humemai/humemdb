@@ -192,6 +192,24 @@ pub enum Clause {
     Search(Search),
     /// One `CREATE` clause: its nodes, in the order written.
     Create(Vec<NewNode>),
+    /// One `SET` or `REMOVE` clause: its items, in the order written.
+    Set(Vec<SetOp>),
+}
+
+/// One item of a `SET` or a `REMOVE`, on a node or relationship variable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetOp {
+    pub target: VarId,
+    pub change: Change,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// One property takes a value; `REMOVE` gives the literal null.
+    Property { name: String, value: Expr },
+    /// The properties of a map: with `replace`, every other property is removed.
+    Map { replace: bool, value: Expr },
 }
 
 /// A node that a `CREATE` makes: one row of the table of `source` for each row of the reading
@@ -584,6 +602,7 @@ pub fn resolve_with(
             }
             ast::Clause::Call(c) => r.call_clause(c)?,
             ast::Clause::Create(c) => r.create_clause(c)?,
+            ast::Clause::Set(c) => r.set_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
             ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
         });
@@ -599,7 +618,11 @@ pub fn resolve_with(
 
 /// The support matrix id of `CREATE` of a node.
 pub(crate) const CREATE_NODE: &str = "write.create.node";
-const CREATE_REL_FIX: &str = "of the writes, only CREATE of nodes is built; insert the relationship's row in SQL, in the same transaction if you like";
+const CREATE_REL_FIX: &str = "CREATE of a relationship is not built yet; insert the relationship's row in SQL, in the same transaction if you like";
+/// The support matrix ids of `SET` and `REMOVE` of a property, and of `SET x = map`.
+pub(crate) const SET_PROPERTY: &str = "write.set.property";
+pub(crate) const SET_REPLACE: &str = "write.set.replace";
+pub(crate) const REMOVE_PROPERTY: &str = "write.remove.property";
 
 /// The labels of a node source.
 fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
@@ -808,6 +831,95 @@ impl Resolver<'_> {
         }
         self.created.extend(nodes.iter().map(|n| n.var));
         Ok(Clause::Create(nodes))
+    }
+
+    fn set_clause(&mut self, c: &ast::Set) -> Result<Clause, Error> {
+        let mut ops = Vec::new();
+        for item in &c.items {
+            let (variable, written, span, feature) = match item {
+                ast::SetItem::Property {
+                    variable,
+                    value,
+                    span,
+                    ..
+                } => (
+                    variable,
+                    value.as_ref(),
+                    *span,
+                    if value.is_some() {
+                        SET_PROPERTY
+                    } else {
+                        REMOVE_PROPERTY
+                    },
+                ),
+                ast::SetItem::Map {
+                    variable,
+                    value,
+                    span,
+                    replace,
+                } => (
+                    variable,
+                    Some(value),
+                    *span,
+                    if *replace { SET_REPLACE } else { SET_PROPERTY },
+                ),
+            };
+            let target = self.lookup(&variable.text, variable.span)?;
+            if matches!(self.vars[target].kind, VarKind::Value(_)) {
+                return Err(self.refuse(
+                    feature,
+                    variable.span,
+                    "SET and REMOVE change a node or a relationship that a MATCH binds",
+                ));
+            }
+            let value = match written {
+                Some(written) => self.expr(written, false)?,
+                None => Expr::Null,
+            };
+            if self.created.contains(&target) || self.created.iter().any(|&v| mentions(&value, v)) {
+                return Err(self.refuse(
+                    feature,
+                    span,
+                    "SET does not change or read a node that the same statement creates yet: write the value in the CREATE, or send separate statements in one transaction block",
+                ));
+            }
+            if reads_graph(&value) {
+                return Err(self.refuse(
+                    feature,
+                    span,
+                    "match the pattern before the SET and write the value that WITH gives it",
+                ));
+            }
+            let change = match item {
+                ast::SetItem::Property { key, .. } => {
+                    // a property that no table of the variable has is null already
+                    if value == Expr::Null
+                        && !properties(self.m, &self.vars, target)
+                            .iter()
+                            .any(|(n, _)| *n == key.text)
+                    {
+                        self.notices.push(Notice::UnknownProperty {
+                            variable: variable.text.clone(),
+                            property: key.text.clone(),
+                        });
+                    }
+                    Change::Property {
+                        name: key.text.clone(),
+                        value,
+                    }
+                }
+                ast::SetItem::Map { replace, .. } => Change::Map {
+                    replace: *replace,
+                    value,
+                },
+            };
+            ops.push(SetOp {
+                target,
+                change,
+                span,
+            });
+        }
+        Ok(Clause::Set(ops))
     }
 
     /// The one node source whose labels are exactly the labels written.
@@ -2341,7 +2453,7 @@ fn has_aggregate(e: &Expr) -> bool {
 }
 
 /// The expressions directly inside `e` (the filter of a pattern predicate, not its paths).
-fn children(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     match e {
         Expr::List(xs) | Expr::Call(_, xs) => xs.iter().collect(),
         Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter().map(|(_, x)| x).collect(),

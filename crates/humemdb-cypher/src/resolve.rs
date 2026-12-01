@@ -1715,7 +1715,7 @@ impl Resolver<'_> {
             }
             B::Divide | B::Modulo
                 if matches!(b, Expr::Float(f) if *f == 0.0)
-                    || (matches!(b, Expr::Int(0)) && ta == Type::Float) =>
+                    || (matches!(op, B::Divide) && matches!(b, Expr::Int(0)) && ta == Type::Float) =>
             {
                 Err(self.refuse(
                     "read.functions.scalar",
@@ -1738,7 +1738,9 @@ impl Resolver<'_> {
                 "compare values of one type: convert one side with toInteger(), toFloat() or toString()",
             )),
             B::Divide | B::Modulo
-                if matches!(b, Expr::Int(0)) && ta != Type::Float && ta != Type::Null =>
+                if matches!(b, Expr::Int(0))
+                    && (matches!(op, B::Modulo) || ta != Type::Float)
+                    && ta != Type::Null =>
             {
                 Err(self.semantic(
                     "ArithmeticError",

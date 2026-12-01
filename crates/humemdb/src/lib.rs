@@ -133,6 +133,9 @@ pub struct Rows {
     /// comes as ISO-8601 text in a [`Type::Date`] or [`Type::DateTime`] column, and inside a
     /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
     pub types: Vec<Type>,
+    /// For SQL: the declared type of each column in its table (SQLite's
+    /// `sqlite3_column_decltype`), `None` for an expression. Empty for Cypher.
+    pub declared: Vec<Option<String>>,
     /// For SQL that starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`: the rows it
     /// changed (SQLite's `sqlite3_changes`). `None` for other statements.
     pub changes: Option<u64>,
@@ -714,6 +717,10 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
 /// The rows of a prepared query, as SQLite stored them.
 fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
     let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
+    let declared = st
+        .columns()
+        .map(|c| c.decl_type().map(str::to_owned))
+        .collect();
     let n = columns.len();
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Vec::new();
@@ -727,6 +734,7 @@ fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
     Ok(Rows {
         columns,
         rows: out,
+        declared,
         ..Rows::default()
     })
 }

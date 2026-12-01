@@ -8,7 +8,10 @@
 //! [`Result`] of [`Record`]s with the accessors of the Neo4j driver. Every engine call runs with
 //! the interpreter lock released, and values are built in Rust: dates and datetimes of Cypher
 //! columns (and the `{"$date": ...}` tags inside maps) become `datetime.date` and
-//! `datetime.datetime`.
+//! `datetime.datetime`. A cursor and a Cypher result also leave as Arrow through
+//! `__arrow_c_stream__` (see [`arrow`] for the column types).
+
+mod arrow;
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -22,7 +25,8 @@ use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUse
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType,
+    PyBool, PyByteArray, PyBytes, PyCapsule, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple,
+    PyType,
 };
 
 pyo3::create_exception!(
@@ -753,7 +757,7 @@ impl Connection {
             Target::Db(db) => db.cypher(query, &params),
             Target::Tx(tx) => tx.cypher(query, &params),
         })?;
-        CypherResult::from_rows(py, rows)
+        Ok(CypherResult::from_rows(rows))
     }
 }
 
@@ -793,6 +797,8 @@ struct Cursor {
     #[pyo3(get, set)]
     arraysize: usize,
     columns: Vec<String>,
+    /// Each column's declared type, for Arrow.
+    declared: Vec<Option<String>>,
     rows: Vec<Vec<Value>>,
     next: usize,
     rowcount: i64,
@@ -806,6 +812,7 @@ impl Cursor {
             conn,
             arraysize: 1,
             columns: Vec::new(),
+            declared: Vec::new(),
             rows: Vec::new(),
             next: 0,
             rowcount: -1,
@@ -837,6 +844,7 @@ impl Cursor {
             self.lastrowid = rows.last_insert_rowid;
         }
         self.columns = rows.columns;
+        self.declared = rows.declared;
         self.rows = rows.rows;
         self.next = 0;
         Ok(())
@@ -873,6 +881,7 @@ impl Cursor {
             self.lastrowid = last;
         }
         self.columns.clear();
+        self.declared.clear();
         self.rows.clear();
         self.next = 0;
         Ok(())
@@ -993,6 +1002,27 @@ impl Cursor {
     fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
         self.fetchone(py)
     }
+
+    /// The Arrow PyCapsule interface: the rows not fetched yet as an Arrow C stream, typed by
+    /// their stored values and the columns' declared types. The cursor is then exhausted, as
+    /// after `fetchall()`. A requested schema is not applied: the stream comes in its own.
+    #[pyo3(signature = (requested_schema=None))]
+    fn __arrow_c_stream__<'py>(
+        &mut self,
+        py: Python<'py>,
+        requested_schema: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
+        let _ = requested_schema;
+        self.open()?;
+        let rows = std::mem::take(&mut self.rows);
+        let rest = &rows[self.next.min(rows.len())..];
+        self.next = 0;
+        let (columns, declared) = (&self.columns, &self.declared);
+        let table = py
+            .detach(|| arrow::sql(columns, declared, rest))
+            .map_err(|e| InternalError::new_err(e.to_string()))?;
+        arrow::capsule(py, table)
+    }
 }
 
 /// One record of a Cypher result: a tuple of values with a key for each.
@@ -1094,22 +1124,36 @@ impl Record {
     }
 }
 
-/// The records of a Cypher statement, read in full.
+/// The records of a Cypher statement, read in full. The values stay in Rust until they are read:
+/// as records (built once, on first use) or as Arrow.
 #[pyclass(frozen, module = "humemdb", name = "Result")]
 struct CypherResult {
     keys: Arc<Vec<String>>,
-    records: Vec<Py<Record>>,
-    notices: Vec<String>,
+    rows: Rows,
+    records: PyOnceLock<Vec<Py<Record>>>,
 }
 
 impl CypherResult {
-    fn from_rows(py: Python<'_>, rows: Rows) -> PyResult<CypherResult> {
+    fn from_rows(rows: Rows) -> CypherResult {
+        CypherResult {
+            keys: Arc::new(rows.columns.clone()),
+            rows,
+            records: PyOnceLock::new(),
+        }
+    }
+
+    fn records<'a>(&'a self, py: Python<'_>) -> PyResult<&'a Vec<Py<Record>>> {
+        self.records.get_or_try_init(py, || self.build(py))
+    }
+
+    fn build(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
+        let rows = &self.rows;
         let hints: Vec<(Hint, Hint)> = rows
             .types
             .iter()
             .map(|t| (hint(t), hint(&t.element())))
             .collect();
-        let keys = Arc::new(rows.columns);
+        let keys = &self.keys;
         let mut records = Vec::with_capacity(rows.rows.len());
         for row in &rows.rows {
             let items = row
@@ -1126,11 +1170,7 @@ impl CypherResult {
             };
             records.push(Py::new(py, record)?);
         }
-        Ok(CypherResult {
-            keys,
-            records,
-            notices: rows.notices,
-        })
+        Ok(records)
     }
 }
 
@@ -1143,7 +1183,7 @@ impl CypherResult {
     /// Every record as a dict.
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let out = PyList::empty(py);
-        for r in &self.records {
+        for r in self.records(py)? {
             out.append(r.get().data(py)?)?;
         }
         Ok(out)
@@ -1153,7 +1193,8 @@ impl CypherResult {
     /// the first; with `strict=True`, anything but exactly one record raises.
     #[pyo3(signature = (strict=false))]
     fn single(&self, py: Python<'_>, strict: bool) -> PyResult<Option<Py<Record>>> {
-        let n = self.records.len();
+        let records = self.records(py)?;
+        let n = records.len();
         if strict && n != 1 {
             return Err(ProgrammingError::new_err(format!(
                 "expected exactly one record, got {n}"
@@ -1166,29 +1207,45 @@ impl CypherResult {
             .expect("no NUL");
             PyErr::warn(py, py.get_type::<PyUserWarning>().as_any(), &message, 1)?;
         }
-        Ok(self.records.first().map(|r| r.clone_ref(py)))
+        Ok(records.first().map(|r| r.clone_ref(py)))
     }
 
     /// The records, as a new list.
-    #[getter]
-    fn records(&self, py: Python<'_>) -> Vec<Py<Record>> {
-        self.records.iter().map(|r| r.clone_ref(py)).collect()
+    #[getter(records)]
+    fn records_list(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
+        Ok(self.records(py)?.iter().map(|r| r.clone_ref(py)).collect())
     }
 
     /// The labels, relationship types, and properties the statement named that the mapping
     /// does not have (they match nothing).
     #[getter]
     fn notices(&self) -> Vec<String> {
-        self.notices.clone()
+        self.rows.notices.clone()
     }
 
     fn __len__(&self) -> usize {
-        self.records.len()
+        self.rows.rows.len()
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let list = PyList::new(py, self.records.iter().map(|r| r.clone_ref(py)))?;
+        let list = PyList::new(py, self.records(py)?.iter().map(|r| r.clone_ref(py)))?;
         Ok(list.as_any().try_iter()?.into_any())
+    }
+
+    /// The Arrow PyCapsule interface: every record as an Arrow C stream, typed from the compiled
+    /// program. It can be read again. A requested schema is not applied.
+    #[pyo3(signature = (requested_schema=None))]
+    fn __arrow_c_stream__<'py>(
+        &self,
+        py: Python<'py>,
+        requested_schema: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
+        let _ = requested_schema;
+        let rows = &self.rows;
+        let table = py
+            .detach(|| arrow::cypher(&rows.columns, &rows.types, &rows.rows))
+            .map_err(|e| InternalError::new_err(e.to_string()))?;
+        arrow::capsule(py, table)
     }
 }
 

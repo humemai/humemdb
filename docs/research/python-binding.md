@@ -12,6 +12,17 @@ Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-12-0
 4. **Map values from the compiled plan**: the five SQLite types to `int`, `float`, `str`, `bytes`, and `None`; Cypher dates and datetimes to `datetime.date` and `datetime.datetime`, with the `{"$date": ...}` tags of [#105](https://github.com/humemai/humemdb/pull/105) unwrapped in native code so a tag never reaches Python; lists and maps to `list` and `dict`; Arrow through `__arrow_c_stream__`, with pyarrow optional.
 5. **Ship abi3 wheels** (one per platform for CPython 3.11 and later, `abi3-py311`: decided on 2026-12-01, see open decision 3; the stable ABI cost up to 9 percent on bulk rows in the probe and nothing measurable on a lookup), for manylinux and musllinux on x86-64 and arm64, macOS arm64 and x86-64, and Windows x86-64, with hand-written type stubs, and measure against the targets of the [plan](#measurement-plan-and-targets).
 
+## Built so far
+
+In `crates/humemdb-python` ([#156](https://github.com/humemai/humemdb/pull/156) and the second slice of [#19](https://github.com/humemai/humemdb/issues/19)):
+
+- Recommendations 1 and 2: PEP 249 SQL in autocommit with `with conn.transaction():` blocks, and `cypher()` with the five accessors of the Neo4j driver.
+- Recommendation 3 except Ctrl-C: every engine call releases the interpreter lock, and use after `fork` is refused.
+- Recommendation 4, Arrow included: `__arrow_c_stream__` on a cursor and on a Cypher result, built with arrow-rs's C stream interface (`arrow-array` with its `ffi` feature) instead of `pyo3-arrow`, which adds `arrow-cast` and `arrow-select` and moves only in step with one PyO3 release. The column types are in the binding's `src/arrow.rs` and the top-level README.
+- Recommendation 5 except musllinux on arm64: CI builds the abi3 wheel for manylinux_2_28 on x86-64 and arm64, musllinux_1_2 on x86-64, macOS arm64 and x86-64, and Windows x86-64, and tests each on CPython 3.11 and 3.15 ([`wheels.yml`](../../.github/workflows/wheels.yml)), with the Arrow tests on pyarrow wherever pyarrow has a wheel (all but musllinux).
+
+Not built yet: musllinux on arm64, Ctrl-C during long statements, the free-threaded build, publishing, and the measurement plan.
+
 ## Comparison
 
 How each binding is built and what it returns (source, unless marked).

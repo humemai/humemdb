@@ -174,7 +174,8 @@ def main():
         return ps[0] if len(ps) == 1 else None
 
     rows = []
-    for name in ("decypher", "rusqlite", "libsqlite3-sys"):
+    # arrow-array: the Arrow arrays and C stream interface inside the Python wheel (#19)
+    for name in ("decypher", "rusqlite", "libsqlite3-sys", "arrow-array"):
         p = one(name)
         if not p:
             continue

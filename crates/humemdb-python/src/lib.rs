@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use humemdb::{Database, Mapping, Options, OwnedTransaction, Rows, Type, Value};
 use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
@@ -90,8 +90,35 @@ pyo3::create_exception!(
 static FORKS: AtomicU64 = AtomicU64::new(0);
 
 /// The open databases of this process by file, so that connecting twice to one file shares one
-/// `Database` (one writer). An entry from before a fork is not used.
-static OPEN: Mutex<BTreeMap<PathBuf, (u64, Weak<Opened>)>> = Mutex::new(BTreeMap::new());
+/// `Database` (one writer).
+struct Registry {
+    files: Mutex<BTreeMap<PathBuf, Weak<Opened>>>,
+    /// The registry of a child of `os.fork()`. The fork may copy `files` locked by a thread that
+    /// was inside `connect()` and that the child does not have, so a child never locks it and
+    /// takes a registry of its own (#201). Only [`_after_fork_in_child`] sets this, while the
+    /// child has one thread, so no fork copies it half set.
+    child: OnceLock<Box<Registry>>,
+}
+
+impl Registry {
+    const fn new() -> Registry {
+        Registry {
+            files: Mutex::new(BTreeMap::new()),
+            child: OnceLock::new(),
+        }
+    }
+
+    /// The registry of this process: the last of the chain.
+    fn current() -> &'static Registry {
+        let mut r = &OPEN;
+        while let Some(child) = r.child.get() {
+            r = child;
+        }
+        r
+    }
+}
+
+static OPEN: Registry = Registry::new();
 
 static DATE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 static DATETIME: PyOnceLock<Py<PyType>> = PyOnceLock::new();
@@ -268,13 +295,23 @@ struct Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         if self.forks != FORKS.load(Ordering::Relaxed) {
             // in a child after fork: closing the parent's SQLite connections here could
             // checkpoint and remove the WAL the parent still uses, so they are leaked
-            let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
             std::mem::forget(st.tx.take());
             std::mem::forget(st.opened.take());
+            return;
         }
+        let held = (st.tx.take(), st.opened.take());
+        if held.0.is_none() && held.1.is_none() {
+            return;
+        }
+        // A collected object is dropped with the interpreter lock held, and the ROLLBACK and
+        // the close of the last handle (which may checkpoint the WAL) can take long: release it
+        // (#201). The block ends before the database closes. When the interpreter is shutting
+        // down and cannot be attached to, `try_attach` drops the closure, and `held` with it.
+        let _ = Python::try_attach(|py| py.detach(move || drop(held)));
     }
 }
 
@@ -650,15 +687,15 @@ fn connect(
         }
         // held while opening, so that two threads cannot open two databases on one file, and
         // while the key is made, so that the file cannot be created in between
-        let mut open = lock(&OPEN);
-        open.retain(|_, (f, w)| *f == forks && w.strong_count() > 0);
+        let mut open = lock(&Registry::current().files);
+        open.retain(|_, w| w.strong_count() > 0);
         let key = key(&database);
         let id = file_id(&key);
-        let found = open.get(&key).and_then(|(_, w)| w.upgrade()).or_else(|| {
+        let found = open.get(&key).and_then(Weak::upgrade).or_else(|| {
             // another name of the same file: a hard link
             let id = id?;
             open.values()
-                .filter_map(|(_, w)| w.upgrade())
+                .filter_map(Weak::upgrade)
                 .find(|o| o.file == Some(id))
         });
         if let Some(opened) = found {
@@ -684,7 +721,7 @@ fn connect(
         }
         let db = Database::open_with(&database, options.clone()).map_err(Ok)?;
         let opened = Arc::new(new(db, file_id(&key)));
-        open.insert(key, (forks, Arc::downgrade(&opened)));
+        open.insert(key, Arc::downgrade(&opened));
         Ok(opened)
     });
     let opened = match out {
@@ -1322,10 +1359,13 @@ impl CypherResult {
     }
 }
 
-/// Bumps [`FORKS`] in a child after `os.fork()`.
+/// In a child after `os.fork()`: bumps [`FORKS`] and starts an empty [`Registry`].
 #[pyfunction]
 fn _after_fork_in_child() {
     FORKS.fetch_add(1, Ordering::Relaxed);
+    Registry::current()
+        .child
+        .get_or_init(|| Box::new(Registry::new()));
 }
 
 #[pymodule]

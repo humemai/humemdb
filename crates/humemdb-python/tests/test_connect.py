@@ -1,4 +1,9 @@
 import os
+import signal
+import subprocess
+import sys
+import threading
+import time
 
 import pytest
 
@@ -152,3 +157,69 @@ def test_a_connection_refuses_use_after_fork(path):
     # the parent's connection still works
     conn.execute("INSERT INTO t VALUES (1)")
     assert conn.execute("SELECT count(*) FROM t").fetchone() == (1,)
+
+
+# Holds an exclusive lock on a file from another process until its stdin closes.
+HOLD_EXCLUSIVE = """
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("CREATE TABLE t(x)")
+c.execute("BEGIN EXCLUSIVE")
+print("locked", flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no os.fork")
+@pytest.mark.filterwarnings("ignore:.*fork:DeprecationWarning")
+def test_a_fork_while_a_thread_connects_leaves_the_child_able_to_connect(tmp_path):
+    busy = tmp_path / "busy.db"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_EXCLUSIVE, str(busy)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline() == "locked\n"
+        outcome = []
+
+        def waits_inside_connect():
+            # the open waits for the lock of the other process, holding the registry of the files
+            try:
+                humemdb.connect(busy).close()
+                outcome.append(None)
+            except humemdb.Error as e:
+                outcome.append(e)
+
+        thread = threading.Thread(target=waits_inside_connect)
+        thread.start()
+        time.sleep(0.5)
+        assert thread.is_alive(), f"connect() did not wait: {outcome}"
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                child = humemdb.connect(tmp_path / "child.db")
+                child.execute("CREATE TABLE t(x)")
+                child.close()
+                code = 0
+            finally:
+                os._exit(code)
+        deadline = time.monotonic() + 20
+        done, status = os.waitpid(pid, os.WNOHANG)
+        while done == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+            done, status = os.waitpid(pid, os.WNOHANG)
+        if done == 0:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        assert done == pid, "connect() in the child did not return in 20 s"
+        assert os.waitstatus_to_exitcode(status) == 0
+        thread.join(30)
+        assert not thread.is_alive()
+    finally:
+        holder.communicate(timeout=30)
+    # the parent's registry still works
+    humemdb.connect(tmp_path / "after.db").close()
+

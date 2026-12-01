@@ -17,7 +17,13 @@ fn render(
     params: &serde_json::Value,
 ) -> String {
     let types = parameter_types(params);
-    match compile_with_types(statement, mapping, Dialect::Sqlite, &Options::default(), &types) {
+    match compile_with_types(
+        statement,
+        mapping,
+        Dialect::Sqlite,
+        &Options::default(),
+        &types,
+    ) {
         Ok(p) => {
             let mut s = String::new();
             for step in &p.steps {

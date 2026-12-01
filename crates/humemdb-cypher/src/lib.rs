@@ -165,7 +165,7 @@ impl Parameter {
 /// A rule for a parameter's value that the SQL cannot apply itself, so the runner applies it
 /// before it runs the steps. New rules may come, so a runner that does not know one refuses the
 /// program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParameterCheck {
     /// The whole of a `SKIP` or `LIMIT`: an integer of 0 or more. Neo4j 2026.10.2 raises
@@ -175,6 +175,26 @@ pub enum ParameterCheck {
     /// TCK's detail: `NegativeIntegerArgument` for a negative integer, `InvalidArgumentType` for
     /// any other value (the TCK asks for a `SyntaxError` with that detail).
     NonNegativeInteger,
+    /// A write takes values from the maps of this parameter, under `keys`. The SQL reads them
+    /// from JSON text, which cannot say that a value was a date, a datetime, or bytes, so the
+    /// value is null or a map (with `list`, null or a list of maps and nulls) that holds none of
+    /// these under the keys ([`CheckedValue::Maps`]). Anything else is a refusal: the code of
+    /// [`ParameterCheck::violation`] starts with [`REFUSAL_PREFIX`].
+    MapEntries {
+        list: bool,
+        keys: Vec<String>,
+        /// The support matrix id of the write.
+        feature: &'static str,
+    },
+}
+
+/// What an entry of a map holds that JSON text does not keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unkept {
+    /// A date or a datetime, which would be written as a string.
+    Temporal,
+    /// Bytes, which would be written as a list.
+    Bytes,
 }
 
 /// What a runner knows of a parameter's value when it applies a [`ParameterCheck`].
@@ -182,15 +202,41 @@ pub enum ParameterCheck {
 pub enum CheckedValue {
     Integer(i64),
     Null,
+    /// For [`ParameterCheck::MapEntries`]: a value of the shape it asks for (with `list`, a
+    /// list of maps and nulls, else a map), and what a value under one of its keys holds, in a
+    /// list or a map too, that JSON text does not keep.
+    Maps(Option<Unkept>),
     /// Any other value: a float (`2.0` too), a string, a boolean, a list, or a map.
     Other,
 }
 
 impl ParameterCheck {
-    /// The Neo4j code and message of the error that the value of parameter `name` raises, or
-    /// `None` when it passes.
-    pub fn violation(&self, name: &str, value: CheckedValue) -> Option<(&'static str, String)> {
+    /// The code and message of the error that the value of parameter `name` raises, or `None`
+    /// when it passes. The code is Neo4j's, or starts with [`REFUSAL_PREFIX`] for a refusal, as
+    /// in a [`Step::Check`] row.
+    pub fn violation(&self, name: &str, value: CheckedValue) -> Option<(String, String)> {
         match self {
+            ParameterCheck::MapEntries {
+                list,
+                keys,
+                feature,
+            } => {
+                let shape = if *list { "a list of maps" } else { "a map" };
+                let keys = keys.join(", ");
+                let fix = match value {
+                    CheckedValue::Null | CheckedValue::Maps(None) => return None,
+                    CheckedValue::Maps(Some(Unkept::Temporal)) => format!(
+                        "a map of ${name} holds a date or a datetime under a key that the statement writes ({keys}), and it would be written as a string: pass it as a parameter of its own"
+                    ),
+                    CheckedValue::Maps(Some(Unkept::Bytes)) => format!(
+                        "a map of ${name} holds bytes under a key that the statement writes ({keys}), and they would be written as a list: pass them as a parameter of their own"
+                    ),
+                    CheckedValue::Integer(_) | CheckedValue::Other => {
+                        format!("the statement writes the keys {keys} of ${name}: pass {shape}")
+                    }
+                };
+                Some((format!("{REFUSAL_PREFIX}{feature}"), fix))
+            }
             ParameterCheck::NonNegativeInteger => {
                 let (code, detail, why) = match value {
                     CheckedValue::Integer(n) if n >= 0 => return None,
@@ -204,14 +250,14 @@ impl ParameterCheck {
                         "InvalidArgumentType",
                         "the value is null".to_owned(),
                     ),
-                    CheckedValue::Other => (
+                    CheckedValue::Maps(_) | CheckedValue::Other => (
                         "Neo.ClientError.Statement.ArgumentError",
                         "InvalidArgumentType",
                         "the value is not an integer".to_owned(),
                     ),
                 };
                 Some((
-                    code,
+                    code.to_owned(),
                     format!(
                         "{detail}: ${name}: SKIP and LIMIT take an integer of 0 or more, and {why}"
                     ),
@@ -367,10 +413,10 @@ mod tests {
         let checks: Vec<_> = p
             .parameters
             .iter()
-            .map(|x| (x.name.as_str(), x.check))
+            .map(|x| (x.name.as_str(), x.check.clone()))
             .collect();
         let count = Some(ParameterCheck::NonNegativeInteger);
-        assert_eq!(checks, [("l", count), ("min", None), ("s", count)]);
+        assert_eq!(checks, [("l", count.clone()), ("min", None), ("s", count)]);
         let c = ParameterCheck::NonNegativeInteger;
         assert_eq!(c.violation("l", CheckedValue::Integer(0)), None);
         assert_eq!(c.violation("l", CheckedValue::Integer(2)), None);

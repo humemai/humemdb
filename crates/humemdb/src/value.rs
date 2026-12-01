@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use humemdb_cypher::temporal;
+use humemdb_cypher::{CheckedValue, Unkept, temporal};
 use rusqlite::types::{ToSqlOutput, ValueRef};
 
 /// A value: SQLite's five types, the booleans, lists, and maps that Cypher adds, and dates and
@@ -275,6 +275,38 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
         Value::Map(m) => m.values().try_for_each(|x| check_value(name, x, true)),
         _ => Ok(()),
     }
+}
+
+/// What `humemdb_cypher::ParameterCheck::MapEntries` asks of a parameter's value: whether it is
+/// null, or a map (with `list`, a list of maps and nulls), and whether a value under one of
+/// `keys` holds a date, a datetime, or bytes.
+pub(crate) fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedValue {
+    fn unkept(v: &Value) -> Option<Unkept> {
+        match v {
+            Value::Date(_) | Value::DateTime(_) => Some(Unkept::Temporal),
+            Value::Blob(_) => Some(Unkept::Bytes),
+            Value::List(items) => items.iter().find_map(unkept),
+            Value::Map(m) => m.values().find_map(unkept),
+            _ => None,
+        }
+    }
+    let maps = match v {
+        Value::Null => return CheckedValue::Null,
+        Value::List(items) if list => items.as_slice(),
+        Value::Map(_) if !list => std::slice::from_ref(v),
+        _ => return CheckedValue::Other,
+    };
+    let mut found = None;
+    for map in maps {
+        match map {
+            Value::Null => {}
+            Value::Map(m) => {
+                found = found.or_else(|| keys.iter().filter_map(|k| m.get(k)).find_map(unkept));
+            }
+            _ => return CheckedValue::Other,
+        }
+    }
+    CheckedValue::Maps(found)
 }
 
 /// A parameter of a Cypher statement as it is bound: each datetime, inside lists and maps too, as

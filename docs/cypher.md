@@ -83,7 +83,8 @@ print(result.notices)
 |---|---|
 | The labels are exactly the labels of one node table | refused, with the labels to write or the SQL that creates the table |
 | Each property is a property of that table's mapping | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
-| Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property, and pass each value as its own parameter, since a key of a map (`row.id`) has no fixed type |
+| Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property |
+| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date, a datetime, or bytes, a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |

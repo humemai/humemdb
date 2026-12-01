@@ -65,7 +65,9 @@ use std::time::{Duration, Instant};
 
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::write::{self, HELD};
-use humemdb_cypher::{Access, CheckedValue, Dialect, Program, REFUSAL_PREFIX, Step};
+use humemdb_cypher::{
+    Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step,
+};
 use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 
@@ -1537,16 +1539,23 @@ impl Connection {
                 return Err(Error::ParameterMissing(p.name.clone()));
             };
             if let Some(check) = &p.check {
-                let value = match v {
-                    Value::Integer(i) => CheckedValue::Integer(*i),
-                    Value::Null => CheckedValue::Null,
-                    _ => CheckedValue::Other,
+                let value = match check {
+                    ParameterCheck::NonNegativeInteger => match v {
+                        Value::Integer(i) => CheckedValue::Integer(*i),
+                        Value::Null => CheckedValue::Null,
+                        _ => CheckedValue::Other,
+                    },
+                    ParameterCheck::MapEntries { list, keys, .. } => {
+                        value::checked_maps(v, *list, keys)
+                    }
+                    other => {
+                        return Err(Error::Program(format!(
+                            "a parameter check this version cannot apply: {other:?}"
+                        )));
+                    }
                 };
                 if let Some((code, message)) = check.violation(&p.name, value) {
-                    return Err(Error::Statement {
-                        code: code.to_owned(),
-                        message,
-                    });
+                    return Err(stopped(code, message));
                 }
             }
         }
@@ -1576,13 +1585,7 @@ impl Connection {
                     if let Some(r) = found.next()? {
                         let code: String = r.get(0)?;
                         let message: String = r.get(1)?;
-                        return Err(match code.strip_prefix(REFUSAL_PREFIX) {
-                            Some(feature) => Error::Refused {
-                                feature: feature.to_owned(),
-                                fix: message,
-                            },
-                            None => Error::Statement { code, message },
-                        });
+                        return Err(stopped(code, message));
                     }
                 }
                 Step::Execute { sql, binds: b } => {
@@ -1639,6 +1642,17 @@ impl Connection {
             types: program.columns.iter().map(|c| c.ty.clone()).collect(),
             ..Rows::default()
         })
+    }
+}
+
+/// The error of a check that stopped a program: a refusal, or Neo4j's error.
+fn stopped(code: String, message: String) -> Error {
+    match code.strip_prefix(REFUSAL_PREFIX) {
+        Some(feature) => Error::Refused {
+            feature: feature.to_owned(),
+            fix: message,
+        },
+        None => Error::Statement { code, message },
     }
 }
 

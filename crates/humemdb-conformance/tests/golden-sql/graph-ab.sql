@@ -484,3 +484,11 @@ SELECT coalesce(min(coalesce("m7"."c5", "m7"."c4")) FILTER (WHERE (typeof(coales
 -- query
 SELECT coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c8" DESC NULLS FIRST;
 
+-- case hunt.in_literal_strings (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN ("m7"."c5" IS NULL) THEN NULL ELSE 0 END;
+
+-- case hunt.in_bool_int (fixture toy)
+-- query
+SELECT CASE WHEN (1 IS NULL) THEN NULL ELSE 0 END AS "c1", CASE WHEN (1 IS NULL) THEN NULL ELSE 0 END AS "c2";
+

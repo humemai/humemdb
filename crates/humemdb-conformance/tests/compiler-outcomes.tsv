@@ -274,6 +274,10 @@ graph-ab	hunt.float_concat_param	same answer	1 rows
 graph-ab	hunt2.agg_with_literal	same answer	1 rows
 graph-ab	hunt.agg_with_literals	same answer	1 rows
 graph-ab	hunt.order_by_literal	same answer	5 rows
+graph-ab	hunt.int_overflow	same error	ArithmeticError
+graph-ab	hunt.int_overflow_sub	same error	ArithmeticError
+graph-ab	hunt.int_overflow_mul	same error	ArithmeticError
+graph-ab	hunt.int_plus_float_large	same answer	1 rows
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

@@ -59,6 +59,10 @@ pub const TYPE_ERROR: &str = "Neo.ClientError.Statement.TypeError";
 /// The code and message of an error that a function raised, read back from the message of the
 /// error SQLite reports for the statement.
 pub fn raised(message: &str) -> Option<(&str, &str)> {
+    // SQLite's own sum() raises this where Neo4j raises "long overflow"
+    if message == "integer overflow" {
+        return Some((ARITHMETIC_ERROR, "long overflow"));
+    }
     let (code, message) = message.split_once(": ")?;
     code.starts_with("Neo.ClientError.")
         .then_some((code, message))
@@ -94,6 +98,14 @@ pub const UPPER: &str = "humemdb_upper";
 pub const TEXT: &str = "humemdb_text";
 /// `%`.
 pub const MOD: &str = "humemdb_mod";
+/// `+` where neither side is known to be a float.
+pub const ADD: &str = "humemdb_add";
+/// `-` where neither side is known to be a float.
+pub const SUB: &str = "humemdb_sub";
+/// `*` where neither side is known to be a float.
+pub const MUL: &str = "humemdb_mul";
+/// Unary minus of a value that is not known to be a float.
+pub const NEG: &str = "humemdb_neg";
 
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
@@ -117,7 +129,77 @@ pub const FUNCTIONS: &[Function] = &[
         arity: 2,
         call: |a| modulo(a[0], a[1]),
     },
+    Function {
+        name: ADD,
+        arity: 2,
+        call: |a| match (a[0], a[1]) {
+            // a string and a number or string join, as in Neo4j
+            (Arg::Text(_), Arg::Null) | (Arg::Null, Arg::Text(_)) => Ok(Out::Null),
+            (x @ Arg::Text(_), y) | (x, y @ Arg::Text(_)) => match (to_text(x), to_text(y)) {
+                (Out::Text(x), Out::Text(y)) => Ok(Out::Text(x + &y)),
+                _ => Err(type_error("+ takes numbers or strings")),
+            },
+            (x, y) => arith(x, y, i64::checked_add, |x, y| x + y),
+        },
+    },
+    Function {
+        name: SUB,
+        arity: 2,
+        call: |a| arith(a[0], a[1], i64::checked_sub, |x, y| x - y),
+    },
+    Function {
+        name: MUL,
+        arity: 2,
+        call: |a| arith(a[0], a[1], i64::checked_mul, |x, y| x * y),
+    },
+    Function {
+        name: NEG,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Null => Ok(Out::Null),
+            Arg::Integer(i) => i.checked_neg().map(Out::Integer).ok_or_else(overflow),
+            Arg::Real(f) => Ok(Out::Real(-f)),
+            _ => Err(type_error("unary minus takes a number")),
+        },
+    },
 ];
+
+/// Integer arithmetic that raises on overflow, as Java's `Math.addExact` and the like do for
+/// Neo4j, and float arithmetic where one side is a float.
+fn arith(
+    a: Arg<'_>,
+    b: Arg<'_>,
+    int: fn(i64, i64) -> Option<i64>,
+    float: fn(f64, f64) -> f64,
+) -> Result<Out, Raised> {
+    let num = |x: Arg<'_>| match x {
+        Arg::Integer(i) => Some(i as f64),
+        Arg::Real(f) => Some(f),
+        _ => None,
+    };
+    Ok(match (a, b) {
+        (Arg::Null, _) | (_, Arg::Null) => Out::Null,
+        (Arg::Integer(x), Arg::Integer(y)) => Out::Integer(int(x, y).ok_or_else(overflow)?),
+        (x, y) => match (num(x), num(y)) {
+            (Some(x), Some(y)) => Out::Real(float(x, y)),
+            _ => return Err(type_error("arithmetic takes numbers")),
+        },
+    })
+}
+
+fn overflow() -> Raised {
+    Raised {
+        code: ARITHMETIC_ERROR,
+        message: "long overflow".into(),
+    }
+}
+
+fn type_error(message: &str) -> Raised {
+    Raised {
+        code: TYPE_ERROR,
+        message: message.into(),
+    }
+}
 
 /// `%` as Neo4j computes it: the remainder has the sign of the dividend, an integer divisor of
 /// zero raises, and a float remainder keeps its fraction (`5.5 % 2` is `1.5`). A float divisor of
@@ -312,6 +394,48 @@ mod tests {
         assert_eq!(call(TEXT, &[Arg::Integer(-3)]), t("-3"));
         assert_eq!(call(TEXT, &[Arg::Text("x")]), t("x"));
         assert_eq!(call(TEXT, &[Arg::Null]), Out::Null);
+    }
+
+    #[test]
+    fn integer_arithmetic_raises_on_overflow() {
+        let f = |name: &str, args: &[Arg<'_>]| {
+            (FUNCTIONS.iter().find(|f| f.name == name).unwrap().call)(args)
+        };
+        let big = Arg::Integer(i64::MAX);
+        assert_eq!(
+            f(ADD, &[big, Arg::Integer(1)]).unwrap_err().code,
+            ARITHMETIC_ERROR
+        );
+        assert_eq!(
+            f(SUB, &[Arg::Integer(i64::MIN), Arg::Integer(1)])
+                .unwrap_err()
+                .code,
+            ARITHMETIC_ERROR
+        );
+        assert_eq!(
+            f(MUL, &[big, Arg::Integer(2)]).unwrap_err().code,
+            ARITHMETIC_ERROR
+        );
+        assert_eq!(
+            f(NEG, &[Arg::Integer(i64::MIN)]).unwrap_err().code,
+            ARITHMETIC_ERROR
+        );
+        assert_eq!(
+            f(ADD, &[big, Arg::Real(1.0)]),
+            Ok(Out::Real(i64::MAX as f64 + 1.0))
+        );
+        assert_eq!(
+            f(SUB, &[Arg::Integer(2), Arg::Integer(5)]),
+            Ok(Out::Integer(-3))
+        );
+        assert_eq!(f(MUL, &[Arg::Null, Arg::Integer(5)]), Ok(Out::Null));
+        assert_eq!(f(NEG, &[Arg::Integer(5)]), Ok(Out::Integer(-5)));
+        assert_eq!(f(ADD, &[Arg::Text("v"), Arg::Real(0.5)]), Ok(t("v0.5")));
+        assert_eq!(f(ADD, &[Arg::Integer(1), Arg::Text("a")]), Ok(t("1a")));
+        assert_eq!(
+            raised("integer overflow"),
+            Some((ARITHMETIC_ERROR, "long overflow"))
+        );
     }
 
     #[test]

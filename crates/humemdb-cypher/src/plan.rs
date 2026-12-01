@@ -209,6 +209,8 @@ pub enum SqlFn {
     Replace,
     /// Cypher's `split()` by a delimiter that is not empty: every part kept, empty ones too.
     Split,
+    /// SQLite's `typeof()`, for Cypher's order between types.
+    TypeOf,
     /// The keys of a JSON object, sorted, as a JSON array.
     Keys,
     /// `+`, `-`, `*`, and unary minus that raise on integer overflow (`functions::ADD` and on).
@@ -1420,7 +1422,11 @@ impl Planner<'_> {
         }
         let mut keys = Vec::new();
         for (e, d) in &p.order_by {
-            keys.push((self.value(e)?, *d));
+            let v = self.value(e)?;
+            if matches!(self.b.type_of(self.m, e), Type::Any | Type::Json) {
+                keys.push((type_rank(v.clone()), *d));
+            }
+            keys.push((v, *d));
         }
         let skip = p.skip.as_ref().map(|e| self.value(e)).transpose()?;
         let limit = p.limit.as_ref().map(|e| self.value(e)).transpose()?;
@@ -1900,6 +1906,24 @@ impl Planner<'_> {
                 vec![agg(SqlAgg::Sum, Some(self.value(x)?), None), SExpr::Int(0)],
             ),
             Agg::Avg => agg(SqlAgg::Avg, Some(self.value(x)?), None),
+            // strings are lower than numbers in Cypher and higher in SQLite: min() is the lowest
+            // string when there is one, and max() the highest value that is not a string
+            Agg::Min | Agg::Max if matches!(self.b.type_of(self.m, x), Type::Any | Type::Json) => {
+                let v = self.value(x)?;
+                let text = SExpr::Binary(
+                    SqlOp::Eq,
+                    Box::new(SExpr::Call(SqlFn::TypeOf, vec![v.clone()])),
+                    Box::new(SExpr::Str("text".into())),
+                );
+                let (f, filter) = match a {
+                    Agg::Min => (SqlAgg::Min, text),
+                    _ => (SqlAgg::Max, SExpr::Not(Box::new(text))),
+                };
+                SExpr::Call(
+                    SqlFn::Coalesce,
+                    vec![agg(f, Some(v.clone()), Some(filter)), agg(f, Some(v), None)],
+                )
+            }
             Agg::Min => agg(SqlAgg::Min, Some(self.value(x)?), None),
             Agg::Max => agg(SqlAgg::Max, Some(self.value(x)?), None),
             Agg::Collect => {
@@ -1939,6 +1963,18 @@ impl Planner<'_> {
                 predicate: and(preds),
             }
         })))
+    }
+}
+
+/// The rank of a value's type in Cypher's order between types, for a sort key whose type is not
+/// known: strings, then numbers, then null. SQLite keeps booleans as integers, lists and maps as
+/// text, so those rank as numbers and strings.
+fn type_rank(e: SExpr) -> SExpr {
+    let rank = |t: &str, r: i64| (SExpr::Str(t.into()), SExpr::Int(r));
+    SExpr::Case {
+        subject: Some(Box::new(SExpr::Call(SqlFn::TypeOf, vec![e]))),
+        branches: vec![rank("text", 0), rank("integer", 1), rank("real", 1)],
+        otherwise: None,
     }
 }
 

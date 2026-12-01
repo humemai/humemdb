@@ -278,6 +278,10 @@ graph-ab	hunt.int_overflow	same error	ArithmeticError
 graph-ab	hunt.int_overflow_sub	same error	ArithmeticError
 graph-ab	hunt.int_overflow_mul	same error	ArithmeticError
 graph-ab	hunt.int_plus_float_large	same answer	1 rows
+graph-ab	hunt2.order_mixed_types	same answer	6 rows
+graph-ab	hunt2.max_mixed_types	same answer	1 rows
+graph-ab	hunt2.min_mixed_types	same answer	1 rows
+graph-ab	hunt.order_mixed_types_desc	same answer	6 rows
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

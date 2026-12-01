@@ -468,3 +468,19 @@ SELECT humemdb_mul("m7"."c5", 922337203685477581) AS "c8" FROM (SELECT "n6"."id"
 -- query
 SELECT (9223372036854775807 + 1.0) AS "c1", humemdb_sub(2, 5) AS "c2", humemdb_neg(humemdb_mul(3, 2)) AS "c3";
 
+-- case hunt2.order_mixed_types (fixture toy)
+-- query
+SELECT coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c8" ASC NULLS LAST;
+
+-- case hunt2.max_mixed_types (fixture toy)
+-- query
+SELECT coalesce(max(coalesce("m7"."c5", "m7"."c4")) FILTER (WHERE (NOT (typeof(coalesce("m7"."c5", "m7"."c4")) = 'text'))), max(coalesce("m7"."c5", "m7"."c4"))) AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7";
+
+-- case hunt2.min_mixed_types (fixture toy)
+-- query
+SELECT coalesce(min(coalesce("m7"."c5", "m7"."c4")) FILTER (WHERE (typeof(coalesce("m7"."c5", "m7"."c4")) = 'text')), min(coalesce("m7"."c5", "m7"."c4"))) AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7";
+
+-- case hunt.order_mixed_types_desc (fixture toy)
+-- query
+SELECT coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c8" DESC NULLS FIRST;
+

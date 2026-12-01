@@ -191,6 +191,32 @@ graph-ab	own.s12	same answer	2 rows
 graph-ab	own.s13	same answer	5 rows
 graph-ab	own.s14	same answer	1 rows
 graph-ab	own.used	same answer	1 rows
+graph-ab	hunt2.undirected_self_loop	same answer	
+graph-ab	hunt2.rel_unique_directed	same answer	
+graph-ab	hunt2.rel_unique_undirected	same answer	
+graph-ab	hunt2.rel_unique_comma	same answer	
+graph-ab	hunt2.rel_separate_match	same answer	
+graph-ab	hunt2.optional_where	same answer	
+graph-ab	hunt2.optional_count	same answer	
+graph-ab	hunt2.optional_two	same answer	
+graph-ab	hunt2.optional_collect	same answer	
+graph-ab	hunt2.order_nulls_asc	same answer	
+graph-ab	hunt2.order_nulls_desc	same answer	
+graph-ab	hunt2.order_nulls_limit	same answer	
+graph-ab	hunt2.order_alias_nulls	same answer	
+graph-ab	hunt2.with_order_limit_match	same answer	
+graph-ab	hunt2.with_agg_where	same answer	
+graph-ab	hunt2.with_distinct	same answer	
+graph-ab	hunt2.with_shadow	same answer	
+graph-ab	hunt2.varlen_zero	same answer	
+graph-ab	hunt2.varlen_two_paths	same answer	
+graph-ab	hunt2.varlen_self_loop	same answer	
+graph-ab	hunt2.varlen_one_one	same answer	
+graph-ab	hunt2.varlen_undirected_loop	same answer	
+graph-ab	hunt2.distinct_order_limit	same answer	
+graph-ab	hunt2.agg_skip	same answer	
+graph-ab	hunt2.alias_quote	same answer	
+graph-ab	hunt2.undirected_any_count	same answer	
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

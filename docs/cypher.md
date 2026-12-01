@@ -175,8 +175,7 @@ Each of these statements is refused, with the id shown:
 for query in [
     "CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})",
     "MERGE (p:person {id: 9})",
-    "MATCH (p:person) SET p.name = 'x'",
-    "MATCH (p:person) REMOVE p.name",
+    "MATCH (p:person) SET p:Admin",
     "MATCH (p:person) DELETE p",
     "MATCH (p:person) DETACH DELETE p",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
@@ -201,8 +200,7 @@ for query in [
 ```text
 write.create.rel | CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})
 write.merge.node | MERGE (p:person {id: 9})
-write.set.property | MATCH (p:person) SET p.name = 'x'
-write.remove.property | MATCH (p:person) REMOVE p.name
+write.set.label | MATCH (p:person) SET p:Admin
 write.delete | MATCH (p:person) DELETE p
 write.detach_delete | MATCH (p:person) DETACH DELETE p
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p

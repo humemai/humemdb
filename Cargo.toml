@@ -5,6 +5,7 @@ members = [
     "crates/humemdb-conformance",
     "crates/humemdb-python",
     "bench/overhead",
+    "bench/crash",
 ]
 resolver = "3"
 

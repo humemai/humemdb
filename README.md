@@ -18,6 +18,7 @@ The idea behind it: an embedded database for agent memory in one process, writte
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
 | `crates/humemdb-python` | The Python binding (`humemdb` on PyPI later), built with PyO3 and maturin; see [Python](#python). Not published yet. |
+| `bench/crash` | The crash test of HumemDB ([#18](https://github.com/humemai/humemdb/issues/18)): a worker writes through the crate, a driver kills it with `SIGKILL` and checks the invariants on reopen. A short run is part of `cargo test`; the long run is nightly ([crash testing](docs/research/crash-testing.md#against-the-crate)). Never published. |
 | `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. [`docs/components.md`](docs/components.md) lists every bundled component (the parser, SQLite and its compile options, and the rest of Cargo.lock) with its version, licence, and pin; `scripts/components.py` writes it and CI fails when it drifts. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. Its crate here was renamed to `humemdb-cypher` on 2026-11-30 and is the Cypher path of HumemDB. At the merge both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.
@@ -65,7 +66,7 @@ HumemDB:
 | [Concurrency and durability](docs/research/concurrency-and-durability.md) | [#13](https://github.com/humemai/humemdb/issues/13), [#17](https://github.com/humemai/humemdb/issues/17) | Writer, readers, checkpoints, and durability classes |
 | [Vector path](docs/research/vector-path.md) | [#14](https://github.com/humemai/humemdb/issues/14) | `vec1`, tiervec, or both |
 | [Embedding the engines](docs/research/embedding-engines.md) | [#16](https://github.com/humemai/humemdb/issues/16) | Builds, linking, size, minimum Rust version, and licences |
-| [Crash testing](docs/research/crash-testing.md) | [#18](https://github.com/humemai/humemdb/issues/18) | Invariants, fault layers, and fault points |
+| [Crash testing](docs/research/crash-testing.md) | [#18](https://github.com/humemai/humemdb/issues/18) | Invariants, fault layers, fault points, and the first kill test against the crate |
 | [API surface](docs/research/api-surface.md) | [#19](https://github.com/humemai/humemdb/issues/19) | Draft for Rust, Python, C, and a command line |
 | [Benchmark plan](docs/research/benchmark-plan.md) | [#20](https://github.com/humemai/humemdb/issues/20) | HumemDB as an arm in MMDBBench |
 

@@ -1,6 +1,6 @@
 # Crash and fault testing plan
 
-Research note, 2026-11-30, for [#18](https://github.com/humemai/humemdb/issues/18). It tests the state table and the contract of the [state note](state-and-consistency.md). The only part that has run is a process-kill loop on SQLite alone.
+Research note, 2026-11-30, for [#18](https://github.com/humemai/humemdb/issues/18). It tests the state table and the contract of the [state note](state-and-consistency.md). What has run, on 2026-12-01: a process-kill loop on SQLite alone, and the first test against the `humemdb` crate, the random-kill layer and the named points the public API reaches (see [A first run](#a-first-run)).
 
 ## Invariants
 
@@ -63,10 +63,52 @@ Numbered as the steps of the write walk-through.
 - Every failure prints the seed and the fault point, and keeps the database directory.
 - CI: all named fault points and a short random-kill loop on every pull request (target under two minutes); LazyFS and long loops nightly on Linux. macOS and Windows run the named points.
 
+What is built so far follows this, with two changes: the worker records each acknowledged commit in a side log file, written only after `transaction` returned `Ok`, and uses its standard output for phase markers; and the named points are places in the worker around the public API, not a build-time feature of the crate.
+
 ## A first run
+
+### On SQLite alone
 
 [`commit_and_writers.py`](experiments/m0/commit_and_writers.py) is a small version of the random-kill layer on SQLite 3.54.1 alone: 100 kills in each class, with a numbered log and a running total updated in the same transaction. The results are in the [concurrency note](concurrency-and-durability.md#kill-loop).
 
+### Against the crate
+
+[`bench/crash`](../../bench/crash) (the crate `humemdb-crash`, never published) runs the random-kill layer, and the named points that the public API reaches, against the `humemdb` crate as built: its bundled SQLite 3.54.1, WAL, `synchronous` = 2 (FULL, the build default), and FTS5 and `vec1` built in.
+
+- **Workload.** A worker process opens a `Database` on a file and runs seeded write transactions through `Database::transaction`. Each appends its number to a ledger table, inserts, updates, or deletes a row of `doc`, and moves an amount between two of eight accounts. The text of `doc` has a full-text index and its vector a vector index, both made by HumemDB's own `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` and kept in sync by their triggers. The writes are SQL: Cypher has no writes yet (M4). The vector column holds JSON array text, which is what `CREATE VECTOR INDEX` reads today; the BLOB column of the Decided row comes with the database layer.
+- **Acknowledgement.** The worker appends the commit number to a side log only after `transaction` returned `Ok`, and writes a marker line to its standard output before each phase, so the driver knows where each kill landed.
+- **Kills.** The driver kills the worker with `SIGKILL`, in turn in seven classes. Four are named points where the worker waits: `write.begin` after `BEGIN IMMEDIATE`, `write.rows` after the row write and before the transfer, `write.before_commit` at the end of the block, and `write.after_commit` after `Ok` and before the acknowledgement. Three are random times: up to 1.5 ms after the block ended (`kill.commit`, inside or after `COMMIT`), up to 1.5 ms after a `PRAGMA wal_checkpoint(TRUNCATE)` started (`kill.checkpoint`; the worker runs one every 16 commits), and up to 40 ms after the worker opened the file (`kill.random`).
+- **Checks.** After each kill the driver reopens the file through the crate and checks I1 (`PRAGMA integrity_check`), I2 (every acknowledged commit is present), and I3 (the ledger holds commits 1 to n). It checks that at most one commit is present that was never acknowledged, and that a named point leaves exactly the commits the table of fault points expects (old before `COMMIT`, new after). For I4, the ledger, every row of `doc`, and the balances must equal a replay of the workload up to the last commit present, so no transaction is partly there. For FTS5: `integrity-check` against the external content, a search for each row's own word that finds that row only, and no hit for the word of a deleted or replaced text (I7). For `vec1`: each row's vector is its own nearest neighbour at distance 0, and a search for all rows finds exactly the rows present (I7). Every word ever written is searched again every 50 kills and at the end.
+- **The checks bite.** A second test damages a good file by hand, one damage at a time: a vector taken out of the index, a text taken out of the full-text index, half a transfer, a row write without its ledger row, an acknowledged commit that is not there, and a hole in the ledger. Each one fails its check.
+
+CI runs the short version in `cargo test --workspace` on every pull request, a fixed seed and 20 kills in each class. The long version runs each night in [`crash.yml`](../../.github/workflows/crash.yml), 3000 kills of a release build with a new seed, and by hand: `cargo run --release -p humemdb-crash -- run --kills 3000` prints a JSON report with the seed (`--seed`, `--dir`, and `--keep` to choose them), exits 1 on a broken invariant, and keeps the directory with the database, the side log, and the worker's last error. `HUMEMDB_CRASH_KILLS` and `HUMEMDB_CRASH_SEED` change the size and seed of the test.
+
+Two runs on 2026-12-01, on the laptop's four low-power cores at the lowest priority (so the seconds are not a speed figure). The counts of random kills depend on timing and change from run to run with the same seed; the named points do not.
+
+| run | build | seed | kills | commits | committed, never acknowledged | checkpoints completed | broken invariant | seconds |
+|---|---|---|---|---|---|---|---|---|
+| the CI test | debug | 18 | 140 | 818 | 49 | 29 | 0 | 13.7 |
+| long | debug | 20261201 | 3,000 | 17,498 | 1,099 | 609 | 0 | 329.7 |
+
+Where the kills of the long run landed, from the last marker the worker wrote ("commit, kept": killed after the block, and the commit was there on reopen; "commit, rolled back": it was not):
+
+| class | kills | landed |
+|---|---|---|
+| `write.begin` | 429 | at the point: 429 |
+| `write.rows` | 429 | at the point: 429 |
+| `write.before_commit` | 429 | at the point: 429 |
+| `write.after_commit` | 429 | at the point: 429 |
+| `kill.commit` | 428 | commit, kept: 350; commit, rolled back: 78 |
+| `kill.checkpoint` | 428 | checkpoint: 428 |
+| `kill.random` | 428 | commit, kept: 321; commit, rolled back: 83; transaction: 19; between commits: 5 |
+
+0 broken invariants in 3,140 kills: no acknowledged commit was lost, no transaction was partly present, and the full-text and vector indexes agreed with the rows after every kill. The commits that happened without the caller being told are allowed, as in the SQLite-alone loop. Like that loop, this covers a process crash only: the operating system keeps the page cache, so it checks atomicity and recovery, not what a power cut does.
+
 ## Not done yet
 
-The issue asks for a first test against the placeholder crate. That is a code change in `crates/humemdb` and was outside this research pass. The first test I would write: open a database through the crate, run the transfer workload in a child process, kill it at `write.before_commit` and `write.after_commit`, and check I1, I2, and I4. It needs the minimal `Database` of [#21](https://github.com/humemai/humemdb/issues/21).
+- **Named points inside the crate.** `write.after_commit` as the crate sees it (after `COMMIT`, before `transaction` returns) and `checkpoint.mid` are reached by timing only (`kill.commit` and `kill.checkpoint` above). A build-time feature of `humemdb` that aborts at a named point, as planned, would make them exact.
+- **Lost and torn writes, I/O errors.** LazyFS, or a fault-injecting VFS shim that fails or tears `xWrite` and `xSync` and drops unsynced data at a simulated power cut. Until then nothing here says what a power cut does. The durability classes are M5 ([#17](https://github.com/humemai/humemdb/issues/17), [#128](https://github.com/humemai/humemdb/issues/128)).
+- **The other faults** in the table above (disk full, damaged files, a restored backup, an outside writer, a second process), and the cases from later notes in [#18](https://github.com/humemai/humemdb/issues/18): Litestream beside the library, `INSERT OR REPLACE` with recursive triggers off, a reused row id, deletes with foreign keys off, and a failed batch that half commits.
+- **Derived state outside the transaction.** I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` points wait for the DuckDB copy of M5.
+- **More write paths.** Cypher writes (M4) and the transaction handle of the Python binding join the workload when they exist.
+- **Other platforms.** CI runs the test on Linux only; the plan has macOS and Windows run the named points.

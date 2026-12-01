@@ -1,9 +1,10 @@
 //! Print the outcome of every suite on the compiler of humemdb-cypher, and the TCK listing, as
 //! Markdown.
 //!
-//! `cargo run -p humemdb-conformance` (CI appends it to the job summary).
+//! `cargo run -p humemdb-conformance` (CI appends it to the job summary). It exits with an error,
+//! after the tables, when a case or a scenario has a wrong answer.
 
-use humemdb_conformance::{Suite, cypher::Compiler, markdown, run, tck};
+use humemdb_conformance::{Outcome, Suite, cypher::Compiler, markdown, run, tck};
 
 fn main() -> Result<(), String> {
     let mut subject = Compiler;
@@ -16,5 +17,22 @@ fn main() -> Result<(), String> {
     println!("## openCypher TCK, scenarios in the version 0 subset\n");
     let scenarios = tck::run(&mut subject)?;
     println!("{}", tck::markdown(&tck::Listing::load()?, &scenarios));
-    Ok(())
+    // the nightly job runs this and no test, so a wrong answer has to fail the run here (#241)
+    let cases = results
+        .iter()
+        .filter(|r| r.outcome == Outcome::Wrong)
+        .map(|r| format!("{}/{}: {}", r.suite, r.id, r.detail));
+    let failed = scenarios
+        .iter()
+        .filter(|r| r.outcome == "failed")
+        .map(|r| format!("tck {}: {}", r.id, r.detail));
+    let wrong: Vec<String> = cases.chain(failed).collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    println!("## Wrong answers\n");
+    for w in &wrong {
+        println!("- {}", w.replace('\n', " "));
+    }
+    Err(format!("{} wrong answers, listed above", wrong.len()))
 }

@@ -27,6 +27,12 @@ concurrency:
   group: deploy-docs
   cancel-in-progress: false
 
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
 jobs:
   deploy:
     name: deploy docs (dev)

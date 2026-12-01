@@ -26,6 +26,12 @@ concurrency:
   group: crash
   cancel-in-progress: false
 
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
 jobs:
   long:
     if: github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb'
@@ -42,7 +48,6 @@ jobs:
           KILLS: ${{ inputs.kills || '3000' }}
           SEED: ${{ inputs.seed }}
         run: |
-          set -o pipefail
           ./target/release/humemdb-crash run --kills "$KILLS" ${SEED:+--seed "$SEED"} --dir "$RUNNER_TEMP/crash" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

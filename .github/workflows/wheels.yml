@@ -36,6 +36,12 @@ concurrency:
   group: wheels-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -74,9 +80,6 @@ jobs:
       max-parallel: 4
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -140,7 +143,7 @@ jobs:
       - name: Tests and the example on Python 3.11 and 3.15, in Alpine (musl)
         if: matrix.manylinux == 'musllinux_1_2'
         run: |
-          docker run --rm -v "$PWD:/io" -w /io alpine:3.24.4 sh -euc '
+          docker run --rm -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
             apk add --no-cache curl >/dev/null
             curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
             wheel=$(ls dist/humemdb-*.whl)

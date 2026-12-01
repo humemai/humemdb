@@ -7,7 +7,8 @@ name: conformance-neo4j
 #
 # 1. Neo4j answers every case again; the job fails if an answer differs from the committed one
 #    (a new image, or a fixture that changed), so the expected files never drift silently.
-# 2. The cases run on the compiler, and the table of outcomes goes to the job summary.
+# 2. The cases run on the compiler, and the table of outcomes goes to the job summary; the job
+#    fails on a wrong answer. This half runs even when the first one failed.
 # Later: random graphs and random queries from the supported grammar, compared the same way.
 
 on:
@@ -25,6 +26,12 @@ concurrency:
 env:
   NEO4J_IMAGE: neo4j@sha256:eedb3acecd599df040cc3eef195f7b2bc723876b12dbef87de470989a3104bf0
   NEO4J_PASSWORD: conformance-pass
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
 
 jobs:
   neo4j:
@@ -53,6 +60,11 @@ jobs:
           uv run --no-project --with neo4j==6.4.1 --with apsw python -I
           crates/humemdb-conformance/tools/record_neo4j.py bolt://127.0.0.1:7687 "$NEO4J_PASSWORD" "$NEO4J_IMAGE" --check
       - name: Toolchain, the release pinned in rust-toolchain.toml
+        if: ${{ !cancelled() }}
         run: rustup toolchain install && rustc --version
+      - name: vec1, the SQLite extension that the vector search cases load (#85)
+        if: ${{ !cancelled() }}
+        run: bash crates/humemdb-conformance/tools/vec1.sh
       - name: Cases on the compiler
+        if: ${{ !cancelled() }}
         run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"

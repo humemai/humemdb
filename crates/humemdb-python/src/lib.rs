@@ -327,14 +327,22 @@ impl Connection {
         }
     }
 
-    /// Outside a block, PEP 249's `commit` and `rollback` have nothing to end.
-    fn outside_block(&self, what: &str) -> PyResult<()> {
-        self.check_fork()?;
+    /// Whether the connection is open, and whether a block is open on it. Call it with the
+    /// interpreter lock released (#172): inside a block, a statement of another thread holds
+    /// the state until it ends.
+    fn peek(&self) -> (bool, bool) {
         let st = lock(&self.state);
-        if st.opened.is_none() {
+        (st.opened.is_some(), st.tx.is_some())
+    }
+
+    /// Outside a block, PEP 249's `commit` and `rollback` have nothing to end.
+    fn outside_block(&self, py: Python<'_>, what: &str) -> PyResult<()> {
+        self.check_fork()?;
+        let (open, block) = py.detach(|| self.peek());
+        if !open {
             return Err(closed());
         }
-        if st.tx.is_some() {
+        if block {
             return Err(ProgrammingError::new_err(format!(
                 "{what}() inside a transaction block: the block commits when it ends, and an \
                  exception raised in it rolls it back"
@@ -679,14 +687,14 @@ impl Connection {
 
     /// Outside a block there is nothing to commit: each statement committed when it ran. Inside
     /// a block it is an error, since the block commits when it ends.
-    fn commit(&self) -> PyResult<()> {
-        self.outside_block("commit")
+    fn commit(&self, py: Python<'_>) -> PyResult<()> {
+        self.outside_block(py, "commit")
     }
 
     /// Outside a block there is nothing to roll back. Inside a block it is an error: raise an
     /// exception in the block to roll it back.
-    fn rollback(&self) -> PyResult<()> {
-        self.outside_block("rollback")
+    fn rollback(&self, py: Python<'_>) -> PyResult<()> {
+        self.outside_block(py, "rollback")
     }
 
     /// Close the handle, rolling back an open block. The database closes with its last handle.
@@ -705,8 +713,8 @@ impl Connection {
 
     /// Whether a transaction block is open on this connection.
     #[getter]
-    fn in_transaction(&self) -> bool {
-        lock(&self.state).tx.is_some()
+    fn in_transaction(&self, py: Python<'_>) -> bool {
+        py.detach(|| self.peek().1)
     }
 
     /// A context manager that runs its block in one transaction: committed when the block ends,

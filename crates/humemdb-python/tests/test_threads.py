@@ -70,3 +70,44 @@ def test_a_writer_waits_for_a_block_without_holding_the_interpreter(path):
     t.join(10)
     assert finished.is_set()
     assert a.execute("SELECT x FROM t ORDER BY x").fetchall() == [(1,), (2,)]
+
+
+def test_in_transaction_does_not_hold_the_interpreter_while_a_statement_runs(path):
+    conn = humemdb.connect(path)
+    slow = (
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 8000000) "
+        "SELECT count(*) FROM c"
+    )
+    took = []
+
+    def statement():
+        start = time.monotonic()
+        conn.execute(slow).fetchall()
+        took.append(time.monotonic() - start)
+
+    def peek():
+        time.sleep(0.2)
+        # reads the connection's state while the statement of the block runs (#172)
+        conn.in_transaction
+
+    gaps = []
+    with conn.transaction():
+        a = threading.Thread(target=statement)
+        b = threading.Thread(target=peek)
+        a.start()
+        b.start()
+        last = time.monotonic()
+        while a.is_alive():
+            # this thread needs the interpreter lock after each sleep
+            time.sleep(0.01)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+        a.join()
+        b.join()
+    conn.close()
+    # a statement too short to tell proves nothing either way
+    if took[0] >= 1.0:
+        assert max(gaps) < took[0] / 2, (
+            f"the interpreter stood still for {max(gaps):.2f} s of a {took[0]:.2f} s statement"
+        )

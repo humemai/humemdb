@@ -14,8 +14,9 @@
 //! A float becomes text as Java's `Double.toString` writes it ([`float_text`]), in `toString()`
 //! and in a string `+`, where SQLite's own text has up to 17 digits.
 //!
-//! `%` is Neo4j's remainder. A float divisor of zero gives NaN in Java and null here, because
-//! SQLite stores NaN as null.
+//! `/` and `%` are Neo4j's division and remainder. SQLite stores NaN as null, so an operation
+//! whose result is NaN, such as `0.0 / 0.0` or `Infinity - Infinity`, is refused instead (#215).
+//! An infinite result is a value SQLite holds, and stays.
 
 use std::fmt;
 
@@ -56,15 +57,24 @@ pub const ARITHMETIC_ERROR: &str = "Neo.ClientError.Statement.ArithmeticError";
 /// Neo4j's code for an operand of the wrong type.
 pub const TYPE_ERROR: &str = "Neo.ClientError.Statement.TypeError";
 
+/// The code of a refusal that a function raises: [`crate::REFUSAL_PREFIX`] and the support matrix
+/// id.
+pub const SCALAR_REFUSED: &str = "HumemDB.Unsupported.read.functions.scalar";
+/// The fix of a result that is NaN.
+pub const NAN_FIX: &str = "a result here is NaN (as 0.0 / 0.0 and Infinity - Infinity are), which SQLite stores as null: test the operands first, as in CASE WHEN d = 0 THEN null ELSE x / d END, or compute it in the host";
+/// The fix of an `avg()` that is not finite.
+pub const AVG_FIX: &str = "avg() is not finite here, and SQLite adds the values up before it divides, which can overflow where Neo4j does not: leave the infinite values out, or compute the mean in the host";
+
 /// The code and message of an error that a function raised, read back from the message of the
-/// error SQLite reports for the statement.
+/// error SQLite reports for the statement. The code is Neo4j's, or a refusal's, which starts
+/// with [`crate::REFUSAL_PREFIX`].
 pub fn raised(message: &str) -> Option<(&str, &str)> {
     // SQLite's own sum() raises this where Neo4j raises "long overflow"
     if message == "integer overflow" {
         return Some((ARITHMETIC_ERROR, "long overflow"));
     }
     let (code, message) = message.split_once(": ")?;
-    code.starts_with("Neo.ClientError.")
+    (code.starts_with("Neo.ClientError.") || code.starts_with(crate::REFUSAL_PREFIX))
         .then_some((code, message))
 }
 
@@ -98,12 +108,18 @@ pub const UPPER: &str = "humemdb_upper";
 pub const TEXT: &str = "humemdb_text";
 /// `%`.
 pub const MOD: &str = "humemdb_mod";
-/// `+` where neither side is known to be a float.
+/// `/` where the divisor is not a literal that rules out NaN, zero, and overflow.
+pub const DIV: &str = "humemdb_div";
+/// `+` where neither side is known to be a float, or no side is a literal that rules out NaN.
 pub const ADD: &str = "humemdb_add";
-/// `-` where neither side is known to be a float.
+/// `-`, as [`ADD`].
 pub const SUB: &str = "humemdb_sub";
-/// `*` where neither side is known to be a float.
+/// `*`, as [`ADD`].
 pub const MUL: &str = "humemdb_mul";
+/// Beside a `sum()` that is null: refuses when values were added, since their sum is NaN.
+pub const SUM_NAN: &str = "humemdb_sum_nan";
+/// Over an `avg()` and its `count()`: refuses a mean that is NaN or infinite.
+pub const AVG: &str = "humemdb_avg";
 /// Unary minus of a value that is not known to be a float.
 pub const NEG: &str = "humemdb_neg";
 
@@ -128,6 +144,29 @@ pub const FUNCTIONS: &[Function] = &[
         name: MOD,
         arity: 2,
         call: |a| modulo(a[0], a[1]),
+    },
+    Function {
+        name: DIV,
+        arity: 2,
+        call: |a| divide(a[0], a[1]),
+    },
+    Function {
+        name: SUM_NAN,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Integer(0) => Ok(Out::Null),
+            _ => Err(refused(NAN_FIX)),
+        },
+    },
+    Function {
+        name: AVG,
+        arity: 2,
+        call: |a| match (a[0], a[1]) {
+            (Arg::Null, Arg::Integer(0)) => Ok(Out::Null),
+            (Arg::Null, _) => Err(refused(NAN_FIX)),
+            (Arg::Real(f), _) if !f.is_finite() => Err(refused(AVG_FIX)),
+            (mean, _) => Ok(mean.into()),
+        },
     },
     Function {
         name: ADD,
@@ -181,10 +220,53 @@ fn arith(
         (Arg::Null, _) | (_, Arg::Null) => Out::Null,
         (Arg::Integer(x), Arg::Integer(y)) => Out::Integer(int(x, y).ok_or_else(overflow)?),
         (x, y) => match (num(x), num(y)) {
-            (Some(x), Some(y)) => Out::Real(float(x, y)),
+            (Some(x), Some(y)) => real(float(x, y))?,
             _ => return Err(type_error("arithmetic takes numbers")),
         },
     })
+}
+
+/// A float result, which is refused when it is NaN: SQLite would store it as null.
+fn real(f: f64) -> Result<Out, Raised> {
+    if f.is_nan() {
+        return Err(refused(NAN_FIX));
+    }
+    Ok(Out::Real(f))
+}
+
+fn refused(fix: &str) -> Raised {
+    Raised {
+        code: SCALAR_REFUSED,
+        message: fix.into(),
+    }
+}
+
+/// `/` as Neo4j computes it: an integer divisor of zero raises, whatever the dividend, two
+/// integers give an integer, and a float divisor of zero gives an infinity, or NaN for a dividend
+/// of zero.
+fn divide(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
+    let num = |x: Arg<'_>| match x {
+        Arg::Integer(i) => Some(i as f64),
+        Arg::Real(f) => Some(f),
+        _ => None,
+    };
+    Ok(match (a, b) {
+        (Arg::Null, _) | (_, Arg::Null) => Out::Null,
+        (_, Arg::Integer(0)) => return Err(by_zero()),
+        // i64::MIN / -1 does not fit
+        (Arg::Integer(x), Arg::Integer(y)) => Out::Integer(x.checked_div(y).ok_or_else(overflow)?),
+        (x, y) => match (num(x), num(y)) {
+            (Some(x), Some(y)) => real(x / y)?,
+            _ => return Err(type_error("/ takes numbers")),
+        },
+    })
+}
+
+fn by_zero() -> Raised {
+    Raised {
+        code: ARITHMETIC_ERROR,
+        message: "/ by zero".into(),
+    }
 }
 
 fn overflow() -> Raised {
@@ -203,7 +285,7 @@ fn type_error(message: &str) -> Raised {
 
 /// `%` as Neo4j computes it: the remainder has the sign of the dividend, an integer divisor of
 /// zero raises, and a float remainder keeps its fraction (`5.5 % 2` is `1.5`). A float divisor of
-/// zero gives NaN in Java and null here, since SQLite turns NaN into null.
+/// zero, or an infinite dividend, gives NaN, which is refused.
 fn modulo(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
     let float = |x: Arg<'_>| match x {
         Arg::Integer(i) => Some(i as f64),
@@ -213,16 +295,11 @@ fn modulo(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
     Ok(match (a, b) {
         (Arg::Null, _) | (_, Arg::Null) => Out::Null,
         // Neo4j raises for an integer zero divisor under a float dividend too
-        (_, Arg::Integer(0)) => {
-            return Err(Raised {
-                code: ARITHMETIC_ERROR,
-                message: "/ by zero".into(),
-            });
-        }
+        (_, Arg::Integer(0)) => return Err(by_zero()),
         // i64::MIN % -1 is 0, as in Java
         (Arg::Integer(x), Arg::Integer(y)) => Out::Integer(x.wrapping_rem(y)),
         (x, y) => match (float(x), float(y)) {
-            (Some(x), Some(y)) => Out::Real(x % y),
+            (Some(x), Some(y)) => real(x % y)?,
             _ => {
                 return Err(Raised {
                     code: TYPE_ERROR,
@@ -355,7 +432,10 @@ mod tests {
             m(Arg::Real(1.5), Arg::Integer(0)).unwrap_err().code,
             ARITHMETIC_ERROR
         );
-        assert!(matches!(m(Arg::Real(1.0), Arg::Real(0.0)), Ok(Out::Real(f)) if f.is_nan()));
+        // NaN, which SQLite would store as null, is refused
+        let e = m(Arg::Real(1.0), Arg::Real(0.0)).unwrap_err();
+        assert_eq!(raised(&e.to_string()), Some((SCALAR_REFUSED, NAN_FIX)));
+        assert!(SCALAR_REFUSED.starts_with(crate::REFUSAL_PREFIX));
         assert_eq!(
             m(Arg::Text("a"), Arg::Integer(2)).unwrap_err().code,
             TYPE_ERROR

@@ -216,11 +216,18 @@ pub enum SqlFn {
     TypeOf,
     /// The keys of a JSON object, sorted, as a JSON array.
     Keys,
-    /// `+`, `-`, `*`, and unary minus that raise on integer overflow (`functions::ADD` and on).
+    /// `+`, `-`, `*`, and unary minus that raise on integer overflow (`functions::ADD` and on),
+    /// and refuse a result that is NaN.
     CheckedAdd,
     CheckedSub,
     CheckedMul,
     CheckedNeg,
+    /// `/` as Neo4j computes it (`functions::DIV`).
+    CheckedDiv,
+    /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
+    SumNan,
+    /// An `avg()` and its `count()`, refused when the mean is not finite (`functions::AVG`).
+    CheckedAvg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1946,8 +1953,13 @@ impl Planner<'_> {
                 };
                 bin(SqlOp::Concat, text(x, &ta), text(y, &tb))
             }
-            // SQLite turns an integer result that overflows into a float; Neo4j raises
-            B::Add | B::Subtract | B::Multiply if ta != Type::Float && tb != Type::Float => {
+            // SQLite turns an integer result that overflows into a float, where Neo4j raises,
+            // and a float result that is NaN into null (#215): plain SQL only where a float
+            // side and a literal rule both out
+            B::Add | B::Subtract | B::Multiply
+                if (ta != Type::Float && tb != Type::Float)
+                    || !(rules_out_nan(op, a) || rules_out_nan(op, b)) =>
+            {
                 let f = match op {
                     B::Add => SqlFn::CheckedAdd,
                     B::Subtract => SqlFn::CheckedSub,
@@ -1958,7 +1970,8 @@ impl Planner<'_> {
             B::Add => bin(SqlOp::Add, x, y),
             B::Subtract => bin(SqlOp::Sub, x, y),
             B::Multiply => bin(SqlOp::Mul, x, y),
-            B::Divide => bin(SqlOp::Div, x, y),
+            B::Divide if rules_out_nan(op, b) => bin(SqlOp::Div, x, y),
+            B::Divide => SExpr::Call(SqlFn::CheckedDiv, vec![x, y]),
             B::Modulo => bin(SqlOp::Mod, x, y),
             B::Power => {
                 // the resolver admits literal exponents 0 to 16 only; the result is a float
@@ -2095,14 +2108,31 @@ impl Planner<'_> {
         if distinct || matches!(a, Agg::Min | Agg::Max) {
             self.compare(x)?;
         }
+        // integers never add up to NaN or an infinity
+        let integers = self.b.type_of(self.m, x) == Type::Integer;
         Ok(match a {
             Agg::Count => agg(SqlAgg::Count, Some(self.value(x)?), None),
-            // sum() of no rows is 0 in Cypher and null in SQL
-            Agg::Sum => SExpr::Call(
-                SqlFn::Coalesce,
-                vec![agg(SqlAgg::Sum, Some(self.value(x)?), None), SExpr::Int(0)],
-            ),
-            Agg::Avg => agg(SqlAgg::Avg, Some(self.value(x)?), None),
+            // sum() of no rows is 0 in Cypher and null in SQL, and so is a sum that is NaN
+            Agg::Sum => {
+                let v = self.value(x)?;
+                let mut terms = vec![agg(SqlAgg::Sum, Some(v.clone()), None)];
+                if !integers {
+                    let n = agg(SqlAgg::Count, Some(v), None);
+                    terms.push(SExpr::Call(SqlFn::SumNan, vec![n]));
+                }
+                terms.push(SExpr::Int(0));
+                SExpr::Call(SqlFn::Coalesce, terms)
+            }
+            Agg::Avg => {
+                let v = self.value(x)?;
+                let mean = agg(SqlAgg::Avg, Some(v.clone()), None);
+                if integers {
+                    mean
+                } else {
+                    let n = agg(SqlAgg::Count, Some(v), None);
+                    SExpr::Call(SqlFn::CheckedAvg, vec![mean, n])
+                }
+            }
             // strings are lower than numbers in Cypher and higher in SQLite: min() is the lowest
             // string when there is one, and max() the highest value that is not a string
             Agg::Min | Agg::Max if matches!(self.b.type_of(self.m, x), Type::Any | Type::Json) => {
@@ -2160,6 +2190,26 @@ impl Planner<'_> {
                 predicate: and(preds),
             }
         })))
+    }
+}
+
+/// Whether the literal `e`, as an operand of `op` (as the divisor, for `/`), rules out a result
+/// that SQLite and Neo4j would disagree on: NaN, an integer divided by zero, or `i64::MIN / -1`.
+/// NaN needs two infinities under `+` and `-`, an infinity and a zero under `*`, and two
+/// infinities or two zeros under `/`.
+fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
+    let (negated, e) = match e {
+        Expr::Unary(UnaryOp::Negate, x) => (true, x.as_ref()),
+        e => (false, e),
+    };
+    let zero_matters = matches!(op, BinaryOp::Multiply | BinaryOp::Divide);
+    match e {
+        Expr::Int(n) => {
+            let minus_one = if negated { *n == 1 } else { *n == -1 };
+            !(zero_matters && *n == 0) && !(op == BinaryOp::Divide && minus_one)
+        }
+        Expr::Float(f) => f.is_finite() && !(zero_matters && *f == 0.0),
+        _ => false,
     }
 }
 

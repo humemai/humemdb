@@ -22,3 +22,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The Python binding's build tool and test dependencies (crates/humemdb-python/pyproject.toml).
+  - package-ecosystem: uv
+    directory: /crates/humemdb-python
+    schedule:
+      interval: weekly

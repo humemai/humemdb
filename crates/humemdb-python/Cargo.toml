@@ -1,0 +1,28 @@
+[package]
+name = "humemdb-python"
+version = "0.0.0"
+description = "The Python binding of HumemDB, built with PyO3 and maturin (pre-alpha, unstable API)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# The extension module humemdb._humemdb: a lib named humemdb would clash with the crate below.
+name = "_humemdb"
+crate-type = ["cdylib"]
+# Tested from Python (tests/, through uv run pytest), which loads the built module.
+test = false
+doctest = false
+
+[dependencies]
+humemdb = { path = "../humemdb" }
+# Pinned exactly; the stable ABI of CPython 3.11 and later, one wheel per platform (decided
+# 2026-12-01, docs/README.md). Dependabot proposes each new release; a bump keeps abi3-py311 unless
+# the lowest Python moves.
+pyo3 = { version = "=0.30.1", features = ["abi3-py311"] }
+humemdb-cypher = { path = "../humemdb-cypher" }
+# Pinned exactly, the same as in crates/humemdb/Cargo.toml, and moved with it: the binding reads
+# its errors to choose the Python exception.
+rusqlite = "=0.43.0"

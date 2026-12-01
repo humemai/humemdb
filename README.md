@@ -10,18 +10,39 @@ A HumemDB file is a normal SQLite file. You can open an existing SQLite database
 
 The idea behind it: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries over a copy, `vec1` serves vector search (tiervec may later fill the same contract), `humemdb-cypher` gives Cypher over ordinary tables, and Rust glue handles concurrency, failure safety, and routing. The research notes below test this idea. For most of 2026-11-30 the decision was to start narrower, with `humemdb-cypher` as a library on the application's own connection and in its transaction. Late that day the owner changed it: HumemDB is an independent database with its own SQLite, and `humemdb-cypher` is its Cypher component. Writes, the generic graph tables, DuckDB, routing, and durability classes wait until three schemas or users from outside the project want the Cypher path. Each decision is open to change: see the [state of the research](docs/README.md).
 
-## One repository, three crates
+## One repository, four crates
 
 | Path | What it is |
 |---|---|
 | `crates/humemdb-cypher` | Cypher to SQL over ordinary tables. Its compile step does no I/O. It is a component of HumemDB, not the product. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
+| `crates/humemdb-python` | The Python binding (`humemdb` on PyPI later), built with PyO3 and maturin; see [Python](#python). Not published yet. |
 | `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. [`docs/components.md`](docs/components.md) lists every bundled component (the parser, SQLite and its compile options, and the rest of Cargo.lock) with its version, licence, and pin; `scripts/components.py` writes it and CI fails when it drifts. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. Its crate here was renamed to `humemdb-cypher` on 2026-11-30 and is the Cypher path of HumemDB. At the merge both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.
 
-The dependency goes one way only: `humemdb` may use `humemdb-cypher`, never the reverse. Both crates are `publish = false` for now, and CI checks that `humemdb-cypher` still packages on its own.
+The dependency goes one way only: `humemdb` may use `humemdb-cypher`, never the reverse, and `humemdb-python` uses both. The crates are `publish = false` for now, and CI checks that `humemdb-cypher` still packages on its own.
+
+## Python
+
+The binding is `crates/humemdb-python`, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. It is not published yet; once it is, it installs with `uv add humemdb`. Until then, `uv run python examples/quickstart.py` in that directory builds it and runs the example.
+
+```python
+import humemdb
+
+conn = humemdb.connect("memory.db")  # or ":memory:"
+conn.execute("CREATE TABLE IF NOT EXISTS person(id INTEGER PRIMARY KEY, name TEXT)")
+with conn.transaction():  # one transaction, committed when the block ends
+    conn.execute("INSERT INTO person(name) VALUES (?)", ("Ada",))
+record = conn.cypher("MATCH (p:person) RETURN p.name AS name").single()
+print(record["name"], record.data())
+```
+
+- SQL follows PEP 249 (`execute`, `executemany`, cursors with `fetchone`, `fetchmany`, `fetchall`, `description`, `rowcount`, and `lastrowid`, `qmark` parameters, and the PEP 249 exceptions) in SQLite's autocommit. Outside a block each statement commits on its own, so `commit()` and `rollback()` do nothing there, as in `sqlite3` with autocommit; inside a block they raise `ProgrammingError`, since the block ends its own transaction (an exception that leaves the block rolls it back). `with conn:` is `with conn.transaction():`, and `executemany` runs in one transaction.
+- Connecting twice to one file in a process gives two handles on one database, with one writer and shared readers. Threads may share a connection (`threadsafety` 2), but a statement on a connection with an open block runs in that block, whichever thread runs it: give each thread its own `connect()` when it uses blocks.
+- `cypher(query, params)` returns a `Result` of `Record`s with the accessors of the Neo4j driver: `record["k"]`, `record.get`, `record.data()`, `result.data()`, and `result.single()`. Dates and datetimes come back as `datetime.date` and `datetime.datetime`; a node comes back as a dict of its properties with `_labels`.
+- Every call into the engine releases the interpreter lock. A connection opened before `os.fork()` raises `InterfaceError` in the child: connect again there.
 
 ## Research notes
 

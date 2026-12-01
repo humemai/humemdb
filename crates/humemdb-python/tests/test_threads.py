@@ -1,0 +1,72 @@
+import threading
+import time
+
+import humemdb
+
+ROWS = 200
+
+
+def test_readers_run_beside_a_writer_and_see_only_commits(path):
+    setup = humemdb.connect(path)
+    setup.execute("CREATE TABLE t(x INTEGER)")
+    in_block = threading.Event()
+    done = threading.Event()
+    seen = []
+    errors = []
+
+    def write():
+        conn = humemdb.connect(path)
+        try:
+            with conn.transaction():
+                for i in range(ROWS // 2):
+                    conn.execute("INSERT INTO t VALUES (?)", (i,))
+                in_block.set()
+                time.sleep(0.3)  # readers run now
+                for i in range(ROWS // 2, ROWS):
+                    conn.execute("INSERT INTO t VALUES (?)", (i,))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+        finally:
+            done.set()
+
+    def read():
+        conn = humemdb.connect(path)
+        try:
+            in_block.wait(5)
+            while not done.is_set():
+                seen.append(conn.execute("SELECT count(*) FROM t").fetchone()[0])
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=f) for f in (write, read, read)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert not errors and not any(t.is_alive() for t in threads)
+    # the readers ran while the block was open, and never saw half of it
+    assert seen and set(seen) <= {0, ROWS}
+    assert setup.execute("SELECT count(*) FROM t").fetchone() == (ROWS,)
+
+
+def test_a_writer_waits_for_a_block_without_holding_the_interpreter(path):
+    a = humemdb.connect(path)
+    a.execute("CREATE TABLE t(x INTEGER)")
+    b = humemdb.connect(path)
+    finished = threading.Event()
+
+    def other():
+        # waits for the writer that the block below holds, with the interpreter lock released
+        b.execute("INSERT INTO t VALUES (2)")
+        finished.set()
+
+    with a.transaction():
+        a.execute("INSERT INTO t VALUES (1)")
+        t = threading.Thread(target=other)
+        t.start()
+        # this thread keeps running Python while the other one waits
+        assert not finished.wait(0.3)
+        assert sum(range(100_000)) > 0
+    t.join(10)
+    assert finished.is_set()
+    assert a.execute("SELECT x FROM t ORDER BY x").fetchall() == [(1,), (2,)]

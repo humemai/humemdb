@@ -3,6 +3,7 @@ members = [
     "crates/humemdb",
     "crates/humemdb-cypher",
     "crates/humemdb-conformance",
+    "crates/humemdb-python",
     "bench/overhead",
 ]
 resolver = "3"

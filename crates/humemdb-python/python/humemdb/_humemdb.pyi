@@ -1,0 +1,159 @@
+# Type stubs of the extension module, kept by hand (#19). Pre-release and unstable.
+
+import datetime
+import os
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from types import TracebackType
+from typing import Any, Final, Literal, TypeAlias, overload
+
+# What a parameter may be. A date or a datetime is passed as ISO-8601 text; a list or a dict
+# goes to SQL as JSON text.
+Param: TypeAlias = (
+    None
+    | bool
+    | int
+    | float
+    | str
+    | bytes
+    | bytearray
+    | datetime.date
+    | datetime.datetime
+    | list[Any]
+    | tuple[Any, ...]
+    | dict[str, Any]
+)
+# What a SQL row holds: the five SQLite types.
+SqlValue: TypeAlias = None | int | float | str | bytes
+# What a Cypher record holds. A node is a dict of its properties with "_labels", a relationship
+# one with "_type".
+CypherValue: TypeAlias = (
+    None
+    | bool
+    | int
+    | float
+    | str
+    | bytes
+    | datetime.date
+    | datetime.datetime
+    | list[Any]
+    | dict[str, Any]
+)
+
+apilevel: Final[str]
+threadsafety: Final[int]
+paramstyle: Final[str]
+sqlite_version: Final[str]
+
+class Warning(Exception): ...
+class Error(Exception): ...
+class InterfaceError(Error): ...
+class DatabaseError(Error): ...
+class DataError(DatabaseError): ...
+class OperationalError(DatabaseError): ...
+class IntegrityError(DatabaseError): ...
+class InternalError(DatabaseError): ...
+class ProgrammingError(DatabaseError): ...
+class NotSupportedError(DatabaseError): ...
+
+def connect(
+    database: str | os.PathLike[str],
+    *,
+    readers: int | None = None,
+    cache_entries: int | None = None,
+    mapping: Mapping[str, Any] | None = None,
+) -> Connection:
+    """Open a handle on the database of a file, or a new one for ":memory:".
+
+    Connecting again to a file open in this process shares its database. `readers` is the most
+    read-only connections beside the writer (4), `cache_entries` the most compiled Cypher
+    programs kept (256), and `mapping` declares node tables in place of the inferred mapping:
+    {"nodes": [{"table": "event", "labels": ["Event"], "key": ["id"],
+    "properties": {"name": "string", "day": "date"}}]} (unstable).
+    """
+
+class Connection:
+    @property
+    def in_transaction(self) -> bool: ...
+    def cursor(self) -> Cursor: ...
+    def execute(self, sql: str, parameters: Sequence[Param] | None = None) -> Cursor: ...
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[Param]]) -> Cursor:
+        """Run the statement once per parameter sequence, all in one transaction."""
+    def executescript(self, sql_script: str) -> Cursor: ...
+    def commit(self) -> None:
+        """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
+    def rollback(self) -> None:
+        """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
+    def close(self) -> None: ...
+    def transaction(self) -> Transaction:
+        """`with conn.transaction():` commits when the block ends and rolls back when it raises."""
+    def __enter__(self) -> Connection:
+        """`with conn:` is `with conn.transaction():`."""
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]: ...
+    def cypher(
+        self,
+        query: str,
+        parameters: Mapping[str, Param] | None = None,
+        **kwparameters: Param,
+    ) -> Result: ...
+
+class Transaction:
+    def __enter__(self) -> Connection: ...
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]: ...
+
+class Cursor:
+    arraysize: int
+    @property
+    def description(
+        self,
+    ) -> tuple[tuple[str, None, None, None, None, None, None], ...] | None: ...
+    @property
+    def rowcount(self) -> int: ...
+    @property
+    def lastrowid(self) -> int | None: ...
+    @property
+    def connection(self) -> Connection: ...
+    def execute(self, sql: str, parameters: Sequence[Param] | None = None) -> Cursor: ...
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[Param]]) -> Cursor: ...
+    def fetchone(self) -> tuple[SqlValue, ...] | None: ...
+    def fetchmany(self, size: int | None = None) -> list[tuple[SqlValue, ...]]: ...
+    def fetchall(self) -> list[tuple[SqlValue, ...]]: ...
+    def close(self) -> None: ...
+    def setinputsizes(self, sizes: Any) -> None: ...
+    def setoutputsize(self, size: Any, column: Any = None) -> None: ...
+    def __iter__(self) -> Cursor: ...
+    def __next__(self) -> tuple[SqlValue, ...]: ...
+
+class Record:
+    @overload
+    def __getitem__(self, key: str) -> CypherValue: ...
+    @overload
+    def __getitem__(self, key: int) -> CypherValue: ...
+    def get(self, key: str | int, default: Any = None) -> Any: ...
+    def keys(self) -> list[str]: ...
+    def values(self) -> list[CypherValue]: ...
+    def items(self) -> list[tuple[str, CypherValue]]: ...
+    def data(self) -> dict[str, CypherValue]: ...
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[CypherValue]: ...
+
+class Result:
+    @property
+    def records(self) -> list[Record]: ...
+    @property
+    def notices(self) -> list[str]: ...
+    def keys(self) -> list[str]: ...
+    def data(self) -> list[dict[str, CypherValue]]: ...
+    def single(self, strict: bool = False) -> Record | None:
+        """The one record, None for none; the first with a warning for more (strict raises)."""
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[Record]: ...

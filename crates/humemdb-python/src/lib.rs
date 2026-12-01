@@ -1,0 +1,1237 @@
+//! The Python binding of HumemDB: the extension module `humemdb._humemdb`, which
+//! `python/humemdb/__init__.py` re-exports as `humemdb`. Pre-release and unstable (#19).
+//!
+//! `humemdb.connect(path)` returns a [`Connection`], a thin handle on the one shared
+//! [`humemdb::Database`] of that file in this process. SQL follows PEP 249 (`execute`,
+//! cursors, `qmark` parameters) in SQLite's autocommit; `with conn.transaction():` runs a block
+//! in one transaction on the writer ([`humemdb::OwnedTransaction`]); `cypher()` returns a
+//! [`Result`] of [`Record`]s with the accessors of the Neo4j driver. Every engine call runs with
+//! the interpreter lock released, and values are built in Rust: dates and datetimes of Cypher
+//! columns (and the `{"$date": ...}` tags inside maps) become `datetime.date` and
+//! `datetime.datetime`.
+
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use humemdb::{Database, Mapping, Options, OwnedTransaction, Rows, Type, Value};
+use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
+use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning};
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{
+    PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType,
+};
+
+pyo3::create_exception!(
+    humemdb,
+    Warning,
+    PyException,
+    "PEP 249: an important warning."
+);
+pyo3::create_exception!(
+    humemdb,
+    Error,
+    PyException,
+    "PEP 249: the base of every error."
+);
+pyo3::create_exception!(
+    humemdb,
+    InterfaceError,
+    Error,
+    "The interface, not the database."
+);
+pyo3::create_exception!(humemdb, DatabaseError, Error, "An error of the database.");
+pyo3::create_exception!(
+    humemdb,
+    DataError,
+    DatabaseError,
+    "A value is wrong or too big."
+);
+pyo3::create_exception!(
+    humemdb,
+    OperationalError,
+    DatabaseError,
+    "Busy, I/O, or opening."
+);
+pyo3::create_exception!(
+    humemdb,
+    IntegrityError,
+    DatabaseError,
+    "A constraint failed."
+);
+pyo3::create_exception!(
+    humemdb,
+    InternalError,
+    DatabaseError,
+    "HumemDB or SQLite failed."
+);
+pyo3::create_exception!(
+    humemdb,
+    ProgrammingError,
+    DatabaseError,
+    "Wrong statement or use."
+);
+pyo3::create_exception!(
+    humemdb,
+    NotSupportedError,
+    DatabaseError,
+    "Not supported yet."
+);
+
+/// The `os.fork()` calls this process has seen in a child: a handle opened before one refuses
+/// to run, since SQLite connections must not cross a fork.
+static FORKS: AtomicU64 = AtomicU64::new(0);
+
+/// The open databases of this process by file, so that connecting twice to one file shares one
+/// `Database` (one writer). An entry from before a fork is not used.
+static OPEN: Mutex<BTreeMap<PathBuf, (u64, Weak<Opened>)>> = Mutex::new(BTreeMap::new());
+
+static DATE: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static DATETIME: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A `Database` and the options it was opened with.
+struct Opened {
+    db: Database,
+    readers: usize,
+    cache_entries: usize,
+    mapping: Option<Mapping>,
+}
+
+/// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
+/// Cypher carries Neo4j's code as `code`.
+fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
+    use humemdb::Error as E;
+    let message = e.to_string();
+    let code = match &e {
+        E::Statement { code, .. } => Some(code.clone()),
+        E::ParameterMissing(_) => Some("Neo.ClientError.Statement.ParameterMissing".to_owned()),
+        _ => None,
+    };
+    let err = match &e {
+        E::Sqlite(s) => sqlite_error(s, message),
+        E::Cypher(_) | E::ParameterMissing(_) | E::Misuse(_) => ProgrammingError::new_err(message),
+        E::Refused { .. } => NotSupportedError::new_err(message),
+        E::Statement { code, .. } if code.contains(".Schema.Constraint") => {
+            IntegrityError::new_err(message)
+        }
+        E::Statement { code, .. }
+            if ["TypeError", "ArgumentError", "ArithmeticError"]
+                .iter()
+                .any(|k| code.ends_with(k)) =>
+        {
+            DataError::new_err(message)
+        }
+        E::Statement { .. } => ProgrammingError::new_err(message),
+        E::Open(_) | E::SqliteTooOld { .. } => OperationalError::new_err(message),
+        E::Program(_) => InternalError::new_err(message),
+        _ => DatabaseError::new_err(message),
+    };
+    if let Some(code) = code {
+        // best effort: the exception is still right without the attribute
+        let _ = err.value(py).setattr("code", code);
+    }
+    err
+}
+
+/// SQLite's result codes as Python's `sqlite3` maps them, and `rusqlite`'s own errors.
+fn sqlite_error(e: &rusqlite::Error, message: String) -> PyErr {
+    use rusqlite::ffi;
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) | rusqlite::Error::SqlInputError { error: f, .. } => {
+            match f.extended_code & 0xff {
+                ffi::SQLITE_INTERNAL | ffi::SQLITE_NOTFOUND => InternalError::new_err(message),
+                ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB => DatabaseError::new_err(message),
+                ffi::SQLITE_TOOBIG => DataError::new_err(message),
+                ffi::SQLITE_CONSTRAINT | ffi::SQLITE_MISMATCH => IntegrityError::new_err(message),
+                ffi::SQLITE_MISUSE | ffi::SQLITE_RANGE => InterfaceError::new_err(message),
+                _ => OperationalError::new_err(message),
+            }
+        }
+        rusqlite::Error::MultipleStatement => ProgrammingError::new_err(
+            "you can only execute one statement at a time: run a script with executescript()",
+        ),
+        rusqlite::Error::InvalidParameterCount(..)
+        | rusqlite::Error::InvalidParameterName(_)
+        | rusqlite::Error::ExecuteReturnedResults
+        | rusqlite::Error::InvalidQuery => ProgrammingError::new_err(message),
+        _ => DatabaseError::new_err(message),
+    }
+}
+
+fn closed() -> PyErr {
+    ProgrammingError::new_err("cannot operate on a closed connection")
+}
+
+/// The file's key in [`OPEN`]: its canonical path, or, for a file not created yet, its
+/// directory's canonical path and its name.
+fn key(path: &Path) -> PathBuf {
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    match (abs.parent(), abs.file_name()) {
+        (Some(dir), Some(name)) => std::fs::canonicalize(dir)
+            .map(|d| d.join(name))
+            .unwrap_or(abs.clone()),
+        _ => abs,
+    }
+}
+
+/// What a statement runs on: the shared `Database` (each call its own transaction), or the
+/// connection's open transaction block.
+enum Target<'a> {
+    Db(&'a Database),
+    Tx(&'a OwnedTransaction),
+}
+
+impl Target<'_> {
+    fn query(&self, sql: &str, params: &[Value]) -> humemdb::Result<Rows> {
+        match self {
+            Target::Db(db) => db.query(sql, params),
+            Target::Tx(tx) => tx.query(sql, params),
+        }
+    }
+}
+
+/// What failed before the engine ran.
+enum Refusal {
+    Closed,
+    Nested,
+    NoBlock,
+}
+
+impl Refusal {
+    fn into_err(self) -> PyErr {
+        match self {
+            Refusal::Closed => closed(),
+            Refusal::Nested => ProgrammingError::new_err(
+                "a transaction block is already open on this connection: blocks do not nest",
+            ),
+            Refusal::NoBlock => {
+                ProgrammingError::new_err("no transaction block is open on this connection")
+            }
+        }
+    }
+}
+
+struct State {
+    /// `None` once closed.
+    opened: Option<Arc<Opened>>,
+    /// The open `with conn.transaction():` block.
+    tx: Option<OwnedTransaction>,
+}
+
+/// A connection: a thin handle on the shared database of its file. Statements outside a block
+/// run in autocommit; inside `with conn.transaction():` they run in the block's transaction,
+/// whichever thread runs them.
+#[pyclass(frozen, module = "humemdb")]
+struct Connection {
+    state: Mutex<State>,
+    forks: u64,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.forks != FORKS.load(Ordering::Relaxed) {
+            // in a child after fork: closing the parent's SQLite connections here could
+            // checkpoint and remove the WAL the parent still uses, so they are leaked
+            let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+            std::mem::forget(st.tx.take());
+            std::mem::forget(st.opened.take());
+        }
+    }
+}
+
+impl Connection {
+    fn check_fork(&self) -> PyResult<()> {
+        if self.forks != FORKS.load(Ordering::Relaxed) {
+            return Err(InterfaceError::new_err(
+                "this connection was opened before os.fork(): connect again in the child",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run `f` on the block's transaction or on the database, with the interpreter lock
+    /// released.
+    fn run<T: Send>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(Target<'_>) -> humemdb::Result<T> + Send,
+    ) -> PyResult<T> {
+        self.check_fork()?;
+        let out = py.detach(|| -> Result<humemdb::Result<T>, Refusal> {
+            let st = lock(&self.state);
+            if let Some(tx) = &st.tx {
+                return Ok(f(Target::Tx(tx)));
+            }
+            let db = st.opened.as_ref().ok_or(Refusal::Closed)?.db.clone();
+            drop(st);
+            Ok(f(Target::Db(&db)))
+        });
+        match out {
+            Ok(done) => done.map_err(|e| error(py, e)),
+            Err(refusal) => Err(Refusal::into_err(refusal)),
+        }
+    }
+
+    fn begin_block(&self, py: Python<'_>) -> PyResult<()> {
+        self.check_fork()?;
+        let out = py.detach(|| -> Result<humemdb::Result<()>, Refusal> {
+            let db = {
+                let st = lock(&self.state);
+                if st.tx.is_some() {
+                    return Err(Refusal::Nested);
+                }
+                st.opened.as_ref().ok_or(Refusal::Closed)?.db.clone()
+            };
+            // wait for the writer without holding the state, which other threads may need to
+            // end what holds the writer
+            let tx = match db.begin() {
+                Ok(tx) => tx,
+                Err(e) => return Ok(Err(e)),
+            };
+            let mut st = lock(&self.state);
+            if st.tx.is_some() {
+                return Err(Refusal::Nested);
+            }
+            st.tx = Some(tx);
+            Ok(Ok(()))
+        });
+        match out {
+            Ok(done) => done.map_err(|e| error(py, e)),
+            Err(refusal) => Err(refusal.into_err()),
+        }
+    }
+
+    fn end_block(&self, py: Python<'_>, commit: bool) -> PyResult<()> {
+        self.check_fork()?;
+        let out = py.detach(|| -> Result<humemdb::Result<()>, Refusal> {
+            let tx = lock(&self.state).tx.take().ok_or(Refusal::NoBlock)?;
+            Ok(if commit { tx.commit() } else { tx.rollback() })
+        });
+        match out {
+            Ok(done) => done.map_err(|e| error(py, e)),
+            Err(refusal) => Err(refusal.into_err()),
+        }
+    }
+
+    /// Outside a block, PEP 249's `commit` and `rollback` have nothing to end.
+    fn outside_block(&self, what: &str) -> PyResult<()> {
+        self.check_fork()?;
+        let st = lock(&self.state);
+        if st.opened.is_none() {
+            return Err(closed());
+        }
+        if st.tx.is_some() {
+            return Err(ProgrammingError::new_err(format!(
+                "{what}() inside a transaction block: the block commits when it ends, and an \
+                 exception raised in it rolls it back"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The parameters of a SQL statement: a sequence, for the `qmark` style.
+fn sql_params(params: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Value>> {
+    let Some(params) = params else {
+        return Ok(Vec::new());
+    };
+    if params.is_instance_of::<PyString>() || params.is_instance_of::<PyDict>() {
+        return Err(ProgrammingError::new_err(
+            "parameters are a sequence such as a tuple, for the ? placeholders (paramstyle \
+             qmark)",
+        ));
+    }
+    params.try_iter()?.map(|p| value(&p?)).collect()
+}
+
+/// A Python value as a HumemDB value.
+fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
+    let py = ob.py();
+    if ob.is_none() {
+        Ok(Value::Null)
+    } else if let Ok(b) = ob.cast::<PyBool>() {
+        Ok(Value::Boolean(b.is_true()))
+    } else if ob.is_instance_of::<PyInt>() {
+        ob.extract::<i64>().map(Value::Integer).map_err(|_| {
+            DataError::new_err("an integer outside 64 bits: SQLite stores 64-bit integers")
+        })
+    } else if let Ok(f) = ob.cast::<PyFloat>() {
+        Ok(Value::Real(f.value()))
+    } else if let Ok(s) = ob.cast::<PyString>() {
+        Ok(Value::Text(s.to_str()?.to_owned()))
+    } else if let Ok(b) = ob.cast::<PyBytes>() {
+        Ok(Value::Blob(b.as_bytes().to_vec()))
+    } else if let Ok(b) = ob.cast::<PyByteArray>() {
+        Ok(Value::Blob(b.to_vec()))
+    } else if let Ok(l) = ob.cast::<PyList>() {
+        l.iter()
+            .map(|x| value(&x))
+            .collect::<PyResult<_>>()
+            .map(Value::List)
+    } else if let Ok(t) = ob.cast::<PyTuple>() {
+        t.iter()
+            .map(|x| value(&x))
+            .collect::<PyResult<_>>()
+            .map(Value::List)
+    } else if let Ok(d) = ob.cast::<PyDict>() {
+        let mut map = BTreeMap::new();
+        for (k, v) in d.iter() {
+            let k = k.cast::<PyString>().map_err(|_| {
+                ProgrammingError::new_err("a map parameter has keys that are strings")
+            })?;
+            map.insert(k.to_str()?.to_owned(), value(&v)?);
+        }
+        Ok(Value::Map(map))
+    } else if ob.is_instance(DATE.import(py, "datetime", "date")?.as_any())? {
+        // a date or a datetime (a subclass of date) as ISO-8601 text, as HumemDB stores them
+        Ok(Value::Text(ob.call_method0("isoformat")?.extract()?))
+    } else {
+        Err(ProgrammingError::new_err(format!(
+            "a parameter of type {} is not supported: pass None, bool, int, float, str, bytes, \
+             a date, a datetime, a list, or a dict",
+            ob.get_type().name()?
+        )))
+    }
+}
+
+/// How a text value of a Cypher column reads: as text, a date, or a datetime.
+#[derive(Clone, Copy, PartialEq)]
+enum Hint {
+    Text,
+    Date,
+    DateTime,
+}
+
+fn hint(t: &Type) -> Hint {
+    match t {
+        Type::Date => Hint::Date,
+        Type::DateTime => Hint::DateTime,
+        _ => Hint::Text,
+    }
+}
+
+/// `datetime.date.fromisoformat(text)` or `datetime.datetime.fromisoformat(text)`; the text
+/// itself when it does not parse (SQLite does not check what a column holds).
+fn temporal<'py>(py: Python<'py>, text: &str, h: Hint) -> PyResult<Bound<'py, PyAny>> {
+    let ty = if h == Hint::Date {
+        DATE.import(py, "datetime", "date")?
+    } else {
+        DATETIME.import(py, "datetime", "datetime")?
+    };
+    match ty.call_method1("fromisoformat", (text,)) {
+        Ok(v) => Ok(v),
+        Err(_) => Ok(PyString::new(py, text).into_any()),
+    }
+}
+
+/// A HumemDB value as a Python value. `h` says how text reads, and `each` how the text items
+/// of a list read; a map `{"$date": text}` or `{"$datetime": text}` is a tagged date.
+fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match v {
+        Value::Null => py.None().into_bound(py),
+        Value::Boolean(b) => PyBool::new(py, *b).to_owned().into_any(),
+        Value::Integer(i) => i.into_pyobject(py)?.into_any(),
+        Value::Real(f) => PyFloat::new(py, *f).into_any(),
+        Value::Text(s) if h == Hint::Text => PyString::new(py, s).into_any(),
+        Value::Text(s) => temporal(py, s, h)?,
+        Value::Blob(b) => PyBytes::new(py, b).into_any(),
+        Value::List(items) => {
+            let out = PyList::empty(py);
+            for x in items {
+                out.append(to_py(py, x, each, Hint::Text)?)?;
+            }
+            out.into_any()
+        }
+        Value::Map(m) => {
+            if m.len() == 1 {
+                let tagged = match m.iter().next() {
+                    Some((k, Value::Text(s))) if k == "$date" => Some((s, Hint::Date)),
+                    Some((k, Value::Text(s))) if k == "$datetime" => Some((s, Hint::DateTime)),
+                    _ => None,
+                };
+                if let Some((s, h)) = tagged {
+                    return temporal(py, s, h);
+                }
+            }
+            let out = PyDict::new(py);
+            for (k, x) in m {
+                out.set_item(k, to_py(py, x, Hint::Text, Hint::Text)?)?;
+            }
+            out.into_any()
+        }
+        other => {
+            return Err(InternalError::new_err(format!(
+                "a value this version cannot convert: {other:?}"
+            )));
+        }
+    })
+}
+
+/// A row of SQL as a tuple, as SQLite stored the values.
+fn sql_row<'py>(py: Python<'py>, row: &[Value]) -> PyResult<Bound<'py, PyTuple>> {
+    let items = row
+        .iter()
+        .map(|v| to_py(py, v, Hint::Text, Hint::Text))
+        .collect::<PyResult<Vec<_>>>()?;
+    PyTuple::new(py, items)
+}
+
+/// A mapping declared from Python: node tables only, each property a column of the same name.
+fn declared<'py>(m: &Bound<'py, PyAny>) -> PyResult<Mapping> {
+    let bad = |what: &str| {
+        ProgrammingError::new_err(format!(
+            "mapping: {what}; the shape is {{\"nodes\": [{{\"table\": ..., \"labels\": [...], \
+             \"key\": [...], \"properties\": {{\"name\": \"string\", ...}}}}]}}"
+        ))
+    };
+    let m = m.cast::<PyDict>().map_err(|_| bad("not a dict"))?;
+    for k in m.keys() {
+        let k: String = k.extract()?;
+        match k.as_str() {
+            "nodes" => {}
+            "relationships" => {
+                return Err(NotSupportedError::new_err(
+                    "declaring relationships from Python comes in a later slice of #19: leave \
+                     the mapping out to infer it from the tables' foreign keys",
+                ));
+            }
+            other => return Err(bad(&format!("unknown key {other:?}"))),
+        }
+    }
+    let mut out = Mapping::default();
+    let Some(nodes) = m.get_item("nodes")? else {
+        return Ok(out);
+    };
+    for n in nodes.try_iter()? {
+        let n = n?;
+        let n = n
+            .cast::<PyDict>()
+            .map_err(|_| bad("a node is not a dict"))?;
+        let field = |name: &str| -> PyResult<Bound<'py, PyAny>> {
+            n.get_item(name)?
+                .ok_or_else(|| bad(&format!("a node has no {name:?}")))
+        };
+        let mut properties = Vec::new();
+        let props = field("properties")?;
+        let props = props
+            .cast::<PyDict>()
+            .map_err(|_| bad("properties is not a dict"))?;
+        for (name, ty) in props.iter() {
+            let name: String = name.extract()?;
+            let ty: String = ty.extract()?;
+            let value_type = match ty.to_ascii_lowercase().as_str() {
+                "integer" => ValueType::Integer,
+                "float" => ValueType::Float,
+                "string" => ValueType::String,
+                "boolean" => ValueType::Boolean,
+                "bytes" => ValueType::Bytes,
+                "any" => ValueType::Any,
+                "json" => ValueType::Json,
+                "date" => ValueType::Date,
+                "datetime" => ValueType::DateTime,
+                _ => return Err(bad(&format!("unknown type {ty:?} of property {name:?}"))),
+            };
+            properties.push(Property {
+                column: name.clone(),
+                name,
+                value_type,
+            });
+        }
+        out.nodes.push(NodeSource {
+            labels: field("labels")?.extract()?,
+            table: field("table")?.extract()?,
+            key: field("key")?.extract()?,
+            properties,
+        });
+    }
+    Ok(out)
+}
+
+/// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
+///
+/// Connecting again to a file that is open in this process returns another handle on the same
+/// database. Options given must match the ones it was opened with; options left out take
+/// those. `":memory:"` opens a new database each time.
+#[pyfunction]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, mapping=None))]
+fn connect(
+    py: Python<'_>,
+    database: PathBuf,
+    readers: Option<usize>,
+    cache_entries: Option<usize>,
+    mapping: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Connection> {
+    let mapping = mapping.map(declared).transpose()?;
+    let mut options = Options::default();
+    options.readers = readers.unwrap_or(options.readers);
+    options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
+    options.mapping = mapping.clone();
+    let forks = FORKS.load(Ordering::Relaxed);
+    let new = |db| Opened {
+        db,
+        readers: options.readers,
+        cache_entries: options.cache_entries,
+        mapping: mapping.clone(),
+    };
+    let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
+        if database.as_os_str() == ":memory:" {
+            let db = Database::open_in_memory_with(options.clone()).map_err(Ok)?;
+            return Ok(Arc::new(new(db)));
+        }
+        let key = key(&database);
+        // held while opening, so that two threads cannot open two databases on one file
+        let mut open = lock(&OPEN);
+        open.retain(|_, (f, w)| *f == forks && w.strong_count() > 0);
+        if let Some(opened) = open.get(&key).and_then(|(_, w)| w.upgrade()) {
+            let differs = readers.is_some_and(|n| n != opened.readers)
+                || cache_entries.is_some_and(|n| n != opened.cache_entries)
+                || (mapping.is_some() && mapping != opened.mapping);
+            if differs {
+                return Err(Err(format!(
+                    "{} is open in this process with other options (readers={}, \
+                     cache_entries={}, mapping {}): leave the options out, pass the same ones, \
+                     or close its connections first",
+                    key.display(),
+                    opened.readers,
+                    opened.cache_entries,
+                    if opened.mapping.is_some() {
+                        "declared"
+                    } else {
+                        "inferred"
+                    },
+                )));
+            }
+            return Ok(opened);
+        }
+        let db = Database::open_with(&database, options.clone()).map_err(Ok)?;
+        let opened = Arc::new(new(db));
+        open.insert(key, (forks, Arc::downgrade(&opened)));
+        Ok(opened)
+    });
+    let opened = match out {
+        Ok(o) => o,
+        Err(Ok(e)) => return Err(error(py, e)),
+        Err(Err(m)) => return Err(ProgrammingError::new_err(m)),
+    };
+    Ok(Connection {
+        state: Mutex::new(State {
+            opened: Some(opened),
+            tx: None,
+        }),
+        forks,
+    })
+}
+
+#[pymethods]
+impl Connection {
+    /// A new cursor on this connection.
+    fn cursor(slf: Py<Self>) -> Cursor {
+        Cursor::new(slf)
+    }
+
+    /// Run one SQL statement with `?` parameters; a cursor over its rows.
+    #[pyo3(signature = (sql, parameters=None))]
+    fn execute(
+        slf: Py<Self>,
+        py: Python<'_>,
+        sql: &str,
+        parameters: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Cursor> {
+        let mut cur = Cursor::new(slf);
+        cur.run(py, sql, parameters)?;
+        Ok(cur)
+    }
+
+    /// Run one SQL statement once for each sequence of parameters, in one transaction.
+    fn executemany(
+        slf: Py<Self>,
+        py: Python<'_>,
+        sql: &str,
+        seq_of_parameters: &Bound<'_, PyAny>,
+    ) -> PyResult<Cursor> {
+        let mut cur = Cursor::new(slf);
+        cur.run_many(py, sql, seq_of_parameters)?;
+        Ok(cur)
+    }
+
+    /// Run SQL statements separated by semicolons, without parameters.
+    fn executescript(slf: Py<Self>, py: Python<'_>, sql_script: &str) -> PyResult<Cursor> {
+        slf.get().run(py, |t| match t {
+            Target::Db(db) => db.execute_batch(sql_script),
+            Target::Tx(tx) => tx.execute_batch(sql_script),
+        })?;
+        Ok(Cursor::new(slf))
+    }
+
+    /// Outside a block there is nothing to commit: each statement committed when it ran. Inside
+    /// a block it is an error, since the block commits when it ends.
+    fn commit(&self) -> PyResult<()> {
+        self.outside_block("commit")
+    }
+
+    /// Outside a block there is nothing to roll back. Inside a block it is an error: raise an
+    /// exception in the block to roll it back.
+    fn rollback(&self) -> PyResult<()> {
+        self.outside_block("rollback")
+    }
+
+    /// Close the handle, rolling back an open block. The database closes with its last handle.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        self.check_fork()?;
+        py.detach(|| {
+            let mut st = lock(&self.state);
+            let tx = st.tx.take();
+            let opened = st.opened.take();
+            drop(st);
+            drop(tx);
+            drop(opened);
+        });
+        Ok(())
+    }
+
+    /// Whether a transaction block is open on this connection.
+    #[getter]
+    fn in_transaction(&self) -> bool {
+        lock(&self.state).tx.is_some()
+    }
+
+    /// A context manager that runs its block in one transaction: committed when the block ends,
+    /// rolled back when it raises.
+    fn transaction(slf: Py<Self>) -> Transaction {
+        Transaction { conn: slf }
+    }
+
+    fn __enter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<Self>> {
+        slf.get().begin_block(py)?;
+        Ok(slf)
+    }
+
+    #[pyo3(signature = (exc_type=None, _exc=None, _tb=None))]
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        exc_type: Option<&Bound<'_, PyAny>>,
+        _exc: Option<&Bound<'_, PyAny>>,
+        _tb: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        self.end_block(py, exc_type.is_none_or(|t| t.is_none()))?;
+        Ok(false)
+    }
+
+    /// Run one Cypher statement with parameters by name; its records.
+    #[pyo3(signature = (query, parameters=None, **kwparameters))]
+    fn cypher(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        parameters: Option<&Bound<'_, PyDict>>,
+        kwparameters: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<CypherResult> {
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for d in [parameters, kwparameters].into_iter().flatten() {
+            for (k, v) in d.iter() {
+                let k = k
+                    .cast::<PyString>()
+                    .map_err(|_| ProgrammingError::new_err("parameter names are strings"))?;
+                names.push(k.to_str()?.to_owned());
+                values.push(value(&v)?);
+            }
+        }
+        let params: Vec<(&str, Value)> = names.iter().map(String::as_str).zip(values).collect();
+        let rows = self.run(py, |t| match t {
+            Target::Db(db) => db.cypher(query, &params),
+            Target::Tx(tx) => tx.cypher(query, &params),
+        })?;
+        CypherResult::from_rows(py, rows)
+    }
+}
+
+/// The context manager of `conn.transaction()`.
+#[pyclass(frozen, module = "humemdb")]
+struct Transaction {
+    conn: Py<Connection>,
+}
+
+#[pymethods]
+impl Transaction {
+    fn __enter__(&self, py: Python<'_>) -> PyResult<Py<Connection>> {
+        self.conn.get().begin_block(py)?;
+        Ok(self.conn.clone_ref(py))
+    }
+
+    #[pyo3(signature = (exc_type=None, _exc=None, _tb=None))]
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        exc_type: Option<&Bound<'_, PyAny>>,
+        _exc: Option<&Bound<'_, PyAny>>,
+        _tb: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        let commit = exc_type.is_none_or(|t| t.is_none());
+        self.conn.get().end_block(py, commit)?;
+        Ok(false)
+    }
+}
+
+/// A PEP 249 cursor. Its rows are read in full when it executes, with the interpreter lock
+/// released, and become tuples as they are fetched.
+#[pyclass(module = "humemdb")]
+struct Cursor {
+    conn: Py<Connection>,
+    /// How many rows `fetchmany()` returns by default.
+    #[pyo3(get, set)]
+    arraysize: usize,
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+    next: usize,
+    rowcount: i64,
+    lastrowid: Option<i64>,
+    closed: bool,
+}
+
+impl Cursor {
+    fn new(conn: Py<Connection>) -> Cursor {
+        Cursor {
+            conn,
+            arraysize: 1,
+            columns: Vec::new(),
+            rows: Vec::new(),
+            next: 0,
+            rowcount: -1,
+            lastrowid: None,
+            closed: false,
+        }
+    }
+
+    fn open(&self) -> PyResult<()> {
+        if self.closed {
+            return Err(ProgrammingError::new_err(
+                "cannot operate on a closed cursor",
+            ));
+        }
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        py: Python<'_>,
+        sql: &str,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        self.open()?;
+        let params = sql_params(params)?;
+        let rows = self.conn.get().run(py, |t| t.query(sql, &params))?;
+        self.rowcount = rows.changes.map_or(-1, |n| n as i64);
+        if rows.last_insert_rowid.is_some() {
+            self.lastrowid = rows.last_insert_rowid;
+        }
+        self.columns = rows.columns;
+        self.rows = rows.rows;
+        self.next = 0;
+        Ok(())
+    }
+
+    fn run_many(&mut self, py: Python<'_>, sql: &str, seq: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.open()?;
+        let all = seq
+            .try_iter()?
+            .map(|p| sql_params(Some(&p?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        let run_all = |t: Target<'_>| -> humemdb::Result<(Option<u64>, Option<i64>)> {
+            let (mut changes, mut last) = (None, None);
+            for params in &all {
+                let rows = t.query(sql, params)?;
+                if let Some(n) = rows.changes {
+                    changes = Some(changes.unwrap_or(0) + n);
+                }
+                last = rows.last_insert_rowid.or(last);
+            }
+            Ok((changes, last))
+        };
+        let (changes, last) = self.conn.get().run(py, |t| match t {
+            Target::Tx(_) => run_all(t),
+            Target::Db(db) => {
+                let tx = db.begin()?;
+                let out = run_all(Target::Tx(&tx))?;
+                tx.commit()?;
+                Ok(out)
+            }
+        })?;
+        self.rowcount = changes.map_or(-1, |n| n as i64);
+        if last.is_some() {
+            self.lastrowid = last;
+        }
+        self.columns.clear();
+        self.rows.clear();
+        self.next = 0;
+        Ok(())
+    }
+
+    fn take<'py>(&mut self, py: Python<'py>, n: usize) -> PyResult<Bound<'py, PyList>> {
+        self.open()?;
+        let end = self.rows.len().min(self.next.saturating_add(n));
+        let out = PyList::empty(py);
+        for row in &self.rows[self.next..end] {
+            out.append(sql_row(py, row)?)?;
+        }
+        self.next = end;
+        Ok(out)
+    }
+}
+
+#[pymethods]
+impl Cursor {
+    #[pyo3(signature = (sql, parameters=None))]
+    fn execute<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        sql: &str,
+        parameters: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        let py = slf.py();
+        slf.run(py, sql, parameters)?;
+        Ok(slf)
+    }
+
+    fn executemany<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        sql: &str,
+        seq_of_parameters: &Bound<'py, PyAny>,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        let py = slf.py();
+        slf.run_many(py, sql, seq_of_parameters)?;
+        Ok(slf)
+    }
+
+    fn fetchone<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        self.open()?;
+        let Some(row) = self.rows.get(self.next) else {
+            return Ok(None);
+        };
+        let row = sql_row(py, row)?;
+        self.next += 1;
+        Ok(Some(row))
+    }
+
+    #[pyo3(signature = (size=None))]
+    fn fetchmany<'py>(
+        &mut self,
+        py: Python<'py>,
+        size: Option<usize>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let n = size.unwrap_or(self.arraysize);
+        self.take(py, n)
+    }
+
+    fn fetchall<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        self.take(py, usize::MAX)
+    }
+
+    /// PEP 249: one 7-item tuple per column, with the name first; `None` for a statement
+    /// without columns.
+    #[getter]
+    fn description<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        if self.columns.is_empty() {
+            return Ok(None);
+        }
+        let none = || py.None();
+        let cols = self
+            .columns
+            .iter()
+            .map(|c| {
+                let name = PyString::new(py, c).into_any().unbind();
+                PyTuple::new(py, [name, none(), none(), none(), none(), none(), none()])
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        PyTuple::new(py, cols).map(Some)
+    }
+
+    /// The rows the last `INSERT`, `UPDATE`, `DELETE`, or `REPLACE` changed (summed over
+    /// `executemany`), else -1.
+    #[getter]
+    fn rowcount(&self) -> i64 {
+        self.rowcount
+    }
+
+    /// The rowid of the last row inserted through this cursor, or `None`.
+    #[getter]
+    fn lastrowid(&self) -> Option<i64> {
+        self.lastrowid
+    }
+
+    #[getter]
+    fn connection(&self, py: Python<'_>) -> Py<Connection> {
+        self.conn.clone_ref(py)
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.rows = Vec::new();
+    }
+
+    /// PEP 249; does nothing.
+    fn setinputsizes(&self, _sizes: &Bound<'_, PyAny>) {}
+
+    /// PEP 249; does nothing.
+    #[pyo3(signature = (_size, _column=None))]
+    fn setoutputsize(&self, _size: &Bound<'_, PyAny>, _column: Option<&Bound<'_, PyAny>>) {}
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        self.fetchone(py)
+    }
+}
+
+/// One record of a Cypher result: a tuple of values with a key for each.
+#[pyclass(frozen, module = "humemdb")]
+struct Record {
+    keys: Arc<Vec<String>>,
+    values: Py<PyTuple>,
+}
+
+impl Record {
+    fn index(&self, key: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+        if let Ok(s) = key.cast::<PyString>() {
+            let s = s.to_str()?;
+            return Ok(self.keys.iter().position(|k| k == s));
+        }
+        if let Ok(i) = key.extract::<isize>() {
+            let n = self.keys.len() as isize;
+            let i = if i < 0 { i + n } else { i };
+            return Ok((0..n).contains(&i).then_some(i as usize));
+        }
+        Err(PyTypeError::new_err(
+            "a record is read by key (str) or by index (int)",
+        ))
+    }
+}
+
+#[pymethods]
+impl Record {
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match self.index(key)? {
+            Some(i) => self.values.bind(py).get_item(i),
+            None if key.is_instance_of::<PyString>() => {
+                Err(PyKeyError::new_err(key.clone().unbind()))
+            }
+            None => Err(PyIndexError::new_err("record index out of range")),
+        }
+    }
+
+    /// The value of `key`, or `default` when the record has no such key.
+    #[pyo3(signature = (key, default=None))]
+    fn get<'py>(
+        &self,
+        py: Python<'py>,
+        key: &Bound<'py, PyAny>,
+        default: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match self.index(key)? {
+            Some(i) => self.values.bind(py).get_item(i),
+            None => Ok(default.unwrap_or_else(|| py.None().into_bound(py))),
+        }
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.keys.as_ref().clone()
+    }
+
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        PyList::new(py, self.values.bind(py).iter())
+    }
+
+    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let items = self
+            .keys
+            .iter()
+            .zip(self.values.bind(py).iter())
+            .map(|(k, v)| PyTuple::new(py, [PyString::new(py, k).into_any(), v]))
+            .collect::<PyResult<Vec<_>>>()?;
+        PyList::new(py, items)
+    }
+
+    /// The record as a dict of key to value.
+    fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        for (k, v) in self.keys.iter().zip(self.values.bind(py).iter()) {
+            out.set_item(k, v)?;
+        }
+        Ok(out)
+    }
+
+    fn __len__(&self) -> usize {
+        self.keys.len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(self.values.bind(py).as_any().try_iter()?.into_any())
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let mut out = String::from("<Record");
+        for (k, v) in self.keys.iter().zip(self.values.bind(py).iter()) {
+            out.push_str(&format!(" {k}={}", v.repr()?));
+        }
+        out.push('>');
+        Ok(out)
+    }
+}
+
+/// The records of a Cypher statement, read in full.
+#[pyclass(frozen, module = "humemdb", name = "Result")]
+struct CypherResult {
+    keys: Arc<Vec<String>>,
+    records: Vec<Py<Record>>,
+    notices: Vec<String>,
+}
+
+impl CypherResult {
+    fn from_rows(py: Python<'_>, rows: Rows) -> PyResult<CypherResult> {
+        let hints: Vec<(Hint, Hint)> = rows
+            .types
+            .iter()
+            .map(|t| (hint(t), hint(&t.element())))
+            .collect();
+        let keys = Arc::new(rows.columns);
+        let mut records = Vec::with_capacity(rows.rows.len());
+        for row in &rows.rows {
+            let items = row
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
+                    to_py(py, v, h, each)
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let record = Record {
+                keys: keys.clone(),
+                values: PyTuple::new(py, items)?.unbind(),
+            };
+            records.push(Py::new(py, record)?);
+        }
+        Ok(CypherResult {
+            keys,
+            records,
+            notices: rows.notices,
+        })
+    }
+}
+
+#[pymethods]
+impl CypherResult {
+    fn keys(&self) -> Vec<String> {
+        self.keys.as_ref().clone()
+    }
+
+    /// Every record as a dict.
+    fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let out = PyList::empty(py);
+        for r in &self.records {
+            out.append(r.get().data(py)?)?;
+        }
+        Ok(out)
+    }
+
+    /// The one record, or `None` when there is none. With more than one it warns and returns
+    /// the first; with `strict=True`, anything but exactly one record raises.
+    #[pyo3(signature = (strict=false))]
+    fn single(&self, py: Python<'_>, strict: bool) -> PyResult<Option<Py<Record>>> {
+        let n = self.records.len();
+        if strict && n != 1 {
+            return Err(ProgrammingError::new_err(format!(
+                "expected exactly one record, got {n}"
+            )));
+        }
+        if n > 1 {
+            let message = CString::new(format!(
+                "expected one record, got {n}: single() returns the first"
+            ))
+            .expect("no NUL");
+            PyErr::warn(py, py.get_type::<PyUserWarning>().as_any(), &message, 1)?;
+        }
+        Ok(self.records.first().map(|r| r.clone_ref(py)))
+    }
+
+    /// The records, as a new list.
+    #[getter]
+    fn records(&self, py: Python<'_>) -> Vec<Py<Record>> {
+        self.records.iter().map(|r| r.clone_ref(py)).collect()
+    }
+
+    /// The labels, relationship types, and properties the statement named that the mapping
+    /// does not have (they match nothing).
+    #[getter]
+    fn notices(&self) -> Vec<String> {
+        self.notices.clone()
+    }
+
+    fn __len__(&self) -> usize {
+        self.records.len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let list = PyList::new(py, self.records.iter().map(|r| r.clone_ref(py)))?;
+        Ok(list.as_any().try_iter()?.into_any())
+    }
+}
+
+/// Bumps [`FORKS`] in a child after `os.fork()`.
+#[pyfunction]
+fn _after_fork_in_child() {
+    FORKS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[pymodule]
+fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add("apilevel", "2.0")?;
+    // threads may share the module and connections; a connection runs one statement at a time
+    m.add("threadsafety", 2)?;
+    m.add("paramstyle", "qmark")?;
+    m.add("sqlite_version", rusqlite::version())?;
+    m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(_after_fork_in_child, m)?)?;
+    m.add_class::<Connection>()?;
+    m.add_class::<Cursor>()?;
+    m.add_class::<Transaction>()?;
+    m.add_class::<Record>()?;
+    m.add_class::<CypherResult>()?;
+    for (name, ty) in [
+        ("Warning", py.get_type::<Warning>()),
+        ("Error", py.get_type::<Error>()),
+        ("InterfaceError", py.get_type::<InterfaceError>()),
+        ("DatabaseError", py.get_type::<DatabaseError>()),
+        ("DataError", py.get_type::<DataError>()),
+        ("OperationalError", py.get_type::<OperationalError>()),
+        ("IntegrityError", py.get_type::<IntegrityError>()),
+        ("InternalError", py.get_type::<InternalError>()),
+        ("ProgrammingError", py.get_type::<ProgrammingError>()),
+        ("NotSupportedError", py.get_type::<NotSupportedError>()),
+    ] {
+        m.add(name, ty)?;
+    }
+    let os = py.import("os")?;
+    if os.hasattr("register_at_fork")? {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("after_in_child", m.getattr("_after_fork_in_child")?)?;
+        os.call_method("register_at_fork", (), Some(&kwargs))?;
+    }
+    Ok(())
+}

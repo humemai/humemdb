@@ -623,3 +623,80 @@ fn the_cache_evicts_the_least_recently_used() {
     db.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
     assert_eq!(db.cache_stats().hits, 2);
 }
+
+#[test]
+fn an_owned_transaction_commits_rolls_back_and_gives_the_writer_back() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("CREATE TABLE t(x INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+    assert_eq!(
+        one(&tx.cypher("MATCH (n:t) RETURN count(n) AS c", &[]).unwrap()),
+        Value::from(1)
+    );
+    // the Database from the holding thread fails instead of waiting for itself
+    assert!(matches!(
+        db.execute("INSERT INTO t VALUES (9)", &[]),
+        Err(Error::Misuse(_))
+    ));
+    tx.commit().unwrap();
+    assert_eq!(count(&db, "t"), Value::from(1));
+    // rolled back explicitly, by a drop, and after a statement that ended it
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+    tx.rollback().unwrap();
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (3)", &[]).unwrap();
+    drop(tx);
+    let tx = db.begin().unwrap();
+    assert!(matches!(tx.execute_batch("COMMIT"), Err(Error::Misuse(_))));
+    drop(tx);
+    assert_eq!(count(&db, "t"), Value::from(1));
+    db.execute("INSERT INTO t VALUES (4)", &[]).unwrap();
+    assert_eq!(count(&db, "t"), Value::from(2));
+}
+
+#[test]
+fn an_owned_transaction_ends_on_another_thread_while_writers_wait() {
+    let file = TempFile::new("owned");
+    let db = Database::open(&file.0).unwrap();
+    db.execute("CREATE TABLE t(x INTEGER)", &[]).unwrap();
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+    let (sent, got) = mpsc::channel();
+    let other = db.clone();
+    let writer = std::thread::spawn(move || {
+        other.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+        sent.send(()).unwrap();
+    });
+    // the other writer waits; a read sees the last commit
+    assert!(got.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(count(&db, "t"), Value::from(0));
+    std::thread::spawn(move || tx.commit())
+        .join()
+        .unwrap()
+        .unwrap();
+    got.recv_timeout(Duration::from_secs(5)).unwrap();
+    writer.join().unwrap();
+    assert_eq!(count(&db, "t"), Value::from(2));
+}
+
+#[test]
+fn rows_carry_changes_for_sql_and_column_types_for_cypher() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE ev(id INTEGER PRIMARY KEY, name TEXT, at INTEGER)")
+        .unwrap();
+    let r = db
+        .query("INSERT INTO ev(name, at) VALUES ('a', 1), ('b', 2)", &[])
+        .unwrap();
+    assert_eq!((r.changes, r.last_insert_rowid), (Some(2), Some(2)));
+    let r = db.query("SELECT count(*) FROM ev", &[]).unwrap();
+    assert_eq!((r.changes, r.types.len()), (None, 0));
+    let r = db.query("CREATE TABLE other(x)", &[]).unwrap();
+    assert_eq!(r.changes, None);
+    let r = db
+        .cypher("MATCH (e:ev) RETURN e.name AS name, e.at AS at", &[])
+        .unwrap();
+    assert_eq!(r.types, vec![humemdb::Type::String, humemdb::Type::Integer]);
+}

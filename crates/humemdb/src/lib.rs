@@ -12,7 +12,9 @@
 //! (on a file), anything else on the writer. [`Database::transaction`] runs a closure on the
 //! writer in one transaction that SQL and Cypher share, committed when the closure returns `Ok`
 //! and rolled back when it returns `Err` or panics; the [`Transaction`] it hands the closure
-//! reads the transaction's own writes.
+//! reads the transaction's own writes. [`Database::begin`] begins the same transaction as an
+//! [`OwnedTransaction`] value, for a binding that cannot pass a closure (Python's
+//! `with conn.transaction():`).
 //!
 //! HumemDB always runs its own bundled SQLite (3.54.1), with FTS5 and `vec1` built in, so
 //! keyword and vector search never load an extension. Cypher compiles with `humemdb-cypher`
@@ -57,7 +59,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use humemdb_cypher::resolve::{Notice, Type};
+use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::{Access, CheckedValue, Dialect, Program, REFUSAL_PREFIX, Step};
 use rusqlite::types::ValueRef;
 
@@ -65,6 +67,8 @@ pub use cache::CacheStats;
 use cache::{Cache, MappingVersion};
 pub use error::Error;
 pub use humemdb_cypher::mapping::Mapping;
+/// The Cypher type of a result column, from the compiled program ([`Rows::types`]).
+pub use humemdb_cypher::resolve::Type;
 pub use value::Value;
 
 /// The crate name.
@@ -125,6 +129,15 @@ pub struct Rows {
     /// For Cypher: the labels, relationship types, and properties that the mapping does not
     /// have, which match nothing (as Neo4j notifies them).
     pub notices: Vec<String>,
+    /// For Cypher: the type of each column, from the compiled program. A date or a datetime
+    /// comes as ISO-8601 text in a [`Type::Date`] or [`Type::DateTime`] column, and inside a
+    /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
+    pub types: Vec<Type>,
+    /// For SQL that starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`: the rows it
+    /// changed (SQLite's `sqlite3_changes`). `None` for other statements.
+    pub changes: Option<u64>,
+    /// For the same statements: SQLite's `sqlite3_last_insert_rowid` on the writer after it.
+    pub last_insert_rowid: Option<i64>,
 }
 
 /// One database: a file, or a database in memory that lives as long as a clone of this handle.
@@ -184,6 +197,19 @@ fn starts_as_read(sql: &str) -> bool {
         .take_while(char::is_ascii_alphabetic)
         .collect();
     ["select", "with", "values"]
+        .iter()
+        .any(|w| word.eq_ignore_ascii_case(w))
+}
+
+/// Whether the text starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`, the statements
+/// whose changed rows [`Rows::changes`] counts (as Python's `sqlite3` counts them).
+fn starts_as_change(sql: &str) -> bool {
+    let word: String = sql
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
+    ["insert", "update", "delete", "replace"]
         .iter()
         .any(|w| word.eq_ignore_ascii_case(w))
 }
@@ -321,6 +347,23 @@ impl Database {
         Ok(value)
     }
 
+    /// Begin a transaction that owns the writer until [`OwnedTransaction::commit`] or
+    /// [`OwnedTransaction::rollback`], or until it is dropped, which rolls back: the same
+    /// transaction as [`Database::transaction`], for a caller that cannot pass a closure, such as
+    /// Python's `with conn.transaction():`. Prefer the closure in Rust. Until it ends, a call on
+    /// the `Database` from this thread that needs the writer fails with [`Error::Misuse`].
+    pub fn begin(&self) -> Result<OwnedTransaction> {
+        let conn = self.writer()?.into_inner();
+        // dropped on an error below, it goes back to the pool
+        let tx = OwnedTransaction {
+            shared: self.shared.clone(),
+            conn: Some(conn),
+        };
+        tx.conn().begin()?;
+        *lock(&self.shared.holder) = Some(std::thread::current().id());
+        Ok(tx)
+    }
+
     /// The counts of the program cache, shared by every clone of the handle.
     pub fn cache_stats(&self) -> CacheStats {
         lock(&self.shared.programs).stats()
@@ -418,6 +461,85 @@ impl Transaction<'_> {
     }
 }
 
+/// A transaction from [`Database::begin`] that owns the writer and a clone of the handle, so
+/// that it can outlive the call that began it. It runs SQL and Cypher as [`Transaction`] does,
+/// and it is `Send`: it may end on another thread than the one that began it.
+pub struct OwnedTransaction {
+    shared: Arc<Shared>,
+    /// The writer, taken out of its pool; `None` only inside `drop`.
+    conn: Option<Connection>,
+}
+
+impl std::fmt::Debug for OwnedTransaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedTransaction")
+            .field("target", &self.shared.target)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OwnedTransaction {
+    fn conn(&self) -> &Connection {
+        self.conn
+            .as_ref()
+            .expect("held until the transaction is dropped")
+    }
+
+    fn tx(&self) -> Transaction<'_> {
+        Transaction {
+            conn: self.conn(),
+            shared: &self.shared,
+        }
+    }
+
+    /// Run one SQL statement that returns no rows; the number of rows it changed.
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        self.tx().execute(sql, params)
+    }
+
+    /// Run SQL statements separated by semicolons, without parameters.
+    pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        self.tx().execute_batch(sql)
+    }
+
+    /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
+    pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.tx().query(sql, params)
+    }
+
+    /// Run one Cypher statement in the transaction, as [`Transaction::cypher`].
+    pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        self.tx().cypher(query, params)
+    }
+
+    /// Commit, and give the writer back. A failed commit rolls back.
+    pub fn commit(self) -> Result<()> {
+        let conn = self.conn();
+        if conn.in_transaction() {
+            conn.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Roll back, and give the writer back.
+    pub fn rollback(self) -> Result<()> {
+        let conn = self.conn();
+        if conn.in_transaction() {
+            conn.rollback()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedTransaction {
+    fn drop(&mut self) {
+        // the mark goes first: once the writer is back, another thread may take it and mark
+        // itself
+        *lock(&self.shared.holder) = None;
+        self.shared.writer.put(self.conn.take());
+    }
+}
+
 /// Marks the thread that holds the writer in a transaction block, until dropped.
 struct Holder<'a>(&'a Mutex<Option<ThreadId>>);
 
@@ -491,6 +613,20 @@ impl Pool {
                 .unwrap_or_else(PoisonError::into_inner);
         }
     }
+
+    /// Take back a lent connection: it rolls back a transaction left open (an error or a
+    /// panic) and goes back to the pool, or is closed when the rollback fails. `None` is a
+    /// connection that was lost.
+    fn put(&self, conn: Option<Connection>) {
+        let conn = conn.filter(|c| !c.in_transaction() || c.rollback().is_ok());
+        let mut idle = lock(&self.idle);
+        match conn {
+            Some(c) => idle.conns.push(c),
+            None => idle.open -= 1,
+        }
+        drop(idle);
+        self.freed.notify_one();
+    }
 }
 
 /// A connection lent by a [`Pool`]. Dropped, it rolls back a transaction left open (an error
@@ -508,19 +644,18 @@ impl std::ops::Deref for Lease<'_> {
     }
 }
 
+impl Lease<'_> {
+    /// The connection, still counted as lent: whoever takes it gives it back with
+    /// [`Pool::put`].
+    fn into_inner(self) -> Connection {
+        let mut lease = std::mem::ManuallyDrop::new(self);
+        lease.slot.take().expect("held until the lease is dropped")
+    }
+}
+
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let conn = self
-            .slot
-            .take()
-            .filter(|c| !c.in_transaction() || c.rollback().is_ok());
-        let mut idle = lock(&self.pool.idle);
-        match conn {
-            Some(c) => idle.conns.push(c),
-            None => idle.open -= 1,
-        }
-        drop(idle);
-        self.pool.freed.notify_one();
+        self.pool.put(self.slot.take());
     }
 }
 
@@ -592,7 +727,7 @@ fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
     Ok(Rows {
         columns,
         rows: out,
-        notices: Vec::new(),
+        ..Rows::default()
     })
 }
 
@@ -648,7 +783,12 @@ impl Connection {
     }
 
     fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        rows(&mut self.conn.prepare(sql)?, params)
+        let mut out = rows(&mut self.conn.prepare(sql)?, params)?;
+        if starts_as_change(sql) {
+            out.changes = Some(self.conn.changes());
+            out.last_insert_rowid = Some(self.conn.last_insert_rowid());
+        }
+        Ok(out)
     }
 
     /// Start a transaction that SQL and Cypher share, taking the write lock at once
@@ -873,6 +1013,8 @@ impl Connection {
             columns: program.columns.iter().map(|c| c.name.clone()).collect(),
             rows,
             notices: program.notes.iter().map(notice).collect(),
+            types: program.columns.iter().map(|c| c.ty.clone()).collect(),
+            ..Rows::default()
         })
     }
 }

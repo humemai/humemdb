@@ -1,0 +1,43 @@
+# The Python package humemdb: the Rust crate in this directory built by maturin as one abi3 wheel
+# per platform for CPython 3.11 and later (docs/README.md, decided 2026-12-01). Tests:
+#   uv run pytest
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "humemdb"
+version = "0.0.0"
+description = "An embedded database for agent memory: one SQLite file, SQL and Cypher in the same transactions (pre-alpha, unstable API)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Database",
+]
+
+[project.urls]
+Repository = "https://github.com/humemai/humemdb"
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.maturin]
+module-name = "humemdb._humemdb"
+python-source = "python"
+
+[tool.uv]
+# rebuild the extension when the Rust code changes, not only this file
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../humemdb/src/**/*.rs" },
+    { file = "../humemdb-cypher/src/**/*.rs" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

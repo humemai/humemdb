@@ -1,0 +1,78 @@
+import pytest
+
+import humemdb
+
+
+def test_values_round_trip(mem):
+    mem.execute("CREATE TABLE v(i INTEGER, f REAL, s TEXT, b BLOB, n TEXT, t INTEGER)")
+    row = (2**62, 1.5, "héllo", b"\x00\x01", None)
+    mem.execute("INSERT INTO v VALUES (?, ?, ?, ?, ?, ?)", (*row, True))
+    assert mem.execute("SELECT * FROM v").fetchone() == (*row, 1)
+    with pytest.raises(humemdb.DataError, match="64"):
+        mem.execute("SELECT ?", (2**64,))
+    with pytest.raises(humemdb.ProgrammingError, match="not supported"):
+        mem.execute("SELECT ?", (object(),))
+
+
+def test_cursor_follows_pep_249(mem):
+    cur = mem.cursor()
+    assert cur.connection is not None
+    assert cur.description is None and cur.rowcount == -1 and cur.arraysize == 1
+    cur.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)")
+    assert cur.execute("INSERT INTO t(name) VALUES (?)", ("a",)) is cur
+    assert (cur.rowcount, cur.lastrowid) == (1, 1)
+    cur.executemany("INSERT INTO t(name) VALUES (?)", [("b",), ("c",), ("d",)])
+    assert (cur.rowcount, cur.lastrowid) == (3, 4)
+    cur.execute("UPDATE t SET name = upper(name) WHERE id > ?", [2])
+    assert cur.rowcount == 2
+    cur.execute("SELECT id, name FROM t ORDER BY id")
+    assert [d[0] for d in cur.description] == ["id", "name"]
+    assert all(len(d) == 7 for d in cur.description)
+    assert cur.rowcount == -1
+    assert cur.fetchone() == (1, "a")
+    assert cur.fetchmany() == [(2, "b")]
+    cur.arraysize = 5
+    assert cur.fetchmany() == [(3, "C"), (4, "D")]
+    assert cur.fetchone() is None and cur.fetchall() == []
+    assert list(mem.execute("SELECT id FROM t WHERE id < 3 ORDER BY id")) == [(1,), (2,)]
+    cur.execute("DELETE FROM t WHERE id = 4")
+    assert cur.rowcount == 1
+    cur.setinputsizes([None])
+    cur.setoutputsize(10)
+    cur.close()
+    with pytest.raises(humemdb.ProgrammingError, match="closed cursor"):
+        cur.fetchall()
+
+
+def test_executemany_is_one_transaction(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+    with pytest.raises(humemdb.IntegrityError):
+        mem.executemany("INSERT INTO t VALUES (?)", [(1,), (2,), (1,)])
+    assert mem.execute("SELECT count(*) FROM t").fetchone() == (0,)
+
+
+def test_executescript_and_one_statement_per_execute(mem):
+    mem.executescript("CREATE TABLE a(x); BEGIN; INSERT INTO a VALUES (1); COMMIT;")
+    assert mem.execute("SELECT x FROM a").fetchall() == [(1,)]
+    with pytest.raises(humemdb.ProgrammingError, match="one statement"):
+        mem.execute("SELECT 1; SELECT 2")
+
+
+def test_errors_map_to_pep_249(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+    mem.execute("INSERT INTO t VALUES (1)")
+    with pytest.raises(humemdb.IntegrityError, match="UNIQUE"):
+        mem.execute("INSERT INTO t VALUES (1)")
+    with pytest.raises(humemdb.OperationalError, match="no such table"):
+        mem.execute("SELECT * FROM nope")
+    with pytest.raises(humemdb.OperationalError, match="syntax error"):
+        mem.execute("SELEC 1")
+    with pytest.raises(humemdb.ProgrammingError):
+        mem.execute("SELECT ?, ?", (1,))
+    with pytest.raises(humemdb.ProgrammingError, match="qmark"):
+        mem.execute("SELECT :x", {"x": 1})
+    with pytest.raises(humemdb.ProgrammingError, match="Database::transaction|transaction"):
+        mem.execute("BEGIN")
+    # the failed BEGIN left nothing open
+    assert not mem.in_transaction
+    mem.execute("INSERT INTO t VALUES (2)")

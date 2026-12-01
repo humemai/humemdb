@@ -118,6 +118,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "humemdb-crash"
+version = "0.0.0"
+dependencies = [
+ "humemdb",
+ "serde_json",
+]
+
+[[package]]
 name = "humemdb-cypher"
 version = "0.0.0"
 dependencies = [

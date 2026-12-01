@@ -1,0 +1,52 @@
+name: crash
+
+# The long crash run of #18 (docs/research/crash-testing.md): a release build of the harness in
+# bench/crash and 3000 SIGKILLs with a new seed each night, the seed in the report. The short
+# run with a fixed seed is a test of `cargo test --workspace` in ci.yml. The schedule runs in
+# humemai/humemdb only; anyone can run it by hand (workflow_dispatch) with another count or seed.
+# A failing run keeps its directory (the database, the side log, the worker's last error) as an
+# artifact.
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      kills:
+        description: kills
+        default: "3000"
+      seed:
+        description: seed (empty for the clock)
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crash
+  cancel-in-progress: false
+
+jobs:
+  long:
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: Build
+        run: cargo build --release --locked -p humemdb-crash
+      - name: Kill and check
+        env:
+          KILLS: ${{ inputs.kills || '3000' }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          set -o pipefail
+          ./target/release/humemdb-crash run --kills "$KILLS" ${SEED:+--seed "$SEED"} --dir "$RUNNER_TEMP/crash" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-run
+          path: ${{ runner.temp }}/crash
+          if-no-files-found: ignore

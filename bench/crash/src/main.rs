@@ -1,0 +1,96 @@
+//! The crash test of HumemDB (#18): `run` is the driver, `worker` the process it kills.
+//! See the crate documentation (`src/lib.rs`) and `docs/research/crash-testing.md`.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use humemdb_crash::{Config, WorkerArgs, run, worker};
+
+const USAGE: &str = "usage:
+  humemdb-crash run [--seed N] [--kills N] [--dir PATH] [--sweep-every N] [--keep]
+      kill a worker N times (default 1000) and check the invariants after each kill; prints a
+      JSON report and exits 1 when an invariant fails, keeping the directory. The seed defaults
+      to the clock and is in the report; --dir defaults to a new directory under the system
+      temporary directory, removed after a passing run unless --keep.
+  humemdb-crash worker --dir PATH --seed N [--stop POINT --at COMMIT] [--max N]
+      the process the driver starts and kills";
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
+fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>, String> {
+    flag(args, name)
+        .map(|v| v.parse().map_err(|_| format!("{name} {v}: not a number")))
+        .transpose()
+}
+
+fn worker_main(args: &[String]) -> Result<ExitCode, String> {
+    let dir = flag(args, "--dir").ok_or("--dir is required")?;
+    let seed = number(args, "--seed")?.ok_or("--seed is required")?;
+    let stop = match (flag(args, "--stop"), number(args, "--at")?) {
+        (Some(p), Some(at)) => Some((p.to_owned(), at)),
+        (None, None) => None,
+        _ => return Err("--stop and --at go together".into()),
+    };
+    let max = number(args, "--max")?.unwrap_or(1_000_000);
+    worker(&WorkerArgs {
+        dir: dir.into(),
+        seed,
+        stop,
+        max,
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_main(args: &[String]) -> Result<ExitCode, String> {
+    let seed = match number(args, "--seed")? {
+        Some(s) => s,
+        None => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos() as u64,
+    };
+    let dir: PathBuf = match flag(args, "--dir") {
+        Some(d) => d.into(),
+        None => std::env::temp_dir().join(format!("humemdb-crash-{seed}")),
+    };
+    let config = Config {
+        seed,
+        kills: number(args, "--kills")?.unwrap_or(1000),
+        dir: dir.clone(),
+        worker: std::env::current_exe().map_err(|e| e.to_string())?,
+        sweep_every: number(args, "--sweep-every")?.unwrap_or(50),
+    };
+    let report = run(&config)?;
+    let json = serde_json::to_string_pretty(&report.to_json()).map_err(|e| e.to_string())?;
+    println!("{json}");
+    if !report.failures.is_empty() {
+        eprintln!("kept {}", dir.display());
+        return Ok(ExitCode::FAILURE);
+    }
+    if !args.iter().any(|a| a == "--keep") {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out = match args.first().map(String::as_str) {
+        Some("worker") => worker_main(&args[1..]),
+        Some("run") => run_main(&args[1..]),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    out.unwrap_or_else(|e| {
+        eprintln!("humemdb-crash: {e}");
+        ExitCode::from(2)
+    })
+}

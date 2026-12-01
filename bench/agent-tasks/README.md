@@ -149,7 +149,7 @@ Comparison: columns by position (names are ignored), rows in order only where th
 | datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such node property |
 | search indexes | HumemDB's `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` |
 
-In CI the reference statements stand in for the replies. Every reference SQL statement without a vector search must give the expected result. Those with one call `cosine()`, which `validate.py` adds to SQLite and HumemDB does not have, so they may be refused. Every reference Cypher write must be refused with `NotSupportedError` until writes are built, and right after that. These checks test the runner. They are not a score.
+In CI the reference statements stand in for the replies. Every reference SQL statement without a vector search must give the expected result. Those with one call `cosine()`, which `validate.py` adds to SQLite and HumemDB does not have, so they may be refused. While no reference Cypher write gives the expected state, which is so until writes are built, every one must be refused with `NotSupportedError`. These checks test the runner. They are not a score.
 
 ### What HumemDB cannot set up today
 

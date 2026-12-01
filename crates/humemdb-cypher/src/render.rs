@@ -13,6 +13,11 @@ pub enum Dialect {
     Sqlite,
 }
 
+/// The characters that Neo4j's `trim()`, `ltrim()`, and `rtrim()` remove, Java's
+/// `Character.isWhitespace`: tab to carriage return, the file to unit separators, and Unicode's
+/// space, line, and paragraph separators but the non-breaking spaces U+00A0, U+2007, and U+202F.
+const WHITESPACE: &str = "char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)";
+
 /// The one quoting function for identifiers: double quotes, a double quote inside doubled.
 pub fn quote(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
@@ -559,9 +564,9 @@ impl Renderer {
         match f {
             SqlFn::Lower => named("lower"),
             SqlFn::Upper => named("upper"),
-            SqlFn::Trim => named("trim"),
-            SqlFn::LTrim => named("ltrim"),
-            SqlFn::RTrim => named("rtrim"),
+            SqlFn::Trim => format!("trim({}, {WHITESPACE})", a(0)),
+            SqlFn::LTrim => format!("ltrim({}, {WHITESPACE})", a(0)),
+            SqlFn::RTrim => format!("rtrim({}, {WHITESPACE})", a(0)),
             SqlFn::Abs => named("abs"),
             SqlFn::Coalesce => named("coalesce"),
             SqlFn::Length => named("length"),

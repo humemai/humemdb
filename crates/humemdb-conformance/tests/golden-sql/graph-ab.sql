@@ -333,3 +333,24 @@ SELECT CASE WHEN ("m7"."c5" IS NULL) THEN NULL ELSE 1.0 END AS "c8" FROM (SELECT
 -- query
 SELECT CASE WHEN ("m7"."c5" IS NULL) THEN NULL ELSE 1.0 END AS "c8", CASE WHEN (2 IS NULL) THEN NULL ELSE 1.0 END AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
 
+-- case hunt.trim_tab_literal (fixture toy)
+-- query
+SELECT trim('	x
+', char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c1";
+
+-- case hunt.trim_tab_param (fixture toy)
+-- query, binds ?1=$s
+SELECT trim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c1";
+
+-- case hunt.ltrim_tab (fixture toy)
+-- query, binds ?1=$s
+SELECT ltrim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c1";
+
+-- case hunt.rtrim_newline (fixture toy)
+-- query, binds ?1=$s
+SELECT rtrim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c1";
+
+-- case hunt.trim_unicode_space (fixture toy)
+-- query, binds ?1=$s, ?2=$s, ?3=$s
+SELECT trim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c1", ltrim(?2, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c2", rtrim(?3, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c3";
+

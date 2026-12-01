@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use super::linking::{EndKey, Fill, Linked};
+use super::linking::{EndKey, Fill, Link, Linked};
 use super::removal::joined;
 use super::{
     Compiled, Created, Expr, HELD_SQL, Host, Insert, Item, RowCheck, Stopped, Update, Writer,

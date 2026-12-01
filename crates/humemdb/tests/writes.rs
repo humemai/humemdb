@@ -1764,3 +1764,210 @@ fn a_merge_takes_what_the_table_can_hold_or_changes_nothing() {
     }
     assert_eq!(count(&db, "doc"), Value::from(1));
 }
+
+const GRAPH: &str = "
+CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, city_id INTEGER REFERENCES city(id));
+CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES person(id), b INTEGER NOT NULL REFERENCES person(id), since INTEGER);
+INSERT INTO city VALUES (1, 'Delft'), (2, 'Utrecht');
+INSERT INTO person VALUES (1, 'Ada', NULL), (2, 'Alan', NULL), (3, 'Grace', 1);
+";
+
+fn graph() -> (TempFile, Database) {
+    let file = TempFile::new();
+    let db = Database::open(&file.0).unwrap();
+    db.execute_batch(GRAPH).unwrap();
+    (file, db)
+}
+
+fn merge_rel_refused(db: &Database, query: &str) -> String {
+    match db.cypher(query, &[]) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.merge.rel", "{query}: {fix}");
+            fix
+        }
+        other => panic!("{query}: expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_merge_of_a_relationship_finds_it_or_makes_it_as_create_would() {
+    let (_file, db) = graph();
+    let knows = "MATCH (a:person {id: $a}), (b:person {id: $b}) \
+                 MERGE (a)-[r:knows {since: $since}]->(b) \
+                 ON MATCH SET r.since = r.since + 100 \
+                 RETURN r.since AS since";
+    let pair = |a, b, since| {
+        [
+            ("a", Value::from(a)),
+            ("b", Value::from(b)),
+            ("since", Value::from(since)),
+        ]
+    };
+    let made = db.cypher(knows, &pair(1, 2, 2020)).unwrap();
+    assert_eq!(made.rows, vec![vec![Value::from(2020)]]);
+    let counters = made.counters.unwrap();
+    assert_eq!(
+        (counters.relationships_created, counters.properties_set),
+        (1, 1)
+    );
+    // the same relationship is found, and ON MATCH SET runs
+    let found = db.cypher(knows, &pair(1, 2, 2020)).unwrap();
+    assert_eq!(found.rows, vec![vec![Value::from(2120)]]);
+    let counters = found.counters.unwrap();
+    assert_eq!(
+        (counters.relationships_created, counters.properties_set),
+        (0, 1)
+    );
+    // another value, another direction, another pair: a new relationship each
+    db.cypher(knows, &pair(1, 2, 1999)).unwrap();
+    db.cypher(knows, &pair(2, 1, 2020)).unwrap();
+    assert_eq!(count(&db, "knows"), Value::from(3));
+    // rows that repeat a pair make it once
+    let rows = Value::List(vec![Value::from(3), Value::from(3), Value::from(3)]);
+    let repeated = db
+        .cypher(
+            "UNWIND $ids AS i MATCH (a:person {id: 3}), (b:person {id: 1}) \
+             MERGE (a)-[r:knows]->(b) RETURN count(r) AS n",
+            &[("ids", rows)],
+        )
+        .unwrap();
+    assert_eq!(repeated.rows, vec![vec![Value::from(3)]]);
+    assert_eq!(count(&db, "knows"), Value::from(4));
+    // a foreign key relationship is filled, found, and not added twice
+    let lives = |person, city| {
+        db.cypher(
+            "MATCH (p:person {id: $p}), (c:city {id: $c}) MERGE (p)-[:city]->(c)",
+            &[("p", Value::from(person)), ("c", Value::from(city))],
+        )
+    };
+    assert_eq!(
+        lives(1, 2).unwrap().counters.unwrap().relationships_created,
+        1
+    );
+    assert_eq!(
+        lives(1, 2).unwrap().counters.unwrap().relationships_created,
+        0
+    );
+    let second = match lives(1, 1) {
+        Err(Error::Refused { fix, .. }) => fix,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        second.contains("already holds a city relationship"),
+        "{second}"
+    );
+    assert_eq!(
+        db.query("SELECT city_id FROM person WHERE id = 1", &[])
+            .unwrap()
+            .rows,
+        vec![vec![Value::from(2)]]
+    );
+}
+
+#[test]
+fn a_merge_of_a_relationship_between_nodes_that_are_not_bound_is_refused_or_raises() {
+    let (_file, db) = graph();
+    for (query, names) in [
+        (
+            "MATCH (a:person {id: 1}) MERGE (a)-[:knows]-(b:person {id: 2})",
+            "bound before",
+        ),
+        (
+            "MATCH (a:person {id: 1}), (b:person {id: 2}) MERGE (a)-[:knows]-(b)",
+            "without a direction",
+        ),
+        (
+            "MATCH (a:person {id: 1}), (b:person {id: 2}) MERGE (a:person)-[:knows]->(b)",
+            "bound before",
+        ),
+        (
+            "MATCH (a:person {id: 1}), (b:person {id: 2}) MERGE (a)-[:knows]->(b)-[:knows]->(a)",
+            "one relationship between two nodes",
+        ),
+        (
+            "MATCH (a:person {id: 1}), (c:city {id: 1}) MERGE (a)-[r:city]->(c) ON MATCH SET r.since = 1",
+            "holds no property",
+        ),
+    ] {
+        let fix = merge_rel_refused(&db, query);
+        assert!(fix.contains(names), "{query}: {fix}");
+    }
+    // a missing end raises as Neo4j does, and a null in the pattern too
+    match db.cypher(
+        "MATCH (a:person {id: 1}) OPTIONAL MATCH (b:person {id: 99}) MERGE (a)-[:knows]->(b)",
+        &[],
+    ) {
+        Err(Error::Statement { code, .. }) => assert!(code.ends_with("ArgumentError"), "{code}"),
+        other => panic!("{other:?}"),
+    }
+    match db.cypher(
+        "MATCH (a:person {id: 1}), (b:person {id: 2}) MERGE (a)-[:knows {since: null}]->(b)",
+        &[],
+    ) {
+        Err(Error::Statement { code, .. }) => assert!(code.ends_with("SemanticError"), "{code}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&db, "knows"), Value::from(0));
+}
+
+#[test]
+fn two_writers_that_merge_one_relationship_make_it_once() {
+    const ROUNDS: i64 = 60;
+    let (file, db) = graph();
+    let other = Database::open(&file.0).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let made: u64 = std::thread::scope(|s| {
+        let writers: Vec<_> = [&db, &other]
+            .into_iter()
+            .map(|db| {
+                let start = &start;
+                s.spawn(move || {
+                    start.wait();
+                    (0..ROUNDS)
+                        .map(|i| {
+                            let rows = db
+                                .cypher(
+                                    "MATCH (a:person {id: 1}), (b:person {id: 2}) \
+                                     MERGE (a)-[r:knows {since: $i}]->(b)",
+                                    &[("i", Value::from(i))],
+                                )
+                                .unwrap();
+                            rows.counters.unwrap().relationships_created
+                        })
+                        .sum::<u64>()
+                })
+            })
+            .collect();
+        writers.into_iter().map(|w| w.join().unwrap()).sum()
+    });
+    assert_eq!(made, ROUNDS as u64);
+    assert_eq!(count(&db, "knows"), Value::from(ROUNDS));
+    let distinct = db
+        .query("SELECT count(DISTINCT since) FROM knows", &[])
+        .unwrap();
+    assert_eq!(distinct.rows[0][0], Value::from(ROUNDS));
+}
+
+#[test]
+fn a_merge_that_would_add_a_second_relationship_to_a_table_that_holds_one_is_refused() {
+    let (_file, db) = graph();
+    db.execute_batch("CREATE UNIQUE INDEX knows_pair ON knows(a, b)")
+        .unwrap();
+    let merge = |since: i64| {
+        db.cypher(
+            "MATCH (a:person {id: 1}), (b:person {id: 2}) MERGE (a)-[:knows {since: $since}]->(b)",
+            &[("since", Value::from(since))],
+        )
+    };
+    assert_eq!(merge(1).unwrap().counters.unwrap().relationships_created, 1);
+    assert_eq!(merge(1).unwrap().counters.unwrap().relationships_created, 0);
+    match merge(2) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.merge.rel");
+            assert!(fix.contains("one relationship for each value of"), "{fix}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&db, "knows"), Value::from(1));
+}

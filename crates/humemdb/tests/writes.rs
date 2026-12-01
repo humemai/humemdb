@@ -318,10 +318,6 @@ fn every_write_case_keeps_its_outcome_through_the_database() {
     let mut answered = 0;
     for case in &suite.cases {
         let outcome = &recorded[&case.id];
-        // the known wrong cases are the parser's (#246)
-        if outcome == "wrong" {
-            continue;
-        }
         answered += usize::from(outcome == "same answer");
         if let Err(why) = check(case, &suite.fixtures[&case.fixture], outcome) {
             differ.push(format!("{}: {why}", case.id));

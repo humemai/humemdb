@@ -94,6 +94,58 @@ pub(super) fn unparsed(text: &str) -> Option<Result<Statement, super::Error>> {
     None
 }
 
+/// decypher 0.4.1 does not read the variable scope clause of a subquery, `CALL (x) { ... }`, which
+/// Neo4j takes (#246). A statement that does not parse and holds one is refused as the older
+/// `CALL { ... }` is: with `ext.in_transactions` when `IN TRANSACTIONS` follows the braces, else
+/// with `ext.call_subquery`. The scope clause holds variable names only, so it ends at the first
+/// `)`. Read from the tokens of the lexer, which the parse error does not stop.
+pub(super) fn unparsed_call(text: &str) -> Option<super::Error> {
+    let toks = tokens(text);
+    for (i, call) in toks.iter().enumerate() {
+        if !call.is("CALL") || !toks.get(i + 1).is_some_and(|t| t.is("(")) {
+            continue;
+        }
+        let Some(close) = toks[i + 2..].iter().position(|t| t.is(")")) else {
+            continue;
+        };
+        let open = i + 2 + close + 1;
+        if !toks.get(open).is_some_and(|t| t.is("{")) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = None;
+        for (j, t) in toks.iter().enumerate().skip(open) {
+            if t.is("{") {
+                depth += 1;
+            } else if t.is("}") {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(j);
+                    break;
+                }
+            }
+        }
+        let batched = end.and_then(|j| {
+            let (a, b) = (toks.get(j + 1)?, toks.get(j + 2)?);
+            (a.is("IN") && b.is("TRANSACTIONS")).then_some(a.span)
+        });
+        let refusal = match batched {
+            Some(span) => Refusal::Feature(
+                "ext.in_transactions",
+                span,
+                Some("send the batches from the host, one transaction each"),
+            ),
+            None => Refusal::Feature(
+                "ext.call_subquery",
+                Span::new(call.span.start, toks[open].span.end),
+                Some("write the subquery as MATCH and WITH clauses"),
+            ),
+        };
+        return Some(to_error(text, refusal));
+    }
+    None
+}
+
 /// A read, or one of the schema commands that version 0 builds.
 pub(super) fn lower_statement(text: &str, q: &decypher::Query) -> R<Statement> {
     match q.statements.as_slice() {

@@ -30,12 +30,10 @@ fn main() -> Result<(), String> {
         .iter()
         .filter(|r| r.outcome == "failed")
         .map(|r| format!("tck {}: {}", r.id, r.detail));
-    let writes = write_suite
-        .cases
+    let writes = written
         .iter()
-        .zip(&written)
-        .filter(|(c, r)| r.outcome == Outcome::Wrong && !writes::known_wrong(c, &r.detail))
-        .map(|(_, r)| format!("{}/{}: {}", r.suite, r.id, r.detail));
+        .filter(|r| r.outcome == Outcome::Wrong)
+        .map(|r| format!("{}/{}: {}", r.suite, r.id, r.detail));
     let wrong: Vec<String> = cases.chain(failed).chain(writes).collect();
     if wrong.is_empty() {
         return Ok(());

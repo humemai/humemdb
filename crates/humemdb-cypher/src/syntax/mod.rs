@@ -187,14 +187,22 @@ impl Frontend for Decypher {
     }
 
     fn parse(&self, text: &str) -> Result<ast::Query, Error> {
-        let tree = decypher_tree(text)?;
+        let tree = match decypher_tree(text) {
+            Ok(tree) => tree,
+            Err(e) => return Err(from_decypher::unparsed_call(text).unwrap_or(e)),
+        };
         from_decypher::lower(&tree).map_err(|r| from_decypher::to_error(text, r))
     }
 
     fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
         let tree = match decypher_tree(text) {
             Ok(tree) => tree,
-            Err(e) => return from_decypher::unparsed(text).unwrap_or(Err(e)),
+            Err(e) => {
+                if let Some(parsed) = from_decypher::unparsed(text) {
+                    return parsed;
+                }
+                return Err(from_decypher::unparsed_call(text).unwrap_or(e));
+            }
         };
         from_decypher::lower_statement(text, &tree).map_err(|r| from_decypher::to_error(text, r))
     }
@@ -435,8 +443,20 @@ mod tests {
             ("MATCH (a) WHERE a:Person RETURN a", "ext.label_predicate"),
             ("RETURN [1, 2, 3][0..1]", "ext.list_slice"),
             (
-                // `CALL (a) { .. }` is newer Neo4j syntax that decypher 0.4.1 rejects
                 "MATCH (a) CALL { WITH a RETURN 1 AS one } RETURN one",
+                "ext.call_subquery",
+            ),
+            (
+                // the scope clause is newer Neo4j syntax that decypher 0.4.1 rejects (#246)
+                "MATCH (a) CALL (a) { RETURN a.x AS one } RETURN one",
+                "ext.call_subquery",
+            ),
+            (
+                "MATCH (n:Chunk) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 10000 ROWS;",
+                "ext.in_transactions",
+            ),
+            (
+                "MATCH (n) CALL (n) { MATCH (m {k: '{'}) RETURN count(*) AS c } RETURN c",
                 "ext.call_subquery",
             ),
             (

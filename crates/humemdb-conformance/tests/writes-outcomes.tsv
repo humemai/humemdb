@@ -16,7 +16,7 @@ agent-memory.module.1090	refused with a named fix	write.merge.rel: a relationshi
 agent-memory.module.1106	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1212	same answer	1 rows
 agent-memory.module.1235	refused with a named fix	write.create.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
-agent-memory.module.1279	wrong	statement 1: raised SyntaxError (9:23: unexpected token `{`, expected clause) where Neo4j answered
+agent-memory.module.1279	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
 agent-memory.module.1463	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
 agent-memory.module.147	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 agent-memory.module.1612	refused with a named fix	read.map_list: build the list in the host, or collect() the values
@@ -47,7 +47,7 @@ agent-memory.module.655	refused with a named fix	write.set.property: a write add
 agent-memory.module.671	refused with a named fix	write.merge.node: no node table has the labels (:SchemaMigration): create it, as in CREATE TABLE "SchemaMigration"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:E
 agent-memory.module.677	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.688	refused with a named fix	write.create.node: the table reasoningtrace has no property metadata: add the column, as in ALTER TABLE "reasoningtrace" ADD COLUMN "metadata" (and to the mapping when you declare one), or leave the property out
-agent-memory.module.7	wrong	statement 1: raised SyntaxError (22:10: unexpected token `{`, expected clause) where Neo4j answered
+agent-memory.module.7	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
 agent-memory.module.703	same answer	0 rows
 agent-memory.module.71	same answer	1 rows
 agent-memory.module.711	refused with a named fix	write.create.node: the table reasoningstep has no property observation: add the column, as in ALTER TABLE "reasoningstep" ADD COLUMN "observation" (and to the mapping when you declare one), or leave the property out
@@ -85,14 +85,14 @@ graphiti.delete.74	refused with a named fix	ext.label_predicate: put the label i
 graphiti.delete.77	same answer	0 rows
 graphiti.delete.80	same answer	0 rows
 graphiti.delete.80b	same answer	0 rows
-graphiti.delete_by_group_id.110	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_group_id.118	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_group_id.95	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_group_id.96	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_uuids.113	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_uuids.114	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_uuids.128	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_uuids.136	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
+graphiti.delete_by_group_id.110	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_group_id.118	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_group_id.95	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_group_id.96	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_uuids.113	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_uuids.114	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_uuids.128	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+graphiti.delete_by_uuids.136	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 graphiti.delete_by_uuids.89	same answer	0 rows
 graphiti.delete_by_uuids.97	same answer	0 rows
 graphiti.delete_by_uuids.97b	same answer	0 rows
@@ -141,8 +141,8 @@ hostile.trigger_rewrites_set	refused with a named fix	write.set.property: 1:29: 
 map.floats	same answer	3 rows
 map.integer_into_float	refused with a named fix	write.create.node: a value of the property value, read under the key `value`, is not a float: pass a float, as 2.0 and not 2, since Neo4j would keep an integer here
 langchain.module.8-7	refused with a named fix	ext.load_csv: read the file in the host and send UNWIND $rows
-langchain-neo4j._build_delete_query.294	wrong	statement 1: raised SyntaxError (1:28: unexpected token `{`, expected clause) where Neo4j answered
-langchain-neo4j._build_import_query.606	same error	SyntaxError
+langchain-neo4j._build_delete_query.294	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
+langchain-neo4j._build_import_query.606	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 langchain-neo4j._get_rel_import_query.52	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 langchain-neo4j.from_existing_graph.1297	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 langchain-neo4j.module.18	same error	SyntaxError
@@ -152,7 +152,7 @@ llama-index.delete.760	same answer	0 rows
 llama-index.delete_entity.194	same answer	0 rows
 llama-index.delete_rel.185	same answer	0 rows
 llama-index.upsert_nodes.365	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-llama-index.upsert_nodes.383	wrong	statement 1: raised SyntaxError (9:35: unexpected token `{`, expected clause) where Neo4j answered
+llama-index.upsert_nodes.383	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
 llama-index.upsert_relations.412	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: no node table has the labels (:Entity): create it, as in CREATE TABLE "Entity"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Chunk:__Node__), (:ORGANIZATION:__Entity__:__Node__), 
 mcp-neo4j.add_observations.216	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
@@ -168,13 +168,13 @@ mem0._add_entities.613	refused with a named fix	write.multipart: end the stateme
 mem0._delete_entities.423	same answer	1 rows
 mem0.delete_all.163	same answer	0 rows
 mem0.reset.741	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-neo4j-graphrag-python.db_cleaning_query.150	same error	SyntaxError
+neo4j-graphrag-python.db_cleaning_query.150	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
-neo4j-graphrag-python.upsert_node_query.102	wrong	statement 1: raised SyntaxError (1:137: unexpected token `{`, expected clause) where Neo4j answered
-neo4j-graphrag-python.upsert_relationship_query.129	same error	SyntaxError
+neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
+neo4j-graphrag-python.upsert_relationship_query.129	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
 atomic.create_last_row	same error	ConstraintValidationFailed
 atomic.merge_on_match_fails	refused with a named fix	write.set.property: the column id of city holds the key, which SET does not change: delete the row and create it again
 atomic.second_clause	same error	ConstraintValidationFailed

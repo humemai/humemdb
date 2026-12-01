@@ -331,21 +331,20 @@ fn misuse_names_the_fix_and_leaves_no_transaction_open() {
         .unwrap();
     assert_eq!(count(&db, "person"), Value::from(3));
 
-    let ended = db.transaction(|tx| {
+    let undone: Result<(), Error> = db.transaction(|tx| {
         // the writer is the block's: a write on the `Database` fails instead of waiting
         match db.execute("INSERT INTO person VALUES (4, 'Edsger')", &[]) {
             Err(Error::Misuse(fix)) => assert!(fix.contains("Transaction"), "{fix}"),
             other => panic!("{other:?}"),
         }
         assert!(matches!(db.transaction(|_| Ok(())), Err(Error::Misuse(_))));
-        // ending the block's transaction in SQL is refused, and the block is over
+        // ending the block's transaction in SQL is refused, and the block goes on (#202)
         assert!(matches!(tx.execute("COMMIT", &[]), Err(Error::Misuse(_))));
-        assert!(!tx.is_open());
-        let after = tx.execute("INSERT INTO person VALUES (5, 'Grace')", &[]);
-        assert!(matches!(after, Err(Error::Rollback(_))), "{after:?}");
-        Ok(())
+        assert!(tx.is_open());
+        tx.execute("INSERT INTO person VALUES (5, 'Grace')", &[])?;
+        Err(Error::Rollback("undo".into()))
     });
-    assert!(matches!(ended, Err(Error::Rollback(_))), "{ended:?}");
+    assert!(matches!(undone, Err(Error::Rollback(_))), "{undone:?}");
     // nothing is held after the block
     db.execute("INSERT INTO person VALUES (4, 'Edsger')", &[])
         .unwrap();
@@ -645,7 +644,7 @@ fn an_owned_transaction_commits_rolls_back_and_gives_the_writer_back() {
     ));
     tx.commit().unwrap();
     assert_eq!(count(&db, "t"), Value::from(1));
-    // rolled back explicitly, by a drop, and after a statement that ended it
+    // rolled back explicitly, by a drop, and by a drop after a refused statement
     let tx = db.begin().unwrap();
     tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
     tx.rollback().unwrap();
@@ -654,6 +653,7 @@ fn an_owned_transaction_commits_rolls_back_and_gives_the_writer_back() {
     drop(tx);
     let tx = db.begin().unwrap();
     assert!(matches!(tx.execute_batch("COMMIT"), Err(Error::Misuse(_))));
+    assert!(tx.is_open());
     drop(tx);
     assert_eq!(count(&db, "t"), Value::from(1));
     db.execute("INSERT INTO t VALUES (4)", &[]).unwrap();
@@ -821,6 +821,66 @@ fn a_batch_cannot_end_the_block_and_begin_another() {
         );
         assert!(matches!(ran, Some(Err(Error::Misuse(_)))), "{sql}: {ran:?}");
     }
+}
+
+#[test]
+fn a_block_refuses_transaction_statements_and_goes_on() {
+    let db = one_row();
+    let count_nodes = "MATCH (n:t) RETURN count(n) AS c";
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+    for sql in [
+        "BEGIN",
+        "BEGIN IMMEDIATE",
+        "COMMIT",
+        "END",
+        "ROLLBACK",
+        "SAVEPOINT s",
+        "RELEASE s",
+        "ROLLBACK TO s",
+        // the savepoint that Cypher runs under is not the caller's to end
+        "RELEASE humemdb_program",
+        "/* a comment */ commit",
+    ] {
+        for ran in [
+            tx.execute(sql, &[]).map(drop),
+            tx.execute_batch(sql),
+            tx.query(sql, &[]).map(drop),
+        ] {
+            match ran {
+                Err(Error::Misuse(fix)) => {
+                    assert!(fix.contains("OwnedTransaction::commit"), "{fix}")
+                }
+                other => panic!("{sql}: {other:?}"),
+            }
+        }
+        assert!(tx.is_open(), "{sql}");
+    }
+    // in a batch, what ran before the refused statement stays in the block, uncommitted, and
+    // nothing after it runs
+    let sql = "INSERT INTO t VALUES (3); COMMIT; INSERT INTO t VALUES (9)";
+    let batch = tx.execute_batch(sql);
+    assert!(matches!(batch, Err(Error::Misuse(_))), "{batch:?}");
+    assert!(tx.is_open());
+    let last = tx.query("SELECT max(id) FROM t", &[]).unwrap();
+    assert_eq!(one(&last), Value::from(3));
+    // the block's own savepoints work after a refusal, for a statement that fails too
+    assert!(tx.cypher("MATCH (", &[]).is_err());
+    assert_eq!(one(&tx.cypher(count_nodes, &[]).unwrap()), Value::from(3));
+    tx.commit().unwrap();
+    assert_eq!(max_id(&db), Value::from(3));
+    // the block's own rollback works after a refusal
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (4)", &[]).unwrap();
+    assert!(tx.execute("ROLLBACK", &[]).is_err());
+    tx.rollback().unwrap();
+    assert_eq!(max_id(&db), Value::from(3));
+    // outside a block nothing changes
+    db.execute_batch("SAVEPOINT s; INSERT INTO t VALUES (4); RELEASE s")
+        .unwrap();
+    db.execute_batch("BEGIN; INSERT INTO t VALUES (5); ROLLBACK")
+        .unwrap();
+    assert_eq!(max_id(&db), Value::from(4));
 }
 
 #[test]

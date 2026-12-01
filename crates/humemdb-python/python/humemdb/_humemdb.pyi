@@ -78,7 +78,8 @@ class Connection:
     def execute(self, sql: str, parameters: Sequence[Param] | None = None) -> Cursor: ...
     def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[Param]]) -> Cursor:
         """Run the statement once per parameter sequence, all in one transaction."""
-    def executescript(self, sql_script: str) -> Cursor: ...
+    def executescript(self, sql_script: str) -> Cursor:
+        """Inside a block, a script with a transaction statement raises ProgrammingError."""
     def commit(self) -> None:
         """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
     def rollback(self) -> None:

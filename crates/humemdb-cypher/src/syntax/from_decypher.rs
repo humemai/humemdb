@@ -26,7 +26,7 @@ pub(super) enum Refusal {
 type R<T> = Result<T, Refusal>;
 
 const WRITE_FIX: Option<&str> = Some(
-    "of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
+    "of the writes, CREATE, MERGE, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
 );
 const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
 
@@ -765,7 +765,7 @@ fn writes_at(c: &Clause) -> Option<Span> {
     }
 }
 
-/// A writing clause that is built: `CREATE`, `MERGE` of one node, `SET`, `REMOVE`, `DELETE`,
+/// A writing clause that is built: `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`,
 /// and `DETACH DELETE`. Every other one is refused.
 fn write(u: &dq::UpdatingClause) -> R<Clause> {
     match u {
@@ -778,7 +778,7 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                 .collect::<R<Vec<_>>>()?,
             span: sp(c.span),
         })),
-        dq::UpdatingClause::Merge(m) if !has_chain(&m.pattern.anonymous.element) => {
+        dq::UpdatingClause::Merge(m) => {
             let mut on_create = Vec::new();
             let mut on_match = Vec::new();
             for action in &m.actions {

@@ -1,48 +1,70 @@
-//! `MERGE` of a node (#48).
+//! `MERGE` of a node, and of a relationship between two nodes that are bound (#48).
 //!
-//! The pattern names the values of exactly one primary key or unique constraint of the node's
-//! table. For each held row, in order, the one row of the table that has those values is bound,
-//! and `ON MATCH SET` changes it; else a row is inserted with the values of the pattern and of
-//! `ON CREATE SET`. So a later held row sees what an earlier one created or changed. A value is
-//! compared exactly, as Cypher compares it: where the constraint takes two values as one that
-//! Cypher tells apart (a collation, another stored type), no row is inserted, and the statement
-//! is refused. The statement holds the write lock from before it reads, so no other writer
-//! adds the node between the search and the insert.
+//! The pattern of a node names the values of exactly one primary key or unique constraint of its
+//! table. For each held row, in order, the one row that has those values is bound, and `ON MATCH
+//! SET` changes it; else a row is inserted with the values of the pattern and of `ON CREATE
+//! SET`. So a later held row sees what an earlier one created or changed. A relationship is
+//! found between the two nodes of the row, with the values of its pattern, and made as `CREATE`
+//! makes it where it is not there. A value is compared exactly, as Cypher compares it: where a
+//! constraint takes two values as one that Cypher tells apart (a collation, another stored
+//! type), no row is inserted, and the statement is refused. The statement holds the write lock
+//! from before it reads, so no other writer adds the entity between the search and the insert.
 
 use std::collections::BTreeSet;
 
+use super::linking::{EndKey, Fill, Linked};
+use super::removal::joined;
 use super::{
-    Compiled, Created, HELD_SQL, Host, Insert, Item, RowCheck, Stopped, Update, Writer, check_step,
-    dangling, default_notice, exact, has, held_key, held_rows, insert_row, quote, refusal, text,
-    update_row,
+    Compiled, Created, Expr, HELD_SQL, Host, Insert, Item, RowCheck, Stopped, Update, Writer,
+    check_step, dangling, default_notice, exact, fill_row, has, held_key, held_rows, insert_row,
+    quote, refusal, same_key, text, update_row,
 };
-use crate::mapping::ValueType;
+use crate::mapping::{RelationshipOrigin, ValueType};
 use crate::plan::Bind;
-use crate::resolve::{MERGE_NODE, NewNode, Notice, VarId, VarKind, mentions};
+use crate::resolve::{
+    MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, SetOp, VarId, VarKind, mentions,
+};
+use crate::syntax::Span;
 use crate::temporal::{self, Form};
 use crate::{Error, REFUSAL_PREFIX, Step};
 
 /// The Neo4j code of a `MERGE` whose pattern holds a null.
 const NULL: &str = "Neo.ClientError.Statement.SemanticError";
 
-/// One `MERGE` of a node: for each held row, in order, the node is bound or created.
+/// One `MERGE`: for each held row, in order, the node or relationship is bound or created.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Merge {
-    /// The keys of the rows of the table that have the pattern's values on the held row `?1`.
+    /// The support matrix id of the clause.
+    pub feature: &'static str,
+    /// The clause as written, and where it is, for messages.
+    pub at: String,
+    pub table: String,
+    /// The rows that have the pattern's values, for the held row `?1`: the `keys` columns of the
+    /// key of each, or one column that says there is one where the entity has no key.
     pub find: String,
-    /// Keeps on the held row `?1` the key `?2` of the row that was found, and that it was.
+    pub keys: usize,
+    /// Keeps on the held row `?1` the key `?2` and on of the row that was found, and that it was.
     pub matched: String,
-    /// What must hold of the held row `?1` before its node is inserted.
+    /// What must hold of the held row `?1` before its row is made.
     pub before: Vec<RowCheck>,
-    pub insert: Insert,
-    /// What must hold of the held row `?1` once its node is inserted.
+    pub made: Made,
+    /// What must hold of the held row `?1` once its row is made.
     pub after: Vec<RowCheck>,
-    /// Keeps on the held row `?1` that its node was inserted.
+    /// Keeps on the held row `?1` that its row was made.
     pub created: String,
-    /// The notices of an inserted node.
+    /// The notices of a row that is made.
     pub notices: Vec<String>,
     /// The items of `ON MATCH SET`.
     pub on_match: Vec<Update>,
+}
+
+/// How a `MERGE` makes what it did not find.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Made {
+    /// A new row: a node, or a relationship of an edge table.
+    Insert(Insert),
+    /// The columns of a foreign key relationship, filled.
+    Fill(Fill),
 }
 
 /// Run one `MERGE`: for each held row, in order, find the node; update it with the items of
@@ -55,21 +77,20 @@ pub fn merge<H: Host>(
 ) -> Result<Created, Stopped<H::Error>> {
     let count = held_rows(host)?;
     let mut done = Created::default();
-    let insert = &merge.insert;
     for row in 1..=count {
         let row = [H::integer(row)];
         let found = host.rows(&merge.find, &row).map_err(Stopped::Failed)?;
         let refused = |why: String| Stopped::Refused {
-            feature: MERGE_NODE,
-            fix: format!(
-                "{}:{}: MERGE {}: {why}",
-                insert.line, insert.column, insert.node
-            ),
+            feature: merge.feature,
+            fix: format!("{}: {why}", merge.at),
         };
         match found.as_slice() {
             [] => {
                 check(host, &merge.before, &row)?;
-                insert_row(host, insert, &row, &mut done)?;
+                match &merge.made {
+                    Made::Insert(insert) => insert_row(host, insert, &row, &mut done)?,
+                    Made::Fill(fill) => fill_row(host, fill, &row, &mut done)?,
+                }
                 check(host, &merge.after, &row)?;
                 host.rows(&merge.created, &row).map_err(Stopped::Failed)?;
                 for notice in &merge.notices {
@@ -79,14 +100,15 @@ pub fn merge<H: Host>(
                 }
             }
             [one] => {
-                let Some(key) = one.first().filter(|k| !H::is_null(k)) else {
+                let keys = &one[..merge.keys.min(one.len())];
+                if keys.len() < merge.keys || keys.iter().any(H::is_null) {
                     return Err(refused(format!(
                         "the matched row of the table {} has no key, so it cannot be addressed: give every row a key",
-                        insert.table
+                        merge.table
                     )));
-                };
+                }
                 let mut values = row.to_vec();
-                values.push(key.clone());
+                values.extend(keys.iter().cloned());
                 host.rows(&merge.matched, &values)
                     .map_err(Stopped::Failed)?;
                 for item in &merge.on_match {
@@ -95,8 +117,8 @@ pub fn merge<H: Host>(
             }
             _ => {
                 return Err(refused(format!(
-                    "more than one row of the table {} has these values, so no constraint keeps them unique: create the constraint again",
-                    insert.table
+                    "more than one row of the table {} has these values, and Neo4j would bind each of them, so rows that repeat them would multiply: keep the table's rows unique",
+                    merge.table
                 )));
             }
         }
@@ -132,10 +154,38 @@ pub(super) struct Merging<'a> {
     pub items: Vec<Item<'a>>,
     /// The checks of its values and of the order of its rows, before it runs.
     pub checks: Vec<Step>,
-    /// The held column that is set where the row inserted its node.
+    /// The held column that is set where the row made its node or relationship.
     pub inserted: String,
-    /// The held column that is set where the row found its node.
+    /// The held column that is set where the row found its node or relationship.
     pub found: String,
+    /// For a relationship, what the statement needs of how it is written.
+    pub linked: Option<Linked<'a>>,
+    pub last: Last,
+}
+
+/// What a `MERGE` still has to hold after all writes.
+pub(super) enum Last {
+    /// A node: the row that the statement inserted holds what it wrote.
+    Node,
+    /// A relationship of an edge table: the `FROM` of its row and of the two nodes at its ends,
+    /// and their keys.
+    Edge {
+        from: String,
+        start: EndKey,
+        end: EndKey,
+    },
+    /// A relationship over a foreign key: the check of its [`Linked`].
+    Column,
+}
+
+impl Merging<'_> {
+    /// The held columns that keep the key of the node or relationship.
+    pub fn keys(&self) -> Vec<&String> {
+        match &self.step.made {
+            Made::Insert(insert) => insert.key.iter().map(|(_, held)| held).collect(),
+            Made::Fill(_) => Vec::new(),
+        }
+    }
 }
 
 /// `w.column = h.held` as Cypher compares the two values: the same value, byte for byte, of the
@@ -149,27 +199,142 @@ fn equals(column: &str, held: &str) -> String {
     )
 }
 
+/// What the checks on the rows of a `MERGE` need to know of the entity that it merges.
+struct Order<'x> {
+    feature: &'static str,
+    var: VarId,
+    span: Span,
+    table: &'x str,
+    /// "node" or "relationship".
+    what: &'static str,
+    /// The columns of the pattern.
+    pattern: &'x [String],
+    /// The values that the insert writes: the pattern's, then those of `ON CREATE SET`.
+    values: &'x [(usize, Expr)],
+    /// The held columns that tell one merged entity from another.
+    group: Vec<String>,
+    /// The held columns of every value that the insert writes.
+    created: Vec<String>,
+    /// A condition over the held row `h` that says the table has the entity.
+    exists: String,
+}
+
 impl<'a> Writer<'a> {
-    /// One `MERGE` of a node, the clause `s` of the statement. `pattern` of the node's
-    /// properties are the pattern's.
-    pub(super) fn merge(
+    /// The items of `ON MATCH SET`, and the checks that hold the rows to what no order of them
+    /// can change. The checks of the items hold on every row, since which rows match is known
+    /// only as they run.
+    fn merge_items(
         &mut self,
-        node: &'a NewNode,
-        pattern: usize,
-        on_match: &'a [crate::resolve::SetOp],
+        o: &Order<'_>,
+        on_match: &'a [SetOp],
         s: usize,
-        created: &BTreeSet<VarId>,
-    ) -> Result<Merging<'a>, Error> {
+        found: &str,
+    ) -> Result<(Vec<Item<'a>>, Vec<Step>), Error> {
         let m = self.m;
-        let source = &m.nodes[node.source];
-        let table = &source.table;
-        let var = node.var;
-        // the notices of defaults belong to a node that is inserted, not to one that is found
-        let notes = self.notices.len();
-        let (compiled, _) = self.node(MERGE_NODE, node, &[], Vec::new(), created)?;
-        let notices: Vec<String> = self
-            .notices
-            .split_off(notes)
+        let mut checks = Vec::new();
+        let mut items = Vec::new();
+        for (i, op) in on_match.iter().enumerate() {
+            let mut item = self.item(op, s, i, true)?;
+            item.update.when = Some(found.to_owned());
+            checks.append(&mut item.values);
+            items.push(item);
+        }
+        self.feature = o.feature;
+        let (table, what) = (o.table, o.what);
+        // what a value reads must not be what this MERGE changes, on a row before
+        if !items.is_empty() {
+            let same_table = |v: VarId| match &self.typer.b.vars[v].kind {
+                VarKind::Node { labels } => labels
+                    .iter()
+                    .any(|&l| m.nodes[l].table.eq_ignore_ascii_case(table)),
+                VarKind::Relationship { sources, .. } => sources.iter().any(|&r| {
+                    let (RelationshipOrigin::Table { table: t, .. }
+                    | RelationshipOrigin::ForeignKey { table: t }) = &m.relationships[r].origin;
+                    t.eq_ignore_ascii_case(table)
+                }),
+                VarKind::Value(_) => false,
+            };
+            let values = o.values.iter().any(|(_, value)| {
+                (0..self.typer.b.vars.len())
+                    .any(|v| v != o.var && same_table(v) && mentions(value, v))
+            });
+            let reads = items.iter().flat_map(|i| &i.reads).any(|(_, reads)| {
+                reads
+                    .entities
+                    .iter()
+                    .any(|(v, read, ..)| *v != o.var && read.eq_ignore_ascii_case(table))
+            });
+            if values || reads {
+                return Err(self.refuse(
+                    o.span,
+                    format!("a MERGE with ON MATCH SET reads another {what} of {table}, which an earlier row may have changed, and Cypher fixes no order of the rows: bind the value with WITH before the writes"),
+                ));
+            }
+        }
+        // rows that merge one entity: which of them makes it, and which changes it last, is
+        // not fixed, so their values must be the same
+        let on_match_reads: Vec<String> = items
+            .iter()
+            .flat_map(|item| {
+                let kept = item.keeps.iter().map(|(_, held)| exact(held));
+                let read = item.reads.iter().flat_map(|(_, reads)| {
+                    reads
+                        .entities
+                        .iter()
+                        .filter(|(v, ..)| *v != o.var)
+                        .map(|(_, _, key, _)| exact(key))
+                        .chain(reads.values.iter().map(|(_, held)| exact(held)))
+                });
+                kept.chain(read).collect::<Vec<_>>()
+            })
+            .collect();
+        let joined = |inputs: Vec<String>| {
+            if inputs.is_empty() {
+                "''".to_owned()
+            } else {
+                inputs.join(" || ',' || ")
+            }
+        };
+        let groups: Vec<String> = (0..o.group.len()).map(|i| format!("g{i}")).collect();
+        let selected: Vec<String> = o
+            .group
+            .iter()
+            .zip(&groups)
+            .map(|(held, g)| format!("h.{} AS {g}", quote(held)))
+            .collect();
+        let created = joined(o.created.iter().map(|held| exact(held)).collect());
+        checks.push(check_step(refusal(
+            o.feature,
+            &format!("two rows of the statement merge one {what} of {table} with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each {what}, as with WITH and an aggregation"),
+            &format!(
+                "FROM (SELECT {}, {} AS m, {created} AS c, {} AS f FROM {HELD_SQL} AS h) \
+                 GROUP BY {} HAVING count(*) > 1 AND (count(DISTINCT m) > 1 OR (max(f) = 0 AND count(DISTINCT c) > 1))",
+                selected.join(", "),
+                joined(on_match_reads),
+                o.exists,
+                groups.join(", ")
+            ),
+        )));
+        // a change of the pattern's own columns changes which rows the later ones find
+        if items
+            .iter()
+            .flat_map(|i| &i.update.columns)
+            .any(|c| has(o.pattern, &c.column))
+        {
+            checks.push(check_step(refusal(
+                o.feature,
+                "ON MATCH SET changes a property of the pattern, so what a later row finds would depend on the order of the rows: send a statement for each row",
+                &format!("FROM {HELD_SQL} WHERE (SELECT count(*) FROM {HELD_SQL}) > 1"),
+            )));
+        }
+        Ok((items, checks))
+    }
+
+    /// The notices of defaults that the compile of a write pushed from `from` on: they belong
+    /// to a row that is made, not to one that is found.
+    fn made_notices(&mut self, from: usize) -> Vec<String> {
+        self.notices
+            .split_off(from)
             .into_iter()
             .filter_map(|n| match n {
                 Notice::ColumnDefault {
@@ -179,7 +344,74 @@ impl<'a> Writer<'a> {
                 } => Some(default_notice(&table, &column, &default)),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// The checks of the pattern's values of an entity that the statement merges: Neo4j raises
+    /// on a null, and what is not a simple value, or a date that is not in its stored form, is
+    /// not found by an equal value. `pattern` of its values are the pattern's, `held` their
+    /// held columns, and `mapped` the properties of its table.
+    fn pattern_checks(
+        &self,
+        span: Span,
+        what: &str,
+        values: &[(usize, Expr)],
+        held: &[String],
+        (mapped, table): (&[crate::mapping::Property], &str),
+    ) -> Result<Vec<Step>, Error> {
+        let mut checks = Vec::new();
+        for ((i, _), held) in values.iter().zip(held) {
+            let p = &mapped[*i];
+            checks.push(check_step(format!(
+                "SELECT '{NULL}', {} FROM {HELD_SQL} AS h WHERE h.{} IS NULL LIMIT 1",
+                text(&format!(
+                    "Cannot merge the {what} because of a null property value for '{}'",
+                    p.name
+                )),
+                quote(held)
+            )));
+        }
+        for ((i, _), _) in values.iter().zip(held) {
+            let p = &mapped[*i];
+            let form = match p.value_type {
+                ValueType::Date => Form::Date,
+                ValueType::DateTime => Form::DateTime,
+                ValueType::LocalDateTime => Form::LocalDateTime,
+                ValueType::Json | ValueType::Point => {
+                    return Err(self.refuse(
+                        span,
+                        format!("MERGE does not find a {what} by {}, whose equal values can be stored as different text: MERGE on a property of a simple type", p.name),
+                    ));
+                }
+                _ => continue,
+            };
+            // a value that is not in the stored form would not be found
+            checks.extend(
+                temporal::checks(table, &p.column, form)
+                    .into_iter()
+                    .map(check_step),
+            );
+        }
+        Ok(checks)
+    }
+
+    /// One `MERGE` of a node, the clause `s` of the statement. `pattern` of the node's
+    /// properties are the pattern's.
+    pub(super) fn merge_node(
+        &mut self,
+        node: &'a NewNode,
+        pattern: usize,
+        on_match: &'a [SetOp],
+        s: usize,
+        created: &BTreeSet<VarId>,
+    ) -> Result<Merging<'a>, Error> {
+        let m = self.m;
+        let source = &m.nodes[node.source];
+        let table = &source.table;
+        let var = node.var;
+        let notes = self.notices.len();
+        let (compiled, _) = self.node(MERGE_NODE, node, &[], Vec::new(), created)?;
+        let notices = self.made_notices(notes);
         let Compiled {
             insert,
             values,
@@ -251,140 +483,40 @@ impl<'a> Writer<'a> {
             };
             return Err(self.refuse(node.span, fix));
         }
-        let mut checks = Vec::new();
-        // Neo4j raises on a null of the pattern
-        for (w, name) in keyed.iter().zip(&properties) {
-            checks.push(check_step(format!(
-                "SELECT '{NULL}', {} FROM {HELD_SQL} AS h WHERE h.{} IS NULL LIMIT 1",
-                text(&format!(
-                    "Cannot merge the node because of a null property value for '{name}'"
-                )),
-                quote(&w.held)
-            )));
-        }
-        for ((i, _), w) in node.properties.iter().zip(keyed) {
-            let p = &source.properties[*i];
-            let form = match p.value_type {
-                ValueType::Date => Form::Date,
-                ValueType::DateTime => Form::DateTime,
-                ValueType::LocalDateTime => Form::LocalDateTime,
-                ValueType::Json | ValueType::Point => {
-                    return Err(self.refuse(
-                        node.span,
-                        format!("MERGE does not find a node by {}, whose equal values can be stored as different text: MERGE on a key of a simple type", p.name),
-                    ));
-                }
-                _ => continue,
-            };
-            // a value that is not in the stored form would not be found
-            checks.extend(
-                temporal::checks(table, &w.column, form)
-                    .into_iter()
-                    .map(check_step),
-            );
-        }
+        let held: Vec<String> = keyed.iter().map(|w| w.held.clone()).collect();
+        let mut checks = self.pattern_checks(
+            node.span,
+            "node",
+            &node.properties[..pattern],
+            &held,
+            (&source.properties, table),
+        )?;
         checks.extend(values);
-        // `ON MATCH SET`, whose checks hold on every row: which rows match is known only as
-        // they run
-        let mut items = Vec::new();
         let found = format!("mm{var}");
         let inserted = format!("mc{var}");
-        for (i, op) in on_match.iter().enumerate() {
-            let mut item = self.item(op, s, i, true)?;
-            item.update.when = Some(found.clone());
-            checks.append(&mut item.values);
-            items.push(item);
-        }
-        self.feature = MERGE_NODE;
-        // what a value reads must not be what this MERGE changes, on a row before
-        if !items.is_empty() {
-            let own = |v: usize| {
-                v != var
-                    && matches!(&self.typer.b.vars[v].kind, VarKind::Node { labels }
-                        if labels.iter().any(|&l| m.nodes[l].table.eq_ignore_ascii_case(table)))
-            };
-            let values = node.properties.iter().any(|(_, value)| {
-                (0..self.typer.b.vars.len()).any(|v| own(v) && mentions(value, v))
-            });
-            let matches = items.iter().flat_map(|i| &i.reads).any(|(_, reads)| {
-                reads
-                    .entities
-                    .iter()
-                    .any(|(v, read, ..)| *v != var && read.eq_ignore_ascii_case(table))
-            });
-            if values || matches {
-                return Err(self.refuse(
-                    node.span,
-                    format!("a MERGE with ON MATCH SET reads another node of {table}, which an earlier row may have changed, and Cypher fixes no order of the rows: bind the value with WITH before the writes"),
-                ));
-            }
-        }
-        // rows that merge one node: which of them inserts it, and which changes it last, is
-        // not fixed, so their values must be the same
-        let on_match_reads: Vec<String> = items
-            .iter()
-            .flat_map(|item| {
-                let kept = item.keeps.iter().map(|(_, held)| exact(held));
-                let read = item.reads.iter().flat_map(|(_, reads)| {
-                    reads
-                        .entities
-                        .iter()
-                        .filter(|(v, ..)| *v != var)
-                        .map(|(_, _, key, _)| exact(key))
-                        .chain(reads.values.iter().map(|(_, held)| exact(held)))
-                });
-                kept.chain(read).collect::<Vec<_>>()
-            })
-            .collect();
-        let joined = |inputs: Vec<String>| {
-            if inputs.is_empty() {
-                "''".to_owned()
-            } else {
-                inputs.join(" || ',' || ")
-            }
-        };
-        let groups: Vec<String> = (0..keyed.len()).map(|i| format!("g{i}")).collect();
-        let selected: Vec<String> = keyed
-            .iter()
-            .zip(&groups)
-            .map(|(w, g)| format!("h.{} AS {g}", quote(&w.held)))
-            .collect();
         let find_where = keyed
             .iter()
             .map(|w| equals(&w.column, &w.held))
             .collect::<Vec<_>>()
             .join(" AND ");
-        let on_create = joined(
-            insert
-                .columns
-                .iter()
-                .map(|w| exact(&w.held))
-                .collect::<Vec<_>>(),
+        let exists = format!(
+            "EXISTS (SELECT 1 FROM main.{} AS w WHERE {find_where})",
+            quote(table)
         );
-        checks.push(check_step(refusal(
-            MERGE_NODE,
-            &format!("two rows of the statement merge one node of {table} with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each key, as with WITH and an aggregation"),
-            &format!(
-                "FROM (SELECT {}, {} AS m, {on_create} AS c, EXISTS (SELECT 1 FROM main.{} AS w WHERE {find_where}) AS f FROM {HELD_SQL} AS h) \
-                 GROUP BY {} HAVING count(*) > 1 AND (count(DISTINCT m) > 1 OR (max(f) = 0 AND count(DISTINCT c) > 1))",
-                selected.join(", "),
-                joined(on_match_reads),
-                quote(table),
-                groups.join(", ")
-            ),
-        )));
-        // a change of the pattern's own columns changes which rows the later ones find
-        if items
-            .iter()
-            .flat_map(|i| &i.update.columns)
-            .any(|c| has(&columns, &c.column))
-        {
-            checks.push(check_step(refusal(
-                MERGE_NODE,
-                "ON MATCH SET changes a property of the pattern, so what a later row finds would depend on the order of the rows: send a statement for each row",
-                &format!("FROM {HELD_SQL} WHERE (SELECT count(*) FROM {HELD_SQL}) > 1"),
-            )));
-        }
+        let order = Order {
+            feature: MERGE_NODE,
+            var,
+            span: node.span,
+            table,
+            what: "node",
+            pattern: &columns,
+            values: &node.properties,
+            group: held,
+            created: insert.columns.iter().map(|w| w.held.clone()).collect(),
+            exists,
+        };
+        let (items, more) = self.merge_items(&order, on_match, s, &found)?;
+        checks.extend(more);
         let key = &source.key[0];
         let find = format!(
             "SELECT w.{} FROM {HELD_SQL} AS h JOIN main.{} AS w ON {find_where} WHERE h.rowid = ?1",
@@ -428,26 +560,7 @@ impl<'a> Writer<'a> {
                 message: format!("{at}: the table {table} holds a row whose ({}) the unique constraint takes for this value, under the collation {} or as another type, but Cypher does not: Neo4j would create a second node, which the table cannot hold. Write the value as the row stores it, or declare the column COLLATE BINARY", unique.join(", "), collations.join(", ")),
             });
         }
-        // a column that takes no null, where Neo4j creates the node without the property
-        for c in &facts.columns {
-            let rowid = facts.rowid.as_deref() == Some(c.name.as_str());
-            if !c.not_null || c.generated || rowid || c.default.is_some() {
-                continue;
-            }
-            let written = insert
-                .columns
-                .iter()
-                .find(|w| w.column.eq_ignore_ascii_case(&c.name));
-            let null = match written {
-                Some(w) => format!(" AND h.{} IS NULL", quote(&w.held)),
-                None => String::new(),
-            };
-            before.push(RowCheck {
-                sql: format!("SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1{null}"),
-                code: refuses.clone(),
-                message: format!("{at}: the column {} of {table} is NOT NULL, and the new node has no value for it, where Neo4j would create the node without the property: give it a value in ON CREATE SET", c.name),
-            });
-        }
+        before.extend(self.required(facts, &insert, &[], "node", &at, &refuses));
         // the new row holds what was written and no relationship, and no row names it already
         let mut after = vec![RowCheck {
             sql: format!(
@@ -470,10 +583,14 @@ impl<'a> Writer<'a> {
         Ok(Merging {
             var,
             step: Merge {
+                feature: MERGE_NODE,
+                at,
+                table: table.clone(),
                 find,
+                keys: 1,
                 matched,
                 before,
-                insert,
+                made: Made::Insert(insert),
                 after,
                 created: made,
                 notices,
@@ -483,6 +600,222 @@ impl<'a> Writer<'a> {
             checks,
             inserted,
             found,
+            linked: None,
+            last: Last::Node,
+        })
+    }
+
+    /// The checks, before a row is inserted, that it has a value for each column that takes no
+    /// null, where Neo4j creates the entity without the property. `ends` are the columns that
+    /// the insert fills from the nodes at the ends of a relationship.
+    fn required(
+        &self,
+        facts: &crate::mapping::TableFacts,
+        insert: &Insert,
+        ends: &[String],
+        what: &str,
+        at: &str,
+        refuses: &str,
+    ) -> Vec<RowCheck> {
+        let table = &insert.table;
+        let mut checks = Vec::new();
+        for c in &facts.columns {
+            let rowid = facts.rowid.as_deref() == Some(c.name.as_str());
+            if !c.not_null || c.generated || rowid || c.default.is_some() || has(ends, &c.name) {
+                continue;
+            }
+            let null = match insert
+                .columns
+                .iter()
+                .find(|w| w.column.eq_ignore_ascii_case(&c.name))
+            {
+                Some(w) => format!(" AND h.{} IS NULL", quote(&w.held)),
+                None => String::new(),
+            };
+            checks.push(RowCheck {
+                sql: format!("SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1{null}"),
+                code: refuses.to_owned(),
+                message: format!("{at}: the column {} of {table} is NOT NULL, and the new {what} has no value for it, where Neo4j would create the {what} without the property: give it a value in ON CREATE SET", c.name),
+            });
+        }
+        checks
+    }
+
+    /// One `MERGE` of a relationship, the clause `s` of the statement. `pattern` of its
+    /// properties are the pattern's.
+    pub(super) fn merge_link(
+        &mut self,
+        rel: &'a NewRel,
+        pattern: usize,
+        on_match: &'a [SetOp],
+        s: usize,
+        created: &BTreeSet<VarId>,
+    ) -> Result<Merging<'a>, Error> {
+        let m = self.m;
+        let source = &m.relationships[rel.source];
+        let var = rel.var;
+        self.feature = MERGE_REL;
+        let edge = self.writable_edge(rel.source, MERGE_REL, rel.span)?;
+        // an end that the reading part or an earlier MERGE binds is addressed by its key
+        for end in [rel.from, rel.to] {
+            if !created.contains(&end) {
+                self.entity(end, rel.span)?;
+                self.keys.insert(end);
+            }
+        }
+        let table = edge.table.to_owned();
+        let notes = self.notices.len();
+        let (link, mut linked) = self.link(MERGE_REL, rel, &edge, created)?;
+        let notices = self.made_notices(notes);
+        let start = self.end_key(rel.from, created, rel.span)?;
+        let end = self.end_key(rel.to, created, rel.span)?;
+        let (from, _) = joined(&edge);
+        let ends = format!("{} AND {}", same_key("a", &start), same_key("b", &end));
+        let found = format!("mm{var}");
+        let inserted = format!("mc{var}");
+        let refuses = format!("{REFUSAL_PREFIX}{MERGE_REL}");
+        let mut checks: Vec<Step> = std::mem::take(&mut linked.schema);
+        checks.append(&mut linked.values);
+        let after = vec![RowCheck {
+            sql: format!(
+                "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND ({})",
+                linked.condition
+            ),
+            code: refuses.clone(),
+            message: linked.fix.clone(),
+        }];
+        let made_mark = format!(
+            "UPDATE {HELD_SQL} SET {} = 1 WHERE rowid = ?1",
+            quote(&inserted)
+        );
+        let insert = match link {
+            Link::Row(insert) => insert,
+            // a foreign key holds no property: the relationship is there or it is made
+            Link::Column(fill) => {
+                let at = format!("{}:{}: MERGE {}", fill.line, fill.column, fill.relationship);
+                let find = format!(
+                    "SELECT 1 FROM {HELD_SQL} AS h, {from} WHERE h.rowid = ?1 AND {}",
+                    same_key("w", &start) + " AND " + &same_key("b", &end)
+                );
+                let matched = format!(
+                    "UPDATE {HELD_SQL} SET {} = 1 WHERE rowid = ?1",
+                    quote(&found)
+                );
+                return Ok(Merging {
+                    var,
+                    step: Merge {
+                        feature: MERGE_REL,
+                        at,
+                        table,
+                        find,
+                        keys: 0,
+                        matched,
+                        before: Vec::new(),
+                        made: Made::Fill(fill),
+                        after,
+                        created: made_mark,
+                        notices,
+                        on_match: Vec::new(),
+                    },
+                    items: Vec::new(),
+                    checks,
+                    inserted,
+                    found,
+                    linked: Some(linked),
+                    last: Last::Column,
+                });
+            }
+        };
+        let facts = self.facts(&table, &edge.key, rel.span)?;
+        self.feature = MERGE_REL;
+        let keyed = &insert.columns[..pattern.min(insert.columns.len())];
+        let held: Vec<String> = keyed.iter().map(|w| w.held.clone()).collect();
+        let columns: Vec<String> = keyed.iter().map(|w| w.column.clone()).collect();
+        checks.extend(self.pattern_checks(
+            rel.span,
+            "relationship",
+            &rel.properties[..pattern],
+            &held,
+            (&source.properties, &table),
+        )?);
+        let props = keyed
+            .iter()
+            .map(|w| equals(&w.column, &w.held))
+            .collect::<Vec<_>>();
+        let find_where = std::iter::once(ends.clone())
+            .chain(props)
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let exists = format!("EXISTS (SELECT 1 FROM {from} WHERE {find_where})");
+        let group: Vec<String> = start
+            .iter()
+            .chain(&end)
+            .map(|(_, held)| held.clone())
+            .chain(held)
+            .collect();
+        let order = Order {
+            feature: MERGE_REL,
+            var,
+            span: rel.span,
+            table: &table,
+            what: "relationship",
+            pattern: &columns,
+            values: &rel.properties,
+            group,
+            created: insert.columns.iter().map(|w| w.held.clone()).collect(),
+            exists,
+        };
+        let (items, more) = self.merge_items(&order, on_match, s, &found)?;
+        checks.extend(more);
+        let key_columns: Vec<String> = insert
+            .key
+            .iter()
+            .map(|(c, _)| format!("w.{}", quote(c)))
+            .collect();
+        let find = format!(
+            "SELECT {} FROM {HELD_SQL} AS h, {from} WHERE h.rowid = ?1 AND {find_where}",
+            key_columns.join(", ")
+        );
+        let set_keys: Vec<String> = insert
+            .key
+            .iter()
+            .enumerate()
+            .map(|(i, (_, held))| format!("{} = ?{}", quote(held), i + 2))
+            .collect();
+        let matched = format!(
+            "UPDATE {HELD_SQL} SET {}, {} = 1 WHERE rowid = ?1",
+            set_keys.join(", "),
+            quote(&found)
+        );
+        let at = format!("{}:{}: MERGE {}", insert.line, insert.column, insert.node);
+        let end_columns: Vec<String> = insert
+            .ends
+            .iter()
+            .flat_map(|e| e.columns.iter().map(|(c, _)| c.clone()))
+            .collect();
+        let before = self.required(facts, &insert, &end_columns, "relationship", &at, &refuses);
+        Ok(Merging {
+            var,
+            step: Merge {
+                feature: MERGE_REL,
+                at,
+                table,
+                find,
+                keys: insert.key.len(),
+                matched,
+                before,
+                made: Made::Insert(insert),
+                after,
+                created: made_mark,
+                notices,
+                on_match: Vec::new(),
+            },
+            items,
+            checks,
+            inserted,
+            found,
+            linked: Some(linked),
+            last: Last::Edge { from, start, end },
         })
     }
 }

@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::removal::{Edge, joined};
 use super::{
     Before, Ends, HELD_SQL, Insert, RowCheck, Writer, Written, check_step, has, held_key, quote,
-    refusal, same_key, text,
+    refusal, same_key, text, verb,
 };
 use crate::resolve::{CREATE_REL, NewNode, NewRel, Notice, VarId};
 use crate::syntax::Span;
@@ -34,6 +34,8 @@ pub enum Link {
 /// The update that fills the columns of a foreign key relationship.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fill {
+    /// The support matrix id of the write.
+    pub feature: &'static str,
     /// What runs, and what must hold, before the update of the held row `?1`.
     pub before: Vec<Before>,
     pub table: String,
@@ -70,8 +72,20 @@ pub(super) struct Linked<'a> {
     pub values: Vec<Step>,
     /// The read-back, after the writes.
     pub read_back: Step,
+    /// What it says when it fails, and its condition over a held row `h`.
+    pub fix: String,
+    pub condition: String,
     /// What the result says of the write.
     pub notices: Vec<Step>,
+}
+
+/// The check that stops the statement where `condition` holds of a held row `h`.
+pub(super) fn read_back(feature: &'static str, fix: &str, condition: &str) -> Step {
+    check_step(refusal(
+        feature,
+        fix,
+        &format!("FROM {HELD_SQL} AS h WHERE {condition}"),
+    ))
 }
 
 /// The columns of the end node `v` that hold its key, each with its held column.
@@ -203,7 +217,12 @@ impl<'a> Writer<'a> {
 
     /// The key of the end node `v`: all of it for a node that the statement creates, else the
     /// one column that the reading part holds.
-    fn end_key(&self, v: VarId, created: &BTreeSet<VarId>, span: Span) -> Result<EndKey, Error> {
+    pub(super) fn end_key(
+        &self,
+        v: VarId,
+        created: &BTreeSet<VarId>,
+        span: Span,
+    ) -> Result<EndKey, Error> {
         if created.contains(&v) {
             let crate::resolve::VarKind::Node { labels } = &self.typer.b.vars[v].kind else {
                 return Ok(Vec::new());
@@ -260,13 +279,14 @@ impl<'a> Writer<'a> {
     /// values to write from the node at its end, with what must hold, and the columns.
     pub(super) fn references(
         &mut self,
+        feature: &'static str,
         rel: &'a NewRel,
         edge: &Edge<'a>,
         created: &BTreeSet<VarId>,
     ) -> Result<(Vec<Before>, Vec<Written>), Error> {
-        self.feature = CREATE_REL;
+        self.feature = feature;
         let (item, line, column) = self.written_at(rel.span);
-        let at = format!("{line}:{column}: CREATE {item}");
+        let at = format!("{line}:{column}: {} {item}", verb(feature));
         let key = self.end_key(rel.to, created, rel.span)?;
         let mut before = Vec::new();
         before.extend(Self::end_there(rel.to, &key, created, &at));
@@ -286,7 +306,7 @@ impl<'a> Writer<'a> {
                     "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND h.{} IS NULL",
                     quote(&held)
                 ),
-                code: format!("{REFUSAL_PREFIX}{CREATE_REL}"),
+                code: format!("{REFUSAL_PREFIX}{feature}"),
                 message: format!("{at}: the node of the table {} has no value in the column {referenced}, which the relationship refers to, or the node is gone: give the column a value", to.table),
             }));
             columns.push(Written {
@@ -302,32 +322,34 @@ impl<'a> Writer<'a> {
     /// relationship there, to the node at its end.
     fn column_read_back(
         &mut self,
+        feature: &'static str,
         rel: &'a NewRel,
         edge: &Edge<'a>,
         created: &BTreeSet<VarId>,
-    ) -> Result<Step, Error> {
+    ) -> Result<(String, String), Error> {
         let start = self.end_key(rel.from, created, rel.span)?;
         let end = self.end_key(rel.to, created, rel.span)?;
         let (from, _) = joined(edge);
         let (item, line, column) = self.written_at(rel.span);
         let row = same_key("w", &start);
-        Ok(check_step(refusal(
-            CREATE_REL,
-            &format!(
-                "{line}:{column}: CREATE {item}: the table {} does not hold the relationship that the statement created, as one relationship between its two nodes: a trigger or a column that is not unique changed it",
+        Ok((
+            format!(
+                "{line}:{column}: {} {item}: the table {} does not hold the relationship that the statement created, as one relationship between its two nodes: a trigger or a column that is not unique changed it",
+                verb(feature),
                 edge.table
             ),
-            &format!(
-                "FROM {HELD_SQL} AS h WHERE (SELECT count(*) FROM {from} WHERE {row}) <> 1 \
+            format!(
+                "(SELECT count(*) FROM {from} WHERE {row}) <> 1 \
                  OR (SELECT count(*) FROM {from} WHERE {row} AND {}) <> 1",
                 same_key("b", &end)
             ),
-        )))
+        ))
     }
 
     /// A foreign key relationship that a node's insert writes.
     pub(super) fn folded(
         &mut self,
+        feature: &'static str,
         rel: &'a NewRel,
         edge: &Edge<'a>,
         columns: &[Written],
@@ -349,6 +371,7 @@ impl<'a> Writer<'a> {
                 }
             })
             .collect();
+        let (fix, condition) = self.column_read_back(feature, rel, edge, created)?;
         Ok(Linked {
             rel,
             table: edge.table.to_owned(),
@@ -356,7 +379,9 @@ impl<'a> Writer<'a> {
             held: columns.iter().map(|c| c.held.clone()).collect(),
             schema: Vec::new(),
             values: Vec::new(),
-            read_back: self.column_read_back(rel, edge, created)?,
+            read_back: read_back(feature, &fix, &condition),
+            fix,
+            condition,
             notices,
         })
     }
@@ -364,26 +389,28 @@ impl<'a> Writer<'a> {
     /// A relationship that is written after the nodes of its clause.
     pub(super) fn link(
         &mut self,
+        feature: &'static str,
         rel: &'a NewRel,
         edge: &Edge<'a>,
         created: &BTreeSet<VarId>,
     ) -> Result<(Link, Linked<'a>), Error> {
         if edge.holder.is_some() {
-            self.column_link(rel, edge, created)
+            self.column_link(feature, rel, edge, created)
         } else {
-            self.row_link(rel, edge, created)
+            self.row_link(feature, rel, edge, created)
         }
     }
 
     fn column_link(
         &mut self,
+        feature: &'static str,
         rel: &'a NewRel,
         edge: &Edge<'a>,
         created: &BTreeSet<VarId>,
     ) -> Result<(Link, Linked<'a>), Error> {
-        let (mut before, columns) = self.references(rel, edge, created)?;
+        let (mut before, columns) = self.references(feature, rel, edge, created)?;
         let (item, line, column) = self.written_at(rel.span);
-        let at = format!("{line}:{column}: CREATE {item}");
+        let at = format!("{line}:{column}: {} {item}", verb(feature));
         let start = self.end_key(rel.from, created, rel.span)?;
         if let Some(check) = Self::end_there(rel.from, &start, created, &at) {
             before.insert(0, check);
@@ -399,7 +426,7 @@ impl<'a> Writer<'a> {
                 same_key("w", &start),
                 filled.join(" OR ")
             ),
-            code: format!("{REFUSAL_PREFIX}{CREATE_REL}"),
+            code: format!("{REFUSAL_PREFIX}{feature}"),
             message: format!("{at}: a row of the table {} already holds a {} relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the relationship in an edge table", edge.table, edge.source.rel_type),
         }));
         let set: Vec<String> = columns
@@ -418,7 +445,7 @@ impl<'a> Writer<'a> {
             .map(|c| {
                 let (t, c_text) = (text(edge.table), text(&c.column));
                 check_step(refusal(
-                    CREATE_REL,
+                    feature,
                     &format!("{at}: a foreign key references the column {} of {}, which holds a relationship and so is not updated: change the row in SQL", c.column, edge.table),
                     &format!(
                         "FROM pragma_table_list AS t, pragma_foreign_key_list(t.name, t.schema) AS f \
@@ -428,10 +455,11 @@ impl<'a> Writer<'a> {
                 ))
             })
             .collect();
-        let mut linked = self.folded(rel, edge, &columns, created)?;
+        let mut linked = self.folded(feature, rel, edge, &columns, created)?;
         linked.schema = schema;
         Ok((
             Link::Column(Fill {
+                feature,
                 before,
                 table: edge.table.to_owned(),
                 update,
@@ -445,16 +473,17 @@ impl<'a> Writer<'a> {
 
     fn row_link(
         &mut self,
+        feature: &'static str,
         rel: &'a NewRel,
         edge: &Edge<'a>,
         created: &BTreeSet<VarId>,
     ) -> Result<(Link, Linked<'a>), Error> {
-        self.feature = CREATE_REL;
+        self.feature = feature;
         let source = edge.source;
         let table = edge.table;
         let facts = self.facts(table, &edge.key, rel.span)?;
         let (item, line, column) = self.written_at(rel.span);
-        let at = format!("{line}:{column}: CREATE {item}");
+        let at = format!("{line}:{column}: {} {item}", verb(feature));
         let start = self.end_key(rel.from, created, rel.span)?;
         let end = self.end_key(rel.to, created, rel.span)?;
         let end_columns: Vec<String> = source
@@ -518,7 +547,7 @@ impl<'a> Writer<'a> {
                 "SELECT 1 FROM {HELD_SQL} AS h{tables} WHERE h.rowid = ?1 AND {on} AND ({})",
                 missing.join(" OR ")
             ),
-            code: format!("{REFUSAL_PREFIX}{CREATE_REL}"),
+            code: format!("{REFUSAL_PREFIX}{feature}"),
             message: format!("{at}: a node has no value in a column that the relationship refers to: give the column a value"),
         }));
         // a table that holds one relationship for each pair, or each node, takes no second
@@ -550,7 +579,7 @@ impl<'a> Writer<'a> {
                     quote(table),
                     same.join(" AND ")
                 ),
-                code: format!("{REFUSAL_PREFIX}{CREATE_REL}"),
+                code: format!("{REFUSAL_PREFIX}{feature}"),
                 message: format!("{at}: the table {table} holds one relationship for each value of ({}), and one is there, so Cypher would add a second one: give the table a key of its own without that constraint, or SET the relationship that is there", unique.join(", ")),
             }));
         }
@@ -614,22 +643,20 @@ impl<'a> Writer<'a> {
         holds.extend(columns.iter().map(Written::kept));
         let (from, _) = joined(edge);
         let row = holds.join(" AND ");
-        let read_back = check_step(refusal(
-            CREATE_REL,
-            &format!(
-                "{at}: the table {table} does not hold the relationship that the statement created, with what was written, as one relationship between its two nodes: a trigger, a column's type, or a column that is not unique changed it"
-            ),
-            &format!(
-                "FROM {HELD_SQL} AS h WHERE (SELECT count(*) FROM {from} WHERE {}) <> 1 \
-                 OR (SELECT count(*) FROM {from} WHERE {row} AND {} AND {}) <> 1",
-                same_key("w", &key),
-                same_key("a", &start),
-                same_key("b", &end)
-            ),
-        ));
+        let fix = format!(
+            "{at}: the table {table} does not hold the relationship that the statement created, with what was written, as one relationship between its two nodes: a trigger, a column's type, or a column that is not unique changed it"
+        );
+        let condition = format!(
+            "(SELECT count(*) FROM {from} WHERE {}) <> 1 \
+             OR (SELECT count(*) FROM {from} WHERE {row} AND {} AND {}) <> 1",
+            same_key("w", &key),
+            same_key("a", &start),
+            same_key("b", &end)
+        );
+        let read_back = read_back(feature, &fix, &condition);
         let held = key.iter().map(|(_, h)| h.clone()).collect();
         let insert = Insert {
-            feature: CREATE_REL,
+            feature,
             table: table.to_owned(),
             columns,
             key: key.clone(),
@@ -655,6 +682,8 @@ impl<'a> Writer<'a> {
                 schema: Vec::new(),
                 values,
                 read_back,
+                fix,
+                condition,
                 notices: Vec::new(),
             },
         ))

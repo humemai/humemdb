@@ -207,6 +207,15 @@ pub enum Clause {
         on_match: Vec<SetOp>,
         span: Span,
     },
+    /// One `MERGE` of a relationship between two nodes that are bound: the relationship as it is
+    /// created where none has the values of its pattern between them. Its properties are
+    /// listed as those of [`Clause::Merge`] are, and `on_match` changes the relationship.
+    MergeRelationship {
+        rel: NewRel,
+        pattern: usize,
+        on_match: Vec<SetOp>,
+        span: Span,
+    },
     /// One `SET` or `REMOVE` clause: its items, in the order written.
     Set(Vec<SetOp>),
     /// One `DELETE` or `DETACH DELETE` clause: the variables it removes. A target that is the
@@ -666,8 +675,9 @@ pub fn resolve_with(
 /// The support matrix ids of `CREATE` of a node and of a relationship.
 pub(crate) const CREATE_NODE: &str = "write.create.node";
 pub(crate) const CREATE_REL: &str = "write.create.rel";
-/// The support matrix id of `MERGE` of a node.
+/// The support matrix ids of `MERGE` of a node and of a relationship.
 pub(crate) const MERGE_NODE: &str = "write.merge.node";
+pub(crate) const MERGE_REL: &str = "write.merge.rel";
 /// The support matrix ids of `SET` and `REMOVE` of a property, and of `SET x = map`.
 pub(crate) const SET_PROPERTY: &str = "write.set.property";
 pub(crate) const SET_REPLACE: &str = "write.set.replace";
@@ -829,10 +839,23 @@ impl Resolver<'_> {
         syntax::refuse_with(self.text, feature, span, fix).into()
     }
 
+    /// One `MERGE`: of a node, or of one relationship between two nodes that are bound.
+    fn merge_clause(&mut self, c: &ast::Merge) -> Result<Clause, Error> {
+        match c.pattern.steps.len() {
+            0 => self.merge_node(c),
+            1 => self.merge_relationship(c),
+            _ => Err(self.refuse(
+                MERGE_REL,
+                c.span,
+                "MERGE writes one relationship between two nodes that are bound: split a longer pattern into MERGE of each node, then MERGE of each relationship",
+            )),
+        }
+    }
+
     /// One `MERGE` of a node. Its pattern takes the node table with exactly the labels written,
     /// and its values and those of `ON CREATE SET` are read from what the reading part bound,
     /// as the values of a `CREATE` are.
-    fn merge_clause(&mut self, c: &ast::Merge) -> Result<Clause, Error> {
+    fn merge_node(&mut self, c: &ast::Merge) -> Result<Clause, Error> {
         let np = &c.pattern.start;
         if let Some(n) = &np.variable
             && self.scope.contains_key(&n.text)
@@ -885,10 +908,116 @@ impl Resolver<'_> {
         if np.variable.is_some() {
             self.scope.insert(name.to_string(), var);
         }
-        // what the new node holds, property by property, as `ON CREATE SET` reads it
+        self.merge_on_create(
+            MERGE_NODE,
+            c,
+            var,
+            (&node.properties, &node.table),
+            &mut properties,
+            &mut seen,
+        )?;
+        let new = NewNode {
+            var,
+            source,
+            properties,
+            span: np.span,
+        };
+        let on_match = self.merge_on_match(MERGE_NODE, c, var)?;
+        self.merged.insert(var);
+        Ok(Clause::Merge {
+            node: new,
+            pattern,
+            on_match,
+            span: c.span,
+        })
+    }
+
+    /// One `MERGE` of a relationship between two nodes that are bound before, as the pattern
+    /// names them (a variable each, with no label and no property).
+    fn merge_relationship(&mut self, c: &ast::Merge) -> Result<Clause, Error> {
+        let (rp, end) = &c.pattern.steps[0];
+        let bound = |this: &Self, np: &ast::NodePattern| -> Result<VarId, Error> {
+            let var = np
+                .variable
+                .as_ref()
+                .filter(|_| np.labels.is_empty() && np.properties.is_none())
+                .and_then(|n| this.scope.get(&n.text).copied())
+                .filter(|&v| matches!(this.vars[v].kind, VarKind::Node { .. }));
+            var.ok_or_else(|| {
+                this.refuse(
+                    MERGE_REL,
+                    np.span,
+                    "MERGE of a relationship takes two nodes that are bound before, written as their variables: MERGE each node first, then the relationship",
+                )
+            })
+        };
+        let (left, right) = (bound(self, &c.pattern.start)?, bound(self, end)?);
+        if rp.direction == ast::Direction::Either {
+            return Err(self.refuse(
+                MERGE_REL,
+                rp.span,
+                "MERGE of a relationship without a direction matches both directions, and creates one from left to right: write the direction",
+            ));
+        }
+        let mut rel = self.create_rel(rp, left, right, &[], &[], true)?;
+        let m: &Mapping = self.m;
+        let source = &m.relationships[rel.source];
+        let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
+            &source.origin;
+        if matches!(source.origin, RelationshipOrigin::ForeignKey { .. })
+            && !(c.on_create.is_empty() && c.on_match.is_empty())
+        {
+            return Err(self.refuse(
+                MERGE_REL,
+                c.span,
+                "a foreign key relationship holds no property, so ON CREATE SET and ON MATCH SET have nothing to write: use an edge table, or leave them out",
+            ));
+        }
+        let pattern = rel.properties.len();
+        let mut seen: BTreeSet<&str> = rp
+            .properties
+            .iter()
+            .flat_map(|p| match p {
+                ast::Properties::Map(entries) => entries.as_slice(),
+                ast::Properties::Parameter(_) => &[],
+            })
+            .map(|(k, _)| k.text.as_str())
+            .collect();
+        self.merge_on_create(
+            MERGE_REL,
+            c,
+            rel.var,
+            (&source.properties, table),
+            &mut rel.properties,
+            &mut seen,
+        )?;
+        let on_match = self.merge_on_match(MERGE_REL, c, rel.var)?;
+        self.merged.insert(rel.var);
+        Ok(Clause::MergeRelationship {
+            rel,
+            pattern,
+            on_match,
+            span: c.span,
+        })
+    }
+
+    /// The items of `ON CREATE SET` of `c`: each a property of the new node or relationship
+    /// `var`, which goes after the `properties` of the pattern, with a value that reads the
+    /// property of `var` as it is by then. `table` and its `mapped` properties are those of the
+    /// new row; `seen` holds the names that are written already.
+    fn merge_on_create<'x>(
+        &mut self,
+        feature: &'static str,
+        c: &'x ast::Merge,
+        var: VarId,
+        (mapped, table): (&[Property], &str),
+        properties: &mut Vec<(usize, Expr)>,
+        seen: &mut BTreeSet<&'x str>,
+    ) -> Result<(), Error> {
+        // what the new row holds, property by property, as `ON CREATE SET` reads it
         let mut holds: BTreeMap<String, Expr> = properties
             .iter()
-            .map(|(i, value)| (node.properties[*i].name.clone(), value.clone()))
+            .map(|(i, value)| (mapped[*i].name.clone(), value.clone()))
             .collect();
         for item in &c.on_create {
             let ast::SetItem::Property {
@@ -899,31 +1028,31 @@ impl Resolver<'_> {
             } = item
             else {
                 return Err(self.refuse(
-                    MERGE_NODE,
+                    feature,
                     c.span,
                     "write ON CREATE SET property by property, as in ON CREATE SET n.name = $name, or SET the map after the MERGE",
                 ));
             };
             if self.lookup(&variable.text, variable.span)? != var {
                 return Err(self.refuse(
-                    MERGE_NODE,
+                    feature,
                     *span,
-                    "ON CREATE SET changes the node of its MERGE: write another change as a SET after the MERGE",
+                    "ON CREATE SET changes what its MERGE writes: write another change as a SET after the MERGE",
                 ));
             }
             let mut value = self.expr(written, false)?;
             if reads_graph(&value) {
                 return Err(self.refuse(
-                    MERGE_NODE,
+                    feature,
                     *span,
                     "match the pattern before the MERGE and write the value that WITH gives it",
                 ));
             }
             if !substitute(&mut value, var, &holds) {
                 return Err(self.refuse(
-                    MERGE_NODE,
+                    feature,
                     *span,
-                    "ON CREATE SET reads single properties of the new node, as in n.name: write the value without the node itself",
+                    "ON CREATE SET reads single properties of what it creates, as in n.name: write the value without the variable itself",
                 ));
             }
             if self
@@ -932,15 +1061,11 @@ impl Resolver<'_> {
                 .chain(&self.merged)
                 .any(|&v| mentions(&value, v))
             {
-                return Err(self.refuse(MERGE_NODE, *span, MERGE_READS_FIX));
+                return Err(self.refuse(feature, *span, MERGE_READS_FIX));
             }
-            let Some(i) = node.properties.iter().position(|p| p.name == key.text) else {
+            let Some(i) = mapped.iter().position(|p| p.name == key.text) else {
                 if value != Expr::Null {
-                    return Err(self.refuse_with(
-                        MERGE_NODE,
-                        key.span,
-                        no_column(&node.table, &key.text),
-                    ));
+                    return Err(self.refuse_with(feature, key.span, no_column(table, &key.text)));
                 }
                 self.notices.push(Notice::UnknownProperty {
                     variable: variable.text.clone(),
@@ -950,7 +1075,7 @@ impl Resolver<'_> {
             };
             if !seen.insert(key.text.as_str()) {
                 return Err(self.refuse(
-                    MERGE_NODE,
+                    feature,
                     key.span,
                     "ON CREATE SET writes a property that the pattern or an earlier item gives: write each property once",
                 ));
@@ -958,31 +1083,28 @@ impl Resolver<'_> {
             holds.insert(key.text.clone(), value.clone());
             properties.push((i, value));
         }
-        let new = NewNode {
-            var,
-            source,
-            properties,
-            span: np.span,
-        };
+        Ok(())
+    }
+
+    /// The items of `ON MATCH SET` of `c`, each on `var`.
+    fn merge_on_match(
+        &mut self,
+        feature: &'static str,
+        c: &ast::Merge,
+        var: VarId,
+    ) -> Result<Vec<SetOp>, Error> {
         for item in &c.on_match {
             let (ast::SetItem::Property { variable, span, .. }
             | ast::SetItem::Map { variable, span, .. }) = item;
             if self.lookup(&variable.text, variable.span)? != var {
                 return Err(self.refuse(
-                    MERGE_NODE,
+                    feature,
                     *span,
-                    "ON MATCH SET changes the node of its MERGE: write another change as a SET after the MERGE",
+                    "ON MATCH SET changes what its MERGE matches: write another change as a SET after the MERGE",
                 ));
             }
         }
-        let on_match = self.set_items(&c.on_match)?;
-        self.merged.insert(var);
-        Ok(Clause::Merge {
-            node: new,
-            pattern,
-            on_match,
-            span: c.span,
-        })
+        self.set_items(&c.on_match)
     }
 
     /// A value that a `CREATE` or a `MERGE` writes into a new row: not one that reads what the
@@ -1027,7 +1149,7 @@ impl Resolver<'_> {
             let mut left = self.create_node(&pattern.start, alone, &mut nodes, &relationships)?;
             for (rp, np) in &pattern.steps {
                 let right = self.create_node(np, false, &mut nodes, &relationships)?;
-                let rel = self.create_rel(rp, left, right, &nodes, &relationships)?;
+                let rel = self.create_rel(rp, left, right, &nodes, &relationships, false)?;
                 relationships.push(rel);
                 left = right;
             }
@@ -1094,6 +1216,7 @@ impl Resolver<'_> {
             &node.table,
             np.variable.as_ref(),
             (nodes, relationships),
+            false,
         )?;
         let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
         let var = self.push(
@@ -1115,7 +1238,8 @@ impl Resolver<'_> {
         Ok(var)
     }
 
-    /// A relationship of a `CREATE` pattern, between the nodes `left` and `right`.
+    /// A relationship of a `CREATE` pattern, or with `merging` of a `MERGE`, between the nodes
+    /// `left` and `right`.
     fn create_rel(
         &mut self,
         rp: &ast::RelationshipPattern,
@@ -1123,23 +1247,31 @@ impl Resolver<'_> {
         right: VarId,
         nodes: &[NewNode],
         relationships: &[NewRel],
+        merging: bool,
     ) -> Result<NewRel, Error> {
+        let (feature, verb) = if merging {
+            (MERGE_REL, "MERGE")
+        } else {
+            (CREATE_REL, "CREATE")
+        };
         let wrong = |message: &str| self.semantic("SyntaxError", message.to_owned(), rp.span);
         if rp.length.is_some() {
-            return Err(wrong(
-                "Variable length relationships cannot be used in CREATE",
-            ));
+            return Err(wrong(&format!(
+                "Variable length relationships cannot be used in {verb}"
+            )));
         }
         let [rel_type] = rp.types.as_slice() else {
-            return Err(wrong(
-                "Exactly one relationship type must be specified for CREATE",
-            ));
+            return Err(wrong(&format!(
+                "Exactly one relationship type must be specified for {verb}"
+            )));
         };
         let (from, to) = match rp.direction {
             ast::Direction::Out => (left, right),
             ast::Direction::In => (right, left),
             ast::Direction::Either => {
-                return Err(wrong("Only directed relationships are supported in CREATE"));
+                return Err(wrong(&format!(
+                    "Only directed relationships are supported in {verb}"
+                )));
             }
         };
         if let Some(n) = &rp.variable
@@ -1161,7 +1293,7 @@ impl Resolver<'_> {
         };
         let (Some(a), Some(b)) = (table_of(from), table_of(to)) else {
             return Err(self.refuse(
-                CREATE_REL,
+                feature,
                 rp.span,
                 "a relationship is created between nodes of one table each: match each end with the labels of its table",
             ));
@@ -1218,7 +1350,7 @@ impl Resolver<'_> {
                         pattern(b)
                     )
                 };
-                return Err(syntax::refuse_with(self.text, CREATE_REL, rp.span, why).into());
+                return Err(syntax::refuse_with(self.text, feature, rp.span, why).into());
             }
         };
         let entries = match &rp.properties {
@@ -1226,7 +1358,7 @@ impl Resolver<'_> {
             Some(ast::Properties::Map(entries)) => entries.as_slice(),
             Some(ast::Properties::Parameter(p)) => {
                 return Err(self.refuse(
-                    CREATE_REL,
+                    feature,
                     p.span,
                     "write the properties in the pattern, as in {key: $value}",
                 ));
@@ -1236,16 +1368,17 @@ impl Resolver<'_> {
         let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
             &r.origin;
         let properties = self.created_properties(
-            CREATE_REL,
+            feature,
             entries,
             &r.properties,
             table,
             rp.variable.as_ref(),
             (nodes, relationships),
+            merging,
         )?;
         if matches!(r.origin, RelationshipOrigin::ForeignKey { .. }) && !properties.is_empty() {
             return Err(self.refuse(
-                CREATE_REL,
+                feature,
                 rp.span,
                 "a foreign key relationship holds no property: use an edge table, or leave the properties out",
             ));
@@ -1283,6 +1416,7 @@ impl Resolver<'_> {
         table: &str,
         variable: Option<&ast::Name>,
         clause: (&[NewNode], &[NewRel]),
+        merging: bool,
     ) -> Result<Vec<(usize, Expr)>, Error> {
         let mut properties = Vec::new();
         let mut seen = BTreeSet::new();
@@ -1298,7 +1432,8 @@ impl Resolver<'_> {
                 .collect();
             let value = self.created_value(feature, written, &new)?;
             match mapped.iter().position(|p| p.name == key.text) {
-                _ if value == Expr::Null => {
+                // a `MERGE` keeps a null of its pattern, which raises where it runs
+                _ if value == Expr::Null && !merging => {
                     if !mapped.iter().any(|p| p.name == key.text) {
                         self.notices.push(Notice::UnknownProperty {
                             variable: variable.map_or_else(String::new, |v| v.text.clone()),

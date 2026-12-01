@@ -1,0 +1,176 @@
+{
+ "knowledge": {
+  "entity": [
+   {"id": "e1", "name": "Maria Silva", "type": "person"},
+   {"id": "e2", "name": "Tom Baker", "type": "person"},
+   {"id": "e3", "name": "Acme Robotics", "type": "company"},
+   {"id": "e4", "name": "Berlin", "type": "city"},
+   {"id": "e5", "name": "Project Atlas", "type": "project"},
+   {"id": "e6", "name": "Priya Nair", "type": "person"},
+   {"id": "e7", "name": "Lisbon", "type": "city"},
+   {"id": "e8", "name": "Nimbus Labs", "type": "company"}
+  ],
+  "observation": [
+   {"id": "o1", "content": "Prefers oat milk in coffee", "created_at": "2026-01-05T09:00:00+00:00"},
+   {"id": "o2", "content": "Allergic to peanuts, carries an epinephrine pen", "created_at": "2026-02-10T14:30:00+00:00"},
+   {"id": "o3", "content": "Moved to Berlin in March", "created_at": "2026-03-02T08:15:00+00:00"},
+   {"id": "o4", "content": "Plays tennis on Sundays", "created_at": "2026-01-20T18:00:00+00:00"},
+   {"id": "o5", "content": "Is learning Portuguese before a trip to Lisbon", "created_at": "2026-04-11T11:45:00+00:00"},
+   {"id": "o6", "content": "Headquarters are in Berlin", "created_at": "2026-01-02T10:00:00+00:00"},
+   {"id": "o7", "content": "Kickoff meeting set the deadline to June", "created_at": "2026-03-15T16:00:00+00:00"},
+   {"id": "o8", "content": "Budget approved by Priya", "created_at": "2026-04-01T09:30:00+00:00"},
+   {"id": "o9", "content": "Prefers asynchronous updates over meetings", "created_at": "2026-04-20T13:00:00+00:00"}
+  ],
+  "has_observation": [
+   {"src": "e1", "dst": "o1"},
+   {"src": "e1", "dst": "o2"},
+   {"src": "e1", "dst": "o3"},
+   {"src": "e2", "dst": "o4"},
+   {"src": "e2", "dst": "o5"},
+   {"src": "e3", "dst": "o6"},
+   {"src": "e5", "dst": "o7"},
+   {"src": "e5", "dst": "o8"},
+   {"src": "e6", "dst": "o9"}
+  ],
+  "relates_to": [
+   {"src": "e1", "dst": "e3", "relation": "works_at"},
+   {"src": "e2", "dst": "e8", "relation": "works_at"},
+   {"src": "e6", "dst": "e3", "relation": "works_at"},
+   {"src": "e3", "dst": "e4", "relation": "located_in"},
+   {"src": "e1", "dst": "e4", "relation": "lives_in"},
+   {"src": "e2", "dst": "e7", "relation": "lives_in"},
+   {"src": "e1", "dst": "e5", "relation": "manages"},
+   {"src": "e6", "dst": "e5", "relation": "contributes_to"},
+   {"src": "e2", "dst": "e1", "relation": "knows"}
+  ]
+ },
+ "facts": {
+  "episode": [
+   {"id": "p1", "source": "chat", "content": "Lena said she just started at Northwind and is excited about payments.", "occurred_at": "2025-07-02T09:00:00+00:00"},
+   {"id": "p2", "source": "chat", "content": "Omar mentioned his first day at Northwind.", "occurred_at": "2025-09-15T17:00:00+00:00"},
+   {"id": "p3", "source": "email", "content": "Julia assigned the Kestrel fraud alerts to Lena.", "occurred_at": "2025-10-01T08:00:00+00:00"},
+   {"id": "p4", "source": "chat", "content": "Omar will help with Kestrel on-call from now on.", "occurred_at": "2026-01-10T12:00:00+00:00"},
+   {"id": "p5", "source": "chat", "content": "Lena moved from Utrecht to Rotterdam last weekend.", "occurred_at": "2026-02-02T19:30:00+00:00"},
+   {"id": "p6", "source": "note", "content": "Kestrel raised a false alert during the Northwind payments migration.", "occurred_at": "2026-03-05T07:45:00+00:00"}
+  ],
+  "entity": [
+   {"id": "n1", "name": "Lena", "summary": "Software engineer on the payments team", "embedding": [1, 0, 0, 0]},
+   {"id": "n2", "name": "Omar", "summary": "Data analyst who joined in 2025", "embedding": [0.8, 0.6, 0, 0]},
+   {"id": "n3", "name": "Northwind", "summary": "Payments company in Rotterdam", "embedding": [0, 1, 0, 0]},
+   {"id": "n4", "name": "Contoso", "summary": "Cloud consultancy", "embedding": [0, 0.6, 0.8, 0]},
+   {"id": "n5", "name": "Rotterdam", "summary": "Port city in the Netherlands", "embedding": [0, 0, 1, 0]},
+   {"id": "n6", "name": "Utrecht", "summary": "City in the central Netherlands", "embedding": [0, 0, 0.6, 0.8]},
+   {"id": "n7", "name": "Kestrel", "summary": "Internal fraud detection service", "embedding": [0, 0, 0, 1]},
+   {"id": "n8", "name": "Julia", "summary": "Engineering manager", "embedding": [0.6, 0, 0, 0.8]}
+  ],
+  "fact": [
+   {"src": "n1", "dst": "n4", "id": "f1", "predicate": "works_at", "fact": "Lena works at Contoso", "valid_at": "2023-02-01T00:00:00+00:00", "invalid_at": "2025-06-30T00:00:00+00:00"},
+   {"src": "n1", "dst": "n3", "id": "f2", "predicate": "works_at", "fact": "Lena works at Northwind", "valid_at": "2025-07-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n1", "dst": "n6", "id": "f3", "predicate": "lives_in", "fact": "Lena lives in Utrecht", "valid_at": "2022-01-01T00:00:00+00:00", "invalid_at": "2026-02-01T00:00:00+00:00"},
+   {"src": "n1", "dst": "n5", "id": "f4", "predicate": "lives_in", "fact": "Lena lives in Rotterdam", "valid_at": "2026-02-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n2", "dst": "n3", "id": "f5", "predicate": "works_at", "fact": "Omar works at Northwind", "valid_at": "2025-09-15T00:00:00+00:00", "invalid_at": null},
+   {"src": "n2", "dst": "n6", "id": "f6", "predicate": "lives_in", "fact": "Omar lives in Utrecht", "valid_at": "2024-05-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n3", "dst": "n5", "id": "f7", "predicate": "based_in", "fact": "Northwind is based in Rotterdam", "valid_at": "2019-01-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n1", "dst": "n7", "id": "f8", "predicate": "maintains", "fact": "Lena maintains Kestrel", "valid_at": "2025-10-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n2", "dst": "n7", "id": "f9", "predicate": "maintains", "fact": "Omar maintains Kestrel", "valid_at": "2026-01-10T00:00:00+00:00", "invalid_at": null},
+   {"src": "n8", "dst": "n1", "id": "f10", "predicate": "manages", "fact": "Julia manages Lena", "valid_at": "2025-07-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n8", "dst": "n2", "id": "f11", "predicate": "manages", "fact": "Julia manages Omar", "valid_at": "2025-09-15T00:00:00+00:00", "invalid_at": null},
+   {"src": "n8", "dst": "n3", "id": "f12", "predicate": "works_at", "fact": "Julia works at Northwind", "valid_at": "2021-03-01T00:00:00+00:00", "invalid_at": null},
+   {"src": "n4", "dst": "n6", "id": "f13", "predicate": "based_in", "fact": "Contoso is based in Utrecht", "valid_at": "2018-04-01T00:00:00+00:00", "invalid_at": null}
+  ],
+  "mentions": [
+   {"src": "p1", "dst": "n1"},
+   {"src": "p1", "dst": "n3"},
+   {"src": "p2", "dst": "n2"},
+   {"src": "p2", "dst": "n3"},
+   {"src": "p3", "dst": "n8"},
+   {"src": "p3", "dst": "n7"},
+   {"src": "p3", "dst": "n1"},
+   {"src": "p4", "dst": "n2"},
+   {"src": "p4", "dst": "n7"},
+   {"src": "p5", "dst": "n1"},
+   {"src": "p5", "dst": "n6"},
+   {"src": "p5", "dst": "n5"},
+   {"src": "p6", "dst": "n7"}
+  ]
+ },
+ "chat": {
+  "user_account": [
+   {"id": "u1", "name": "Ana"},
+   {"id": "u2", "name": "Bo"}
+  ],
+  "session": [
+   {"id": "s1", "title": "Trip planning", "started_at": "2026-03-01T10:00:00+00:00"},
+   {"id": "s2", "title": "Diet and health", "started_at": "2026-03-08T18:00:00+00:00"},
+   {"id": "s3", "title": "Job search", "started_at": "2026-04-02T09:00:00+00:00"},
+   {"id": "s4", "title": "Garden advice", "started_at": "2026-03-05T12:00:00+00:00"},
+   {"id": "s5", "title": "Trip planning", "started_at": "2026-04-10T15:00:00+00:00"}
+  ],
+  "message": [
+   {"id": "m1", "role": "user", "content": "I want to visit Kyoto in October.", "created_at": "2026-03-01T10:00:00+00:00", "embedding": [1, 0, 0, 0]},
+   {"id": "m2", "role": "assistant", "content": "October is a good month for a trip to Kyoto because of the autumn leaves.", "created_at": "2026-03-01T10:01:00+00:00", "embedding": [0.96, 0, 0, 0.28]},
+   {"id": "m3", "role": "user", "content": "My budget for the trip is 2500 euros.", "created_at": "2026-03-01T10:03:00+00:00", "embedding": [0.8, 0, 0.6, 0]},
+   {"id": "m4", "role": "user", "content": "I was diagnosed with a peanut allergy last week.", "created_at": "2026-03-08T18:00:00+00:00", "embedding": [0, 1, 0, 0]},
+   {"id": "m5", "role": "assistant", "content": "Please always check labels and tell restaurants about the allergy.", "created_at": "2026-03-08T18:01:00+00:00", "embedding": [0.28, 0.96, 0, 0]},
+   {"id": "m6", "role": "user", "content": "I also started running three times a week.", "created_at": "2026-03-08T18:05:00+00:00", "embedding": [0, 0.8, 0, 0.6]},
+   {"id": "m7", "role": "user", "content": "I have an interview at a robotics startup on Friday.", "created_at": "2026-04-02T09:00:00+00:00", "embedding": [0, 0, 1, 0]},
+   {"id": "m8", "role": "assistant", "content": "Prepare two examples of projects you led before the interview.", "created_at": "2026-04-02T09:02:00+00:00", "embedding": [0, 0.28, 0.96, 0]},
+   {"id": "m9", "role": "user", "content": "My tomato plants have yellow leaves.", "created_at": "2026-03-05T12:00:00+00:00", "embedding": [0, 0, 0, 1]},
+   {"id": "m10", "role": "assistant", "content": "Yellow leaves often mean too much water or too little nitrogen.", "created_at": "2026-03-05T12:01:00+00:00", "embedding": [0, 0.6, 0, 0.8]},
+   {"id": "m11", "role": "user", "content": "I am planning a hiking trip to Norway in July.", "created_at": "2026-04-10T15:00:00+00:00", "embedding": [0.8, 0, 0, 0.6]},
+   {"id": "m12", "role": "assistant", "content": "Book the mountain huts early, July fills up quickly.", "created_at": "2026-04-10T15:02:00+00:00", "embedding": [0.8, 0.6, 0, 0]}
+  ],
+  "has_session": [
+   {"src": "u1", "dst": "s1"},
+   {"src": "u1", "dst": "s2"},
+   {"src": "u1", "dst": "s3"},
+   {"src": "u2", "dst": "s4"},
+   {"src": "u2", "dst": "s5"}
+  ],
+  "has_message": [
+   {"src": "s1", "dst": "m1"},
+   {"src": "s1", "dst": "m2"},
+   {"src": "s1", "dst": "m3"},
+   {"src": "s2", "dst": "m4"},
+   {"src": "s2", "dst": "m5"},
+   {"src": "s2", "dst": "m6"},
+   {"src": "s3", "dst": "m7"},
+   {"src": "s3", "dst": "m8"},
+   {"src": "s4", "dst": "m9"},
+   {"src": "s4", "dst": "m10"},
+   {"src": "s5", "dst": "m11"},
+   {"src": "s5", "dst": "m12"}
+  ]
+ },
+ "store": {
+  "memory": [
+   {"id": "k1", "user_id": "u1", "category": "diet", "text": "Is vegetarian", "importance": 5, "created_at": "2026-01-10T09:00:00+00:00", "updated_at": "2026-01-10T09:00:00+00:00", "embedding": [1, 0, 0, 0]},
+   {"id": "k2", "user_id": "u1", "category": "diet", "text": "Dislikes cilantro", "importance": 2, "created_at": "2026-02-01T09:00:00+00:00", "updated_at": "2026-02-01T09:00:00+00:00", "embedding": [0.8, 0.6, 0, 0]},
+   {"id": "k3", "user_id": "u1", "category": "work", "text": "Works as a nurse on night shifts", "importance": 5, "created_at": "2026-01-15T09:00:00+00:00", "updated_at": "2026-03-20T09:00:00+00:00", "embedding": [0, 1, 0, 0]},
+   {"id": "k4", "user_id": "u1", "category": "hobby", "text": "Enjoys pottery classes on Saturdays", "importance": 3, "created_at": "2026-02-14T09:00:00+00:00", "updated_at": "2026-02-14T09:00:00+00:00", "embedding": [0, 0, 1, 0]},
+   {"id": "k5", "user_id": "u1", "category": "travel", "text": "Wants to see the northern lights", "importance": 3, "created_at": "2026-03-01T09:00:00+00:00", "updated_at": "2026-03-01T09:00:00+00:00", "embedding": [0, 0, 0, 1]},
+   {"id": "k6", "user_id": "u2", "category": "diet", "text": "Is lactose intolerant", "importance": 5, "created_at": "2026-01-12T09:00:00+00:00", "updated_at": "2026-04-01T09:00:00+00:00", "embedding": [0.96, 0.28, 0, 0]},
+   {"id": "k7", "user_id": "u2", "category": "work", "text": "Teaches high school physics", "importance": 4, "created_at": "2026-02-20T09:00:00+00:00", "updated_at": "2026-02-20T09:00:00+00:00", "embedding": [0, 0.96, 0.28, 0]},
+   {"id": "k8", "user_id": "u2", "category": "hobby", "text": "Collects vinyl records of jazz music", "importance": 2, "created_at": "2026-03-11T09:00:00+00:00", "updated_at": "2026-03-11T09:00:00+00:00", "embedding": [0, 0, 0.8, 0.6]},
+   {"id": "k9", "user_id": "u2", "category": "travel", "text": "Prefers train travel over flying", "importance": 3, "created_at": "2026-03-30T09:00:00+00:00", "updated_at": "2026-03-30T09:00:00+00:00", "embedding": [0.28, 0, 0, 0.96]},
+   {"id": "k10", "user_id": "u2", "category": "hobby", "text": "Plays chess on Saturdays", "importance": 1, "created_at": "2026-04-05T09:00:00+00:00", "updated_at": "2026-04-05T09:00:00+00:00", "embedding": [0, 0.6, 0.8, 0]}
+  ],
+  "history_entry": [
+   {"id": "h1", "action": "ADD", "old_text": null, "new_text": "Works as a nurse", "at": "2026-01-15T09:00:00+00:00"},
+   {"id": "h2", "action": "UPDATE", "old_text": "Works as a nurse", "new_text": "Works as a nurse on night shifts", "at": "2026-03-20T09:00:00+00:00"},
+   {"id": "h3", "action": "ADD", "old_text": null, "new_text": "Is vegetarian", "at": "2026-01-10T09:00:00+00:00"}
+  ],
+  "block": [
+   {"id": "b1", "agent_id": "a1", "label": "persona", "value": "You are a concise travel assistant.", "char_limit": 200},
+   {"id": "b2", "agent_id": "a1", "label": "human", "value": "Name: Sam. City: Ghent.", "char_limit": 120},
+   {"id": "b3", "agent_id": "a2", "label": "persona", "value": "You are a patient math tutor.", "char_limit": 200},
+   {"id": "b4", "agent_id": "a2", "label": "human", "value": "Name: Rui. Grade: 10.", "char_limit": 120}
+  ],
+  "has_history": [
+   {"src": "k3", "dst": "h1"},
+   {"src": "k3", "dst": "h2"},
+   {"src": "k1", "dst": "h3"}
+  ],
+  "supersedes": []
+ }
+}

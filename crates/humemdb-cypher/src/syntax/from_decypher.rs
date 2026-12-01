@@ -870,6 +870,11 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
     }
 }
 
+/// An unbounded variable-length pattern. The bound that runs depends on the tables: the limit is
+/// [`crate::plan::MAX_ALTERNATIVES`] branches for the whole `MATCH`, which `*1..5` stays within
+/// even without a direction (62 branches over one table).
+const UNBOUNDED_FIX: &str = "give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables";
+
 fn pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
     if let Some(s) = &p.selector {
         use dp::PathSelectorKind as K;
@@ -877,12 +882,12 @@ fn pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
             K::ShortestPathFunction | K::AnyShortest | K::Shortest { .. } => Refusal::Feature(
                 "read.shortest_path",
                 sp(s.span),
-                Some("match a bounded pattern, as in *1..6, and keep the shortest in the host"),
+                Some("match a bounded pattern, as in *1..5, and keep the shortest in the host"),
             ),
             K::AllShortestPathsFunction | K::AllShortest => Refusal::Feature(
                 "read.all_shortest",
                 sp(s.span),
-                Some("match a bounded pattern, as in *1..6, and keep the shortest in the host"),
+                Some("match a bounded pattern, as in *1..5, and keep the shortest in the host"),
             ),
             _ => Refusal::NotOpenCypher(
                 "path selectors are not openCypher; use shortestPath later",
@@ -1025,7 +1030,7 @@ fn relationship(r: &dp::RelationshipPattern) -> R<RelationshipPattern> {
                 return Err(Refusal::Feature(
                     "read.var_length.unbounded",
                     sp(range.span),
-                    Some("give an upper bound, at most 6, as in *1..6"),
+                    Some(UNBOUNDED_FIX),
                 ));
             };
             let min = range.start.unwrap_or(1);

@@ -158,10 +158,10 @@ agent-corpus	mcp-neo4j.find_memories_by_name.309	same answer	2 rows
 agent-corpus	mem0.get_all.197	same answer	2 rows
 graph-ab	var.cycle	same answer	12 rows
 graph-ab	var.undirected	same answer	12 rows
-graph-ab	var.unbounded	refused with a named fix	read.var_length.unbounded: give an upper bound, at most 6, as in *1..6
+graph-ab	var.unbounded	refused with a named fix	read.var_length.unbounded: give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
 graph-ab	var.zero	same answer	1 rows
 graph-ab	var.rel_list	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
-graph-ab	var.long_chain	refused with a named fix	read.var_length.unbounded: give an upper bound, at most 6, as in *1..6
+graph-ab	var.long_chain	refused with a named fix	read.var_length.unbounded: give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
 graph-ab	uniq.one_pattern	same answer	10 rows
 graph-ab	uniq.comma	same answer	1 rows
 graph-ab	uniq.two_clauses	same answer	1 rows

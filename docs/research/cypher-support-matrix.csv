@@ -29,6 +29,7 @@ read.map_list,"list and map literals, indexing, map projection in RETURN",v0,,,,
 read.var_length.bounded,variable length with an upper bound *m..n,v0,146,,,"relationship-unique; the bound is at most the configured cap; the types may join different tables, one UNION ALL branch per chain of hops (#104)"
 read.var_length.unbounded,variable length without an upper bound,later,92,5,,"needs a depth cap that raises, never truncates"
 read.var_length.too_many_branches,a variable-length bound that gives a MATCH more than 64 branches,refused,,,,"one branch for each path length and each combination of relationship types, directions, and tables (#222)"
+read.match.too_many_tables,a MATCH whose joins take more than the 64 tables of one SQLite SELECT,refused,,,,"a long path; the joins to nodes that a foreign key stands for are left out first (#231)"
 read.shortest_path,shortestPath,later,0,3,,host-driven search
 read.all_shortest,allShortestPaths,later,,1,,
 read.named_path,"named paths and length, nodes, relationships",later,243,3,,

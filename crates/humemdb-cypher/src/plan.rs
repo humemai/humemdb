@@ -348,6 +348,13 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
 /// The most ways one `MATCH` may be matched before it is refused.
 pub const MAX_ALTERNATIVES: usize = 64;
 
+/// The most tables SQLite joins in one `SELECT`.
+const MAX_JOINED_TABLES: usize = 64;
+
+/// A hop takes its relationship's table and at most one more, for the node it ends on, so a
+/// path of 31 hops fits whether or not any join to a node is left out.
+const TOO_MANY_TABLES_FIX: &str = "use fewer hops in one MATCH, as in an upper bound of *1..31: SQLite joins at most 64 tables, and each hop takes one table, and one more for the node it ends on when that join is needed";
+
 /// The fix when the upper bound of a variable-length pattern gives more than
 /// [`MAX_ALTERNATIVES`] ways.
 const TOO_MANY_BRANCHES_FIX: &str = "lower the upper bound of the variable-length pattern: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables, so a direction, a type, or a label at both ends also leaves fewer";
@@ -378,6 +385,9 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         .collect();
     crate::prune::same_row(&mut plan, &keys);
     crate::prune::passed_collations(&mut plan);
+    if crate::prune::widest_join(&mut plan) > MAX_JOINED_TABLES {
+        return Err(p.refuse("read.match.too_many_tables", TOO_MANY_TABLES_FIX));
+    }
     let mut checks = Vec::new();
     // a comparison reads a temporal column only in its standard form (#211)
     for (table, column, form) in &p.compared {
@@ -431,6 +441,13 @@ fn key_eq(left: SExpr, own: Collation, right: SExpr, target: Collation) -> SExpr
 fn and(mut es: Vec<SExpr>) -> SExpr {
     if es.is_empty() {
         return SExpr::Bool(true);
+    }
+    // SQLite refuses an expression nested deeper than 1000, which a chain of the pairwise
+    // tests of a long path's relationships passes (#231): a long conjunction nests as a
+    // balanced tree
+    if es.len() > 64 {
+        let rest = es.split_off(es.len() / 2);
+        return SExpr::Binary(SqlOp::And, Box::new(and(es)), Box::new(and(rest)));
     }
     let first = es.remove(0);
     es.into_iter().fold(first, |a, b| {

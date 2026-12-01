@@ -341,6 +341,10 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
 /// The most ways one `MATCH` may be matched before it is refused.
 pub const MAX_ALTERNATIVES: usize = 64;
 
+/// The fix when the upper bound of a variable-length pattern gives more than
+/// [`MAX_ALTERNATIVES`] ways.
+const TOO_MANY_BRANCHES_FIX: &str = "lower the upper bound of the variable-length pattern: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables, so a direction, a type, or a label at both ends also leaves fewer";
+
 pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
     let mut p = Planner {
         text,
@@ -1117,19 +1121,47 @@ impl Planner<'_> {
                 left = s.node;
             }
         }
+        let out = self.ways(&steps, &nodes);
+        if out.len() <= MAX_ALTERNATIVES {
+            return Ok(out);
+        }
+        // the bound is at fault when the pattern fits with each variable length cut to one hop
+        let short: Vec<(VarId, Step)> = steps
+            .iter()
+            .map(|&(left, s)| {
+                let mut s = s.clone();
+                if let Some(len) = &mut s.length {
+                    len.max = len.max.min(1);
+                    len.min = len.min.min(len.max);
+                }
+                (left, s)
+            })
+            .collect();
+        let bounded = steps
+            .iter()
+            .any(|(_, s)| s.length.is_some_and(|l| l.max > 1));
+        let short: Vec<(VarId, &Step)> = short.iter().map(|(left, s)| (*left, s)).collect();
+        Err(
+            if bounded && self.ways(&short, &nodes).len() <= MAX_ALTERNATIVES {
+                self.refuse("read.var_length.too_many_branches", TOO_MANY_BRANCHES_FIX)
+            } else {
+                self.refuse(
+                    "read.match.untyped_rel",
+                    "name the relationship types, or the labels at both ends, so that fewer tables can match",
+                )
+            },
+        )
+    }
+
+    /// The ways the steps can be matched, or the first ones past [`MAX_ALTERNATIVES`].
+    fn ways(&self, steps: &[(VarId, &Step)], nodes: &[VarId]) -> Vec<Alt> {
         let mut out = Vec::new();
         let mut alt = Alt {
             labels: BTreeMap::new(),
             picks: Vec::new(),
         };
-        self.enumerate(&steps, 0, &nodes, &mut alt, &mut out);
-        if out.len() > MAX_ALTERNATIVES {
-            return Err(self.refuse(
-                "read.match.untyped_rel",
-                "name the relationship types, or the labels at both ends, so that fewer tables can match",
-            ));
-        }
-        Ok(out)
+        self.enumerate(steps, 0, nodes, &mut alt, &mut out);
+        out
     }
 
     fn assign(&self, alt: &mut Alt, v: VarId, label: usize) -> bool {
@@ -1176,7 +1208,15 @@ impl Planner<'_> {
                     if n >= len.min {
                         all.extend(layer.iter().cloned());
                     }
-                    if all.len() > MAX_ALTERNATIVES {
+                    if all.len() > MAX_ALTERNATIVES || layer.is_empty() {
+                        break;
+                    }
+                    // short of the lower bound, chains this many, or this long, are taken as past
+                    // the limit: stop before they fill the memory
+                    if n < len.min
+                        && (layer.len() > MAX_ALTERNATIVES || n as usize > MAX_ALTERNATIVES)
+                    {
+                        all = vec![Vec::new(); MAX_ALTERNATIVES + 1];
                         break;
                     }
                     // a hop starts on the table where the one before it ended

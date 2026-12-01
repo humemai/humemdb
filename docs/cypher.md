@@ -71,10 +71,10 @@ except humemdb.NotSupportedError as error:
 ```
 
 ```text
-not supported yet (read.var_length.unbounded): give an upper bound, at most 6, as in *1..6
+not supported yet (read.var_length.unbounded): give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
 ```
 
-A variable-length path needs an upper bound. The message above suggests at most 6, but that number is not a limit. HumemDB expands the path into one branch for each length (and each combination of tables), and refuses a `MATCH` with more than 64 branches. So a bound of 10 runs here and a bound of 100 does not:
+A variable-length path needs an upper bound. HumemDB expands the path into one branch for each length and each combination of relationship types, directions, and tables, and refuses a `MATCH` with more than 64 branches. So a directed bound of 10 runs here and a bound of 100 does not. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not:
 
 ```python
 for hops in (10, 100):
@@ -87,7 +87,7 @@ for hops in (10, 100):
 
 ```text
 10 runs: 2 rows
-100 refused: read.match.untyped_rel
+100 refused: read.var_length.too_many_branches
 ```
 
 Each of these statements is refused, with the id shown:

@@ -11,7 +11,7 @@
 - Reads, search, and schema commands only. [Writes are refused](cypher.md#what-is-refused): write with SQL.
 - A variable-length pattern needs an upper bound.
 - A statement is at most 65,536 bytes.
-- A `MATCH` is expanded into one branch for each way it can match: each length of a variable-length path and each combination of tables. More than 64 branches are refused, so [a large upper bound](cypher.md#what-is-refused) is refused too.
+- A `MATCH` is expanded into one branch for each way it can match: each length of a variable-length path and each combination of relationship types, directions, and tables. More than 64 branches are refused, so [a large upper bound](cypher.md#what-is-refused) is refused too.
 - Point values are not supported.
 
 ## Mapping

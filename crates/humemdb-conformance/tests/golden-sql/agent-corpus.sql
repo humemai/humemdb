@@ -203,7 +203,7 @@ SELECT "m16"."c7" AS "c17" FROM (SELECT "n14"."id" AS "c7" FROM "entity_object" 
 
 -- case agent-memory.module.1600 (fixture agent-memory)
 -- query, binds ?1=$key
-SELECT "m16"."c7" AS "c17" FROM (SELECT "n14"."id" AS "c7", "n14"."surface_keys" AS "c10" FROM "entity_object" AS "n14" UNION ALL SELECT "n15"."id" AS "c7", "n15"."surface_keys" AS "c10" FROM "entity_person" AS "n15") AS "m16" WHERE ((instr("m16"."c10", (('|' || ?1) || '|')) > 0) AND (NULL IS NULL)) LIMIT 2;
+SELECT "m16"."c7" AS "c17" FROM (SELECT "n14"."id" AS "c7", "n14"."surface_keys" AS "c10" FROM "entity_object" AS "n14" UNION ALL SELECT "n15"."id" AS "c7", "n15"."surface_keys" AS "c10" FROM "entity_person" AS "n15") AS "m16" WHERE ((instr("m16"."c10", (('|' || humemdb_text(?1)) || '|')) > 0) AND (NULL IS NULL)) LIMIT 2;
 
 -- case agent-memory.module.1641 (fixture agent-memory)
 -- query, binds ?1=$name

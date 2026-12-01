@@ -9,7 +9,10 @@
 //! read-only connections, and the cache of compiled programs. SQL (SQLite's dialect) runs with
 //! [`Database::execute`] and [`Database::query`], and Cypher with [`Database::cypher`]. Outside
 //! a transaction, each call is its own transaction: a read runs on a reader beside the writer
-//! (on a file), anything else on the writer. [`Database::transaction`] runs a closure on the
+//! (on a file), anything else on the writer. A read that depends on the writer's own connection
+//! (its temp tables or attached databases, or `last_insert_rowid()`) runs on the writer, so a
+//! read answers the same on a file as in memory; see [`Database::query`] and, for PRAGMAs,
+//! [`Database::execute`]. [`Database::transaction`] runs a closure on the
 //! writer in one transaction that SQL and Cypher share, committed when the closure returns `Ok`
 //! and rolled back when it returns `Err` or panics; the [`Transaction`] it hands the closure
 //! reads the transaction's own writes. [`Database::begin`] begins the same transaction as an
@@ -54,13 +57,14 @@ mod value;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::{Access, CheckedValue, Dialect, Program, REFUSAL_PREFIX, Step};
+use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 
 pub use cache::CacheStats;
@@ -167,6 +171,8 @@ struct Shared {
     holder: Mutex<Option<Hold>>,
     /// The number of the next transaction block.
     blocks: AtomicU64,
+    /// The writer's `foreign_keys` setting, which every connection takes before it runs (#176).
+    foreign_keys: AtomicBool,
     /// A database in memory lives while a connection to it is open: this one.
     _keep: Option<Mutex<rusqlite::Connection>>,
 }
@@ -286,6 +292,7 @@ impl Database {
                 readers: Pool::new(readers, true),
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
+                foreign_keys: AtomicBool::new(true),
                 _keep: keep.map(Mutex::new),
             }),
         }
@@ -298,6 +305,14 @@ impl Database {
 
     /// Run one SQL statement that returns no rows, on the writer, as its own transaction; the
     /// number of rows it changed.
+    ///
+    /// A PRAGMA runs on the writer and sets its connection only (`cache_size`, for example),
+    /// with these exceptions (#176): `foreign_keys` is taken by every connection of the
+    /// `Database` before its next statement, since it changes what a query means; and
+    /// `query_only` on, `locking_mode = EXCLUSIVE`, and on a file a `journal_mode` other than
+    /// WAL fail with [`Error::Misuse`], since they would break the one writer beside read-only
+    /// connections. The same holds in [`Database::execute_batch`], [`Database::query`], and a
+    /// block.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
         self.on_writer(|c| c.execute(sql, params))
     }
@@ -311,12 +326,22 @@ impl Database {
     /// Run one SQL query; its rows as SQLite stored them. A `SELECT`, `WITH`, or `VALUES` that
     /// does not write runs on a reader and sees the last commit; any other statement runs on
     /// the writer as its own transaction.
+    ///
+    /// A read runs on the writer instead when a reader would answer it differently (#176):
+    /// while the writer's connection has temp tables, views, triggers, or indexes, or attached
+    /// databases (from the statement that creates one until none is left), and when the
+    /// statement calls `last_insert_rowid()`, `changes()`, or `total_changes()`. So a read
+    /// answers on a file as it does in memory, where every call runs on the writer. From the
+    /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         if starts_as_read(sql)
+            && !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
+            reader.seen.state.store(false, Ordering::Relaxed);
             let mut st = reader.conn.prepare(sql)?;
-            if st.readonly() {
+            // the authorizer saw a function that reads the connection's own state
+            if st.readonly() && !reader.seen.state.load(Ordering::Relaxed) {
                 return rows(&mut st, params);
             }
         }
@@ -325,11 +350,14 @@ impl Database {
 
     /// Run one Cypher statement, a read or a schema command, with its parameters by name, as
     /// its own transaction. It compiles with `humemdb-cypher` against the mapping read from the
-    /// database; a read runs on a reader, a schema command on the writer.
+    /// database; a read runs on a reader, a schema command on the writer. A read runs on the
+    /// writer while its connection has temp objects or attached databases, as [`Database::query`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         let sh = &*self.shared;
         let mut prior = None;
-        if let Some(reader) = self.reader()? {
+        if !self.writer_has_local()
+            && let Some(reader) = self.reader()?
+        {
             match reader.cypher(sh, query, params, true, None)? {
                 Ran::Rows(rows) => return Ok(rows),
                 // compiled on the reader: the writer runs it when its mapping is the same
@@ -400,8 +428,11 @@ impl Database {
                     .into(),
             ));
         }
-        sh.writer
-            .get(&sh.target, sh.path.is_some(), Some(&sh.holder))
+        let conn = sh
+            .writer
+            .get(&sh.target, sh.path.is_some(), Some(&sh.holder))?;
+        conn.take_settings(sh)?;
+        Ok(conn)
     }
 
     fn reader(&self) -> Result<Option<Lease<'_>>> {
@@ -409,7 +440,19 @@ impl Database {
         if sh.readers.max == 0 {
             return Ok(None);
         }
-        sh.readers.get(&sh.target, true, None).map(Some)
+        let conn = sh.readers.get(&sh.target, true, None)?;
+        conn.take_settings(sh)?;
+        Ok(Some(conn))
+    }
+
+    /// Whether the writer's connection may have temp objects or attached databases, which a
+    /// reader does not see.
+    fn writer_has_local(&self) -> bool {
+        self.shared
+            .writer
+            .seen
+            .as_ref()
+            .is_some_and(|s| s.local.load(Ordering::Relaxed))
     }
 
     /// Run a call on the writer as its own transaction: a transaction that the call began and
@@ -417,6 +460,7 @@ impl Database {
     fn on_writer<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.writer()?;
         let out = run(&conn);
+        conn.after_write(&self.shared);
         if conn.in_transaction() {
             let undone = conn.rollback();
             out?;
@@ -487,6 +531,7 @@ impl Transaction<'_> {
     fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.block_open()?;
         let out = run();
+        self.conn.after_write(self.shared);
         if self.conn.in_transaction() {
             return out;
         }
@@ -643,6 +688,8 @@ struct Pool {
     freed: Condvar,
     max: usize,
     readonly: bool,
+    /// For the writer: what its authorizer saw, kept across a reopen.
+    seen: Option<Arc<Seen>>,
 }
 
 struct Idle {
@@ -660,6 +707,7 @@ impl Pool {
             freed: Condvar::new(),
             max,
             readonly,
+            seen: (!readonly).then(Arc::default),
         }
     }
 
@@ -687,7 +735,7 @@ impl Pool {
             if idle.open < self.max {
                 idle.open += 1;
                 drop(idle);
-                return match Connection::open(target, file, self.readonly) {
+                return match Connection::open(target, file, self.readonly, self.seen.clone()) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
                         slot: Some(conn),
@@ -908,35 +956,209 @@ struct Connection {
     /// by itself, or a statement ended it): how, with the start of the statement. Cleared when
     /// the next block begins.
     ended: RefCell<Option<String>>,
+    /// What the authorizer saw while SQLite prepared statements here.
+    seen: Arc<Seen>,
+    /// The writer, not a reader.
+    writer: bool,
+    /// This connection's `foreign_keys` setting.
+    foreign_keys: Cell<bool>,
+}
+
+/// What a connection's authorizer saw while SQLite prepared statements on it (#176).
+#[derive(Default)]
+struct Seen {
+    /// The connection may have temp objects or attached databases: set by a statement that
+    /// creates or drops one, until a recheck finds none.
+    local: AtomicBool,
+    /// A statement created or dropped one since the last recheck.
+    recheck: AtomicBool,
+    /// The last statement prepared calls a function that reads the connection's own state.
+    state: AtomicBool,
+    /// A statement set `foreign_keys`.
+    foreign_keys: AtomicBool,
+    /// The fix for the PRAGMA that the authorizer refused.
+    refused: Mutex<Option<String>>,
+}
+
+/// The functions whose answer is state of the connection that runs them.
+const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
+
+/// Whether the writer's connection has temp objects or attached databases.
+const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema) \
+     OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
+
+/// The authorizer of a connection, called while SQLite prepares a statement: it notes what
+/// makes the writer's connection differ from a reader's, and on the writer it denies the
+/// PRAGMAs that would break the one writer beside read-only connections.
+fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Authorization {
+    use rusqlite::hooks::AuthAction as A;
+    let local = |seen: &Seen| {
+        seen.local.store(true, Ordering::Relaxed);
+        seen.recheck.store(true, Ordering::Relaxed);
+    };
+    match ctx.action {
+        A::CreateTempIndex { .. }
+        | A::CreateTempTable { .. }
+        | A::CreateTempTrigger { .. }
+        | A::CreateTempView { .. }
+        | A::DropTempIndex { .. }
+        | A::DropTempTable { .. }
+        | A::DropTempTrigger { .. }
+        | A::DropTempView { .. }
+        | A::Attach { .. }
+        | A::Detach { .. } => local(seen),
+        // ATTACH ?1 and DETACH ?1: a bound name is not known while the statement is prepared
+        A::Unknown { code, .. }
+            if code == rusqlite::ffi::SQLITE_ATTACH || code == rusqlite::ffi::SQLITE_DETACH =>
+        {
+            local(seen)
+        }
+        A::CreateVtable { .. } | A::DropVtable { .. } if ctx.database_name == Some("temp") => {
+            local(seen)
+        }
+        A::Function { function_name }
+            if STATE_FUNCTIONS
+                .iter()
+                .any(|f| function_name.eq_ignore_ascii_case(f)) =>
+        {
+            seen.state.store(true, Ordering::Relaxed)
+        }
+        A::Pragma {
+            pragma_name,
+            pragma_value: Some(value),
+        } if writer => {
+            if let Some(fix) = refused_pragma(pragma_name, value, file) {
+                *lock(&seen.refused) = Some(fix);
+                return Authorization::Deny;
+            }
+            if pragma_name.eq_ignore_ascii_case("foreign_keys") {
+                seen.foreign_keys.store(true, Ordering::Relaxed);
+            }
+        }
+        _ => {}
+    }
+    Authorization::Allow
+}
+
+/// The fix for a PRAGMA that would break the one writer beside read-only connections.
+fn refused_pragma(name: &str, value: &str, file: bool) -> Option<String> {
+    let v = value.trim().to_ascii_lowercase();
+    let off = matches!(v.as_str(), "0" | "off" | "false" | "no");
+    if name.eq_ignore_ascii_case("query_only") && !off {
+        return Some(
+            "PRAGMA query_only would make HumemDB's one writer refuse every write: reads \
+             already run on read-only connections, so leave it off"
+                .into(),
+        );
+    }
+    if name.eq_ignore_ascii_case("locking_mode") && v == "exclusive" {
+        return Some(
+            "PRAGMA locking_mode = EXCLUSIVE would lock the read-only connections out of the \
+             file, and HumemDB runs reads beside the writer: keep the locking mode NORMAL"
+                .into(),
+        );
+    }
+    if file && name.eq_ignore_ascii_case("journal_mode") && v != "wal" {
+        return Some(format!(
+            "PRAGMA journal_mode = {value} would take the file out of WAL mode, which HumemDB \
+             needs to run reads beside the writer: keep WAL"
+        ));
+    }
+    None
 }
 
 impl Connection {
-    /// A connection with `vec1` registered, foreign keys on, and a busy timeout of
-    /// [`BUSY_TIMEOUT`]; a reader refuses writes (`query_only`).
-    fn open(target: &str, file: bool, readonly: bool) -> Result<Connection> {
-        let conn = open_sqlite(target, file)?;
+    /// A connection with `vec1` registered, foreign keys on, a busy timeout of
+    /// [`BUSY_TIMEOUT`], and the authorizer of [`authorize`]; a reader refuses writes
+    /// (`query_only`). The writer passes its pool's [`Seen`].
+    fn open(
+        target: &str,
+        file: bool,
+        readonly: bool,
+        seen: Option<Arc<Seen>>,
+    ) -> Result<Connection> {
+        let mut conn = open_sqlite(target, file)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
+        let writer = seen.is_some();
+        let seen = seen.unwrap_or_default();
+        // a new connection has no temp objects or attached databases
+        seen.local.store(false, Ordering::Relaxed);
+        seen.recheck.store(false, Ordering::Relaxed);
+        let hook = seen.clone();
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            authorize(&hook, writer, file, ctx)
+        }))?;
         Ok(Connection {
             conn,
             txn_start: Cell::new(None),
             ended: RefCell::new(None),
+            seen,
+            writer,
+            foreign_keys: Cell::new(true),
         })
     }
 
+    /// Take the settings that every connection of the `Database` shares: `foreign_keys`.
+    fn take_settings(&self, sh: &Shared) -> Result<()> {
+        let on = sh.foreign_keys.load(Ordering::Relaxed);
+        if self.foreign_keys.get() != on {
+            self.conn.execute_batch(if on {
+                "PRAGMA foreign_keys = ON"
+            } else {
+                "PRAGMA foreign_keys = OFF"
+            })?;
+            self.foreign_keys.set(on);
+        }
+        Ok(())
+    }
+
+    /// After a statement on the writer: the recheck of its temp objects and attached databases
+    /// when a statement created or dropped one, and its `foreign_keys` setting, for every
+    /// connection, when a statement set it.
+    fn after_write(&self, sh: &Shared) {
+        if !self.writer {
+            return;
+        }
+        let ask = |sql: &str| -> rusqlite::Result<bool> {
+            self.conn.prepare_cached(sql)?.query_row([], |r| r.get(0))
+        };
+        if self.seen.recheck.swap(false, Ordering::Relaxed) {
+            // kept when the recheck fails: a read on the writer is right either way
+            let local = ask(LOCAL_OBJECTS).unwrap_or(true);
+            self.seen.local.store(local, Ordering::Relaxed);
+        }
+        if self.seen.foreign_keys.swap(false, Ordering::Relaxed)
+            && let Ok(on) = ask("PRAGMA foreign_keys")
+        {
+            self.foreign_keys.set(on);
+            sh.foreign_keys.store(on, Ordering::Relaxed);
+        }
+    }
+
+    /// SQLite's error, or [`Error::Misuse`] with the fix for a PRAGMA the authorizer refused.
+    fn sql_error(&self, e: rusqlite::Error) -> Error {
+        match lock(&self.seen.refused).take() {
+            Some(fix) => Error::Misuse(fix),
+            None => Error::Sqlite(e),
+        }
+    }
+
     fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        Ok(self
-            .conn
-            .execute(sql, rusqlite::params_from_iter(params.iter()))?)
+        self.conn
+            .execute(sql, rusqlite::params_from_iter(params.iter()))
+            .map_err(|e| self.sql_error(e))
     }
 
     fn execute_batch(&self, sql: &str) -> Result<()> {
-        Ok(self.conn.execute_batch(sql)?)
+        self.conn.execute_batch(sql).map_err(|e| self.sql_error(e))
     }
 
     fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        let mut out = rows(&mut self.conn.prepare(sql)?, params)?;
+        let mut st = self.conn.prepare(sql).map_err(|e| self.sql_error(e))?;
+        let mut out = rows(&mut st, params)?;
+        drop(st);
         if starts_as_change(sql) {
             out.changes = Some(self.conn.changes());
             out.last_insert_rowid = Some(self.conn.last_insert_rowid());

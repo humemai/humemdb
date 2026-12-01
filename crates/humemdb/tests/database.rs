@@ -887,3 +887,141 @@ fn a_write_that_waits_for_a_block_that_does_not_end_fails_after_the_busy_timeout
     db.execute("INSERT INTO t VALUES (3)", &[]).unwrap();
     assert_eq!(count(&db, "t"), Value::from(2));
 }
+
+/// The first value of a query, or its error as text.
+fn first(db: &Database, sql: &str) -> Result<Value, String> {
+    let rows = db.query(sql, &[]).map_err(|e| e.to_string())?;
+    Ok(rows.rows[0][0].clone())
+}
+
+#[test]
+fn a_query_reads_a_temp_table_on_a_file_as_in_memory() {
+    let file = TempFile::new("soundness-temp");
+    for db in [
+        Database::open_in_memory().unwrap(),
+        Database::open(&file.0).unwrap(),
+    ] {
+        db.execute("CREATE TEMP TABLE scratch(x INTEGER)", &[])
+            .unwrap();
+        db.execute("INSERT INTO scratch VALUES (7)", &[]).unwrap();
+        let got = first(&db, "SELECT x FROM scratch");
+        assert_eq!(got, Ok(Value::from(7)), "file: {:?}", db.path());
+    }
+}
+
+#[test]
+fn a_temp_table_that_shadows_a_table_reads_the_same_on_a_file() {
+    let file = TempFile::new("soundness-shadow");
+    for db in [
+        Database::open_in_memory().unwrap(),
+        Database::open(&file.0).unwrap(),
+    ] {
+        db.execute_batch("CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('main')")
+            .unwrap();
+        db.execute_batch("CREATE TEMP TABLE t(v TEXT); INSERT INTO t VALUES ('temp')")
+            .unwrap();
+        // the writer resolves `t` to the temp table, so a read after the write must too
+        let got = first(&db, "SELECT v FROM t");
+        assert_eq!(got, Ok(Value::from("temp")), "file: {:?}", db.path());
+        // once the temp table is dropped, `t` is the table again
+        db.execute("DROP TABLE temp.t", &[]).unwrap();
+        assert_eq!(first(&db, "SELECT v FROM t"), Ok(Value::from("main")));
+    }
+}
+
+#[test]
+fn a_query_of_last_insert_rowid_answers_for_the_writer_on_a_file() {
+    let file = TempFile::new("soundness-rowid");
+    for db in [
+        Database::open_in_memory().unwrap(),
+        Database::open(&file.0).unwrap(),
+    ] {
+        db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", &[])
+            .unwrap();
+        db.execute("INSERT INTO t VALUES (41, 'a')", &[]).unwrap();
+        // the rowid of the insert is state of the writer, which a reader does not have
+        let got = first(&db, "SELECT last_insert_rowid()");
+        assert_eq!(got, Ok(Value::from(41)), "file: {:?}", db.path());
+        db.execute("UPDATE t SET v = 'b'", &[]).unwrap();
+        assert_eq!(first(&db, "SELECT changes()"), Ok(Value::from(1)));
+        assert_eq!(first(&db, "select TOTAL_CHANGES() > 0"), Ok(Value::from(1)));
+    }
+}
+
+#[test]
+fn reads_go_back_to_the_readers_once_the_temp_objects_are_gone() {
+    let file = TempFile::new("local-gone");
+    let db = Database::open(&file.0).unwrap();
+    db.execute("CREATE TEMP TABLE scratch(x INTEGER)", &[])
+        .unwrap();
+    // a read that needs the writer, from the thread that holds it, fails and names the fix
+    let tx = db.begin().unwrap();
+    match db.query("SELECT 1", &[]) {
+        Err(Error::Misuse(fix)) => assert!(fix.contains("Transaction"), "{fix}"),
+        other => panic!("{other:?}"),
+    }
+    tx.rollback().unwrap();
+    db.execute("DROP TABLE scratch", &[]).unwrap();
+    // no temp object is left: the read runs on a reader beside the block
+    let tx = db.begin().unwrap();
+    assert_eq!(first(&db, "SELECT 1"), Ok(Value::from(1)));
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn an_attached_database_reads_the_same_on_a_file() {
+    let file = TempFile::new("attach-main");
+    let other = TempFile::new("attach-other");
+    let db = Database::open(&file.0).unwrap();
+    db.execute(
+        "ATTACH DATABASE ?1 AS other",
+        &[other.0.to_str().unwrap().into()],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TABLE other.t(x INTEGER); INSERT INTO other.t VALUES (5)")
+        .unwrap();
+    assert_eq!(first(&db, "SELECT x FROM other.t"), Ok(Value::from(5)));
+    db.execute("DETACH DATABASE other", &[]).unwrap();
+    assert!(first(&db, "SELECT x FROM other.t").is_err());
+}
+
+#[test]
+fn foreign_keys_set_through_execute_reach_the_readers() {
+    let file = TempFile::new("pragma-fk");
+    let db = Database::open(&file.0).unwrap();
+    let on = || first(&db, "SELECT foreign_keys FROM pragma_foreign_keys");
+    assert_eq!(on(), Ok(Value::from(1)));
+    db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+    // a read on a reader takes the writer's setting
+    assert_eq!(on(), Ok(Value::from(0)));
+    db.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    assert_eq!(on(), Ok(Value::from(1)));
+}
+
+#[test]
+fn pragmas_that_break_the_one_writer_are_refused() {
+    let file = TempFile::new("pragma-refused");
+    let db = Database::open(&file.0).unwrap();
+    db.execute("CREATE TABLE t(x INTEGER)", &[]).unwrap();
+    for sql in [
+        "PRAGMA query_only = ON",
+        "PRAGMA query_only(1)",
+        "PRAGMA main.locking_mode = EXCLUSIVE",
+        "PRAGMA journal_mode = DELETE",
+    ] {
+        match db.execute_batch(sql) {
+            Err(Error::Misuse(fix)) => assert!(fix.contains("PRAGMA"), "{sql}: {fix}"),
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+    let refused = db.transaction(|tx| tx.execute("PRAGMA query_only = ON", &[]));
+    assert!(matches!(refused, Err(Error::Misuse(_))), "{refused:?}");
+    // settings that keep the design run, and the writer still writes
+    db.execute_batch(
+        "PRAGMA query_only = OFF; PRAGMA locking_mode = NORMAL; PRAGMA cache_size = 100",
+    )
+    .unwrap();
+    db.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+    assert_eq!(first(&db, "PRAGMA journal_mode"), Ok(Value::from("wal")));
+    assert_eq!(count(&db, "t"), Value::from(1));
+}

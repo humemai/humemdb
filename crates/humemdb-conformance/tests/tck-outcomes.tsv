@@ -431,7 +431,7 @@ clauses/return-skip-limit/ReturnSkipLimit1.feature::[4] Accept skip zero	unsuppo
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[5] SKIP with an expression that depends on variables should fail	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[6] Negative parameter for SKIP should fail	passed	NegativeIntegerArgument
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[7] Negative SKIP should fail	passed	SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit1.feature::[8] Floating point parameter for SKIP should fail	passed	InvalidArgumentType
+clauses/return-skip-limit/ReturnSkipLimit1.feature::[8] Floating point parameter for SKIP should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[9] Floating point SKIP should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[10] Fail when using non-constants in SKIP	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit1.feature::[11] Fail when using negative value in SKIP	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -448,8 +448,8 @@ clauses/return-skip-limit/ReturnSkipLimit2.feature::[10] Negative parameter for 
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[11] Negative parameter for LIMIT with ORDER BY should fail	passed	NegativeIntegerArgument
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[12] Fail when using negative value in LIMIT 1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[13] Fail when using negative value in LIMIT 2	passed	SyntaxError
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[14] Floating point parameter for LIMIT should fail	passed	InvalidArgumentType
-clauses/return-skip-limit/ReturnSkipLimit2.feature::[15] Floating point parameter for LIMIT with ORDER BY should fail	passed	InvalidArgumentType
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[14] Floating point parameter for LIMIT should fail	passed	SyntaxError
+clauses/return-skip-limit/ReturnSkipLimit2.feature::[15] Floating point parameter for LIMIT with ORDER BY should fail	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[16] Fail when using floating point in LIMIT 1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-skip-limit/ReturnSkipLimit2.feature::[17] Fail when using floating point in LIMIT 2	passed	SyntaxError
 clauses/return-skip-limit/ReturnSkipLimit3.feature::[1] Get rows in the middle	not representable	a node without a label in the setup
@@ -1423,7 +1423,7 @@ expressions/map/Map2.feature::[6] Fail at runtime when attempting to index with 
 expressions/map/Map2.feature::[7] Fail at runtime when trying to index into a map with a non-string	unsupported	read.map_list: index with a literal integer or string, as in list[0]
 expressions/map/Map2.feature::[8] Fail at runtime when trying to index something which is not a map	unsupported	read.map_list: index with a literal integer or string, as in list[0]
 expressions/map/Map3.feature::[1] Using `keys()` on a literal map	passed	1 rows
-expressions/map/Map3.feature::[2] Using `keys()` on a parameter map	unsupported	read.functions.graph: pass a node, a relationship, or a map
+expressions/map/Map3.feature::[2] Using `keys()` on a parameter map	passed	1 rows
 expressions/map/Map3.feature::[3] Using `keys()` on null map	passed	1 rows
 expressions/map/Map3.feature::[4] Using `keys()` on map with null values#1	passed	1 rows
 expressions/map/Map3.feature::[4] Using `keys()` on map with null values#2	passed	1 rows

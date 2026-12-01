@@ -492,3 +492,53 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM
 -- query
 SELECT CASE WHEN (1 IS NULL) THEN NULL ELSE 0 END AS "c1", CASE WHEN (1 IS NULL) THEN NULL ELSE 0 END AS "c2";
 
+-- case hunt.param_add_strings (fixture toy)
+-- query, binds ?1=$a, ?2=$b
+SELECT (?1 || ?2) AS "c1";
+
+-- case hunt.param_int_eq_string (fixture toy)
+-- query, binds ?1=$x
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN (("m7"."c5" IS NULL) OR (?1 IS NULL)) THEN NULL ELSE 0 END;
+
+-- case hunt.param_int_lt_string (fixture toy)
+-- refused: read.where
+
+-- case hunt.param_string_gt_int (fixture toy)
+-- refused: read.where
+
+-- case hunt.param_list_strings (fixture toy)
+-- query, binds ?1=$ids (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" IN (SELECT value FROM json_each(?1) WHERE type IN ('integer', 'real', 'null')));
+
+-- case hunt.param_bool_eq_int (fixture toy)
+-- query, binds ?1=$x
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN (("m7"."c3" IS NULL) OR (?1 IS NULL)) THEN NULL ELSE 0 END;
+
+-- case hunt.param_contains_int (fixture toy)
+-- refused: read.where.string
+
+-- case hunt.param_to_integer_text (fixture toy)
+-- refused: read.functions.scalar
+
+-- case hunt.param_bool_roundtrip (fixture toy)
+-- query, binds ?1=$x
+SELECT ?1 AS "c1";
+
+-- case hunt.param_list_roundtrip (fixture toy)
+-- query, binds ?1=$x
+SELECT ?1 AS "c1";
+
+-- case hunt.param_unwind_bool (fixture toy)
+-- refused: read.unwind
+
+-- case hunt.param_add_int_string (fixture toy)
+-- query, binds ?1=$s
+SELECT ("m7"."c5" || ?1) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.param_bool_text (fixture toy)
+-- query, binds ?1=$b
+SELECT CASE WHEN ?1 THEN 'true' WHEN NOT ?1 THEN 'false' END AS "c1";
+
+-- case hunt.mod_float_literal_zero (fixture toy)
+-- error: ArithmeticError
+

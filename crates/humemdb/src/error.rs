@@ -30,6 +30,10 @@ pub enum Error {
     /// `Database` from inside its own transaction block, or SQL that begins or ends a
     /// transaction where the handle manages it.
     Misuse(String),
+    /// A call waited for the writer while one transaction block held it for longer than
+    /// [`crate::BUSY_TIMEOUT`], as SQLite's busy timeout ends a wait for another connection's
+    /// lock; the text names the fix.
+    Busy(String),
     /// For a transaction block to return when it wants its transaction rolled back; the text
     /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
     /// back by itself: for each later statement in the block, and for its commit.
@@ -59,6 +63,7 @@ impl fmt::Display for Error {
             Error::Open(e) => write!(f, "open: {e}"),
             Error::Program(e) => write!(f, "program: {e}"),
             Error::Misuse(e) => write!(f, "misuse: {e}"),
+            Error::Busy(e) => write!(f, "busy: {e}"),
             Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
         }
     }

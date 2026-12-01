@@ -83,9 +83,11 @@ These are paper walk-throughs. Only the timing in W2 is measured, on a small syn
 
 The measured aggregate over one million memory rows (grouped by agent and kind) is in the [analytics note](analytics-path.md). It is the size of gap HumemDB could close for W2.
 
+**Defined on 2026-12-01 (the owner), after the first timed run:** "W2 pays for the copy" is a break-even rule, not a speed ratio ([W2 row of the Decided table](../README.md#decided-on-2026-11-30)). Per query, the router sends a query to DuckDB only when its expected time saved over SQLite is larger than the catch-up wait it pays under writes, and otherwise keeps it on SQLite. The fixed costs stay within a budget: the copy on disk adds at most 50 percent of the SQLite file's size, and the memory and the wheel size with DuckDB are measured before M5 and reported beside it. The first timed run meets the rule for time and disk and leaves memory and wheel size open ([DuckDB note](duckdb-integration.md#w2-against-the-break-even-rule)).
+
 ## When the project should stop
 
-**Superseded on 2026-12-01 (the owner):** there is no rule for stopping the project. The [stop-rule row of the Decided table](../README.md#decided-on-2026-11-30) replaces this section: two engineering checks stay, a release gate on the crash tests of [#18](https://github.com/humemai/humemdb/issues/18), and DuckDB is added (M5) only if W2 pays for the copy. The text below is kept for the record.
+**Superseded on 2026-12-01 (the owner):** there is no rule for stopping the project. The [stop-rule row of the Decided table](../README.md#decided-on-2026-11-30) replaces this section: two engineering checks stay, a release gate on the crash tests of [#18](https://github.com/humemai/humemdb/issues/18), and DuckDB is added (M5) only if W2 pays for the copy (defined on 2026-12-01 as a break-even rule, in [the promise tried on three workloads](#the-promise-tried-on-three-workloads)). The text below is kept for the record.
 
 If, after the first usable slice, none of these is true, I would recommend stopping:
 

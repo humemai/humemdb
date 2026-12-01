@@ -9,6 +9,8 @@ Research note, 2026-11-30, for [#11](https://github.com/humemai/humemdb/issues/1
 3. **No silent fallback.** If the chosen engine cannot run a query, the error comes back with the engine's name. A fallback would change the answer's meaning without telling anyone.
 4. **The chosen engine is visible** in every result and in an `explain` call that also gives the reason.
 
+**Added on 2026-12-01 (the owner), the per-query part of the W2 rule:** the router sends a query to DuckDB only when its expected time saved over SQLite is larger than the catch-up wait it pays under writes; otherwise the query stays on SQLite ([W2 row of the Decided table](../README.md#decided-on-2026-11-30)). How the router estimates the saving is not decided; the [DuckDB note](duckdb-integration.md#4-routing-measured) scores candidate approaches, and its [first timed run](duckdb-integration.md#w2-against-the-break-even-rule) has 21 of 22 analytical statements saving more than the largest catch-up wait.
+
 ## Why not automatic routing
 
 The same SQL text over the same SQLite file, run by SQLite 3.54.1 and by DuckDB 2.0.1 with the file attached ([script](experiments/m0/dialects.py), [raw output](experiments/m0/results/dialects.txt); these answers do not depend on the machine). The cases were chosen to probe known dialect differences, so the count says nothing about how often real queries differ. What matters is that several differ **without an error**.

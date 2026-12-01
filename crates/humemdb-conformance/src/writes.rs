@@ -666,13 +666,13 @@ fn unix_micros() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
-fn strings(v: &Value, into: &mut BTreeSet<String>) {
+fn collect_strings(v: &Value, into: &mut BTreeSet<String>) {
     match v {
         Value::String(s) => {
             into.insert(s.clone());
         }
-        Value::Array(items) => items.iter().for_each(|x| strings(x, into)),
-        Value::Object(map) => map.values().for_each(|x| strings(x, into)),
+        Value::Array(items) => items.iter().for_each(|x| collect_strings(x, into)),
+        Value::Object(map) => map.values().for_each(|x| collect_strings(x, into)),
         _ => {}
     }
 }
@@ -686,10 +686,10 @@ impl Clock {
             .nodes
             .iter()
             .chain(&generated.before.relationships)
-            .for_each(|x| strings(x, &mut known));
+            .for_each(|x| collect_strings(x, &mut known));
         statements
             .iter()
-            .for_each(|s| strings(&s.params, &mut known));
+            .for_each(|s| collect_strings(&s.params, &mut known));
         let now = unix_micros();
         Clock {
             start: now,

@@ -356,6 +356,7 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         tagged: BTreeSet::new(),
         stand_ins: BTreeMap::new(),
         origins: BTreeMap::new(),
+        kinds: BTreeMap::new(),
         compared: BTreeSet::new(),
     };
     let mut plan = p.run()?;
@@ -509,12 +510,33 @@ struct Planner<'a> {
     stand_ins: crate::prune::StandIns,
     /// The temporal columns that a value variable's value may come from.
     origins: BTreeMap<VarId, Columns>,
+    /// The kinds of value that a value variable may hold (see `Planner::kinds`).
+    kinds: BTreeMap<VarId, Kinds>,
     /// The temporal columns that a comparison, an order, or a grouping reads.
     compared: Columns,
 }
 
 /// Temporal columns: table, column, and the form it holds.
 type Columns = BTreeSet<(String, String, Form)>;
+
+/// Kinds of value: a form of date or datetime, or `None` for another known type.
+type Kinds = BTreeSet<Option<Form>>;
+
+/// The kinds of value that a value of the type `t`, or an element of it, may be. Null, and a
+/// type that is not known before the query runs, give none.
+fn type_kinds(t: &Type) -> Kinds {
+    let kind = match t {
+        Type::List(element) => return type_kinds(element),
+        Type::Date => Some(Form::Date),
+        Type::DateTime => Some(Form::DateTime),
+        Type::LocalDateTime => Some(Form::LocalDateTime),
+        Type::Integer | Type::Float | Type::String | Type::Boolean | Type::Bytes => None,
+        Type::Null | Type::Any | Type::Json | Type::Map | Type::Node | Type::Relationship => {
+            return Kinds::new();
+        }
+    };
+    Kinds::from([kind])
+}
 
 /// The form that a column of this value type holds.
 fn temporal_form(t: ValueType) -> Option<Form> {
@@ -724,10 +746,52 @@ impl Planner<'_> {
         }
     }
 
+    /// The kinds of value that `e` may be, or that its elements may be when it is a list.
+    /// Columns, parameters, and literals all count.
+    fn kinds(&self, e: &Expr) -> Kinds {
+        let any_of = |xs: &[Expr]| xs.iter().flat_map(|x| self.kinds(x)).collect();
+        let by_type = || type_kinds(&self.b.type_of(self.m, e));
+        match e {
+            Expr::Var(v) => self.kinds.get(v).cloned().unwrap_or_else(by_type),
+            // a property may have another type on each table that the variable can be on
+            Expr::Prop(v, name) => self
+                .source_properties(*v)
+                .iter()
+                .filter(|p| p.name == *name)
+                .map(|p| temporal_form(p.value_type))
+                .collect(),
+            Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => any_of(xs),
+            Expr::Index(x, _) => self.kinds(x),
+            Expr::Case(_, branches, otherwise) => branches
+                .iter()
+                .map(|(_, then)| then)
+                .chain(otherwise.as_deref())
+                .flat_map(|x| self.kinds(x))
+                .collect(),
+            Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.kinds(x),
+            _ => by_type(),
+        }
+    }
+
     /// Note that `e` is compared, ordered, or grouped by. A value that is of one temporal form
-    /// on some rows and of another on others is refused: Cypher does not order the two by their
-    /// text.
+    /// on some rows and of another, or of another type, on others is refused: SQL would compare
+    /// the two by their text, where Cypher does not (#211, #227). A list compares element by
+    /// element.
     fn compare(&mut self, e: &Expr) -> Result<(), Error> {
+        if let Expr::List(xs) = e {
+            return xs.iter().try_for_each(|x| self.compare(x));
+        }
+        let kinds = self.kinds(e);
+        if kinds.len() > 1 && kinds.iter().any(Option::is_some) {
+            return Err(self.refuse(
+                "read.temporal",
+                if kinds.contains(&None) {
+                    "compare values of one type: this one is a date or datetime on some rows and another type on others, and SQL would compare the two as text; give coalesce(), CASE, and lists a date or datetime parameter of the column's type, with an offset for a datetime property and without one for a localdatetime property, or compare each value on its own"
+                } else {
+                    "compare values of one temporal type: this one is a date, a datetime, or a local datetime depending on the row"
+                },
+            ));
+        }
         let mut out = Columns::new();
         self.origin(e, &mut out);
         let forms: BTreeSet<Form> = out.iter().map(|(_, _, f)| *f).collect();
@@ -871,6 +935,7 @@ impl Planner<'_> {
                     let mut from = Columns::new();
                     self.origin(list, &mut from);
                     self.origins.insert(*var, from);
+                    self.kinds.insert(*var, self.kinds(list));
                     let list = self.list(list)?;
                     let alias = self.name("u");
                     self.cols.insert(*var, Layout::value(col(&alias, "value")));
@@ -1570,6 +1635,8 @@ impl Planner<'_> {
                 self.compare(&it.expr)?;
             }
             self.origins.entry(it.var).or_default().extend(from);
+            let kinds = self.kinds(&it.expr);
+            self.kinds.entry(it.var).or_default().extend(kinds);
             match (&it.expr, &self.b.vars[it.var].kind) {
                 (Expr::Var(old), VarKind::Node { .. } | VarKind::Relationship { .. }) => {
                     let mut pairs = vec![(*old, it.var)];

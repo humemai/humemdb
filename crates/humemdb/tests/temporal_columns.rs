@@ -413,3 +413,69 @@ fn a_value_of_two_temporal_types_is_not_compared() {
         assert!(fix.contains("one temporal type"), "{q}: {fix}");
     }
 }
+
+/// A value that is a date or datetime on one row and something else on another is not compared,
+/// ordered, or grouped by: SQL would compare the two as text (#227).
+#[test]
+fn a_value_that_mixes_a_datetime_with_another_type_is_not_compared() {
+    let property = |name: &str, value_type| Property {
+        name: name.into(),
+        column: name.into(),
+        value_type,
+    };
+    let mut mapping = Mapping::default();
+    mapping.nodes.push(NodeSource {
+        labels: vec!["E".into()],
+        table: "E".into(),
+        key: vec!["id".into()],
+        properties: vec![
+            property("id", ValueType::Integer),
+            property("at", ValueType::DateTime),
+            property("name", ValueType::String),
+        ],
+    });
+    let db = Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE E(id INTEGER PRIMARY KEY, at TEXT, name TEXT);
+         INSERT INTO E VALUES (1, '2026-01-01T08:30:00+00:00', 'a'), (2, NULL, 'b');",
+    )
+    .unwrap();
+    let params = [
+        ("n", Value::DateTime("2026-01-01T09:30:00".into())),
+        ("a", Value::DateTime("2026-01-01T09:30:00+00:00".into())),
+        ("d", Value::Date("2026-01-01".into())),
+    ];
+    for query in [
+        "MATCH (e:E) WHERE coalesce(e.at, $n) < $a RETURN e.id",
+        "MATCH (e:E) RETURN e.id ORDER BY coalesce(e.at, $n)",
+        "MATCH (e:E) RETURN e.id ORDER BY coalesce($d, e.at)",
+        "MATCH (e:E) RETURN max(coalesce(e.at, $n))",
+        "MATCH (e:E) WHERE coalesce(e.at, 'never') >= $a RETURN e.id",
+        "MATCH (e:E) WHERE coalesce(e.at, 0) < $a RETURN e.id",
+        "MATCH (e:E) RETURN min(coalesce(e.at, e.name))",
+        "MATCH (e:E) RETURN e.id ORDER BY CASE WHEN e.at IS NULL THEN $n ELSE e.at END",
+        "MATCH (e:E) UNWIND [e.at, $n] AS v RETURN max(v)",
+        "MATCH (e:E) WITH coalesce(e.at, $n) AS v RETURN v ORDER BY v",
+        "MATCH (e:E) WITH collect(coalesce(e.at, $n)) AS l UNWIND l AS v RETURN v ORDER BY v",
+        "MATCH (e:E) RETURN e.id ORDER BY head([coalesce(e.at, $n)])",
+        "MATCH (e:E) RETURN count(DISTINCT coalesce(e.at, $n))",
+    ] {
+        let fix = refusal(&db, query, &params);
+        assert!(fix.starts_with("compare values of one"), "{query}: {fix}");
+    }
+    // returned as it is, or of one type, such a value is taken
+    for query in [
+        "MATCH (e:E) RETURN e.id, coalesce(e.at, $n) AS v",
+        "MATCH (e:E) RETURN coalesce(e.name, 'x') AS v ORDER BY v",
+        "RETURN $n = $a AS v",
+    ] {
+        db.cypher(query, &params)
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+    }
+    let (rows, _) = answer(
+        &db,
+        "MATCH (e:E) WHERE coalesce(e.at, $a) <= $a RETURN e.id ORDER BY e.id",
+        &params,
+    );
+    assert_eq!(rows, vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]);
+}

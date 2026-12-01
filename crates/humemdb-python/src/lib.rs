@@ -103,6 +103,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A `Database` and the options it was opened with.
 struct Opened {
     db: Database,
+    /// The file's device and inode, on Unix.
+    file: Option<(u64, u64)>,
     readers: usize,
     cache_entries: usize,
     mapping: Option<Mapping>,
@@ -174,19 +176,38 @@ fn closed() -> PyErr {
     ProgrammingError::new_err("cannot operate on a closed connection")
 }
 
-/// The file's key in [`OPEN`]: its canonical path, or, for a file not created yet, its
-/// directory's canonical path and its name.
+/// The file's key in [`OPEN`], the same before and after the file is created (#173): the
+/// canonical path of its directory and its name, with each symlink of the name followed, also
+/// to a target that does not exist yet, as SQLite follows them when it opens the file.
 fn key(path: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(path) {
-        return p;
+    let mut p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    // SQLite gives up after 100 links (SQLITE_MAX_SYMLINK), and so does this
+    for _ in 0..100 {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
+            return p;
+        };
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let full = dir.join(name);
+        match std::fs::read_link(&full) {
+            // a relative target is relative to the link's directory
+            Ok(target) => p = dir.join(target),
+            Err(_) => return full,
+        }
     }
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    match (abs.parent(), abs.file_name()) {
-        (Some(dir), Some(name)) => std::fs::canonicalize(dir)
-            .map(|d| d.join(name))
-            .unwrap_or(abs.clone()),
-        _ => abs,
-    }
+    p
+}
+
+/// The file's device and inode, which two hard links to one file share; `None` before the file
+/// exists, and on other systems than Unix, where a hard link stays a second database.
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(_path: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 /// What a statement runs on: the shared `Database` (each call its own transaction), or the
@@ -574,7 +595,9 @@ fn declared<'py>(m: &Bound<'py, PyAny>) -> PyResult<Mapping> {
 ///
 /// Connecting again to a file that is open in this process returns another handle on the same
 /// database. Options given must match the ones it was opened with; options left out take
-/// those. `":memory:"` opens a new database each time.
+/// those. `":memory:"` opens a new database each time. A file is found under any name: symlinks
+/// are followed (also to a file not created yet), and on Unix a hard link is found by device and
+/// inode.
 #[pyfunction]
 #[pyo3(signature = (database, *, readers=None, cache_entries=None, mapping=None))]
 fn connect(
@@ -590,8 +613,9 @@ fn connect(
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
     options.mapping = mapping.clone();
     let forks = FORKS.load(Ordering::Relaxed);
-    let new = |db| Opened {
+    let new = |db, file| Opened {
         db,
+        file,
         readers: options.readers,
         cache_entries: options.cache_entries,
         mapping: mapping.clone(),
@@ -609,13 +633,22 @@ fn connect(
         }
         if database.as_os_str() == ":memory:" {
             let db = Database::open_in_memory_with(options.clone()).map_err(Ok)?;
-            return Ok(Arc::new(new(db)));
+            return Ok(Arc::new(new(db, None)));
         }
-        let key = key(&database);
-        // held while opening, so that two threads cannot open two databases on one file
+        // held while opening, so that two threads cannot open two databases on one file, and
+        // while the key is made, so that the file cannot be created in between
         let mut open = lock(&OPEN);
         open.retain(|_, (f, w)| *f == forks && w.strong_count() > 0);
-        if let Some(opened) = open.get(&key).and_then(|(_, w)| w.upgrade()) {
+        let key = key(&database);
+        let id = file_id(&key);
+        let found = open.get(&key).and_then(|(_, w)| w.upgrade()).or_else(|| {
+            // another name of the same file: a hard link
+            let id = id?;
+            open.values()
+                .filter_map(|(_, w)| w.upgrade())
+                .find(|o| o.file == Some(id))
+        });
+        if let Some(opened) = found {
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
                 || (mapping.is_some() && mapping != opened.mapping);
@@ -637,7 +670,7 @@ fn connect(
             return Ok(opened);
         }
         let db = Database::open_with(&database, options.clone()).map_err(Ok)?;
-        let opened = Arc::new(new(db));
+        let opened = Arc::new(new(db, file_id(&key)));
         open.insert(key, (forks, Arc::downgrade(&opened)));
         Ok(opened)
     });

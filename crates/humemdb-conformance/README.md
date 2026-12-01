@@ -5,7 +5,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | path | what |
 |---|---|
 | `fixtures/agent-corpus/` | the 158 statements of the [agent Cypher corpus](../../docs/research/experiments/agent-cypher/README.md) that version 0 runs, over that note's 8 fixtures |
-| `fixtures/graph-ab/` | the 35 read cases of the [graph engines A/B](../../docs/research/graph-engines-ab.md) (awkward and own), over that experiment's application tables |
+| `fixtures/graph-ab/` | the 35 read cases of the [graph engines A/B](../../docs/research/graph-engines-ab.md) (awkward and own), over that experiment's application tables, and the cases written by hand in `hand-written.jsonl` (group `hunt`: statements where SQLite's meaning differs from Cypher's), on the same tables |
 | `fixtures/search/` | the 17 search cases (#85) on one fixture with an FTS5 table, a `trigram` FTS5 table, and a `vec1` table; written with Neo4j's answers by `tools/record_search.sh` |
 | `fixtures/schema/` | the 67 schema commands: the 55 that the corpus sends on the fixtures above (`CREATE`, `DROP`, and `SHOW` for indexes and constraints), and 12 written by hand in `tools/record_neo4j.py`; they run on the fixtures of `agent-corpus` |
 | `fixtures/<suite>/cases.jsonl` | one case per line: statement, parameters, fixture, whether order counts, Neo4j's answer; in `schema` also the statements that run first (`setup`) and the notifications Neo4j sent |
@@ -158,7 +158,7 @@ openCypher at `677cbafabb8c`: 1689 of 3880 scenarios are in the version 0 subset
 
 ## Recording again
 
-`tools/record.sh` starts the Neo4j image of `fixtures/neo4j.json` (2 CPUs on cores 4 to 15, 4 GB), loads each fixture, exports its graph into tables, runs every case in a transaction that is rolled back (a schema case in auto-commit transactions after its `setup`, undone by dropping every index and constraint, since a constraint checks the rows when it commits), and removes the container. With `--check` it writes nothing and exits 1 when an answer differs from the committed one; the nightly job runs that. `tools/tck_scope.py <openCypher checkout>` writes the TCK listing at the commit it pins.
+`tools/record.sh` starts the Neo4j image of `fixtures/neo4j.json` (2 CPUs on cores 4 to 15, 4 GB), loads each fixture, exports its graph into tables, runs every case in a transaction that is rolled back (a schema case in auto-commit transactions after its `setup`, undone by dropping every index and constraint, since a constraint checks the rows when it commits), and removes the container. With `--check` it writes nothing, prints Neo4j's answer for each case whose answer differs from the committed one, and exits 1; the nightly job runs that. A new hand-written graph-ab case is a line of `fixtures/graph-ab/hand-written.jsonl` (`id`, `fixture`, `statement`, `params`, `ordered`, `title`); a run of the `conformance-neo4j` workflow on its branch (`gh workflow run conformance-neo4j.yml --ref <branch>`) prints Neo4j's answer for it without a local container. `tools/tck_scope.py <openCypher checkout>` writes the TCK listing at the commit it pins.
 
 ## Limits
 

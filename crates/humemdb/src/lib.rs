@@ -473,7 +473,7 @@ impl Transaction<'_> {
         if self.conn.in_transaction() {
             return out;
         }
-        self.conn.end_block_at(text);
+        self.conn.end_block_at(text, out.is_err());
         // a statement that failed keeps its own error (the conflict, the full disk)
         out?;
         Err(Error::Misuse(
@@ -788,8 +788,8 @@ struct Connection {
     /// back, and the next change would reuse the same schema version.
     txn_start: Cell<Option<MappingVersion>>,
     /// In a transaction block whose transaction ended inside the block (SQLite rolled it back
-    /// by itself, or a statement ended it): the start of the statement that did it. Cleared
-    /// when the next block begins.
+    /// by itself, or a statement ended it): how, with the start of the statement. Cleared when
+    /// the next block begins.
     ended: RefCell<Option<String>>,
 }
 
@@ -836,25 +836,31 @@ impl Connection {
         Ok(())
     }
 
-    /// Record that the block's transaction ended at this statement.
-    fn end_block_at(&self, text: &str) {
+    /// Record that the block's transaction ended at this statement: SQLite rolled it back
+    /// when the statement `failed`, and the statement's SQL ended it otherwise.
+    fn end_block_at(&self, text: &str, failed: bool) {
         let text = text.trim();
         let mut at: String = text.chars().take(80).collect();
         if at.len() < text.len() {
             at.push_str("...");
         }
+        let how = if failed {
+            format!(
+                "SQLite rolled the block's transaction back by itself at the statement `{at}` (a \
+                 conflict clause such as INSERT OR ROLLBACK, or an error such as a full disk)"
+            )
+        } else {
+            format!("the statement `{at}` ended the block's transaction in its SQL")
+        };
         self.txn_start.set(None);
-        self.ended.replace(Some(at));
+        self.ended.replace(Some(how));
     }
 
     /// `Err(Error::Rollback)` in a block whose transaction ended inside it.
     fn block_open(&self) -> Result<()> {
         match &*self.ended.borrow() {
-            Some(at) => Err(Error::Rollback(format!(
-                "the block's transaction ended at the statement `{at}` (SQLite rolls a \
-                 transaction back by itself after a conflict clause such as INSERT OR ROLLBACK \
-                 or an error such as a full disk), so nothing more runs in this block: end it \
-                 and run it again"
+            Some(how) => Err(Error::Rollback(format!(
+                "{how}, so nothing more runs in this block: end it and run it again"
             ))),
             None => Ok(()),
         }

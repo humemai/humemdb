@@ -103,11 +103,15 @@ def test_commit_and_rollback(db):
             db.commit()
         with pytest.raises(humemdb.ProgrammingError, match="block commits"):
             db.rollback()
-        with pytest.raises(humemdb.ProgrammingError, match="ended the block"):
-            db.execute("COMMIT")
         with pytest.raises(humemdb.ProgrammingError, match="do not nest"):
             with db.transaction():
                 pass
+    # SQL that ends the block's transaction is refused, and the block is over (#175)
+    with pytest.raises(humemdb.OperationalError, match="ended the block's transaction in its SQL"):
+        with db.transaction():
+            with pytest.raises(humemdb.ProgrammingError, match="ended the block"):
+                db.execute("COMMIT")
+            assert not db.in_transaction
     with pytest.raises(humemdb.ProgrammingError, match="no transaction block"):
         db.transaction().__exit__(None, None, None)
 

@@ -220,6 +220,10 @@ fn starts_as_change(sql: &str) -> bool {
 impl Database {
     /// Open the file, creating it when it does not exist, in WAL mode with foreign keys on. The
     /// writer opens now; the readers open when reads first need them.
+    ///
+    /// The name is a path, never a SQLite URI: a name that starts with `file:` is refused with
+    /// [`Error::Open`] (#179), since SQLite would read it as a URI, open another file than
+    /// the path says, and take its parameters (`?mode=ro`, `?vfs=`). Pass the plain path.
     pub fn open(path: impl AsRef<Path>) -> Result<Database> {
         Database::open_with(path, Options::default())
     }
@@ -237,6 +241,7 @@ impl Database {
             .to_str()
             .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
             .to_owned();
+        refuse_uri(&target)?;
         let db = Database::new(target, Some(path), None, options);
         // open the writer: it sets the file up (WAL is kept in the file)
         drop(db.writer()?);
@@ -721,8 +726,31 @@ fn register_vec1(_conn: &rusqlite::Connection) -> Result<()> {
     Err(Error::Open("vec1 is not built for this target".into()))
 }
 
+/// The refusal of a name that SQLite would read as a URI (#179): HumemDB takes paths.
+fn refuse_uri(name: &str) -> Result<()> {
+    // SQLite compares the prefix case-sensitively (`sqlite3ParseUri`)
+    if name.starts_with("file:") {
+        return Err(Error::Open(format!(
+            "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a path: \
+             pass the plain path (for a file whose name starts with `file:`, write `./{name}`)"
+        )));
+    }
+    Ok(())
+}
+
 fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
-    let conn = rusqlite::Connection::open(target)?;
+    use rusqlite::OpenFlags;
+    // A file is a path: the URI flag is left out. The bundled SQLite is built with
+    // SQLITE_USE_URI, which reads a `file:` name as a URI whatever the flag says, so
+    // `refuse_uri` is what keeps a name a path. A database in memory is a `memdb` URI.
+    let flags = if file {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::default()
+    };
+    let conn = rusqlite::Connection::open_with_flags(target, flags)?;
     register_vec1(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;

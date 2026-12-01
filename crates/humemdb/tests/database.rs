@@ -796,3 +796,33 @@ fn an_owned_transaction_that_sqlite_rolled_back_fails_its_commit() {
     db.execute("INSERT INTO t VALUES (4)", &[]).unwrap();
     assert_eq!(max_id(&db), Value::from(4));
 }
+
+#[test]
+fn a_name_that_starts_with_file_is_refused_as_a_uri() {
+    let f = TempFile::new("uri");
+    let name = format!("file:{}", f.0.display());
+    for uri in [
+        name.clone(),
+        format!("{name}?mode=ro"),
+        "file::memory:".into(),
+    ] {
+        match Database::open(&uri) {
+            Err(Error::Open(why)) => assert!(why.contains("plain path"), "{why}"),
+            other => panic!("{uri}: {other:?}"),
+        }
+    }
+    // nothing was made at the path the URI names
+    assert!(!f.0.exists());
+    // a path with `file:` inside, not at the start, is a path (Windows forbids `:` in a name)
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("humemdb-test-{}-uri-dir", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let inner = dir.join("file:inner.db");
+    let db = Database::open(&inner).unwrap();
+    db.execute("CREATE TABLE t(x)", &[]).unwrap();
+    assert!(inner.exists());
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -397,10 +397,16 @@ impl<'a> Writer<'a> {
                     .into_iter()
                     .any(|e| !own(e) && has(&e.columns, c))
             });
-            if has(&node.key, c) || shared || column.generated {
+            // a relationship that refers to the column would go with its value
+            let referred = m
+                .relationships
+                .iter()
+                .flat_map(|r| [&r.from, &r.to])
+                .any(|e| e.table.eq_ignore_ascii_case(table) && has(&e.referenced, c));
+            if has(&node.key, c) || shared || referred || column.generated {
                 return Err(self.refuse(
                     at.span,
-                    format!("the column {c} of {table} holds the relationship {rel_type} and is also a key, a generated column, or another relationship, so it is not emptied: change the row in SQL"),
+                    format!("the column {c} of {table} holds the relationship {rel_type} and is also a key, a generated column, or part of another relationship, so it is not emptied: change the row in SQL"),
                 ));
             }
         }

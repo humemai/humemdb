@@ -11,7 +11,9 @@ use humemdb::{Counters, Database, Error, Mapping, Options, Rows, Transaction, Va
 use humemdb_conformance::cypher::adapt;
 use humemdb_conformance::writes::{WriteCase, WriteSuite, dump, export};
 use humemdb_conformance::{Expected, Fixture, Response, judge};
-use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
+use humemdb_cypher::mapping::{
+    End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+};
 use serde_json::{Value as Json, json};
 
 /// A database file of its own, removed when dropped.
@@ -1310,4 +1312,64 @@ fn a_delete_works_on_keys_of_two_columns() {
     assert_eq!(deleted(&done), (1, 2));
     assert_eq!(count(&db, "word"), Value::from(2));
     assert_eq!(count(&db, "marks"), Value::from(1));
+}
+
+#[test]
+fn a_column_that_a_relationship_refers_to_is_not_changed() {
+    let (_file, declared) = declared_by_name();
+    declared
+        .execute_batch(
+            "CREATE TABLE shop(id INTEGER PRIMARY KEY, code TEXT UNIQUE);
+             CREATE TABLE sale(id INTEGER PRIMARY KEY, code TEXT);
+             INSERT INTO shop VALUES (1, 'a');
+             INSERT INTO sale VALUES (1, 'a')",
+        )
+        .unwrap();
+    match declared.cypher("MATCH (s:Shop {id: 1}) SET s.code = 'b'", &[]) {
+        Err(Error::Refused { fix, .. }) => assert!(fix.contains("refers to"), "{fix}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        declared.query("SELECT code FROM shop", &[]).unwrap().rows,
+        vec![vec![Value::from("a")]]
+    );
+}
+
+/// Shops and sales that name their shop by its code, with no foreign key.
+fn declared_by_name() -> (TempFile, Database) {
+    let node = |label: &str, table: &str| NodeSource {
+        labels: vec![label.into()],
+        table: table.into(),
+        key: vec!["id".into()],
+        properties: [("id", ValueType::Integer), ("code", ValueType::String)]
+            .into_iter()
+            .map(|(name, value_type)| Property {
+                name: name.into(),
+                column: name.into(),
+                value_type,
+            })
+            .collect(),
+    };
+    let end = |table: &str, column: &str, referenced: &str| End {
+        table: table.into(),
+        columns: vec![column.into()],
+        referenced: vec![referenced.into()],
+    };
+    let declared = Mapping {
+        nodes: vec![node("Shop", "shop"), node("Sale", "sale")],
+        relationships: vec![RelationshipSource {
+            rel_type: "AT".into(),
+            origin: RelationshipOrigin::ForeignKey {
+                table: "sale".into(),
+            },
+            from: end("sale", "id", "id"),
+            to: end("shop", "code", "code"),
+            properties: Vec::new(),
+            enforced: false,
+        }],
+        ..Mapping::default()
+    };
+    let file = TempFile::new();
+    let db = Database::open_with(&file.0, Options::with_mapping(declared)).unwrap();
+    (file, db)
 }

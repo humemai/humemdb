@@ -1562,6 +1562,16 @@ impl<'a> Writer<'a> {
                         .into_iter()
                         .map(|(c, _)| (c, "a relationship")),
                 );
+                // a relationship may refer to another column than the key, and a change of it
+                // would move or drop the relationship, with no foreign key to say so
+                fixed.extend(
+                    m.relationships
+                        .iter()
+                        .flat_map(|r| [&r.from, &r.to])
+                        .filter(|e| e.table.eq_ignore_ascii_case(&source.table))
+                        .flat_map(|e| &e.referenced)
+                        .map(|c| (c.clone(), "what a relationship refers to")),
+                );
                 Ok(Entity {
                     table: source.table.clone(),
                     key: key.clone(),
@@ -2398,6 +2408,9 @@ pub(crate) fn compile(
             .collect();
         let before = bound_by(reading);
         // `startNode(r)` and `endNode(r)` read a variable that no pattern writes
+        if !deleted.is_empty() {
+            w.feature = DELETE;
+        }
         for kind in bound.vars.iter().map(|var| &var.kind) {
             let VarKind::Relationship { start, end, .. } = kind else {
                 continue;

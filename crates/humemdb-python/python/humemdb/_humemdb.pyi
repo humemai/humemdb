@@ -6,8 +6,9 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, Final, Literal, TypeAlias, overload
 
-# What a parameter may be. A date or a datetime is passed as ISO-8601 text; a list or a dict
-# goes to SQL as JSON text.
+# What a parameter may be. A date or a datetime binds as its isoformat() text; in Cypher it is a
+# date or a datetime value, and a str is a string, which never equals one. A list or a dict goes
+# to SQL as JSON text.
 Param: TypeAlias = (
     None
     | bool

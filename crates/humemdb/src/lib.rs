@@ -56,6 +56,7 @@ mod error;
 mod value;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -349,7 +350,9 @@ impl Database {
     }
 
     /// Run one Cypher statement, a read or a schema command, with its parameters by name, as
-    /// its own transaction. It compiles with `humemdb-cypher` against the mapping read from the
+    /// its own transaction. A parameter has the Cypher type of its [`Value`]: pass a date or a
+    /// datetime as [`Value::Date`] or [`Value::DateTime`] to compare it with a mapped date or
+    /// datetime column, since [`Value::Text`] is a string, which never equals one. It compiles with `humemdb-cypher` against the mapping read from the
     /// database; a read runs on a reader, a schema command on the writer. A read runs on the
     /// writer while its connection has temp objects or attached databases, as [`Database::query`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
@@ -1368,22 +1371,32 @@ impl Connection {
         // read inside the savepoint, so that the mapping and the program see one snapshot
         let version = self.mapping_version()?;
         let clean = was_auto || self.txn_start.get() == Some(version);
+        // a program is compiled for the types of the values (#166), so the cache keeps one per
+        // statement and set of types
+        for (name, v) in params {
+            value::check_parameter(name, v)?;
+        }
+        let types: BTreeMap<String, Type> = params
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), value_type(v)))
+            .collect();
         let program = match prior {
             Some((v, p)) if clean && v == version => p,
             _ if clean => {
-                let cached = lock(&sh.programs).get(query, version);
+                let key = cache_key(query, &types);
+                let cached = lock(&sh.programs).get(&key, version);
                 match cached {
                     Some(p) => p,
                     None => {
-                        let p = Arc::new(self.compile(sh, query, version, true)?);
-                        lock(&sh.programs).insert(query, version, p.clone());
+                        let p = Arc::new(self.compile(sh, query, &types, version, true)?);
+                        lock(&sh.programs).insert(&key, version, p.clone());
                         p
                     }
                 }
             }
             _ => {
                 lock(&sh.programs).bypass();
-                Arc::new(self.compile(sh, query, version, false)?)
+                Arc::new(self.compile(sh, query, &types, version, false)?)
             }
         };
         if reads_only && program.access != Access::ReadOnly {
@@ -1396,6 +1409,7 @@ impl Connection {
         &self,
         sh: &Shared,
         query: &str,
+        types: &BTreeMap<String, Type>,
         version: MappingVersion,
         clean: bool,
     ) -> Result<Program> {
@@ -1415,11 +1429,12 @@ impl Connection {
         } else {
             Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?)
         };
-        Ok(humemdb_cypher::compile(
+        Ok(humemdb_cypher::compile_with_types(
             query,
             &mapping,
             Dialect::Sqlite,
             &humemdb_cypher::Options::default(),
+            types,
         )?)
     }
 
@@ -1529,6 +1544,36 @@ fn schema_error(e: rusqlite::Error, access: Access) -> Error {
     e.into()
 }
 
+/// The Cypher type of a parameter's value, which the program is compiled for.
+fn value_type(v: &Value) -> Type {
+    match v {
+        Value::Null => Type::Null,
+        Value::Boolean(_) => Type::Boolean,
+        Value::Integer(_) => Type::Integer,
+        Value::Real(_) => Type::Float,
+        Value::Text(_) => Type::String,
+        Value::Blob(_) => Type::Bytes,
+        Value::List(items) => Type::list_of(items.iter().map(value_type)),
+        Value::Map(_) => Type::Map,
+        Value::Date(_) => Type::Date,
+        Value::DateTime(_) => Type::DateTime,
+    }
+}
+
+/// The key of a compiled program in the cache: the statement, and the types of its values.
+fn cache_key<'a>(query: &'a str, types: &BTreeMap<String, Type>) -> std::borrow::Cow<'a, str> {
+    if types.is_empty() {
+        return std::borrow::Cow::Borrowed(query);
+    }
+    let mut key = String::from(query);
+    for (name, t) in types {
+        key.push('\0');
+        key.push_str(name);
+        key.push_str(&format!(":{t:?}"));
+    }
+    std::borrow::Cow::Owned(key)
+}
+
 fn sql_value(v: &Value) -> rusqlite::types::Value {
     use rusqlite::types::Value as S;
     match v {
@@ -1536,7 +1581,7 @@ fn sql_value(v: &Value) -> rusqlite::types::Value {
         Value::Boolean(b) => S::Integer(i64::from(*b)),
         Value::Integer(i) => S::Integer(*i),
         Value::Real(f) => S::Real(*f),
-        Value::Text(s) => S::Text(s.clone()),
+        Value::Text(s) | Value::Date(s) | Value::DateTime(s) => S::Text(s.clone()),
         Value::Blob(b) => S::Blob(b.clone()),
         Value::List(_) | Value::Map(_) => S::Text(v.to_json().to_string()),
     }

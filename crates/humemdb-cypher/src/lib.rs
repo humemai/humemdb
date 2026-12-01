@@ -6,6 +6,8 @@
 //! The stages: [`syntax`] (text to a tree), [`resolve`] (names bound against the [`mapping`]),
 //! [`plan`] (relational operators), [`render`] (SQL text), joined by [`compile`].
 
+use std::collections::BTreeMap;
+
 pub mod functions;
 pub mod mapping;
 pub mod plan;
@@ -238,11 +240,27 @@ pub fn compile(
     dialect: Dialect,
     options: &Options,
 ) -> Result<Program, Error> {
+    compile_with_types(query, mapping, dialect, options, &BTreeMap::new())
+}
+
+/// [`compile`] for parameter values of the given types (a parameter not named is `Any`). The
+/// rules that compare, add, and convert across types then apply to a parameter as to a literal
+/// of its type: `p.age = $x` with a string finds no row, and `$a + $b` with two strings
+/// concatenates, where SQLite would convert `'30'` to `30` or add the strings as 0. A runner
+/// that knows its values compiles with their types (a list's from its elements' with
+/// [`resolve::Type::list_of`]) and keeps one program per set of types.
+pub fn compile_with_types(
+    query: &str,
+    mapping: &mapping::Mapping,
+    dialect: Dialect,
+    options: &Options,
+    parameter_types: &BTreeMap<String, resolve::Type>,
+) -> Result<Program, Error> {
     let tree = match syntax::parse_statement_with(&syntax::Decypher, query, &options.limits)? {
         syntax::ast::Statement::Query(tree) => tree,
         syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
     };
-    let bound = resolve::resolve(query, &tree, mapping)?;
+    let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;
     let planned = plan::plan(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
     let parameters = bound

@@ -121,6 +121,34 @@ def test_dates_are_stdlib_dates(events):
     assert sorted(days) == [day, datetime.date(2026, 2, 1)]
 
 
+def test_dates_and_datetimes_are_temporal_parameters(events):
+    names = "MATCH (e:Event) WHERE e.{} {} $t RETURN e.name AS n ORDER BY n"
+    day = datetime.date(2026, 1, 1)
+    assert events.cypher(names.format("day", ">"), t=day).data() == [{"n": "review"}]
+    assert events.cypher(
+        "MATCH (e:Event) WHERE e.day IN $days RETURN e.name AS n", days=[day]
+    ).data() == [{"n": "launch"}]
+    at = datetime.datetime(2026, 1, 15, tzinfo=datetime.timezone.utc)
+    assert events.cypher(names.format("at", "<"), t=at).data() == [{"n": "launch"}]
+    # a string stays a string: equal to no date, and not ordered against one
+    assert events.cypher(names.format("day", "="), t="2026-01-01").data() == []
+    with pytest.raises(humemdb.NotSupportedError, match="date or datetime parameter"):
+        events.cypher(names.format("day", "<"), t="2026-01-15")
+    # the same statement with a date again, from the cache of its types
+    assert events.cypher(names.format("day", "="), t=day).data() == [{"n": "launch"}]
+    r = events.cypher("RETURN $d AS d, $t AS t, $n AS n", d=day, t=at, n=at.replace(tzinfo=None))
+    assert r.single().data() == {"d": day, "t": at, "n": at.replace(tzinfo=None)}
+
+
+def test_a_datetime_finer_than_a_microsecond_is_refused(events):
+    class Fine(datetime.datetime):
+        def isoformat(self, *args, **kwargs):
+            return "2026-01-01T00:00:00.000000001"
+
+    with pytest.raises(humemdb.Error, match="microsecond"):
+        events.cypher("RETURN $t AS t", t=Fine(2026, 1, 1))
+
+
 def test_a_declared_mapping_is_checked():
     with pytest.raises(humemdb.NotSupportedError, match="relationships"):
         humemdb.connect(":memory:", mapping={"nodes": [], "relationships": [{}]})

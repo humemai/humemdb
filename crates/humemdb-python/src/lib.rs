@@ -434,9 +434,12 @@ fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
             map.insert(k.to_str()?.to_owned(), value(&v)?);
         }
         Ok(Value::Map(map))
+    } else if ob.is_instance(DATETIME.import(py, "datetime", "datetime")?.as_any())? {
+        // before date, whose subclass it is; isoformat() writes the offset of an aware datetime
+        // and none for a naive one
+        Ok(Value::DateTime(ob.call_method0("isoformat")?.extract()?))
     } else if ob.is_instance(DATE.import(py, "datetime", "date")?.as_any())? {
-        // a date or a datetime (a subclass of date) as ISO-8601 text, as HumemDB stores them
-        Ok(Value::Text(ob.call_method0("isoformat")?.extract()?))
+        Ok(Value::Date(ob.call_method0("isoformat")?.extract()?))
     } else {
         Err(ProgrammingError::new_err(format!(
             "a parameter of type {} is not supported: pass None, bool, int, float, str, bytes, \
@@ -486,6 +489,8 @@ fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound
         Value::Real(f) => PyFloat::new(py, *f).into_any(),
         Value::Text(s) if h == Hint::Text => PyString::new(py, s).into_any(),
         Value::Text(s) => temporal(py, s, h)?,
+        Value::Date(s) => temporal(py, s, Hint::Date)?,
+        Value::DateTime(s) => temporal(py, s, Hint::DateTime)?,
         Value::Blob(b) => PyBytes::new(py, b).into_any(),
         Value::List(items) => {
             let out = PyList::empty(py);

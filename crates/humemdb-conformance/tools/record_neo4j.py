@@ -87,6 +87,11 @@ def enc(v, ids):
         return {k: enc(x, ids) for k, x in sorted(v.items())}
     if isinstance(v, str) and ELEMENT_ID.match(v):
         return {"$id": ids.get(v, "unknown")}
+    # a parameter holds Python's own date and datetime, a result Neo4j's
+    if isinstance(v, dt.datetime):
+        return {"$datetime" if v.tzinfo else "$localdatetime": v.isoformat()}
+    if isinstance(v, dt.date):
+        return {"$date": v.isoformat()}
     tag = temporal_tag(v)
     if tag:
         return {"$" + tag: v.iso_format()}

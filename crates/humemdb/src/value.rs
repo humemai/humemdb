@@ -4,11 +4,23 @@ use std::collections::BTreeMap;
 
 use rusqlite::types::{ToSqlOutput, ValueRef};
 
-/// A value: SQLite's five types, and the booleans, lists, and maps that Cypher adds. Lists and
-/// maps go to SQLite as JSON text; a Cypher result column of a list, a map, a node, or a
-/// relationship comes back parsed. A node is a map of its properties with `_labels`, a
-/// relationship one with `_type`; dates and datetimes are ISO-8601 text. Unstable: nodes,
-/// relationships, and paths get their own variants with #42.
+/// A value: SQLite's five types, the booleans, lists, and maps that Cypher adds, and dates and
+/// datetimes. Lists and maps go to SQLite as JSON text; a Cypher result column of a list, a map,
+/// a node, or a relationship comes back parsed. A node is a map of its properties with
+/// `_labels`, a relationship one with `_type`. Unstable: nodes, relationships, and paths get
+/// their own variants with #42.
+///
+/// [`Value::Date`] and [`Value::DateTime`] are parameter values: they bind as their ISO-8601
+/// text, and `cypher` types them as a date and a datetime, where [`Value::Text`] is a string.
+/// Results hold dates and datetimes as [`Value::Text`], with the column's type in
+/// [`crate::Rows::types`]. `cypher` takes a date as `2026-01-31` and a datetime as
+/// `2026-01-31T09:30:00`, with an optional fraction of a second and an optional offset (`Z` or
+/// `+01:00`). A fraction finer than a microsecond (a digit other than 0 after the sixth) and
+/// any other text are refused with `Neo.ClientError.Statement.ArgumentError`. A list that mixes
+/// dates or datetimes with values of another type is refused. The comparison with a column is a
+/// comparison of the text, as between two columns, so it follows time order and finds equal
+/// times when the parameter is written as the column is: the same offset and the same number of
+/// fraction digits.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -20,6 +32,10 @@ pub enum Value {
     Blob(Vec<u8>),
     List(Vec<Value>),
     Map(BTreeMap<String, Value>),
+    /// A date, as ISO-8601 text.
+    Date(String),
+    /// A date and time, as ISO-8601 text, with or without an offset.
+    DateTime(String),
 }
 
 impl Value {
@@ -31,7 +47,7 @@ impl Value {
             Value::Boolean(b) => J::Bool(*b),
             Value::Integer(i) => J::from(*i),
             Value::Real(f) => serde_json::Number::from_f64(*f).map_or(J::Null, J::Number),
-            Value::Text(s) => J::String(s.clone()),
+            Value::Text(s) | Value::Date(s) | Value::DateTime(s) => J::String(s.clone()),
             Value::Blob(b) => J::Array(b.iter().map(|x| J::from(*x)).collect()),
             Value::List(l) => J::Array(l.iter().map(Value::to_json).collect()),
             Value::Map(m) => J::Object(m.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
@@ -77,11 +93,128 @@ impl rusqlite::ToSql for Value {
             Value::Boolean(b) => ToSqlOutput::Borrowed(ValueRef::Integer(i64::from(*b))),
             Value::Integer(i) => ToSqlOutput::Borrowed(ValueRef::Integer(*i)),
             Value::Real(f) => ToSqlOutput::Borrowed(ValueRef::Real(*f)),
-            Value::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
+            Value::Text(s) | Value::Date(s) | Value::DateTime(s) => {
+                ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes()))
+            }
             Value::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
             Value::List(_) | Value::Map(_) => ToSqlOutput::Owned(self.to_json().to_string().into()),
         })
     }
+}
+
+/// Check the dates and datetimes of one parameter of a Cypher statement, inside lists and maps
+/// too.
+pub(crate) fn check_parameter(name: &str, v: &Value) -> crate::Result<()> {
+    let bad = |what: &str, text: &str, why: &str| crate::Error::Statement {
+        code: "Neo.ClientError.Statement.ArgumentError".to_owned(),
+        message: format!("${name}: {text:?} is not {what}: {why}"),
+    };
+    match v {
+        Value::Date(s) if !is_date(s.as_bytes()) => Err(bad("a date", s, "write it as 2026-01-31")),
+        Value::DateTime(s) => match fraction_of_datetime(s.as_bytes()) {
+            None => Err(bad(
+                "a datetime",
+                s,
+                "write it as 2026-01-31T09:30:00, with an optional fraction and offset",
+            )),
+            Some(f) if f.iter().skip(6).any(|d| *d != b'0') => Err(bad(
+                "a datetime that HumemDB takes",
+                s,
+                "it is finer than a microsecond, so round it to six fraction digits",
+            )),
+            Some(_) => Ok(()),
+        },
+        Value::List(items) => {
+            let kind = |v: &Value| std::mem::discriminant(v);
+            let mut present = items.iter().filter(|v| !matches!(v, Value::Null));
+            if let Some(first) = present.next() {
+                let temporal = |v: &Value| matches!(v, Value::Date(_) | Value::DateTime(_));
+                let mixed =
+                    present.any(|v| (temporal(v) || temporal(first)) && kind(v) != kind(first));
+                if mixed {
+                    return Err(crate::Error::Refused {
+                        feature: "read.temporal".to_owned(),
+                        fix: format!(
+                            "pass ${name} as a list of values of one type: a list that mixes dates or datetimes with other values is not supported"
+                        ),
+                    });
+                }
+            }
+            items.iter().try_for_each(|x| check_parameter(name, x))
+        }
+        Value::Map(m) => m.values().try_for_each(|x| check_parameter(name, x)),
+        _ => Ok(()),
+    }
+}
+
+/// The number that `digits` ASCII digits spell.
+fn number(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0, |n, d| {
+        d.is_ascii_digit().then(|| n * 10 + u32::from(d - b'0'))
+    })
+}
+
+/// Whether `s` is `YYYY-MM-DD` and names a day of the calendar.
+fn is_date(s: &[u8]) -> bool {
+    if s.len() != 10 || s[4] != b'-' || s[7] != b'-' {
+        return false;
+    }
+    let (Some(y), Some(m), Some(d)) = (number(&s[..4]), number(&s[5..7]), number(&s[8..])) else {
+        return false;
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&d)
+}
+
+/// `hh:mm` at the start of `s`, within a day.
+fn is_hours_minutes(s: &[u8]) -> bool {
+    s.len() >= 5
+        && s[2] == b':'
+        && number(&s[..2]).is_some_and(|h| h < 24)
+        && number(&s[3..5]).is_some_and(|m| m < 60)
+}
+
+/// A fraction of a second at the start of `s` (`.123`): its digits and what follows. No fraction
+/// gives no digits; a point without a digit gives `None`.
+fn fraction(s: &[u8]) -> Option<(&[u8], &[u8])> {
+    let Some(rest) = s.strip_prefix(b".") else {
+        return Some((&[], s));
+    };
+    let n = rest.iter().take_while(|d| d.is_ascii_digit()).count();
+    (n > 0).then(|| rest.split_at(n))
+}
+
+/// The fraction digits of the datetime `s`, `YYYY-MM-DDThh:mm:ss[.f][Z|+hh:mm[:ss[.f]]]`, or
+/// `None` when it is not one.
+fn fraction_of_datetime(s: &[u8]) -> Option<&[u8]> {
+    if s.len() < 19 || !is_date(&s[..10]) || s[10] != b'T' || !is_hours_minutes(&s[11..16]) {
+        return None;
+    }
+    if s[16] != b':' || number(&s[17..19]).is_none_or(|x| x > 59) {
+        return None;
+    }
+    let (digits, zone) = fraction(&s[19..])?;
+    let zone_ok = match zone {
+        [] | [b'Z'] => true,
+        [b'+' | b'-', offset @ ..] if is_hours_minutes(offset) => match &offset[5..] {
+            [] => true,
+            // Python writes the seconds of an offset when it has them (local mean time)
+            [b':', a, b, rest @ ..] => {
+                number(&[*a, *b]).is_some_and(|x| x < 60)
+                    && fraction(rest).is_some_and(|(_, end)| end.is_empty())
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    zone_ok.then_some(digits)
 }
 
 impl From<i64> for Value {

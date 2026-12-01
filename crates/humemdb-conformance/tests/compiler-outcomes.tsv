@@ -49,7 +49,7 @@ agent-corpus	agent-memory.module.1256	same answer	0 rows
 agent-corpus	agent-memory.module.1454	same answer	1 rows
 agent-corpus	agent-memory.module.1470	same answer	1 rows
 agent-corpus	agent-memory.module.1519	refused with a named fix	read.values.point: point values are later: return the other properties by name
-agent-corpus	agent-memory.module.1557	refused with a named fix	read.values.point: point values are later: return the other properties by name
+agent-corpus	agent-memory.module.1557	refused with a named fix	read.where.string: pass strings on both sides, converting with toString(): Cypher gives null for other types
 agent-corpus	agent-memory.module.1593	same answer	1 rows
 agent-corpus	agent-memory.module.1600	same answer	1 rows
 agent-corpus	agent-memory.module.1641	same answer	0 rows
@@ -284,6 +284,20 @@ graph-ab	hunt2.min_mixed_types	same answer	1 rows
 graph-ab	hunt.order_mixed_types_desc	same answer	6 rows
 graph-ab	hunt.in_literal_strings	same answer	0 rows
 graph-ab	hunt.in_bool_int	same answer	1 rows
+graph-ab	hunt.param_add_strings	same answer	1 rows
+graph-ab	hunt.param_int_eq_string	same answer	0 rows
+graph-ab	hunt.param_int_lt_string	refused with a named fix	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
+graph-ab	hunt.param_string_gt_int	refused with a named fix	read.where: compare values of one type: convert one side with toInteger(), toFloat() or toString()
+graph-ab	hunt.param_list_strings	same answer	0 rows
+graph-ab	hunt.param_bool_eq_int	same answer	0 rows
+graph-ab	hunt.param_contains_int	refused with a named fix	read.where.string: pass strings on both sides, converting with toString(): Cypher gives null for other types
+graph-ab	hunt.param_to_integer_text	refused with a named fix	read.functions.scalar: convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0
+graph-ab	hunt.param_bool_roundtrip	same answer	1 rows
+graph-ab	hunt.param_list_roundtrip	same answer	1 rows
+graph-ab	hunt.param_unwind_bool	refused with a named fix	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+graph-ab	hunt.param_add_int_string	same answer	1 rows
+graph-ab	hunt.param_bool_text	same answer	1 rows
+graph-ab	hunt.mod_float_literal_zero	same error	ArithmeticError
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

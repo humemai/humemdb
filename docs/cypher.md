@@ -72,11 +72,13 @@ result = memory.cypher(
 )
 print(result.data())
 print(result.notices)
+print(result.counters)
 ```
 
 ```text
 [{'id': 1, 'kind': 'note'}, {'id': 2, 'kind': 'note'}]
 ["the column kind of the table memory takes its default 'note', a property that Neo4j would not set"]
+Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationships_deleted=0, properties_set=2)
 ```
 
 | Rule | What happens otherwise |
@@ -94,7 +96,7 @@ print(result.notices)
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
 | Every written row holds what was written, and no relationship that the statement does not create | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
 
-A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
+A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. `Result.counters` in Python and `Rows::counters` in Rust count what a write changed as Neo4j does: nodes and relationships created and deleted, and properties set. It is `None` for a statement that is not a write.
 
 Not built yet: writing after another write and `WITH`, and reading or changing what the same statement creates.
 

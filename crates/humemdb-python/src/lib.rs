@@ -1357,6 +1357,57 @@ impl Record {
     }
 }
 
+/// What a Cypher write changed, as Neo4j counts it: the nodes and relationships created and
+/// deleted, and the properties set. `Result.counters` holds one for a write, and `None` for a
+/// read.
+#[pyclass(frozen, eq, module = "humemdb", name = "Counters")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PyCounters {
+    #[pyo3(get)]
+    nodes_created: u64,
+    #[pyo3(get)]
+    nodes_deleted: u64,
+    #[pyo3(get)]
+    relationships_created: u64,
+    #[pyo3(get)]
+    relationships_deleted: u64,
+    #[pyo3(get)]
+    properties_set: u64,
+}
+
+#[pymethods]
+impl PyCounters {
+    /// Whether the statement changed anything.
+    #[getter]
+    fn contains_updates(&self) -> bool {
+        *self != PyCounters::from(humemdb::Counters::default())
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Counters(nodes_created={}, nodes_deleted={}, relationships_created={}, \
+             relationships_deleted={}, properties_set={})",
+            self.nodes_created,
+            self.nodes_deleted,
+            self.relationships_created,
+            self.relationships_deleted,
+            self.properties_set
+        )
+    }
+}
+
+impl From<humemdb::Counters> for PyCounters {
+    fn from(c: humemdb::Counters) -> PyCounters {
+        PyCounters {
+            nodes_created: c.nodes_created,
+            nodes_deleted: c.nodes_deleted,
+            relationships_created: c.relationships_created,
+            relationships_deleted: c.relationships_deleted,
+            properties_set: c.properties_set,
+        }
+    }
+}
+
 /// The records of a Cypher statement, read in full. The values stay in Rust until they are read:
 /// as records (built once, on first use) or as Arrow.
 #[pyclass(frozen, module = "humemdb", name = "Result")]
@@ -1456,6 +1507,12 @@ impl CypherResult {
         self.rows.notices.clone()
     }
 
+    /// What a write changed: a `Counters`. `None` for a statement that is not a write.
+    #[getter]
+    fn counters(&self) -> Option<PyCounters> {
+        self.rows.counters.map(PyCounters::from)
+    }
+
     fn __len__(&self) -> usize {
         self.rows.rows.len()
     }
@@ -1506,6 +1563,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Transaction>()?;
     m.add_class::<Record>()?;
     m.add_class::<CypherResult>()?;
+    m.add_class::<PyCounters>()?;
     for (name, ty) in [
         ("Warning", py.get_type::<Warning>()),
         ("Error", py.get_type::<Error>()),

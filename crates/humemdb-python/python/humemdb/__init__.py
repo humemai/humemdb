@@ -9,6 +9,7 @@ autocommit, runs ``with conn.transaction():`` blocks in one transaction, and ans
 
 from ._humemdb import (
     Connection,
+    Counters,
     Cursor,
     DatabaseError,
     DataError,
@@ -32,6 +33,7 @@ from ._humemdb import (
 
 __all__ = [
     "Connection",
+    "Counters",
     "Cursor",
     "DatabaseError",
     "DataError",

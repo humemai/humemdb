@@ -178,6 +178,23 @@ print(found.data())
 [{'a': 'Ada', 'since': 2020, 'b': 'Grace', 'city': 'Delft'}]
 ```
 
+A declared relationship is written as an inferred one is ([Cypher support](cypher.md#creating-relationships)): a row of its table, or the column of its foreign key. A table of relationships needs a unique key, which HumemDB does not check for a declared one (see above), so that a new row can be told from another; a write without it is refused and names the `CREATE UNIQUE INDEX` to run. The counters of the result say what changed.
+
+```python
+graph.execute('CREATE UNIQUE INDEX knows_key ON knows(src, dst)')
+written = graph.cypher(
+    "MATCH (a:Person {name: 'Grace'}), (b:Person {name: 'Ada'}) "
+    "CREATE (a)-[:KNOWS {since: 2021}]->(b)"
+)
+print(written.counters.relationships_created)
+print(graph.execute("SELECT * FROM knows ORDER BY src").fetchall())
+```
+
+```text
+1
+[('p1', 'p2', 2020), ('p2', 'p1', 2021)]
+```
+
 Keep two things in mind:
 
 - The declared mapping replaces the inferred one. A connection with a declared mapping has only the nodes and relationships you list.

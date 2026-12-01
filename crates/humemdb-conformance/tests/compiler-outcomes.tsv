@@ -261,6 +261,11 @@ graph-ab	hunt.lower_final_sigma	same answer	1 rows
 graph-ab	hunt.upper_sharp_s	same answer	1 rows
 graph-ab	hunt.lower_dotted_capital_i	same answer	1 rows
 graph-ab	hunt.upper_dotless_i	same answer	1 rows
+graph-ab	hunt.mod_float	same answer	1 rows
+graph-ab	hunt.mod_signs	same answer	1 rows
+graph-ab	hunt.mod_null	same answer	1 rows
+graph-ab	hunt.mod_zero_column	same error	ArithmeticError
+graph-ab	hunt.mod_float_zero	same error	ArithmeticError
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

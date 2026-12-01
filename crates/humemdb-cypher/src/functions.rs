@@ -10,6 +10,9 @@
 //! Java's `String.toLowerCase()` and `toUpperCase()` in the JVM's default locale, so the two
 //! differ only where that locale is Turkish, Azeri, or Lithuanian (`I` lowers to a dotless `ı`
 //! there), and for letters whose case mapping is newer than one of the two Unicode versions.
+//!
+//! `%` is Neo4j's remainder. A float divisor of zero gives NaN in Java and null here, because
+//! SQLite stores NaN as null.
 
 use std::fmt;
 
@@ -45,7 +48,21 @@ impl From<Arg<'_>> for Out {
     }
 }
 
-/// The error a function raises where Neo4j raises one: Neo4j's code, and a message.
+/// Neo4j's code for an arithmetic error, such as an integer divided by zero.
+pub const ARITHMETIC_ERROR: &str = "Neo.ClientError.Statement.ArithmeticError";
+/// Neo4j's code for an operand of the wrong type.
+pub const TYPE_ERROR: &str = "Neo.ClientError.Statement.TypeError";
+
+/// The code and message of an error that a function raised, read back from the message of the
+/// error SQLite reports for the statement.
+pub fn raised(message: &str) -> Option<(&str, &str)> {
+    let (code, message) = message.split_once(": ")?;
+    code.starts_with("Neo.ClientError.")
+        .then_some((code, message))
+}
+
+/// The error a function raises where Neo4j raises one: Neo4j's code, and a message. SQLite
+/// carries its text, `code: message`, as the statement's error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raised {
     pub code: &'static str,
@@ -70,6 +87,8 @@ pub struct Function {
 pub const LOWER: &str = "humemdb_lower";
 /// `toUpper()`.
 pub const UPPER: &str = "humemdb_upper";
+/// `%`.
+pub const MOD: &str = "humemdb_mod";
 
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
@@ -83,7 +102,44 @@ pub const FUNCTIONS: &[Function] = &[
         arity: 1,
         call: |a| Ok(text(a[0], str::to_uppercase)),
     },
+    Function {
+        name: MOD,
+        arity: 2,
+        call: |a| modulo(a[0], a[1]),
+    },
 ];
+
+/// `%` as Neo4j computes it: the remainder has the sign of the dividend, an integer divisor of
+/// zero raises, and a float remainder keeps its fraction (`5.5 % 2` is `1.5`). A float divisor of
+/// zero gives NaN in Java and null here, since SQLite turns NaN into null.
+fn modulo(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
+    let float = |x: Arg<'_>| match x {
+        Arg::Integer(i) => Some(i as f64),
+        Arg::Real(f) => Some(f),
+        _ => None,
+    };
+    Ok(match (a, b) {
+        (Arg::Null, _) | (_, Arg::Null) => Out::Null,
+        // Neo4j raises for an integer zero divisor under a float dividend too
+        (_, Arg::Integer(0)) => {
+            return Err(Raised {
+                code: ARITHMETIC_ERROR,
+                message: "/ by zero".into(),
+            });
+        }
+        // i64::MIN % -1 is 0, as in Java
+        (Arg::Integer(x), Arg::Integer(y)) => Out::Integer(x.wrapping_rem(y)),
+        (x, y) => match (float(x), float(y)) {
+            (Some(x), Some(y)) => Out::Real(x % y),
+            _ => {
+                return Err(Raised {
+                    code: TYPE_ERROR,
+                    message: "% takes numbers".into(),
+                });
+            }
+        },
+    })
+}
 
 /// Text through `f`. A value of another type comes back as it is: the resolver refuses or raises
 /// for an argument it knows to be of the wrong type.
@@ -121,6 +177,36 @@ mod tests {
         assert_eq!(call(UPPER, &[Arg::Text("i")]), t("I"));
         assert_eq!(call(LOWER, &[Arg::Text("I")]), t("i"));
         assert_eq!(call(UPPER, &[Arg::Text("ı")]), t("I"));
+    }
+
+    #[test]
+    fn remainder_has_the_sign_of_the_dividend_and_keeps_the_fraction() {
+        let m = |a, b| (FUNCTIONS.iter().find(|f| f.name == MOD).unwrap().call)(&[a, b]);
+        assert_eq!(m(Arg::Real(5.5), Arg::Integer(2)), Ok(Out::Real(1.5)));
+        assert_eq!(m(Arg::Real(-5.5), Arg::Integer(2)), Ok(Out::Real(-1.5)));
+        assert_eq!(m(Arg::Real(5.5), Arg::Real(-2.0)), Ok(Out::Real(1.5)));
+        assert_eq!(m(Arg::Integer(-7), Arg::Integer(3)), Ok(Out::Integer(-1)));
+        assert_eq!(m(Arg::Integer(7), Arg::Integer(-3)), Ok(Out::Integer(1)));
+        assert_eq!(
+            m(Arg::Integer(i64::MIN), Arg::Integer(-1)),
+            Ok(Out::Integer(0))
+        );
+        assert_eq!(m(Arg::Null, Arg::Integer(0)), Ok(Out::Null));
+        let e = m(Arg::Integer(1), Arg::Integer(0)).unwrap_err();
+        assert_eq!(
+            raised(&e.to_string()),
+            Some((ARITHMETIC_ERROR, "/ by zero"))
+        );
+        assert_eq!(
+            m(Arg::Real(1.5), Arg::Integer(0)).unwrap_err().code,
+            ARITHMETIC_ERROR
+        );
+        assert!(matches!(m(Arg::Real(1.0), Arg::Real(0.0)), Ok(Out::Real(f)) if f.is_nan()));
+        assert_eq!(
+            m(Arg::Text("a"), Arg::Integer(2)).unwrap_err().code,
+            TYPE_ERROR
+        );
+        assert_eq!(raised("no such function: x"), None);
     }
 
     #[test]

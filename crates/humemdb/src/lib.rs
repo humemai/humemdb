@@ -1526,7 +1526,7 @@ fn schema_error(e: rusqlite::Error, access: Access) -> Error {
             message: e.to_string(),
         };
     }
-    Error::Sqlite(e)
+    e.into()
 }
 
 fn sql_value(v: &Value) -> rusqlite::types::Value {

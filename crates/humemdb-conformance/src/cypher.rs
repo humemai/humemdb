@@ -457,6 +457,20 @@ pub fn read_record(db: &Connection) -> rusqlite::Result<Vec<Recorded>> {
     .collect()
 }
 
+/// The response for an error SQLite raised: Neo4j's error when a function of
+/// `humemdb_cypher::functions` raised it.
+fn sqlite_error(e: &rusqlite::Error, sql: &str) -> Response {
+    if let rusqlite::Error::SqliteFailure(_, Some(m)) = e
+        && let Some((code, message)) = humemdb_cypher::functions::raised(m)
+    {
+        return stopped_by(code.into(), message.into());
+    }
+    Response::Error {
+        class: "SQLite".into(),
+        message: format!("{e} in {sql}"),
+    }
+}
+
 /// The response for the row a check returned: Neo4j's error, or a refusal when the code starts
 /// with `REFUSAL_PREFIX`.
 fn stopped_by(code: String, message: String) -> Response {
@@ -703,10 +717,7 @@ impl Compiler {
                     rows,
                 }
             }
-            Err(e) => Response::Error {
-                class: "SQLite".into(),
-                message: format!("{e} in {sql}"),
-            },
+            Err(e) => sqlite_error(&e, sql),
         }
     }
 }

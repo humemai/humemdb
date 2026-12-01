@@ -480,6 +480,10 @@ impl Renderer {
             SExpr::Param(i) => format!("?{}", i + 1),
             SExpr::Not(x) => format!("(NOT {})", self.expr(x)),
             SExpr::Neg(x) => format!("(- {})", self.expr(x)),
+            // SQLite's % casts its operands to integers
+            SExpr::Binary(SqlOp::Mod, a, b) => {
+                format!("{}({}, {})", functions::MOD, self.expr(a), self.expr(b))
+            }
             SExpr::Binary(op, a, b) => {
                 let o = match op {
                     SqlOp::And => "AND",
@@ -494,7 +498,7 @@ impl Renderer {
                     SqlOp::Sub => "-",
                     SqlOp::Mul => "*",
                     SqlOp::Div => "/",
-                    SqlOp::Mod => "%",
+                    SqlOp::Mod => unreachable!("rendered as a call above"),
                     SqlOp::Concat => "||",
                 };
                 format!("({} {o} {})", self.expr(a), self.expr(b))

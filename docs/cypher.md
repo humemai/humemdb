@@ -228,3 +228,55 @@ How search differs from Neo4j:
 - Vector scores use Neo4j's formulas for `cosine` and `euclidean`.
 - The index name is a literal in the statement, and the relationship forms of the procedures are not supported.
 - Once a table has a vector index, only a connection with `vec1` can write to it, since the triggers write the `vec1` table. HumemDB has it built in.
+
+## Vector distance in SQL
+
+The `vec1` functions are built in, so SQL can rank rows by a vector without an index, whatever the type of the table's key.
+
+| Function | Result |
+|---|---|
+| `vec1_from_json(text)` | the vector of a JSON array of numbers, as 32-bit floats in a blob. Spaces are the only whitespace it accepts, and null gives null |
+| `vec1_cos_distance(a, b)` | the cosine distance, `1 - cos`: 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros |
+| `vec1_l2_distance(a, b)` | the **squared** Euclidean distance |
+
+Both distance functions take two blobs of the same length. Any other argument, null included, is an error, so leave out the rows that have no vector. The query reads every row of the table, so its time grows with the table.
+
+```python
+import json
+import humemdb
+
+notes = humemdb.connect(":memory:")
+notes.executescript(
+    """
+    CREATE TABLE note(id TEXT PRIMARY KEY, body TEXT, embedding TEXT);
+    INSERT INTO note VALUES
+        ('n1', 'apple pie', '[1, 0, 0]'), ('n2', 'pear tart', '[0, 1, 0]'), ('n3', 'plum jam', NULL);
+    """
+)
+nearest = notes.execute(
+    """
+    SELECT id, vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?)) AS distance
+    FROM note
+    WHERE embedding IS NOT NULL
+    ORDER BY distance
+    LIMIT 2
+    """,
+    (json.dumps([0.1, 0.9, 0.0]),),
+).fetchall()
+for note_id, distance in nearest:
+    print(note_id, round(distance, 4))
+print(notes.execute("SELECT vec1_l2_distance(vec1_from_json('[1, 0]'), vec1_from_json('[0, 1]'))").fetchone()[0])
+for wrong in ("vec1_from_json(NULL), vec1_from_json('[1]')", "vec1_from_json('[1, 0]'), vec1_from_json('[1]')"):
+    try:
+        notes.execute(f"SELECT vec1_cos_distance({wrong})").fetchall()
+    except humemdb.Error:
+        print("error")
+```
+
+```text
+n2 0.0061
+n1 0.8896
+2.0
+error
+error
+```

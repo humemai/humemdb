@@ -1624,6 +1624,7 @@ impl Connection {
                         write::create(&mut WriteHost(&self.conn), create).map_err(write_error)?;
                     if let Some(c) = &mut counters {
                         c.nodes_created += done.counters.nodes_created;
+                        c.relationships_created += done.counters.relationships_created;
                         c.properties_set += done.counters.properties_set;
                     }
                     notices.extend(done.notices);

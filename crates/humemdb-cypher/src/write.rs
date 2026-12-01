@@ -1,4 +1,4 @@
-//! Writes: `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` (#48).
+//! Writes: `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` (#48).
 //!
 //! A statement is read in full before it writes. Its [`Program`] holds the rows of the reading
 //! part, with the keys and values that the writes need, in the temporary table [`HELD`]; checks
@@ -12,21 +12,24 @@
 //!
 //! This module does no I/O. [`create`] is the loop of a [`Step::Create`] and [`set`] that of a
 //! [`Step::Set`], run through the [`Host`] that a runner implements over its connection. The
-//! `DELETE` clauses end the writes of a statement and are compiled apart (see [`Delete`]).
+//! `DELETE` clauses end the writes of a statement and are compiled apart (see [`Delete`]), as are
+//! the relationships of a `CREATE` (see [`Link`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod linking;
 mod removal;
 
+pub use linking::{Fill, Link};
 pub use removal::{Delete, GONE, Removal, delete};
 
 use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
 use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
-    self, Agg, BinaryOp, Bound, CREATE_NODE, Change, Clause, DELETE, DETACH_DELETE, Expr, Func,
-    NewNode, Notice, REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE, SetOp, Type, UnaryOp, VarId,
-    VarKind,
+    self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
+    Expr, Func, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE, SetOp, Type,
+    UnaryOp, VarId, VarKind,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -50,25 +53,57 @@ pub struct Counters {
     pub properties_set: u64,
 }
 
-/// One `CREATE` clause: for each held row, in order, each of its nodes.
+/// One `CREATE` clause: for each held row, in order, each of its nodes, then each of its
+/// relationships.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Create {
     pub nodes: Vec<Insert>,
+    pub relationships: Vec<Link>,
 }
 
-/// The insert of one node of a `CREATE`.
+/// The insert of one row: a node, or a relationship of an edge table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Insert {
+    /// The support matrix id of the write.
+    pub feature: &'static str,
     pub table: String,
     /// The columns the statement writes. A column whose held value is null is left out of the
     /// insert, as Neo4j sets no property that is null.
     pub columns: Vec<Written>,
     /// The key columns, each with the held column that keeps the new row's key.
     pub key: Vec<(String, String)>,
-    /// The node as written, for messages: its labels, and where it is in the statement.
+    /// The node or relationship as written, for messages, and where it is in the statement.
     pub node: String,
     pub line: usize,
     pub column: usize,
+    /// What runs, and what must hold, before the insert of the held row `?1`.
+    pub before: Vec<Before>,
+    /// For a relationship, the columns of its ends.
+    pub ends: Option<Ends>,
+    /// For a node, the columns of the foreign key relationships that the insert fills, one
+    /// [`Written`] for each, and how many relationships they are.
+    pub fills: Vec<Written>,
+    pub relationships: u64,
+}
+
+/// A step of one held row, `?1`, before a write.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Before {
+    /// A statement that computes held values.
+    Run(String),
+    /// A query that returns a row when the statement must stop.
+    Check(RowCheck),
+}
+
+/// The columns of a new relationship's row that its ends give.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ends {
+    /// Each column with its value, an expression over the tables `tables`.
+    pub columns: Vec<(String, String)>,
+    /// The tables of the end nodes, after the held row in a `FROM`, and the condition that
+    /// picks the two rows.
+    pub tables: String,
+    pub on: String,
 }
 
 /// One written column.
@@ -92,34 +127,48 @@ impl Insert {
         format!("{s} FROM {HELD_SQL} WHERE rowid = ?1")
     }
 
-    /// The insert for the held row `?1`, with the columns that have a value. It returns the key
-    /// of the new row. `OR ABORT` overrides a table's own `ON CONFLICT` clause.
-    fn insert(&self, present: &[bool]) -> String {
-        let written: Vec<&Written> = self
+    /// The insert for the held row `?1`, with the columns that have a value, and whether it
+    /// names the row. It returns the key of the new row. `OR ABORT` overrides a table's own
+    /// `ON CONFLICT` clause.
+    fn insert(&self, present: &[bool]) -> (String, bool) {
+        let written = self
             .columns
             .iter()
             .zip(present)
             .filter(|(_, p)| **p)
-            .map(|(c, _)| c)
-            .collect();
+            .map(|(c, _)| c);
         let key: Vec<String> = self.key.iter().map(|(c, _)| quote(c)).collect();
         let table = format!("main.{}", quote(&self.table));
+        let mut columns: Vec<String> = Vec::new();
+        let mut values: Vec<String> = Vec::new();
+        for (column, value) in self.ends.iter().flat_map(|e| &e.columns) {
+            columns.push(quote(column));
+            values.push(value.clone());
+        }
+        for c in self.fills.iter().chain(written) {
+            columns.push(quote(&c.column));
+            values.push(format!("h.{}", quote(&c.held)));
+        }
         // the row number is read whatever is written, so that one text serves every row
-        if written.is_empty() {
-            return format!(
+        if columns.is_empty() {
+            let sql = format!(
                 "INSERT OR ABORT INTO {table} DEFAULT VALUES RETURNING {}",
                 key.join(", ")
             );
+            return (sql, false);
         }
-        let columns: Vec<String> = written.iter().map(|c| quote(&c.column)).collect();
-        let values: Vec<String> = written.iter().map(|c| quote(&c.held)).collect();
-        format!(
-            "INSERT OR ABORT INTO {table} ({}) SELECT {} FROM {HELD_SQL} WHERE rowid = ?1 \
-             RETURNING {}",
+        let (tables, on) = match &self.ends {
+            Some(e) => (e.tables.as_str(), format!(" AND {}", e.on)),
+            None => ("", String::new()),
+        };
+        let sql = format!(
+            "INSERT OR ABORT INTO {table} ({}) SELECT {} FROM {HELD_SQL} AS h{tables} \
+             WHERE h.rowid = ?1{on} RETURNING {}",
             columns.join(", "),
             values.join(", "),
             key.join(", ")
-        )
+        );
+        (sql, true)
     }
 
     /// Keeps the new row's key, `?2` and on, on the held row `?1`.
@@ -179,74 +228,164 @@ pub struct Created {
     pub notices: Vec<String>,
 }
 
-/// Run one `CREATE`: for each held row, in order, insert each node, check that exactly one row
-/// came to be and that it has a key, and keep that key on the held row. The program's checks
-/// after it read every written row back.
+impl Written {
+    /// Whether the column of the row `w` holds the held value, where there is one.
+    fn kept(&self) -> String {
+        let (c, h) = (quote(&self.column), quote(&self.held));
+        format!(
+            "(h.{h} IS NULL OR (typeof(w.{c}) = typeof(h.{h}) AND w.{c} IS h.{h} COLLATE BINARY))"
+        )
+    }
+}
+
+/// Run one `CREATE`: for each held row, in order, insert each node and then write each
+/// relationship, check that exactly one row came to be or changed, and keep the key of a new
+/// row on the held row. The program's checks after it read everything written back.
 pub fn create<H: Host>(host: &mut H, create: &Create) -> Result<Created, Stopped<H::Error>> {
     let count = held_rows(host)?;
     let mut done = Created::default();
     for row in 1..=count {
         let row = [H::integer(row)];
         for node in &create.nodes {
-            let refused = |why: &str| Stopped::Refused {
-                feature: CREATE_NODE,
-                fix: format!("{}:{}: CREATE {}: {why}", node.line, node.column, node.node),
-            };
-            let flags = host.rows(&node.present(), &row).map_err(Stopped::Failed)?;
-            let present: Vec<bool> = flags
-                .first()
-                .map(|r| r.iter().skip(1).map(|v| H::as_integer(v) == Some(1)))
-                .map(Iterator::collect)
-                .unwrap_or_default();
-            if present.len() != node.columns.len() {
-                return Err(refused("a held row of the statement is gone"));
-            }
-            // `DEFAULT VALUES` has no placeholder
-            let binds: &[H::Value] = if present.contains(&true) { &row } else { &[] };
-            let inserted =
-                host.rows(&node.insert(&present), binds)
-                    .map_err(|error| Stopped::Write {
+            insert_row(host, node, &row, &mut done)?;
+        }
+        for link in &create.relationships {
+            match link {
+                Link::Row(insert) => insert_row(host, insert, &row, &mut done)?,
+                Link::Column(fill) => {
+                    let at = format!(
+                        "{}:{}: CREATE {}",
+                        fill.line, fill.column, fill.relationship
+                    );
+                    let failed = |error: H::Error| Stopped::Write {
                         error,
-                        clause: format!("CREATE {}", node.node),
-                        line: node.line,
-                        column: node.column,
-                    })?;
-            let changed = host.changes();
-            let [key] = inserted.as_slice() else {
-                return Err(refused(&format!(
-                    "the table {} did not keep the row: a trigger skipped it; change the trigger, or insert the row in SQL",
-                    node.table
-                )));
-            };
-            if changed != 1 {
-                return Err(refused(&format!(
-                    "the insert changed {changed} rows of the table {} where it must change one; check the table's triggers",
-                    node.table
-                )));
-            }
-            if key.iter().any(H::is_null) {
-                return Err(refused(&format!(
-                    "the new row of the table {} has no key: give the key in the pattern, or give its column a default",
-                    node.table
-                )));
-            }
-            let mut binds = row.to_vec();
-            binds.extend(key.iter().cloned());
-            host.rows(&node.keep(), &binds).map_err(Stopped::Failed)?;
-            done.counters.nodes_created += 1;
-            for (c, present) in node.columns.iter().zip(&present) {
-                if *present {
-                    done.counters.properties_set += 1;
-                } else if let Some(default) = &c.default {
-                    let notice = default_notice(&node.table, &c.column, default);
-                    if !done.notices.contains(&notice) {
-                        done.notices.push(notice);
+                        clause: format!("CREATE {}", fill.relationship),
+                        line: fill.line,
+                        column: fill.column,
+                    };
+                    run_before(host, &fill.before, &row, failed)?;
+                    host.rows(&fill.update, &row).map_err(failed)?;
+                    let changed = host.changes();
+                    if changed != 1 {
+                        return Err(Stopped::Refused {
+                            feature: CREATE_REL,
+                            fix: format!(
+                                "{at}: the update changed {changed} rows of the table {} where it must change one: a trigger may have skipped it; check the table's triggers",
+                                fill.table
+                            ),
+                        });
                     }
+                    done.counters.relationships_created += 1;
                 }
             }
         }
     }
     Ok(done)
+}
+
+fn run_before<H: Host>(
+    host: &mut H,
+    before: &[Before],
+    row: &[H::Value],
+    failed: impl Fn(H::Error) -> Stopped<H::Error>,
+) -> Result<(), Stopped<H::Error>> {
+    for step in before {
+        match step {
+            Before::Run(sql) => {
+                host.rows(sql, row).map_err(&failed)?;
+            }
+            Before::Check(check) => {
+                if !host
+                    .rows(&check.sql, row)
+                    .map_err(Stopped::Failed)?
+                    .is_empty()
+                {
+                    return Err(Stopped::Check {
+                        code: check.code.clone(),
+                        message: check.message.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The insert of one node or relationship for one held row.
+fn insert_row<H: Host>(
+    host: &mut H,
+    node: &Insert,
+    row: &[H::Value],
+    done: &mut Created,
+) -> Result<(), Stopped<H::Error>> {
+    let refused = |why: &str| Stopped::Refused {
+        feature: node.feature,
+        fix: format!("{}:{}: CREATE {}: {why}", node.line, node.column, node.node),
+    };
+    let failed = |error: H::Error| Stopped::Write {
+        error,
+        clause: format!("CREATE {}", node.node),
+        line: node.line,
+        column: node.column,
+    };
+    run_before(host, &node.before, row, failed)?;
+    let flags = host.rows(&node.present(), row).map_err(Stopped::Failed)?;
+    let present: Vec<bool> = flags
+        .first()
+        .map(|r| r.iter().skip(1).map(|v| H::as_integer(v) == Some(1)))
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    if present.len() != node.columns.len() {
+        return Err(refused("a held row of the statement is gone"));
+    }
+    // `DEFAULT VALUES` has no placeholder
+    let (sql, named) = node.insert(&present);
+    let binds: &[H::Value] = if named { row } else { &[] };
+    let inserted = host.rows(&sql, binds).map_err(failed)?;
+    let changed = host.changes();
+    let [key] = inserted.as_slice() else {
+        let why = if node.ends.is_some() {
+            "an end node is not found once by the columns that the relationship refers to, or a trigger skipped the row"
+        } else {
+            "a trigger skipped it"
+        };
+        return Err(refused(&format!(
+            "the table {} did not keep the row: {why}; change the trigger, or insert the row in SQL",
+            node.table
+        )));
+    };
+    if changed != 1 {
+        return Err(refused(&format!(
+            "the insert changed {changed} rows of the table {} where it must change one; check the table's triggers",
+            node.table
+        )));
+    }
+    if key.iter().any(H::is_null) {
+        return Err(refused(&format!(
+            "the new row of the table {} has no key: give the key in the pattern, or give its column a default",
+            node.table
+        )));
+    }
+    let mut binds = row.to_vec();
+    binds.extend(key.iter().cloned());
+    host.rows(&node.keep(), &binds).map_err(Stopped::Failed)?;
+    if node.ends.is_some() {
+        done.counters.relationships_created += 1;
+    } else {
+        done.counters.nodes_created += 1;
+        done.counters.relationships_created += node.relationships;
+    }
+    for (c, present) in node.columns.iter().zip(&present) {
+        if *present {
+            done.counters.properties_set += 1;
+        } else if let Some(default) = &c.default {
+            let notice = default_notice(&node.table, &c.column, default);
+            if !done.notices.contains(&notice) {
+                done.notices.push(notice);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One `SET` or `REMOVE` clause: for each held row, in order, each of its items.
@@ -603,9 +742,14 @@ fn own_end(e: &crate::mapping::End, node: &NodeSource) -> bool {
 /// The checks that no row already names a node that the statement created, which would give the
 /// node a relationship that Neo4j would not: a dangling reference left by a deferred or switched
 /// off foreign key, or by a relationship that no foreign key enforces.
-fn dangling(m: &Mapping, node: &NodeSource, key: &[(String, String)]) -> Vec<String> {
+fn dangling(
+    m: &Mapping,
+    node: &NodeSource,
+    key: &[(String, String)],
+    created: &[(usize, Vec<(String, String)>)],
+) -> Vec<String> {
     let mut out = Vec::new();
-    for r in &m.relationships {
+    for (j, r) in m.relationships.iter().enumerate() {
         let (holder, foreign_key) = match &r.origin {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
@@ -628,11 +772,31 @@ fn dangling(m: &Mapping, node: &NodeSource, key: &[(String, String)]) -> Vec<Str
                 "a row of the table {holder} already refers to the new node's key, so the node would start with a {} relationship: delete or correct that row first",
                 r.rel_type
             );
+            // but for the relationships that the statement creates, by their rows
+            let own: Vec<String> = created
+                .iter()
+                .filter(|(source, _)| *source == j)
+                .map(|(_, rows)| {
+                    let same: Vec<String> = rows
+                        .iter()
+                        .map(|(column, held)| format!("r.{} = c.{}", quote(column), quote(held)))
+                        .collect();
+                    format!(
+                        "NOT EXISTS (SELECT 1 FROM {HELD_SQL} AS c WHERE {})",
+                        same.join(" AND ")
+                    )
+                })
+                .collect();
+            let but = if own.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", own.join(" AND "))
+            };
             out.push(refusal(
                 CREATE_NODE,
                 &fix,
                 &format!(
-                    "FROM {HELD_SQL} AS h JOIN main.{} AS n ON {} JOIN main.{} AS r ON {}",
+                    "FROM {HELD_SQL} AS h JOIN main.{} AS n ON {} JOIN main.{} AS r ON {}{but}",
                     quote(&node.table),
                     same_key("n", key),
                     quote(holder),
@@ -1166,9 +1330,9 @@ struct Compiled {
     insert: Insert,
     /// Checks of the held values, before the first write.
     values: Vec<Step>,
-    /// The read-back of its rows, after the writes.
-    read_back: String,
-    dangling: Vec<String>,
+    source: usize,
+    /// The columns that foreign key relationships of the statement fill.
+    filled: Vec<String>,
 }
 
 struct Writer<'a> {
@@ -1222,33 +1386,33 @@ impl<'a> Writer<'a> {
         Ok(facts)
     }
 
-    fn node(&mut self, node: &'a NewNode) -> Result<Compiled, Error> {
-        let m = self.m;
-        let source = &m.nodes[node.source];
-        let table = &source.table;
-        let facts = self.facts(&source.table, &source.key, node.span)?;
+    /// The columns that a statement writes of a new row of `table`, from the values written
+    /// of the properties `mapped`, with the checks of those values. `taken` says why a column
+    /// is not written as a property.
+    #[allow(clippy::too_many_arguments)] // the parts of one write
+    fn written(
+        &mut self,
+        var: VarId,
+        table: &str,
+        facts: &'a TableFacts,
+        mapped: &'a [Property],
+        properties: &'a [(usize, Expr)],
+        span: Span,
+        taken: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(Vec<Written>, Vec<Step>), Error> {
         let column = |name: &str| {
             facts
                 .columns
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(name))
         };
-        let related = relationship_columns(m, source);
-        let relationship = |name: &str| {
-            related
-                .iter()
-                .find(|(c, _)| c.eq_ignore_ascii_case(name))
-                .map(|(_, t)| t.as_str())
-        };
-        let labels = source.labels.iter().fold(String::new(), |s, l| s + ":" + l);
-        let node_text = format!("({labels})");
         let mut columns: Vec<Written> = Vec::new();
         let mut values = Vec::new();
-        for (i, (property, value)) in node.properties.iter().enumerate() {
-            let p = &source.properties[*property];
+        for (i, (property, value)) in properties.iter().enumerate() {
+            let p = &mapped[*property];
             let Some(c) = column(&p.column) else {
                 return Err(self.refuse(
-                    node.span,
+                    span,
                     format!(
                         "the table {table} has no column {}: add it, or correct the mapping",
                         p.column
@@ -1257,21 +1421,17 @@ impl<'a> Writer<'a> {
             };
             if c.generated {
                 return Err(self.refuse(
-                    node.span,
+                    span,
                     format!(
                         "the column {} of {table} is generated: leave the property {} out",
                         c.name, p.name
                     ),
                 ));
             }
-            if let Some(rel_type) = relationship(&p.column) {
-                return Err(self.refuse(
-                    node.span,
-                    format!("the column {} of {table} holds the relationship {rel_type}, so it is not written as a property: leave {} out, and set the column in SQL (CREATE of a relationship is not built yet)", c.name, p.name),
-                ));
+            if let Some(why) = taken(&p.column) {
+                return Err(self.refuse(span, why));
             }
-            if source
-                .properties
+            if mapped
                 .iter()
                 .any(|o| o.name != p.name && o.column.eq_ignore_ascii_case(&p.column))
                 || columns
@@ -1279,40 +1439,40 @@ impl<'a> Writer<'a> {
                     .any(|w| w.column.eq_ignore_ascii_case(&p.column))
             {
                 return Err(self.refuse(
-                    node.span,
+                    span,
                     format!("the column {} of {table} backs more than one property: insert the row in SQL", c.name),
                 ));
             }
-            let held = held_value(node.var, i);
+            let held = held_value(var, i);
             let rules = match self.typer.entry(value) {
                 Some(entry) => {
                     // SQLite does not find every such key in a JSON path
                     if entry.key.contains(|c: char| c == '"' || c == '\\' || c.is_control()) {
                         return Err(self.refuse(
-                            node.span,
+                            span,
                             format!("the value of {} is read under a key with a quote, a backslash, or a control character: rename the key", p.name),
                         ));
                     }
                     self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
-                    let json = held_type(node.var, i);
+                    let json = held_type(var, i);
                     entry_rules(p.value_type, &held, &json, &p.name, entry.key)
                 }
                 None => {
                     let Some(certain) = self.typer.certain(value) else {
                         return Err(self.refuse(
-                            node.span,
+                            span,
                             format!("the statement does not fix one type for the value of {} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, read it from a mapped property, or read it under one key of a parameter's map, as row.id after UNWIND $rows AS row", p.name),
                         ));
                     };
                     rule(p.value_type, &certain, &held, &p.name).map(|r| vec![r])
                 }
             }
-            .map_err(|fix| self.refuse(node.span, fix))?;
+            .map_err(|fix| self.refuse(span, fix))?;
             for r in rules {
                 match r {
                     Rule::None => {}
                     Rule::Refuse(bad, fix) => values.push(check_step(refusal(
-                        CREATE_NODE,
+                        self.feature,
                         &fix,
                         &format!("FROM {HELD_SQL} AS h WHERE {bad}"),
                     ))),
@@ -1332,8 +1492,66 @@ impl<'a> Writer<'a> {
                 default: c.default.clone(),
             });
         }
+        Ok((columns, values))
+    }
+
+    /// The insert of one node, with the foreign key relationships `fills` that it writes;
+    /// `later` holds the columns that an update fills afterwards.
+    fn node(
+        &mut self,
+        node: &'a NewNode,
+        fills: &[(&'a NewRel, removal::Edge<'a>)],
+        later: Vec<String>,
+        created: &BTreeSet<VarId>,
+    ) -> Result<(Compiled, Vec<linking::Linked<'a>>), Error> {
+        let mut before = Vec::new();
+        let mut filling: Vec<Written> = Vec::new();
+        let mut linked = Vec::new();
+        for (rel, edge) in fills {
+            let (steps, columns) = self.references(rel, edge, created)?;
+            before.extend(steps);
+            linked.push(self.folded(rel, edge, &columns, created)?);
+            filling.extend(columns);
+        }
+        self.feature = CREATE_NODE;
+        let m = self.m;
+        let source = &m.nodes[node.source];
+        let table = &source.table;
+        let facts = self.facts(&source.table, &source.key, node.span)?;
+        let column = |name: &str| {
+            facts
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name))
+        };
+        let related = relationship_columns(m, source);
+        let relationship = |name: &str| {
+            related
+                .iter()
+                .find(|(c, _)| c.eq_ignore_ascii_case(name))
+                .map(|(_, t)| t.as_str())
+        };
+        let labels = source.labels.iter().fold(String::new(), |s, l| s + ":" + l);
+        let node_text = format!("({labels})");
+        let (columns, values) = self.written(
+            node.var,
+            table,
+            facts,
+            &source.properties,
+            &node.properties,
+            node.span,
+            &|c| {
+                relationship(c).map(|rel_type| {
+                    format!("the column {c} of {table} holds the relationship {rel_type}, so it is not written as a property: leave it out, and create the relationship in the pattern, as in CREATE (a)-[:{rel_type}]->(b)")
+                })
+            },
+        )?;
         for c in &facts.columns {
-            if columns.iter().any(|w| w.column == c.name) {
+            if columns.iter().any(|w| w.column == c.name)
+                || filling
+                    .iter()
+                    .any(|w| w.column.eq_ignore_ascii_case(&c.name))
+            {
                 continue;
             }
             let rowid = facts.rowid.as_deref() == Some(c.name.as_str());
@@ -1347,7 +1565,7 @@ impl<'a> Writer<'a> {
                 };
                 return Err(self.refuse(
                     node.span,
-                    format!("the column {} of {table} holds the relationship {rel_type}, and {why}: insert the row in SQL (CREATE of a relationship is not built yet)", c.name),
+                    format!("the column {} of {table} holds the relationship {rel_type}, and {why}: create the relationship with the node, as in CREATE (n{labels})-[:{rel_type}]->(m) where the row of {table} is the start, or insert the row in SQL", c.name),
                 ));
             }
             if has(&source.key, &c.name) && !rowid && c.default.is_none() {
@@ -1404,8 +1622,12 @@ impl<'a> Writer<'a> {
                 "(h.{h} IS NULL OR (typeof(w.{c}) = typeof(h.{h}) AND w.{c} IS h.{h} COLLATE BINARY))"
             ));
         }
+        let mut filled = later;
+        filled.extend(filling.iter().map(|w| w.column.clone()));
         for (c, _) in &related {
-            same.push(format!("w.{} IS NULL", quote(c)));
+            if !has(&filled, c) {
+                same.push(format!("w.{} IS NULL", quote(c)));
+            }
         }
         let read_back = refusal(
             CREATE_NODE,
@@ -1418,21 +1640,27 @@ impl<'a> Writer<'a> {
                 same.join(" AND ")
             ),
         );
-        let dangling = dangling(m, source, &key);
         let (line, column) = node.span.line_column(self.text);
-        Ok(Compiled {
+        let compiled = Compiled {
             insert: Insert {
+                feature: CREATE_NODE,
                 table: table.clone(),
                 columns,
                 key,
                 node: node_text,
                 line,
                 column,
+                before,
+                ends: None,
+                fills: filling,
+                relationships: fills.len() as u64,
             },
             values,
             read_back,
-            dangling,
-        })
+            source: node.source,
+            filled,
+        };
+        Ok((compiled, linked))
     }
 }
 
@@ -1467,7 +1695,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             }
             Clause::Search(s) => out.extend([s.node, s.score]),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
-            Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. } => {}
+            Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. } => {}
         }
     }
     out
@@ -2246,22 +2474,42 @@ fn final_read_back(clauses: &[&[Item<'_>]]) -> Vec<Step> {
 
 /// A writing clause, compiled.
 enum Part<'a> {
-    Create(Vec<(&'a NewNode, Compiled)>),
+    Create {
+        nodes: Vec<(&'a NewNode, Compiled)>,
+        /// The relationships written after the nodes.
+        links: Vec<Link>,
+        /// Every relationship of the clause, those of the nodes' inserts too.
+        relationships: Vec<linking::Linked<'a>>,
+    },
     Set(Vec<Item<'a>>),
 }
 
 impl<'a> Part<'a> {
-    fn created(&self) -> Option<&Vec<(&'a NewNode, Compiled)>> {
+    fn nodes(&self) -> &[(&'a NewNode, Compiled)] {
         match self {
-            Part::Create(c) => Some(c),
-            Part::Set(_) => None,
+            Part::Create { nodes, .. } => nodes,
+            Part::Set(_) => &[],
+        }
+    }
+
+    fn relationships(&self) -> &[linking::Linked<'a>] {
+        match self {
+            Part::Create { relationships, .. } => relationships,
+            Part::Set(_) => &[],
+        }
+    }
+
+    fn links(&self) -> &[Link] {
+        match self {
+            Part::Create { links, .. } => links,
+            Part::Set(_) => &[],
         }
     }
 
     fn set(&self) -> Option<&Vec<Item<'a>>> {
         match self {
             Part::Set(items) => Some(items),
-            Part::Create(_) => None,
+            Part::Create { .. } => None,
         }
     }
 }
@@ -2280,7 +2528,7 @@ pub(crate) fn compile(
         .position(|c| {
             matches!(
                 c,
-                Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. }
+                Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. }
             )
         })
         .unwrap_or(bound.clauses.len());
@@ -2289,7 +2537,9 @@ pub(crate) fn compile(
     let mut returning = None;
     for c in rest {
         match c {
-            Clause::Create(_) | Clause::Set(_) | Clause::Delete { .. } if returning.is_none() => {
+            Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. }
+                if returning.is_none() =>
+            {
                 writes.push(c)
             }
             Clause::Project(p) if p.last && returning.is_none() => returning = Some(p),
@@ -2326,6 +2576,32 @@ pub(crate) fn compile(
         .flatten()
         .map(|t| t.var)
         .collect();
+    let creating: Vec<(&[NewNode], &[NewRel])> = writes
+        .iter()
+        .filter_map(|c| match c {
+            Clause::Create {
+                nodes,
+                relationships,
+            } => Some((nodes.as_slice(), relationships.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let new_nodes: BTreeSet<VarId> = creating
+        .iter()
+        .flat_map(|(nodes, _)| nodes.iter().map(|n| n.var))
+        .collect();
+    let placed = w.place(&creating)?;
+    // the columns of new rows that an update fills after their insert
+    let mut later: BTreeMap<VarId, Vec<String>> = BTreeMap::new();
+    for (rel, edge) in placed.iter().flat_map(|p| &p.links) {
+        if edge.holder.is_some() {
+            later
+                .entry(rel.from)
+                .or_default()
+                .extend(edge.source.to.columns.iter().cloned());
+        }
+    }
+    let mut placed = placed.into_iter();
     for (s, clause) in writes.iter().enumerate() {
         if let Some(first) = deletes.first()
             && !matches!(clause, Clause::Delete { .. })
@@ -2337,27 +2613,57 @@ pub(crate) fn compile(
             ));
         }
         match clause {
-            Clause::Create(nodes) => {
-                w.feature = CREATE_NODE;
-                let mut compiled = Vec::new();
-                for n in nodes {
-                    // a CREATE reads its values before the first write
+            Clause::Create {
+                nodes,
+                relationships,
+            } => {
+                // a CREATE reads its values before the first write
+                let values = nodes
+                    .iter()
+                    .map(|n| (CREATE_NODE, n.span, &n.properties))
+                    .chain(
+                        relationships
+                            .iter()
+                            .map(|r| (CREATE_REL, r.span, &r.properties)),
+                    );
+                for (feature, span, properties) in values {
                     if set_before
-                        && n.properties.iter().any(|(_, value)| {
+                        && properties.iter().any(|(_, value)| {
                             bound.vars.iter().enumerate().any(|(v, var)| {
                                 !matches!(var.kind, VarKind::Value(_))
                                     && resolve::mentions(value, v)
                             })
                         })
                     {
-                        return Err(w.refuse(
-                            n.span,
+                        return Err(w.refuse_at(
+                            feature,
+                            span,
                             "a CREATE after a SET cannot read a node or relationship yet: send it as a statement of its own, in the same transaction block".to_owned(),
                         ));
                     }
-                    compiled.push((n, w.node(n)?));
                 }
-                parts.push(Part::Create(compiled));
+                let Some(place) = placed.next() else {
+                    continue;
+                };
+                let mut compiled = Vec::new();
+                let mut linked = Vec::new();
+                for (n, fills) in &place.nodes {
+                    let later = later.get(&n.var).cloned().unwrap_or_default();
+                    let (node, relationships) = w.node(n, fills, later, &new_nodes)?;
+                    compiled.push((*n, node));
+                    linked.extend(relationships);
+                }
+                let mut links = Vec::new();
+                for (rel, edge) in &place.links {
+                    let (link, relationship) = w.link(rel, edge, &new_nodes)?;
+                    links.push(link);
+                    linked.push(relationship);
+                }
+                parts.push(Part::Create {
+                    nodes: compiled,
+                    links,
+                    relationships: linked,
+                });
             }
             Clause::Set(ops) => {
                 set_before = true;
@@ -2386,16 +2692,15 @@ pub(crate) fn compile(
             _ => {}
         }
     }
-    let creates: Vec<&(&NewNode, Compiled)> = parts
-        .iter()
-        .filter_map(|p| match p {
-            Part::Create(c) => Some(c),
-            Part::Set(_) => None,
-        })
-        .flatten()
-        .collect();
+    let creates: Vec<&(&NewNode, Compiled)> = parts.iter().flat_map(Part::nodes).collect();
+    let relationships: Vec<&linking::Linked<'_>> =
+        parts.iter().flat_map(Part::relationships).collect();
     // what the RETURN reads of the rows before and after the writes
-    let created: BTreeMap<VarId, &NewNode> = creates.iter().map(|(n, _)| (n.var, *n)).collect();
+    let created: BTreeSet<VarId> = creates
+        .iter()
+        .map(|(n, _)| n.var)
+        .chain(relationships.iter().map(|r| r.rel.var))
+        .collect();
     let mut keep: Vec<(Keep<'_>, String)> = Vec::new();
     let mut returned: Vec<(VarId, String)> = Vec::new();
     let mut matched = Vec::new();
@@ -2418,7 +2723,7 @@ pub(crate) fn compile(
             let unbound = [*start, *end]
                 .into_iter()
                 .flatten()
-                .filter(|e| !before.contains(e) && !created.contains_key(e));
+                .filter(|e| !before.contains(e) && !created.contains(e));
             for e in unbound {
                 if read.iter().any(|x| resolve::mentions(x, e)) {
                     return Err(w.refuse(
@@ -2428,7 +2733,7 @@ pub(crate) fn compile(
                 }
             }
         }
-        for v in before.iter().chain(created.keys()).copied() {
+        for v in before.iter().chain(created.iter()).copied() {
             if !read.iter().any(|e| resolve::mentions(e, v)) {
                 continue;
             }
@@ -2462,7 +2767,7 @@ pub(crate) fn compile(
                         ));
                     }
                     let held = held_key(v, 0);
-                    if !created.contains_key(&v) {
+                    if !created.contains(&v) {
                         keep.push((Keep::Key(v), held.clone()));
                         matched.push((source.table.clone(), source.key[0].clone(), held.clone()));
                     }
@@ -2502,24 +2807,31 @@ pub(crate) fn compile(
                         ));
                     };
                     let held = held_key(v, 0);
-                    keep.push((Keep::Key(v), held.clone()));
-                    matched.push((table, key, held.clone()));
+                    // a new relationship is read back by itself
+                    if !created.contains(&v) {
+                        keep.push((Keep::Key(v), held.clone()));
+                        matched.push((table, key, held.clone()));
+                    }
                     returned.push((v, held));
                 }
             }
         }
     }
-    for (n, _) in &creates {
-        for (i, (_, value)) in n.properties.iter().enumerate() {
+    let written = creates
+        .iter()
+        .map(|(n, _)| (n.var, &n.properties))
+        .chain(relationships.iter().map(|r| (r.rel.var, &r.rel.properties)));
+    for (var, properties) in written {
+        for (i, (_, value)) in properties.iter().enumerate() {
             let list = matches!(
                 w.typer.certain(value),
                 Some(Certain::Is(Type::List(_) | Type::Json))
             );
-            keep.push((Keep::Written(value, list), held_value(n.var, i)));
+            keep.push((Keep::Written(value, list), held_value(var, i)));
             if let Some(entry) = w.typer.entry(value) {
                 keep.push((
                     Keep::EntryType(entry.base, vec![entry.key]),
-                    held_type(n.var, i),
+                    held_type(var, i),
                 ));
             }
         }
@@ -2631,8 +2943,11 @@ pub(crate) fn compile(
     let mut held: Vec<String> = vec!["one".to_owned()];
     held.extend(keep.iter().map(|(_, name)| name.clone()));
     let mut all = held.clone();
-    for (_, c) in parts.iter().filter_map(Part::created).flatten() {
+    for (_, c) in parts.iter().flat_map(Part::nodes) {
         all.extend(c.insert.key.iter().map(|(_, k)| k.clone()));
+    }
+    for r in parts.iter().flat_map(Part::relationships) {
+        all.extend(r.held.iter().cloned());
     }
     for item in parts.iter().filter_map(Part::set).flatten() {
         for c in &item.update.columns {
@@ -2686,11 +3001,21 @@ pub(crate) fn compile(
             &format!("FROM main.{} WHERE {} IS NULL", quote(table), quote(key)),
         )));
     }
+    for r in parts.iter().flat_map(Part::relationships) {
+        steps.extend(r.schema.iter().cloned());
+    }
     for part in &parts {
         match part {
-            Part::Create(c) => {
-                for (_, c) in c {
+            Part::Create {
+                nodes,
+                relationships,
+                ..
+            } => {
+                for (_, c) in nodes {
                     steps.extend(c.values.iter().cloned());
+                }
+                for r in relationships {
+                    steps.extend(r.values.iter().cloned());
                 }
             }
             Part::Set(items) => {
@@ -2705,8 +3030,9 @@ pub(crate) fn compile(
     steps.extend(removal.before);
     for part in &parts {
         steps.push(match part {
-            Part::Create(c) => Step::Create(Create {
-                nodes: c.iter().map(|(_, c)| c.insert.clone()).collect(),
+            Part::Create { nodes, .. } => Step::Create(Create {
+                nodes: nodes.iter().map(|(_, c)| c.insert.clone()).collect(),
+                relationships: part.links().to_vec(),
             }),
             Part::Set(items) => Step::Set(Set {
                 items: items.iter().map(|item| item.update.clone()).collect(),
@@ -2715,14 +3041,50 @@ pub(crate) fn compile(
     }
     steps.extend(removal.steps);
     // the guards, over what the tables hold after every write
-    for (_, c) in parts.iter().filter_map(Part::created).flatten() {
+    // the rows by which each relationship that the statement creates is held: the new row of
+    // an edge table, or the row at the start of a foreign key
+    let own_rows: Vec<(usize, Vec<(String, String)>)> = parts
+        .iter()
+        .flat_map(Part::relationships)
+        .map(|r| {
+            let source = &mapping.relationships[r.rel.source];
+            let rows = if matches!(source.origin, RelationshipOrigin::ForeignKey { .. }) {
+                source
+                    .from
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let at = mapping
+                            .node_of(&source.from.table)
+                            .and_then(|n| {
+                                mapping.nodes[n]
+                                    .key
+                                    .iter()
+                                    .position(|k| k.eq_ignore_ascii_case(c))
+                            })
+                            .unwrap_or(i);
+                        (c.clone(), held_key(r.rel.from, at))
+                    })
+                    .collect()
+            } else {
+                r.key.clone()
+            };
+            (r.rel.source, rows)
+        })
+        .collect();
+    for (_, c) in parts.iter().flat_map(Part::nodes) {
         steps.push(check_step(c.read_back.clone()));
-        for sql in &c.dangling {
-            let step = check_step(sql.clone());
+        let node = &mapping.nodes[c.source];
+        for sql in dangling(mapping, node, &c.insert.key, &own_rows) {
+            let step = check_step(sql);
             if !steps.contains(&step) {
                 steps.push(step);
             }
         }
+    }
+    for r in parts.iter().flat_map(Part::relationships) {
+        steps.push(r.read_back.clone());
     }
     let sets: Vec<&[Item<'_>]> = parts
         .iter()
@@ -2731,8 +3093,17 @@ pub(crate) fn compile(
         .collect();
     steps.extend(final_read_back(&sets));
     let mut keys: BTreeMap<&str, Vec<&[(String, String)]>> = BTreeMap::new();
-    for (_, c) in parts.iter().filter_map(Part::created).flatten() {
-        keys.entry(&c.insert.table).or_default().push(&c.insert.key);
+    let rows = parts.iter().flat_map(Part::links).filter_map(|l| match l {
+        Link::Row(insert) => Some(insert),
+        Link::Column(_) => None,
+    });
+    for insert in parts
+        .iter()
+        .flat_map(Part::nodes)
+        .map(|(_, c)| &c.insert)
+        .chain(rows)
+    {
+        keys.entry(&insert.table).or_default().push(&insert.key);
     }
     for (table, inserts) in &keys {
         let columns: Vec<String> = (0..inserts[0].len()).map(|i| format!("c{i}")).collect();
@@ -2750,7 +3121,7 @@ pub(crate) fn compile(
         // a trigger that removes a new row lets SQLite give its rowid to the next one
         steps.push(check_step(refusal(
             CREATE_NODE,
-            &format!("two nodes that the statement created in {table} ended with one key: a trigger removed a row; check the table's triggers"),
+            &format!("two rows that the statement created in {table} ended with one key: a trigger removed a row; check the table's triggers"),
             &format!(
                 "FROM ({}) GROUP BY {} HAVING count(*) > 1",
                 selects.join(" UNION ALL "),
@@ -2777,6 +3148,9 @@ pub(crate) fn compile(
     written.extend(removal.tables.iter().map(String::as_str));
     for item in parts.iter().filter_map(Part::set).flatten() {
         written.insert(&item.update.table);
+    }
+    for r in parts.iter().flat_map(Part::relationships) {
+        written.insert(&r.table);
     }
     let tables: Vec<String> = written.iter().map(|t| text(t)).collect();
     // HumemDB's own triggers keep its search tables, and are not named

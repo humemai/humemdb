@@ -26,7 +26,7 @@ pub(super) enum Refusal {
 type R<T> = Result<T, Refusal>;
 
 const WRITE_FIX: Option<&str> = Some(
-    "of the writes, CREATE of nodes, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
+    "of the writes, CREATE, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
 );
 const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
 
@@ -764,28 +764,19 @@ fn writes_at(c: &Clause) -> Option<Span> {
     }
 }
 
-/// A writing clause that is built: `CREATE` of nodes, `SET`, `REMOVE`, `DELETE`, and
-/// `DETACH DELETE`. Every other one is refused.
+/// A writing clause that is built: `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
+/// Every other one is refused.
 fn write(u: &dq::UpdatingClause) -> R<Clause> {
     match u {
-        dq::UpdatingClause::Create(c) => {
-            if c.pattern
+        dq::UpdatingClause::Create(c) => Ok(Clause::Create(Create {
+            patterns: c
+                .pattern
                 .parts
                 .iter()
-                .any(|p| has_chain(&p.anonymous.element))
-            {
-                return Err(updating(u));
-            }
-            Ok(Clause::Create(Create {
-                patterns: c
-                    .pattern
-                    .parts
-                    .iter()
-                    .map(pattern_part)
-                    .collect::<R<Vec<_>>>()?,
-                span: sp(c.span),
-            }))
-        }
+                .map(pattern_part)
+                .collect::<R<Vec<_>>>()?,
+            span: sp(c.span),
+        })),
         dq::UpdatingClause::Set(s) => Ok(Clause::Set(Set {
             items: s
                 .items

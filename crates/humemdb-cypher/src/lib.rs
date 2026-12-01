@@ -114,7 +114,7 @@ pub enum Step {
     /// has the same keys, a full-text or vector index without its extension, and a `DROP` of
     /// what the record does not hold.
     Check { sql: String, binds: Vec<plan::Bind> },
-    /// Insert the nodes of one `CREATE`, row by row, with [`write::create`].
+    /// Write the nodes and relationships of one `CREATE`, row by row, with [`write::create`].
     Create(write::Create),
     /// Update the rows of one `SET` or `REMOVE`, row by row, with [`write::set`].
     Set(write::Set),

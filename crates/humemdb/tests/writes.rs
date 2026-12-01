@@ -834,8 +834,14 @@ fn a_value_under_a_key_that_a_column_would_change_is_refused() {
     }
     // a parameter that is not what the statement reads, and keys that a path may not find
     for (query, value) in [
-        (batch("note", "body"), list(vec![1.into()])),
-        (batch("note", "body"), list(vec![r#"{"v": "x"}"#.into()])),
+        (
+            batch("note", "body"),
+            list(vec![map(&[("v", "x".into())]), 1.into()]),
+        ),
+        (
+            batch("note", "body"),
+            list(vec![map(&[("v", "x".into())]), r#"{"v": "x"}"#.into()]),
+        ),
         (
             "CREATE (:note {body: $rows.v.w})".to_owned(),
             map(&[("v", r#"{"w": "x"}"#.into())]),

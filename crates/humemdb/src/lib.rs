@@ -907,6 +907,40 @@ fn refuse_uri(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Register the functions that the SQL of a Cypher program calls (`humemdb_cypher::functions`).
+fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
+    use humemdb_cypher::functions::{Arg, FUNCTIONS, Out};
+    use rusqlite::functions::FunctionFlags;
+    use rusqlite::types::{Value as S, ValueRef};
+
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    for f in FUNCTIONS {
+        let call = f.call;
+        conn.create_scalar_function(f.name, i32::from(f.arity), flags, move |ctx| {
+            let args: Vec<Arg<'_>> = (0..ctx.len())
+                .map(|i| match ctx.get_raw(i) {
+                    ValueRef::Null => Arg::Null,
+                    ValueRef::Integer(i) => Arg::Integer(i),
+                    ValueRef::Real(r) => Arg::Real(r),
+                    ValueRef::Text(t) => std::str::from_utf8(t).map_or(Arg::Blob(t), Arg::Text),
+                    ValueRef::Blob(b) => Arg::Blob(b),
+                })
+                .collect();
+            match call(&args) {
+                Ok(Out::Null) => Ok(S::Null),
+                Ok(Out::Integer(i)) => Ok(S::Integer(i)),
+                Ok(Out::Real(r)) => Ok(S::Real(r)),
+                Ok(Out::Text(t)) => Ok(S::Text(t)),
+                Ok(Out::Blob(b)) => Ok(S::Blob(b)),
+                Err(e) => Err(rusqlite::Error::UserFunctionError(e.to_string().into())),
+            }
+        })?;
+    }
+    Ok(())
+}
+
 fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
     // A file is a path: the URI flag is left out. The bundled SQLite is built with
@@ -921,6 +955,7 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
     };
     let conn = rusqlite::Connection::open_with_flags(target, flags)?;
     register_vec1(&conn)?;
+    register_functions(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
     if file {

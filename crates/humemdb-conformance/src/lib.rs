@@ -53,6 +53,7 @@ impl Fixture {
     /// A fresh in-memory database with the fixture's tables and rows, foreign keys enforced.
     pub fn open(&self) -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;
+        register_functions(&db)?;
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let needs = self.mapping["needs"].as_array();
         if needs.is_some_and(|n| n.iter().any(|x| x == "vec1")) {
@@ -65,6 +66,41 @@ impl Fixture {
         db.execute_batch(&self.data)?;
         Ok(db)
     }
+}
+
+/// Register the functions that the SQL of a program calls (`humemdb_cypher::functions`), as
+/// HumemDB does on each connection it opens.
+pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
+    use humemdb_cypher::functions::{Arg, FUNCTIONS, Out};
+    use rusqlite::functions::FunctionFlags;
+    use rusqlite::types::{Value as S, ValueRef};
+
+    let flags = FunctionFlags::SQLITE_UTF8
+        | FunctionFlags::SQLITE_DETERMINISTIC
+        | FunctionFlags::SQLITE_INNOCUOUS;
+    for f in FUNCTIONS {
+        let call = f.call;
+        conn.create_scalar_function(f.name, i32::from(f.arity), flags, move |ctx| {
+            let args: Vec<Arg<'_>> = (0..ctx.len())
+                .map(|i| match ctx.get_raw(i) {
+                    ValueRef::Null => Arg::Null,
+                    ValueRef::Integer(i) => Arg::Integer(i),
+                    ValueRef::Real(r) => Arg::Real(r),
+                    ValueRef::Text(t) => std::str::from_utf8(t).map_or(Arg::Blob(t), Arg::Text),
+                    ValueRef::Blob(b) => Arg::Blob(b),
+                })
+                .collect();
+            match call(&args) {
+                Ok(Out::Null) => Ok(S::Null),
+                Ok(Out::Integer(i)) => Ok(S::Integer(i)),
+                Ok(Out::Real(r)) => Ok(S::Real(r)),
+                Ok(Out::Text(t)) => Ok(S::Text(t)),
+                Ok(Out::Blob(b)) => Ok(S::Blob(b)),
+                Err(e) => Err(rusqlite::Error::UserFunctionError(e.to_string().into())),
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// Where `tools/vec1.sh` builds SQLite's `vec1` extension: `HUMEMDB_VEC1`, or

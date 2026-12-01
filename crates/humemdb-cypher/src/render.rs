@@ -2,13 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use crate::functions;
 use crate::mapping::Similarity;
 use crate::plan::{Plan, SExpr, SearchPlan, SqlAgg, SqlFn, SqlOp};
 
 /// The SQL dialect to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
-    /// SQLite 3.44 or later, with its JSON functions.
+    /// SQLite 3.44 or later, with its JSON functions and the functions of [`crate::functions`]
+    /// registered.
     #[default]
     Sqlite,
 }
@@ -562,8 +564,8 @@ impl Renderer {
         let a = |i: usize| self.expr(&args[i]);
         let named = |name: &str| format!("{name}({})", self.list(args));
         match f {
-            SqlFn::Lower => named("lower"),
-            SqlFn::Upper => named("upper"),
+            SqlFn::Lower => named(functions::LOWER),
+            SqlFn::Upper => named(functions::UPPER),
             SqlFn::Trim => format!("trim({}, {WHITESPACE})", a(0)),
             SqlFn::LTrim => format!("ltrim({}, {WHITESPACE})", a(0)),
             SqlFn::RTrim => format!("rtrim({}, {WHITESPACE})", a(0)),

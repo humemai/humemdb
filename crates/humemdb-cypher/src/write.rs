@@ -264,6 +264,9 @@ pub struct Update {
     /// What must hold of the held row `?1` and of the target before it is written.
     pub checks: Vec<RowCheck>,
     pub columns: Vec<Assigned>,
+    /// An expression over the held row `h`: how many keys of the item's map name no property
+    /// (each holds null). Neo4j counts them as properties set.
+    pub unnamed: String,
     /// The item as written, for messages, and where it is in the statement.
     pub item: String,
     pub line: usize,
@@ -282,6 +285,9 @@ pub struct Assigned {
     /// A key, a column of a relationship, or a generated column: never written, so the value
     /// has to be the one the column holds.
     pub fixed: bool,
+    /// An expression over the held row `h` that is 1 where the item's map names the property.
+    /// Neo4j counts each such property as set, a null for an absent one too.
+    pub named: String,
 }
 
 /// A query of the held row `?1` that returns a row when the statement must stop: with this
@@ -320,29 +326,32 @@ impl Update {
         same_key("w", std::slice::from_ref(&self.key))
     }
 
-    /// Of the held row `?1`: whether the target is not null, and the rows of the table with
-    /// its key.
+    /// Of the held row `?1`: whether the target is not null, the rows of the table with its
+    /// key, and [`Update::unnamed`].
     fn target(&self) -> String {
         format!(
-            "SELECT h.{} IS NOT NULL, (SELECT count(*) FROM {} AS w WHERE {}) FROM {HELD_SQL} AS h WHERE h.rowid = ?1",
+            "SELECT h.{} IS NOT NULL, (SELECT count(*) FROM {} AS w WHERE {}), {} FROM {HELD_SQL} AS h WHERE h.rowid = ?1",
             quote(&self.key.1),
             self.table_sql(),
-            self.same()
+            self.same(),
+            self.unnamed
         )
     }
 
     /// Of the held row `?1`, for each column: whether the item sets it, whether the new value
-    /// is not null, and whether the value of the column now is not null.
+    /// is not null, whether the value of the column now is not null, and
+    /// [`Assigned::named`].
     fn state(&self) -> String {
         let columns: Vec<String> = self
             .columns
             .iter()
             .map(|c| {
                 format!(
-                    "{}, h.{} IS NOT NULL, w.{} IS NOT NULL",
+                    "{}, h.{} IS NOT NULL, w.{} IS NOT NULL, {}",
                     c.present("h"),
                     quote(&c.held),
-                    quote(&c.column)
+                    quote(&c.column),
+                    c.named
                 )
             })
             .collect();
@@ -411,16 +420,16 @@ pub fn set<H: Host>(
                 .first()
                 .map(|r| r.iter().map(H::as_integer).collect())
                 .unwrap_or_default();
-            match found.as_slice() {
-                [Some(0), _] => continue,
-                [Some(1), Some(1)] => {}
+            let unnamed = match found.as_slice() {
+                [Some(0), ..] => continue,
+                [Some(1), Some(1), Some(unnamed)] => u64::try_from(*unnamed).unwrap_or(0),
                 _ => {
                     return Err(refused(&format!(
                         "the row of the table {} that the statement matched is gone: check the table's triggers",
                         item.table
                     )));
                 }
-            }
+            };
             for (sql, parameters) in &item.compute {
                 let mut values = binds(parameters);
                 values.extend(row.iter().cloned());
@@ -438,6 +447,7 @@ pub fn set<H: Host>(
                     });
                 }
             }
+            counters.properties_set += unnamed;
             if item.columns.is_empty() {
                 continue;
             }
@@ -446,18 +456,18 @@ pub fn set<H: Host>(
                 .first()
                 .map(|r| r.iter().map(|v| H::as_integer(v) == Some(1)).collect())
                 .unwrap_or_default();
-            if state.len() != 3 * item.columns.len() {
+            if state.len() != 4 * item.columns.len() {
                 return Err(refused("a held row of the statement is gone"));
             }
             let mut written = Vec::new();
-            for (c, s) in item.columns.iter().zip(state.chunks(3)) {
-                let (present, new, old) = (s[0], s[1], s[2]);
-                // Neo4j counts each value set, and each property removed
-                if present && (new || old) {
+            for (c, s) in item.columns.iter().zip(state.chunks(4)) {
+                let (present, new, old, named) = (s[0], s[1], s[2], s[3]);
+                // Neo4j counts each value set, each property removed, and each key of a map
+                if present && (new || old || named) {
                     counters.properties_set += 1;
-                    if !c.fixed {
-                        written.push(c);
-                    }
+                }
+                if present && (new || old) && !c.fixed {
+                    written.push(c);
                 }
             }
             if written.is_empty() {
@@ -1615,14 +1625,24 @@ impl<'a> Writer<'a> {
             }
             _ => {
                 let entity = self.entity(v, span)?;
-                let columns = property.map(|name| {
-                    entity
-                        .properties
+                let facts = self.facts(&entity.table, std::slice::from_ref(&entity.key), span)?;
+                let generated = |column: &str| {
+                    facts
+                        .columns
                         .iter()
-                        .filter(|p| p.name == name)
-                        .map(|p| p.column.to_ascii_lowercase())
-                        .collect::<BTreeSet<_>>()
-                });
+                        .any(|f| f.generated && f.name.eq_ignore_ascii_case(column))
+                };
+                let columns = property
+                    .map(|name| {
+                        entity
+                            .properties
+                            .iter()
+                            .filter(|p| p.name == name)
+                            .map(|p| p.column.to_ascii_lowercase())
+                            .collect::<BTreeSet<_>>()
+                    })
+                    // a generated column changes with the columns it is computed from
+                    .filter(|columns| !columns.iter().any(|c| generated(c)));
                 self.keys.insert(v);
                 match out.entities.iter_mut().find(|(x, ..)| *x == v) {
                     Some((.., have)) => match (have.as_mut(), columns) {
@@ -1661,6 +1681,7 @@ impl<'a> Writer<'a> {
                 compute: Vec::new(),
                 checks: Vec::new(),
                 columns: Vec::new(),
+                unnamed: "0".to_owned(),
                 item: String::new(),
                 line: 0,
                 column: 0,
@@ -1683,7 +1704,8 @@ impl<'a> Writer<'a> {
         let has_target = format!("h.{} IS NOT NULL", quote(&key.1));
         // each written property with its value, and for a map's the held column that says the
         // map holds it
-        let mut assigned: Vec<(&'a Property, NewValue<'a>, Option<String>)> = Vec::new();
+        // with what says that the item's map names the property
+        let mut assigned: Vec<(&'a Property, NewValue<'a>, Option<String>, String)> = Vec::new();
         match &op.change {
             Change::Property { name, value } => {
                 match entity.properties.iter().find(|p| p.name == *name) {
@@ -1699,7 +1721,7 @@ impl<'a> Writer<'a> {
                             ));
                         }
                         let value = self.value(value, p, format!("st{s}_{i}_0"));
-                        assigned.push((p, value, None));
+                        assigned.push((p, value, None, "0".to_owned()));
                     }
                     // `REMOVE` of a property that no node of the table has does nothing
                     None if *value == Expr::Null => {}
@@ -1718,14 +1740,21 @@ impl<'a> Writer<'a> {
                         return Err(self.no_property(&table, name, op.span));
                     }
                 }
+                let unnamed = entries
+                    .iter()
+                    .filter(|(k, _)| !entity.properties.iter().any(|p| p.name == *k))
+                    .count();
+                item.update.unnamed = unnamed.to_string();
                 for p in entity.properties {
                     match entries.iter().find(|(k, _)| *k == p.name) {
                         Some((_, value)) => {
                             let json = format!("st{s}_{i}_{}", assigned.len());
                             let value = self.value(value, p, json);
-                            assigned.push((p, value, None));
+                            assigned.push((p, value, None, "1".to_owned()));
                         }
-                        None if *replace => assigned.push((p, NewValue::Null, None)),
+                        None if *replace => {
+                            assigned.push((p, NewValue::Null, None, "0".to_owned()));
+                        }
                         None => {}
                     }
                 }
@@ -1791,16 +1820,22 @@ impl<'a> Writer<'a> {
                         names.join(", ")
                     ),
                 )));
+                item.update.unnamed = format!(
+                    "(SELECT count(*) FROM json_each(h.{}) AS e WHERE e.key NOT IN ({}))",
+                    quote(&map),
+                    names.join(", ")
+                );
                 for (c, p) in entity.properties.iter().enumerate() {
                     let json = format!("st{s}_{i}_{c}");
                     let mut keys = path.clone();
                     keys.push(&p.name);
                     let present = (!*replace).then(|| json.clone());
-                    assigned.push((p, NewValue::Entry(base, keys, json), present));
+                    let named = format!("h.{} IS NOT NULL", quote(&json));
+                    assigned.push((p, NewValue::Entry(base, keys, json), present, named));
                 }
             }
         }
-        for (c, (p, value, present)) in assigned.into_iter().enumerate() {
+        for (c, (p, value, present, named)) in assigned.into_iter().enumerate() {
             let Some(facts_column) = facts
                 .columns
                 .iter()
@@ -1841,6 +1876,7 @@ impl<'a> Writer<'a> {
                 held: held.clone(),
                 present,
                 fixed,
+                named,
             };
             // a null in a column that takes none would fail where Neo4j removes the property
             let required = facts_column.not_null && !fixed;
@@ -2519,6 +2555,17 @@ pub(crate) fn compile(
     for &v in &w.keys {
         let entity = w.entity(v, Span::default())?;
         addressed.insert((entity.table, entity.key));
+    }
+    // the checks of the order compare rows of a table by one key
+    let tables: BTreeSet<String> = addressed
+        .iter()
+        .map(|(table, _)| table.to_ascii_lowercase())
+        .collect();
+    if tables.len() < addressed.len() {
+        return Err(w.refuse(
+            Span::default(),
+            "the statement addresses one table by two keys, as nodes and as relationships: send a statement for each".to_owned(),
+        ));
     }
     for (table, key) in &addressed {
         steps.push(check_step(refusal(

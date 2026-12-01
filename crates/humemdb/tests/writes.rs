@@ -967,8 +967,8 @@ fn a_set_reads_the_values_of_its_moment_and_counts_as_neo4j_does() {
         )
         .unwrap();
     assert_eq!(done.rows, vec![vec![Value::from(7)]]);
-    // the age, and the name that is removed
-    assert_eq!(done.counters.unwrap().properties_set, 2);
+    // Neo4j counts each key of a map, a null for an absent property too
+    assert_eq!(done.counters.unwrap().properties_set, 3);
     // an OPTIONAL MATCH without a match changes nothing
     let none = db
         .cypher(

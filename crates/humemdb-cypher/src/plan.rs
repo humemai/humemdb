@@ -455,6 +455,15 @@ impl<'a> Planner<'a> {
             };
             cols.insert(*v, lay);
         }
+        // a relationship passes through a projection with its ends, which are not read here
+        for (v, _) in vars {
+            if let VarKind::Relationship { start, end, .. } = &b.vars[*v].kind {
+                for end in [*start, *end].into_iter().flatten() {
+                    cols.entry(end)
+                        .or_insert_with(|| Layout::value(SExpr::Null));
+                }
+            }
+        }
         self.cols = cols;
         (rel, alias)
     }

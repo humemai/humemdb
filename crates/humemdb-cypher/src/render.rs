@@ -20,11 +20,12 @@ pub enum Dialect {
 /// space, line, and paragraph separators but the non-breaking spaces U+00A0, U+2007, and U+202F.
 const WHITESPACE: &str = "char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)";
 
-/// The column of an exact comparison whose own collation, `NOCASE` or `RTRIM`, equates every
-/// pair of strings that `BINARY` does and more, and is built into SQLite.
-fn coarse(e: &SExpr) -> Option<&SExpr> {
+/// The column of an exact comparison and its own collation, when that is `NOCASE` or `RTRIM`:
+/// each is built into SQLite and equates every pair of strings that `BINARY` does, and more.
+fn coarse(e: &SExpr) -> Option<(&SExpr, &'static str)> {
     match e {
-        SExpr::Exact(column, Collation::NoCase | Collation::RTrim) => Some(column),
+        SExpr::Exact(column, Collation::NoCase) => Some((column, "NOCASE")),
+        SExpr::Exact(column, Collation::RTrim) => Some((column, "RTRIM")),
         _ => None,
     }
 }
@@ -619,7 +620,12 @@ impl Renderer {
     /// index of the column serves and which keeps every exact match, and then exactly.
     fn member(&self, x: &SExpr, test: impl Fn(String) -> String) -> String {
         match coarse(x) {
-            Some(column) => format!("({} AND {})", test(self.expr(column)), test(self.expr(x))),
+            // written out, since a derived table passes the column on as BINARY
+            Some((column, own)) => format!(
+                "({} AND {})",
+                test(format!("{} COLLATE {own}", self.expr(column))),
+                test(self.expr(x))
+            ),
             None => test(self.expr(x)),
         }
     }
@@ -638,7 +644,7 @@ impl Renderer {
                     | SExpr::Str(_)
             )
         };
-        let (column, other) = match (coarse(a), coarse(b)) {
+        let ((column, own), other) = match (coarse(a), coarse(b)) {
             (Some(c), _) if value(b) => (c, b),
             (_, Some(c)) if value(a) => (c, a),
             _ => return None,
@@ -648,7 +654,7 @@ impl Renderer {
             x => x,
         };
         Some(format!(
-            "({} = {} AND {} = {})",
+            "({} COLLATE {own} = {} AND {} = {})",
             self.expr(column),
             self.expr(other),
             self.expr(a),

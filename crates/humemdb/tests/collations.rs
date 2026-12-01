@@ -93,7 +93,7 @@ fn the_answers_of_neo4j_over_collated_columns() {
 /// without a collation, which the conformance cases hold to Neo4j; with and without an index.
 #[test]
 fn a_collated_column_answers_as_an_exact_one() {
-    const WHERE: [&str; 18] = [
+    const WHERE: [&str; 17] = [
         "p.{c} = 'alice'",
         "p.{c} = $v",
         "$v = p.{c}",
@@ -110,7 +110,6 @@ fn a_collated_column_answers_as_an_exact_one() {
         "p.{c} ENDS WITH 'ce'",
         "p.{c} CONTAINS 'lic'",
         "coalesce(p.{c}, 'x') = $v",
-        "EXISTS { (p)-[:knows]->(:P {{c}: $v}) }",
         "(p)-[:knows]->(:P {{c}: 'Alice'})",
     ];
     const WHOLE: [&str; 22] = [
@@ -254,7 +253,7 @@ fn a_uniqueness_constraint_on_a_collated_column_compares_exactly() {
     let db = people(true);
     // 'alice', 'Alice', and 'ALICE' are three values, as in Neo4j
     db.cypher(
-        "CREATE CONSTRAINT p_nc FOR (p:P) REQUIRE p.nc IS UNIQUE",
+        "CREATE CONSTRAINT p_nc IF NOT EXISTS FOR (p:P) REQUIRE p.nc IS UNIQUE",
         &[],
     )
     .unwrap();

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::mapping::Collation;
 use crate::plan::{Plan, SExpr, SearchPlan, SqlOp};
 
 /// The columns read, by table alias.
@@ -168,6 +169,77 @@ fn outs(e: &mut SExpr, out: &mut BTreeSet<String>) {
             out.insert(n.clone());
         }
     });
+}
+
+/// The derived table columns that pass on a column under `NOCASE` or `RTRIM`, by alias.
+type Passed = BTreeMap<(String, String), Collation>;
+
+/// Marks the operand of an equality or of `IN` that reads a derived table's column over a
+/// column under `NOCASE` or `RTRIM`, as the column itself is marked, so that it is also tested
+/// under that collation: SQLite moves the test into the derived table, where an index of the
+/// column then serves it (#235).
+pub(crate) fn passed_collations(plan: &mut Plan) {
+    let mut found = Passed::new();
+    // until a column passed on through several derived tables is found in each
+    loop {
+        let before = found.len();
+        each_plan(plan, &mut |p| {
+            if let Plan::Derived { input, alias } = p {
+                projected(input, alias, &mut found);
+            }
+        });
+        if found.len() == before {
+            break;
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    each_expr(plan, &mut |e| match e {
+        SExpr::Binary(SqlOp::Eq, a, b) => {
+            mark(a, &found);
+            mark(b, &found);
+        }
+        SExpr::InList(x, ..) | SExpr::InValues(x, _) => mark(x, &found),
+        _ => {}
+    });
+}
+
+fn projected(p: &Plan, alias: &str, found: &mut Passed) {
+    match p {
+        Plan::Project { items, .. } => {
+            for (e, name) in items {
+                let own = match e {
+                    SExpr::Exact(_, own @ (Collation::NoCase | Collation::RTrim)) => {
+                        Some(own.clone())
+                    }
+                    SExpr::Column { alias, name } => {
+                        found.get(&(alias.clone(), name.clone())).cloned()
+                    }
+                    _ => None,
+                };
+                if let Some(own) = own {
+                    found.entry((alias.to_owned(), name.clone())).or_insert(own);
+                }
+            }
+        }
+        Plan::Union { inputs } => {
+            for i in inputs {
+                projected(i, alias, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mark(e: &mut SExpr, found: &Passed) {
+    let own = match e {
+        SExpr::Column { alias, name } => found.get(&(alias.clone(), name.clone())),
+        _ => None,
+    };
+    if let Some(own) = own {
+        *e = SExpr::Exact(Box::new(e.clone()), own.clone());
+    }
 }
 
 /// Keeps in the projections at the top of a derived table the columns in `keep` and those its

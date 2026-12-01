@@ -377,6 +377,7 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         .map(|n| (n.table.clone(), n.key[0].clone()))
         .collect();
     crate::prune::same_row(&mut plan, &keys);
+    crate::prune::passed_collations(&mut plan);
     let mut checks = Vec::new();
     // a comparison reads a temporal column only in its standard form (#211)
     for (table, column, form) in &p.compared {

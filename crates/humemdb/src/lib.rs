@@ -1534,8 +1534,31 @@ impl Connection {
     /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
     /// then the steps in order; a check that returns a row stops it with that row's error.
     fn run(&self, program: &Program, params: &[(&str, Value)]) -> Result<Rows> {
-        let params: Vec<(&str, std::borrow::Cow<'_, Value>)> =
+        let mut params: Vec<(&str, std::borrow::Cow<'_, Value>)> =
             params.iter().map(|(n, v)| (*n, value::bound(v))).collect();
+        // `datetime()` and `timestamp()` of a write: one clock reading for the whole statement
+        if program
+            .parameters
+            .iter()
+            .any(|p| humemdb_cypher::temporal::is_clock(&p.name))
+        {
+            let millis: i64 =
+                self.conn
+                    .query_row(humemdb_cypher::temporal::CLOCK_SQL, [], |r| r.get(0))?;
+            let Some(text) = humemdb_cypher::temporal::now_text(millis * 1000) else {
+                return Err(Error::Program(
+                    "the clock of SQLite is outside the years 0000 to 9999".into(),
+                ));
+            };
+            params.push((
+                humemdb_cypher::temporal::NOW_DATETIME,
+                std::borrow::Cow::Owned(Value::DateTime(text)),
+            ));
+            params.push((
+                humemdb_cypher::temporal::NOW_TIMESTAMP,
+                std::borrow::Cow::Owned(Value::Integer(millis)),
+            ));
+        }
         let value = |name: &str| {
             params
                 .iter()

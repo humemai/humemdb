@@ -627,6 +627,7 @@ pub fn resolve_with(
         mixed_vars: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
+        writing: false,
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
@@ -814,6 +815,9 @@ struct Resolver<'a> {
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
     merged: BTreeSet<VarId>,
+    /// An expression is the value that a write puts into a property, where `datetime()` and
+    /// `timestamp()` are read from the clock of the statement (see [`Resolver::written_value`]).
+    writing: bool,
 }
 
 /// Node label sets while a pattern is narrowed: `None` is any label.
@@ -1040,7 +1044,7 @@ impl Resolver<'_> {
                     "ON CREATE SET changes what its MERGE writes: write another change as a SET after the MERGE",
                 ));
             }
-            let mut value = self.expr(written, false)?;
+            let mut value = self.written_value(written)?;
             if reads_graph(&value) {
                 return Err(self.refuse(
                     feature,
@@ -1116,7 +1120,7 @@ impl Resolver<'_> {
         written: &ast::Expr,
         new: &[VarId],
     ) -> Result<Expr, Error> {
-        let value = self.expr(written, false)?;
+        let value = self.written_value(written)?;
         if self.created.iter().chain(new).any(|&v| mentions(&value, v)) {
             return Err(self.refuse(
                 feature,
@@ -1527,7 +1531,7 @@ impl Resolver<'_> {
                 ));
             }
             let value = match written {
-                Some(written) => self.expr(written, false)?,
+                Some(written) => self.written_value(written)?,
                 None => Expr::Null,
             };
             if self.created.contains(&target) || self.created.iter().any(|&v| mentions(&value, v)) {
@@ -2469,6 +2473,17 @@ impl Resolver<'_> {
         es.iter().map(|e| self.expr(e, agg)).collect()
     }
 
+    /// The value that a `CREATE`, a `MERGE`, or a `SET` puts into a property. Only here are
+    /// `datetime()` and `timestamp()` read: one clock reading for the statement, as a parameter
+    /// that the runner fills ([`crate::temporal::NOW_DATETIME`]). Anywhere else they stay
+    /// refused (`read.temporal`).
+    fn written_value(&mut self, written: &ast::Expr) -> Result<Expr, Error> {
+        let outer = std::mem::replace(&mut self.writing, true);
+        let value = self.expr(written, false);
+        self.writing = outer;
+        value
+    }
+
     fn boxed(&mut self, e: &ast::Expr, agg: bool) -> Result<Box<Expr>, Error> {
         Ok(Box::new(self.expr(e, agg)?))
     }
@@ -2928,6 +2943,17 @@ impl Resolver<'_> {
                 format!("DISTINCT is only for aggregations, not {}", name.text),
                 span,
             ));
+        }
+        if self.writing && args.is_empty() && !distinct {
+            let clock = match lower.as_str() {
+                "datetime" => Some((crate::temporal::NOW_DATETIME, Type::DateTime)),
+                "timestamp" => Some((crate::temporal::NOW_TIMESTAMP, Type::Integer)),
+                _ => None,
+            };
+            if let Some((parameter, ty)) = clock {
+                self.params.insert(parameter.to_owned());
+                return Ok(Expr::Param(parameter.to_owned(), ty));
+            }
         }
         let temporal = [
             "datetime",

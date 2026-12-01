@@ -20,6 +20,47 @@
 //! zero is therefore bound as a key that sorts exactly there among standard texts, and
 //! [`restore`] turns such a key in a result back into the datetime.
 
+/// The parameter that stands for `datetime()` where a write puts a value into a property. It is
+/// no name that a Cypher parameter can have, so no caller's own parameter is taken for it. A
+/// runner gives it the clock reading of the statement, once ([`now_text`]), as a datetime.
+pub const NOW_DATETIME: &str = "humemdb.now.datetime";
+
+/// The parameter that stands for `timestamp()`: the milliseconds since 1970-01-01T00:00:00 UTC
+/// of the same clock reading, as an integer.
+pub const NOW_TIMESTAMP: &str = "humemdb.now.timestamp";
+
+/// Whether `name` is a parameter that a runner fills from its clock.
+pub fn is_clock(name: &str) -> bool {
+    name == NOW_DATETIME || name == NOW_TIMESTAMP
+}
+
+/// The clock reading of a statement, in milliseconds since 1970-01-01T00:00:00 UTC, as SQLite
+/// gives it. A runner reads it once when it starts a program that has a clock parameter, so
+/// that every row of the statement gets one value, and it gives [`NOW_DATETIME`] the text of
+/// [`now_text`] of this reading in microseconds, and [`NOW_TIMESTAMP`] the reading itself.
+pub const CLOCK_SQL: &str = "SELECT CAST(round(unixepoch('now', 'subsec') * 1000) AS INTEGER)";
+
+/// Seconds from 0000-01-01 to 1970-01-01.
+fn unix_epoch() -> i64 {
+    days_from(1970, 1, 1) * 86_400
+}
+
+/// The instant `micros` microseconds after 1970-01-01T00:00:00 UTC in the standard form of a
+/// `datetime` column, or `None` outside the years 0000 to 9999.
+pub fn now_text(micros: i64) -> Option<String> {
+    let micro = u32::try_from(micros.rem_euclid(1_000_000)).ok()?;
+    let wall = micros.div_euclid(1_000_000) + unix_epoch();
+    clock(wall, micro).map(|text| format!("{text}+00:00"))
+}
+
+/// The microseconds from 1970-01-01T00:00:00 UTC to the datetime `s` (a datetime without an
+/// offset counts as UTC), or `None` when `s` is not a datetime that [`parameter_text`] takes.
+pub fn epoch_micros(s: &str) -> Option<i64> {
+    let t = parse(s)?;
+    let wall = t.wall - t.offset.unwrap_or(0) - unix_epoch();
+    Some(wall * 1_000_000 + i64::from(t.micro))
+}
+
 /// The kind of a temporal column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Form {

@@ -88,6 +88,7 @@ print(result.notices)
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
+| `datetime()` and `timestamp()` with no argument, as a value of `CREATE`, `MERGE`, and `SET`: the statement reads the clock once, so every row gets the same value. `datetime()` goes into a column declared `datetime` in the stored form, `timestamp()` (milliseconds since 1970) into an integer column | refused (`read.temporal`) anywhere else (in a `WHERE` or a `RETURN`, with an argument, and `date()`, `localdatetime()`, `datetime.realtime()`), and in a column of another type, with the fix: declare the column |
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
@@ -95,7 +96,7 @@ print(result.notices)
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
 
-Not built yet: `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing what the same statement creates.
+Not built yet: writing after another write and `WITH`, and reading or changing what the same statement creates.
 
 ## Creating relationships
 

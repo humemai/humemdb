@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use humemdb::{Counters, Database, Error, Mapping, Options, Rows, Transaction, Value};
 use humemdb_conformance::cypher::adapt;
-use humemdb_conformance::writes::{GeneratedKeys, WriteCase, WriteSuite, dump, export};
+use humemdb_conformance::writes::{Clock, GeneratedKeys, WriteCase, WriteSuite, dump, export};
 use humemdb_conformance::{Expected, Fixture, Response, judge};
 use humemdb_cypher::mapping::{
     End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
@@ -193,6 +193,20 @@ fn entity_times_as_text(v: &mut Json, inside: bool) {
     }
 }
 
+/// A clock marker of Neo4j's answer as the database gives the time: a datetime as text.
+fn now_as_text(v: &mut Json) {
+    match v {
+        Json::Array(items) => items.iter_mut().for_each(now_as_text),
+        Json::Object(o) if o.len() == 1 && o.contains_key("$now") => {
+            if matches!(o["$now"].as_str(), Some("datetime" | "localdatetime")) {
+                o.insert("$now".into(), json!("text"));
+            }
+        }
+        Json::Object(o) => o.values_mut().for_each(now_as_text),
+        _ => {}
+    }
+}
+
 fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), String> {
     let file = TempFile::new();
     let options = Options::with_mapping(adapt(&fixture.mapping).mapping);
@@ -205,7 +219,9 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
     .unwrap();
     let before = dump(&plain(&file.0)).unwrap();
     let generated = GeneratedKeys::of(&plain(&file.0), &fixture.mapping)?;
+    let mut clock = Clock::start(&generated, &case.statements);
     let (results, commit_failed) = run(&db, case);
+    clock.stop();
     drop(db);
     let after = plain(&file.0);
     let wrote = results.iter().zip(&case.statements).any(
@@ -225,13 +241,15 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
                 rows.iter_mut()
                     .flatten()
                     .for_each(|v| generated.value(v, &case.graph));
+                rows.iter_mut().flatten().for_each(|v| clock.mark(v));
             }
             // a node comes back from the database with its dates as text
             let mut expected = a.expected.clone();
             if let Expected::Rows { rows, .. } = &mut expected {
-                rows.iter_mut()
-                    .flatten()
-                    .for_each(|v| entity_times_as_text(v, false));
+                rows.iter_mut().flatten().for_each(|v| {
+                    entity_times_as_text(v, false);
+                    now_as_text(v);
+                });
             }
             let (o, why) = judge(&expected, &response, s.ordered);
             (o.name().to_owned(), why)
@@ -270,6 +288,7 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
             }
             let mut graph = export(&after, &fixture.mapping)?;
             generated.graph(&mut graph, &case.graph);
+            clock.graph(&mut graph);
             let got = graph.signature()?;
             let want = case.graph.signature()?;
             if got != want {

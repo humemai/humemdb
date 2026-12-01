@@ -462,6 +462,9 @@ impl<'a> Typer<'a> {
         match self.certain(list)? {
             Certain::Is(Type::Null) => Some(Certain::Is(Type::Null)),
             Certain::Is(Type::List(t)) if scalar(&t) || t.is_temporal() => Some(Certain::Is(*t)),
+            // a list parameter that is empty, or whose numbers and strings differ in type: it
+            // holds no boolean, list, or date, which its type would name
+            Certain::Is(Type::List(t)) if *t == Type::Any => Some(Certain::Stored),
             _ => None,
         }
     }
@@ -928,13 +931,23 @@ impl Writer<'_> {
                     format!("the key column {} of {table} is not generated: give it in the pattern, as in {{{property}: $value}}", c.name),
                 ));
             }
-            if let Some(default) = &c.default
-                && !rowid
+            // a property that the statement does not write, and that the node has anyway
+            let default = match &c.default {
+                _ if c.generated => Some("(it is a generated column)"),
+                Some(default) if !rowid => Some(default.as_str()),
+                _ => None,
+            };
+            let mapped = source
+                .properties
+                .iter()
+                .any(|p| p.column.eq_ignore_ascii_case(&c.name));
+            if let Some(default) = default
+                && mapped
             {
                 self.notices.push(Notice::ColumnDefault {
                     table: table.clone(),
                     column: c.name.clone(),
-                    default: default.clone(),
+                    default: default.to_owned(),
                 });
             }
         }

@@ -711,8 +711,20 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
                     Span::default(),
                 ));
             }
+            let reads = out.len();
             for clause in u {
                 out.push(write(clause)?);
+            }
+            // the parser may file a reading clause written after a write with the ones before
+            // it, which would run it before the write
+            if let Some(Clause::Create(first)) = out.get(reads)
+                && out[..reads].iter().any(|c| starts(c) > first.span.start)
+            {
+                return Err(Refusal::Feature(
+                    "write.multipart",
+                    first.span,
+                    Some(MULTIPART_FIX),
+                ));
             }
             if let Some(r) = return_clause {
                 out.push(Clause::Return(projection(
@@ -732,6 +744,16 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             "FINISH is not openCypher; end the read with RETURN",
             Span::default(),
         )),
+    }
+}
+
+/// Where a reading clause starts; 0 for the others.
+fn starts(c: &Clause) -> usize {
+    match c {
+        Clause::Match(m) => m.span.start,
+        Clause::Unwind(u) => u.expression.span.start,
+        Clause::Call(c) => c.span.start,
+        _ => 0,
     }
 }
 

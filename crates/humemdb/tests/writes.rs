@@ -338,6 +338,46 @@ fn a_write_returns_its_counters_notices_and_generated_keys() {
 }
 
 #[test]
+fn a_write_reads_before_it_writes_and_keeps_values_exactly() {
+    let (_file, db) = database();
+    // a reading clause after a write, without WITH, never runs before it
+    assert!(
+        db.cypher(
+            "CREATE (:note {body: 'x'}) MATCH (n:note) CREATE (:note {body: n.body})",
+            &[],
+        )
+        .is_err()
+    );
+    assert_eq!(count(&db, "note"), Value::from(0));
+    // a float computed in SQL keeps its value
+    let rows = db
+        .cypher(
+            "WITH $a + $b AS x CREATE (p:person {id: 1, name: 'f', score: x}) RETURN p.score AS s",
+            &[("a", 0.1.into()), ("b", 0.2.into())],
+        )
+        .unwrap();
+    assert_eq!(rows.rows, vec![vec![Value::from(0.1 + 0.2)]]);
+    // an empty batch writes nothing, and a batch of mixed types is checked row by row
+    let batch = "UNWIND $items AS x CREATE (:note {body: x})";
+    let rows = db
+        .cypher(batch, &[("items", Value::List(Vec::new()))])
+        .unwrap();
+    assert_eq!(rows.counters, Some(Counters::default()));
+    refused(
+        &db,
+        batch,
+        &[("items", Value::List(vec!["a".into(), 1.into()]))],
+    );
+    assert_eq!(count(&db, "note"), Value::from(0));
+    // the reading part is complete before the first write
+    db.execute("INSERT INTO note(body) VALUES ('seed')", &[])
+        .unwrap();
+    db.cypher("MATCH (n:note) CREATE (:note {body: n.body})", &[])
+        .unwrap();
+    assert_eq!(count(&db, "note"), Value::from(2));
+}
+
+#[test]
 fn a_failed_write_changes_nothing_and_a_block_keeps_its_earlier_writes() {
     let (_file, db) = database();
     db.execute_batch(
@@ -542,6 +582,45 @@ fn a_write_that_would_make_a_relationship_or_lose_a_node_is_refused() {
     .unwrap();
     let fix = refused(&db, "CREATE (:city {id: 2, name: 'Gouda'})", &[]);
     assert!(fix.contains("temporary"), "{fix}");
+}
+
+#[test]
+fn a_float_in_a_list_that_sql_builds_keeps_its_value() {
+    let property = |name: &str, value_type| Property {
+        name: name.into(),
+        column: name.into(),
+        value_type,
+    };
+    let declared = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Doc".into()],
+            table: "doc".into(),
+            key: vec!["id".into()],
+            properties: vec![
+                property("id", ValueType::Integer),
+                property("v", ValueType::Json),
+            ],
+        }],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
+    db.execute("CREATE TABLE doc(id INTEGER PRIMARY KEY, v TEXT)", &[])
+        .unwrap();
+    let values = [("a", 0.1.into()), ("b", 0.2.into())];
+    let rows = db
+        .cypher(
+            "WITH $a + $b AS x CREATE (d:Doc {id: 1, v: [x, 1.0e300, $a]}) RETURN d.v AS v",
+            &values,
+        )
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        vec![vec![Value::List(vec![
+            (0.1 + 0.2).into(),
+            1.0e300.into(),
+            0.1.into()
+        ])]]
+    );
 }
 
 #[test]

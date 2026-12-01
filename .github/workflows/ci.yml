@@ -28,6 +28,18 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: uv
+        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+      # the speed gate R3 reads these pairs (#96): a pair the harness no longer compares fails here (#224)
+      - name: Overhead harness, every expected pair is compared, cold and warm (tiny data, no time is read)
+        run: |
+          out="$RUNNER_TEMP/overhead"
+          mkdir -p "$out/rep-1" "$out/warm-1"
+          for part in conformance tpch-tiny ldbc-tiny labels-tiny; do
+            cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/rep-1/$part.jsonl"
+            cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/warm-1/$part.jsonl" --warm 1
+          done
+          "$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/overhead/report.py --check "$out"
       - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer)
         run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"
       - name: humemdb-cypher packages on its own

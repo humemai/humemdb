@@ -6,6 +6,7 @@ A study:   uv run --no-project python report.py --study results/<study>/rep-*
 A change:  uv run --no-project python report.py results/<after> --before results/<before>
 Timed:     uv run --no-project python report.py --timed results/<study> --note ../../cypher-overhead.md
            [--comment comment.md]
+Check:     uv run --no-project python report.py --check <study>     (no tables; CI runs it)
 
 The first form writes the generated tables between the result markers of the note (and the
 summary for the issue comment). The second form reads repeated runs of the same parts and
@@ -16,6 +17,10 @@ writes the study section of the note: host conditions and the validity rule, end
 and warm beside it when the study has the warm arm of #131), its parts, execution alone with R3's
 verdicts, the A/A check, peak RSS, load time, and file size.
 Every figure in the note comes from here.
+
+Every form fails, writing nothing, when an expected pair is missing (#224): the harness marks a
+record `expected` before it measures anything, and each directory of an arm that the form reads
+must compare each such pair. Results from before the mark are reported as not checked, and `--check` refuses them.
 """
 
 import argparse
@@ -55,6 +60,45 @@ def load(dirs, warm=False):
                     r["rep"] = d
                     recs.append(r)
     return runs, recs
+
+
+def compared(r):
+    """Both sides of a pair ran, gave the same rows, and were timed."""
+    c, h = r.get("compiled", {}), r.get("hand") or {}
+    return bool(r.get("rows_match") and c.get("e2e_ns") and h.get("e2e_ns")
+                and (r.get("warm") or (c.get("run") and c.get("exec_ns") and h.get("exec_ns"))))
+
+
+def check_pairs(dirs, warm=False, need=frozenset(), strict=False):
+    """Exit with an error unless each directory compares every expected pair: those that any of the
+    directories marks, and those in `need`. Returns them."""
+    recs = load(dirs, warm)[1]
+    if recs and not need and not strict and not any("expected" in r for r in recs):
+        print(f"not checked for missing pairs, results from before the mark (#224): {', '.join(dirs)}",
+              file=sys.stderr)
+        return set()
+    need = set(need) | {(r["workload"], r["id"]) for r in recs if r.get("expected")}
+    if not need:
+        sys.exit(f"not valid: no expected pair in {', '.join(dirs) or 'no directory'}")
+    gone = []
+    for d in dirs:
+        have = {(r["workload"], r["id"]) for r in recs if r["rep"] == d and compared(r)}
+        gone += [f"{d}: {w} {i}" for w, i in sorted(need - have)]
+    if gone:
+        sys.exit(f"not valid: {len(gone)} expected pairs are missing\n" + "\n".join(gone))
+    return need
+
+
+def check_study(d, strict=False):
+    """The check of a study directory: every cold (rep-*) and warm (warm-*) directory compares every
+    expected pair of the cold arm, and every A/A directory (aa-*, fewer parts) every one of its own."""
+    reps, aas, warms = (sorted(glob.glob(os.path.join(d, p + "-*"))) for p in ("rep", "aa", "warm"))
+    need = check_pairs(reps, strict=strict)
+    if aas:
+        check_pairs(aas, strict=strict)
+    if warms:
+        check_pairs(warms, warm=True, need=need, strict=strict)
+    return need
 
 
 def family(w):
@@ -711,8 +755,14 @@ def main():
     ap.add_argument("--study", action="store_true")
     ap.add_argument("--timed", help="a timed study's directory: writes the study section of the note")
     ap.add_argument("--before", help="results of the same parts before a change")
+    ap.add_argument("--check", help="a study's directory: only fail if an expected pair is missing")
     a = ap.parse_args()
+    if a.check:
+        n = len(check_study(a.check, strict=True))
+        print(f"every expected pair is compared: {n}")
+        return
     if a.timed:
+        check_study(a.timed)
         block, comment = timed(a.timed)
         if a.note:
             splice(a.note, STUDY_BEGIN, STUDY_END, block)
@@ -723,6 +773,7 @@ def main():
         return
     if not a.dirs:
         ap.error("give result directories, or --timed")
+    check_pairs(a.dirs)
     if a.study:
         print(study(a.dirs))
         return

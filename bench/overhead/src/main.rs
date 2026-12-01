@@ -7,6 +7,8 @@
 //! It also times each side end to end, query in and results out (owner rule of 2026-12-01 on
 //! #96): compile (the compiled side only), prepare and bind, then step every row and turn it
 //! into owned values. Each part is timed inside the same run, so the parts add up to the whole.
+//! The compiled side is every step of its program, the `Check` steps and then the query, as
+//! `humemdb` runs them (#224): everything measured for a side covers all of its statements.
 //! Per workload it records the load time and the file size, per part the peak RSS.
 //!
 //! With `--warm 1` (#131) it measures only the end-to-end time of each pair, with the compiled
@@ -31,6 +33,7 @@ use std::time::Instant;
 
 use humemdb_conformance::Suite;
 use humemdb_conformance::cypher::{Adapted, adapt, parameter_types};
+use humemdb_cypher::plan::Bind;
 use humemdb_cypher::{Dialect, Options, Step, compile_with_types};
 use rusqlite::types::{Value as Sql, ValueRef};
 use rusqlite::{Connection, Statement, StatementStatus, ffi};
@@ -226,6 +229,81 @@ fn digest(rows: &[String]) -> String {
     format!("{h:016x}")
 }
 
+/// A read as the harness runs it: the `Check` steps of a compiled program, then its query. The
+/// hand-written side is a query alone.
+struct Read {
+    checks: Vec<(String, Binds)>,
+    sql: String,
+    binds: Binds,
+}
+
+/// The statements of a [`Read`], prepared and bound.
+struct Prepared<'c> {
+    checks: Vec<Statement<'c>>,
+    query: Statement<'c>,
+}
+
+impl Read {
+    fn hand(sql: &str, params: &Value) -> Read {
+        Read {
+            checks: Vec::new(),
+            sql: sql.to_owned(),
+            binds: Binds::Named(params.clone()),
+        }
+    }
+
+    /// Every statement in the order it runs: the checks, then the query.
+    fn statements(&self) -> impl Iterator<Item = (&str, &Binds)> {
+        let checks = self.checks.iter().map(|(s, b)| (s.as_str(), b));
+        checks.chain([(self.sql.as_str(), &self.binds)])
+    }
+
+    fn check_sql(&self) -> Vec<&str> {
+        self.checks.iter().map(|(s, _)| s.as_str()).collect()
+    }
+
+    fn prepare<'c>(&self, db: &'c Connection) -> rusqlite::Result<Prepared<'c>> {
+        let one = |sql: &str, b: &Binds| -> rusqlite::Result<Statement<'c>> {
+            let mut st = db.prepare(sql)?;
+            bind(&mut st, b)?;
+            Ok(st)
+        };
+        Ok(Prepared {
+            checks: self
+                .checks
+                .iter()
+                .map(|(s, b)| one(s, b))
+                .collect::<rusqlite::Result<_>>()?,
+            query: one(&self.sql, &self.binds)?,
+        })
+    }
+}
+
+impl<'c> Prepared<'c> {
+    /// Run the checks in order, as `Database::cypher()` does on every call (it keeps no result
+    /// of a check): each is stepped once, and a row stops the statement with that row's error.
+    fn check(&mut self) -> rusqlite::Result<()> {
+        for st in &mut self.checks {
+            if let Some(r) = st.raw_query().next()? {
+                let (code, message): (String, String) = (r.get(0)?, r.get(1)?);
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "a check step stopped the statement: {code}: {message}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Statement<'c>> {
+        self.checks.iter().chain([&self.query])
+    }
+
+    /// A statement counter, summed over the statements.
+    fn status(&self, s: StatementStatus) -> i64 {
+        self.all().map(|st| i64::from(st.get_status(s))).sum()
+    }
+}
+
 /// Page cache hits and misses of a connection since the last reset.
 fn pages(db: &Connection, reset: bool) -> (i64, i64) {
     let mut out = [0i64; 2];
@@ -287,18 +365,22 @@ fn build(dir: &Path, w: &Workload) -> rusqlite::Result<PathBuf> {
     Ok(path)
 }
 
-/// Everything about one side except its execution time.
-fn side(db: &Connection, file: &Path, sql: &str, b: &Binds) -> rusqlite::Result<Value> {
+/// Everything about one side except its execution time, over all of its statements: times,
+/// pages, and counters are of the checks and the query together; rows and digest, of the query.
+fn side(db: &Connection, file: &Path, read: &Read) -> rusqlite::Result<Value> {
     let mut prep = Vec::new();
     let t0 = Instant::now();
     while prep.len() < 20 || (prep.len() < 500 && t0.elapsed().as_millis() < 50) {
         let t = Instant::now();
-        let st = db.prepare(sql)?;
+        let st = read
+            .statements()
+            .map(|(sql, _)| db.prepare(sql))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         prep.push(t.elapsed().as_nanos() as u64);
         drop(st);
     }
-    let mut plan = Vec::new();
-    {
+    let (mut plan, mut ops) = (Vec::new(), 0);
+    for (sql, b) in read.statements() {
         let mut st = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
         bind(&mut st, b)?;
         let mut rows = st.raw_query();
@@ -306,48 +388,51 @@ fn side(db: &Connection, file: &Path, sql: &str, b: &Binds) -> rusqlite::Result<
             let (id, parent, detail): (i64, i64, String) = (r.get(0)?, r.get(1)?, r.get(3)?);
             plan.push(format!("{id}|{parent}|{detail}"));
         }
-    }
-    let ops = {
         let mut st = db.prepare(&format!("EXPLAIN {sql}"))?;
         bind(&mut st, b)?;
-        drain(&mut st, false)?.0
-    };
+        ops += drain(&mut st, false)?.0;
+    }
     let cold = {
         let c = open(file)?;
-        let mut st = c.prepare(sql)?;
-        bind(&mut st, b)?;
+        let mut p = read.prepare(&c)?;
         pages(&c, true);
-        drain(&mut st, false)?;
+        p.check()?;
+        drain(&mut p.query, false)?;
         pages(&c, true)
     };
-    let mut st = db.prepare(sql)?;
-    bind(&mut st, b)?;
-    drain(&mut st, false)?;
-    drain(&mut st, false)?;
+    let mut p = read.prepare(db)?;
+    for _ in 0..2 {
+        p.check()?;
+        drain(&mut p.query, false)?;
+    }
     let counters = [
         StatementStatus::VmStep,
         StatementStatus::FullscanStep,
         StatementStatus::Sort,
         StatementStatus::AutoIndex,
     ];
-    for s in counters {
-        st.reset_status(s);
+    for st in p.all() {
+        for s in counters {
+            st.reset_status(s);
+        }
     }
     pages(db, true);
     let (base, _) = memory(true);
-    let (rows, kept) = drain(&mut st, true)?;
+    p.check()?;
+    let (rows, kept) = drain(&mut p.query, true)?;
     let (_, high) = memory(false);
     let warm = pages(db, true);
     Ok(json!({
-        "sql": sql,
+        "sql": read.sql,
+        "checks": read.check_sql(),
         "prepare_ns": summary(prep),
         "plan": plan,
         "program_ops": ops,
-        "vm_steps": st.get_status(StatementStatus::VmStep),
-        "fullscan_steps": st.get_status(StatementStatus::FullscanStep),
-        "sorts": st.get_status(StatementStatus::Sort),
-        "autoindexes": st.get_status(StatementStatus::AutoIndex),
-        "statement_bytes": st.get_status(StatementStatus::MemUsed),
+        "vm_steps": p.status(StatementStatus::VmStep),
+        "fullscan_steps": p.status(StatementStatus::FullscanStep),
+        "sorts": p.status(StatementStatus::Sort),
+        "autoindexes": p.status(StatementStatus::AutoIndex),
+        "statement_bytes": p.status(StatementStatus::MemUsed),
         "memory_peak_bytes": high - base,
         "pages_warm": warm.0 + warm.1,
         "pages_cold_read": cold.1,
@@ -357,29 +442,22 @@ fn side(db: &Connection, file: &Path, sql: &str, b: &Binds) -> rusqlite::Result<
     }))
 }
 
-fn time_one(st: &mut Statement<'_>) -> rusqlite::Result<u64> {
+fn time_one(p: &mut Prepared<'_>) -> rusqlite::Result<u64> {
     let t = Instant::now();
-    drain(st, false)?;
+    p.check()?;
+    drain(&mut p.query, false)?;
     Ok(t.elapsed().as_nanos() as u64)
 }
 
 /// Execution times of both sides, interleaved (ABAB, then BABA) within the budget.
 fn timing(
     db: &Connection,
-    a: (&str, &Binds),
-    b: Option<(&str, &Binds)>,
+    a: &Read,
+    b: Option<&Read>,
     budget_ns: u64,
 ) -> rusqlite::Result<(Vec<u64>, Vec<u64>)> {
-    let mut sa = db.prepare(a.0)?;
-    bind(&mut sa, a.1)?;
-    let mut sb = match b {
-        Some((sql, bb)) => {
-            let mut s = db.prepare(sql)?;
-            bind(&mut s, bb)?;
-            Some(s)
-        }
-        None => None,
-    };
+    let mut sa = a.prepare(db)?;
+    let mut sb = b.map(|r| r.prepare(db)).transpose()?;
     let mut one = time_one(&mut sa)?;
     if let Some(s) = sb.as_mut() {
         one += time_one(s)?;
@@ -418,7 +496,7 @@ fn collect(st: &mut Statement<'_>) -> rusqlite::Result<Vec<Vec<Sql>>> {
 /// Cypher through the `Database` API and its cache of compiled programs (the warm arm).
 enum Source<'a> {
     Cypher(&'a str, &'a Adapted, &'a Value),
-    Sql(&'a str, &'a Binds),
+    Sql(&'a Read),
     Database(
         &'a humemdb::Database,
         &'a str,
@@ -426,19 +504,36 @@ enum Source<'a> {
     ),
 }
 
-/// Compile a statement to its first SQL step and the values of its binds.
-fn compile_once(q: &str, ad: &Adapted, params: &Value) -> Result<(String, Binds), String> {
+/// The steps of a compiled read with the values of their binds: any `Check` steps, then the
+/// `Query`.
+fn read_of(steps: &[Step], params: &Value) -> Result<Read, String> {
+    let values = |binds: &[Bind]| {
+        let one = |b: &Bind| to_sql(params.get(&b.parameter).unwrap_or(&Value::Null), b.json);
+        Binds::Positional(binds.iter().map(one).collect())
+    };
+    let Some((Step::Query { sql, binds }, before)) = steps.split_last() else {
+        return Err("no query step".into());
+    };
+    let checks = before
+        .iter()
+        .map(|s| match s {
+            Step::Check { sql, binds } => Ok((sql.clone(), values(binds))),
+            other => Err(format!("a step the harness does not run: {other:?}")),
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Read {
+        checks,
+        sql: sql.clone(),
+        binds: values(binds),
+    })
+}
+
+/// Compile a statement to the steps a caller runs.
+fn compile_once(q: &str, ad: &Adapted, params: &Value) -> Result<Read, String> {
     let types = parameter_types(params);
     let program = compile_with_types(q, &ad.mapping, Dialect::Sqlite, &Options::default(), &types)
         .map_err(|e| e.to_string())?;
-    let Some(Step::Query { sql, binds }) = program.steps.into_iter().next() else {
-        return Err("no step".into());
-    };
-    let values = binds
-        .iter()
-        .map(|b| to_sql(params.get(&b.parameter).unwrap_or(&Value::Null), b.json))
-        .collect();
-    Ok((sql, Binds::Positional(values)))
+    read_of(&program.steps, params)
 }
 
 /// The four times of one end-to-end run: whole, compile, prepare and bind, step and results.
@@ -475,20 +570,20 @@ fn e2e_one(db: &Connection, src: &Source<'_>, acc: &mut E2e) -> Result<u64, Stri
     }
     let t0 = Instant::now();
     let owned;
-    let (sql, binds) = match src {
+    let read = match src {
         Source::Cypher(q, ad, params) => {
             owned = compile_once(q, ad, params)?;
-            (owned.0.as_str(), &owned.1)
+            &owned
         }
-        Source::Sql(sql, b) => (*sql, *b),
+        Source::Sql(read) => *read,
         Source::Database(..) => unreachable!("timed above"),
     };
     let t1 = Instant::now();
-    let mut st = db.prepare(sql).map_err(err)?;
-    bind(&mut st, binds).map_err(err)?;
+    let mut p = read.prepare(db).map_err(err)?;
     let t2 = Instant::now();
-    let rows = collect(&mut st).map_err(err)?;
-    drop(st);
+    p.check().map_err(err)?;
+    let rows = collect(&mut p.query).map_err(err)?;
+    drop(p);
     let t3 = Instant::now();
     drop(std::hint::black_box(rows));
     let ns = |a: Instant, b: Instant| (b - a).as_nanos() as u64;
@@ -537,8 +632,7 @@ fn peak_rss_kib() -> Option<u64> {
 }
 
 struct Compiled {
-    sql: String,
-    binds: Binds,
+    read: Read,
     record: Value,
 }
 
@@ -550,8 +644,9 @@ fn compile_side(q: &str, ad: &Adapted, params: &Value, budget_ns: u64) -> Result
         Ok(p) => p,
         Err(e) => return Err(json!({"ok": false, "error": e.to_string()})),
     };
-    let Some(Step::Query { sql, binds }) = program.steps.first() else {
-        return Err(json!({"ok": false, "error": "no step"}));
+    let read = match read_of(&program.steps, params) {
+        Ok(r) => r,
+        Err(e) => return Err(json!({"ok": false, "error": e})),
     };
     for _ in 0..3 {
         std::hint::black_box(go().ok());
@@ -575,13 +670,8 @@ fn compile_side(q: &str, ad: &Adapted, params: &Value, budget_ns: u64) -> Result
         COUNT.load(Relaxed) - count0,
     );
     drop(p);
-    let values = binds
-        .iter()
-        .map(|b| to_sql(params.get(&b.parameter).unwrap_or(&Value::Null), b.json))
-        .collect();
     Ok(Compiled {
-        sql: sql.clone(),
-        binds: Binds::Positional(values),
+        read,
         record: json!({
             "ok": true,
             "compile_ns": summary(times),
@@ -593,6 +683,22 @@ fn compile_side(q: &str, ad: &Adapted, params: &Value, budget_ns: u64) -> Result
         }),
     })
 }
+
+/// The A/B cases with hand-written SQL where nothing can be compared. Any other such pair that is
+/// missing fails the report.
+const NOT_COMPARED: [&str; 8] = [
+    // the hand-written SQL does not run on these fixtures: no `pow` in the bundled SQLite, and
+    // names that are not in the schema
+    "num.arithmetic",
+    "unknown.label",
+    "unknown.type",
+    "unknown.property",
+    // humemdb-cypher refuses the Cypher
+    "type.cross",
+    "var.long_chain",
+    "var.rel_list",
+    "var.unbounded",
+];
 
 struct Ctx<'a> {
     cfg: &'a Config,
@@ -642,18 +748,18 @@ fn measure_warm(
     };
     let write =
         |cx: &mut Ctx<'_>, rec: &Value| writeln!(cx.out, "{rec}").map_err(|e| e.to_string());
-    let (sql, binds) = match compile_once(&p.cypher, ad, &p.params) {
+    let read = match compile_once(&p.cypher, ad, &p.params) {
         Ok(x) => x,
         Err(e) => {
             rec["compiled"] = json!({"ok": false, "error": e});
             return write(cx, &rec);
         }
     };
-    let hand_binds = Binds::Named(p.params.clone());
-    let answer = |sql: &str, b: &Binds| -> Result<(usize, String), String> {
-        let mut st = db.prepare(sql).map_err(|e| e.to_string())?;
-        bind(&mut st, b).map_err(|e| e.to_string())?;
-        let (n, rows) = drain(&mut st, true).map_err(|e| format!("{e} in {sql}"))?;
+    let by_hand = Read::hand(hand, &p.params);
+    let answer = |read: &Read| -> Result<(usize, String), String> {
+        let mut s = read.prepare(db).map_err(|e| e.to_string())?;
+        s.check().map_err(|e| e.to_string())?;
+        let (n, rows) = drain(&mut s.query, true).map_err(|e| format!("{e} in {}", read.sql))?;
         Ok((n, digest(&rows)))
     };
     let params: Vec<(&str, humemdb::Value)> = p
@@ -666,7 +772,8 @@ fn measure_warm(
     let before = w.db.cache_stats();
     let first = w.db.cypher(&p.cypher, &params);
     let warmed = w.db.cache_stats();
-    let (c, h) = (answer(&sql, &binds), answer(hand, &hand_binds));
+    let (c, h) = (answer(&read), answer(&by_hand));
+    let (sql, checks) = (read.sql.as_str(), read.check_sql());
     let (c, h, first) = match (c, h, first) {
         (Ok(c), Ok(h), Ok(f)) => (c, h, f),
         (c, h, f) => {
@@ -684,13 +791,14 @@ fn measure_warm(
     let warmup =
         json!({"hits": warmed.hits - before.hits, "misses": warmed.misses - before.misses});
     if rec["rows_match"] != json!(true) {
-        rec["compiled"] = json!({"ok": true, "sql": sql, "rows": c.0, "digest": c.1,
-                                 "database_rows": database_rows, "cache_warmup": warmup});
+        rec["compiled"] = json!({"ok": true, "sql": sql, "checks": checks, "rows": c.0,
+                                 "digest": c.1, "database_rows": database_rows,
+                                 "cache_warmup": warmup});
         rec["hand"] = json!({"sql": hand, "rows": h.0, "digest": h.1});
         return write(cx, &rec);
     }
     let a = Source::Database(&w.db, &p.cypher, &params);
-    let b = Source::Sql(hand, &hand_binds);
+    let b = Source::Sql(&by_hand);
     let (ea, eb) = e2e_timing(db, &a, Some(&b), cx.cfg.budget_ns)?;
     let after = w.db.cache_stats();
     // the probe call that sizes the rounds, and the timed calls
@@ -700,7 +808,8 @@ fn measure_warm(
                                   "evictions": after.evictions - warmed.evictions,
                                   "bypasses": after.bypasses - warmed.bypasses},
                        "database": stats_json(&after)});
-    let mut r = json!({"ok": true, "sql": sql, "rows": c.0, "digest": c.1, "cache": cache});
+    let mut r = json!({"ok": true, "sql": sql, "checks": checks, "rows": c.0, "digest": c.1,
+                       "cache": cache});
     for (k, v) in ea.record(false).as_object().into_iter().flatten() {
         r[k] = v.clone();
     }
@@ -738,6 +847,8 @@ fn measure(
     let mut rec = json!({
         "kind": "statement", "part": cx.cfg.part, "workload": workload, "group": group,
         "id": p.id, "cypher": p.cypher, "params": p.params,
+        // set before anything is measured: report.py fails when such a pair is not compared
+        "expected": execute && p.hand.is_some() && !NOT_COMPARED.contains(&p.id.as_str()),
     });
     if let Some(w) = warm {
         // the warm arm measures the pairs that the cold arm runs, and nothing else
@@ -747,7 +858,6 @@ fn measure(
             Ok(())
         };
     }
-    let hand_binds = Binds::Named(p.params.clone());
     let compiled = compile_side(&p.cypher, ad, &p.params, budget);
     let err = |e: rusqlite::Error| e.to_string();
     match compiled {
@@ -757,37 +867,36 @@ fn measure(
             if cx.cfg.aa
                 && let Some(h) = &p.hand
             {
-                c.sql = h.clone();
-                c.binds = Binds::Named(p.params.clone());
+                c.read = Read::hand(h, &p.params);
                 rec["aa"] = json!(true);
             }
             let mut r = c.record;
-            match side(db, file, &c.sql, &c.binds) {
+            match side(db, file, &c.read) {
                 Ok(s) => r["run"] = s,
-                Err(e) => r["run_error"] = json!(format!("{e} in {}", c.sql)),
+                Err(e) => r["run_error"] = json!(format!("{e} in {}", c.read.sql)),
             }
-            let hand = p
-                .hand
-                .as_deref()
-                .and_then(|sql| match side(db, file, sql, &hand_binds) {
-                    Ok(s) => Some((sql, s)),
+            let hand = p.hand.as_deref().and_then(|sql| {
+                let read = Read::hand(sql, &p.params);
+                match side(db, file, &read) {
+                    Ok(s) => Some((read, s)),
                     Err(e) => {
                         rec["hand"] = json!({"sql": sql, "run_error": e.to_string()});
                         None
                     }
-                });
+                }
+            });
             if r.get("run").is_some() {
-                let other = hand.as_ref().map(|(sql, _)| (*sql, &hand_binds));
-                let (ta, tb) = timing(db, (&c.sql, &c.binds), other, budget).map_err(err)?;
+                let other = hand.as_ref().map(|(read, _)| read);
+                let (ta, tb) = timing(db, &c.read, other, budget).map_err(err)?;
                 r["exec_ns"] = summary(ta);
                 // end to end: in the A/A arm the compiled side is the hand SQL, with no compile
                 let aa = rec.get("aa").is_some();
                 let a = if aa {
-                    Source::Sql(&c.sql, &c.binds)
+                    Source::Sql(&c.read)
                 } else {
                     Source::Cypher(&p.cypher, ad, &p.params)
                 };
-                let other = hand.as_ref().map(|(sql, _)| Source::Sql(sql, &hand_binds));
+                let other = hand.as_ref().map(|(read, _)| Source::Sql(read));
                 let (ea, eb) = e2e_timing(db, &a, other.as_ref(), budget)?;
                 for (k, v) in ea.record(!aa).as_object().into_iter().flatten() {
                     r[k] = v.clone();

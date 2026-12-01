@@ -271,6 +271,9 @@ graph-ab	hunt.float_concat_column	same answer	1 rows
 graph-ab	hunt.float_text_forms	same answer	1 rows
 graph-ab	hunt.float_concat_large	same answer	1 rows
 graph-ab	hunt.float_concat_param	same answer	1 rows
+graph-ab	hunt2.agg_with_literal	same answer	1 rows
+graph-ab	hunt.agg_with_literals	same answer	1 rows
+graph-ab	hunt.order_by_literal	same answer	5 rows
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

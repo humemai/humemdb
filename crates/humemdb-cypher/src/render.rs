@@ -131,7 +131,7 @@ impl Renderer {
         }
         s.push_str(&self.tail(&f, &w));
         if !group_by.is_empty() {
-            let g: Vec<String> = group_by.iter().map(|e| self.expr(e)).collect();
+            let g: Vec<String> = group_by.iter().map(|e| self.key(e)).collect();
             s.push_str(" GROUP BY ");
             s.push_str(&g.join(", "));
         }
@@ -145,8 +145,8 @@ impl Renderer {
                 .iter()
                 .map(|(e, desc)| match self.dialect {
                     // Cypher sorts null last in ascending order and first in descending order
-                    Dialect::Sqlite if *desc => format!("{} DESC NULLS FIRST", self.expr(e)),
-                    Dialect::Sqlite => format!("{} ASC NULLS LAST", self.expr(e)),
+                    Dialect::Sqlite if *desc => format!("{} DESC NULLS FIRST", self.key(e)),
+                    Dialect::Sqlite => format!("{} ASC NULLS LAST", self.key(e)),
                 })
                 .collect();
             s.push_str(" ORDER BY ");
@@ -457,6 +457,24 @@ impl Renderer {
                     self.expr(k)
                 )
             }
+        }
+    }
+
+    /// A key of `GROUP BY` or `ORDER BY`. SQLite reads an integer literal there, signed or not,
+    /// as the position of a result column, where Cypher has a constant key; such a key, and a
+    /// boolean, which is written as 1 or 0, go in as an expression.
+    fn key(&self, e: &SExpr) -> String {
+        fn integer(e: &SExpr) -> bool {
+            match e {
+                SExpr::Int(_) | SExpr::Bool(_) => true,
+                SExpr::Neg(x) => integer(x),
+                _ => false,
+            }
+        }
+        if integer(e) {
+            format!("CAST({} AS INTEGER)", self.expr(e))
+        } else {
+            self.expr(e)
         }
     }
 

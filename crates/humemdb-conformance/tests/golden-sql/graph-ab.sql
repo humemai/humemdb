@@ -440,3 +440,15 @@ SELECT ('v' || humemdb_text(("m7"."c5" * 1000000000.0))) AS "c8", ('v' || "m7"."
 -- query, binds ?1=$f
 SELECT ('v' || humemdb_text(?1)) AS "c1";
 
+-- case hunt2.agg_with_literal (fixture toy)
+-- query
+SELECT count(*) AS "c8", 1 AS "c9" FROM (SELECT 1 FROM "person" AS "n6") AS "m7" GROUP BY CAST(1 AS INTEGER);
+
+-- case hunt.agg_with_literals (fixture toy)
+-- query
+SELECT count(*) AS "c8", 1 AS "c9", (- 1) AS "c10" FROM (SELECT 1 FROM "person" AS "n6") AS "m7" GROUP BY CAST(1 AS INTEGER), CAST((- 1) AS INTEGER);
+
+-- case hunt.order_by_literal (fixture toy)
+-- query
+SELECT "m7"."c5" AS "c8", "m7"."c3" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c5" IS NOT NULL) ORDER BY CAST(1 AS INTEGER) ASC NULLS LAST, CAST((- 1) AS INTEGER) ASC NULLS LAST, "c9" ASC NULLS LAST;
+

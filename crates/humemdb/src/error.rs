@@ -81,7 +81,16 @@ impl std::error::Error for Error {
 }
 
 impl From<rusqlite::Error> for Error {
+    /// An error that a function of `humemdb_cypher::functions` raised is Neo4j's error.
     fn from(e: rusqlite::Error) -> Self {
+        if let rusqlite::Error::SqliteFailure(_, Some(m)) = &e
+            && let Some((code, message)) = humemdb_cypher::functions::raised(m)
+        {
+            return Error::Statement {
+                code: code.into(),
+                message: message.into(),
+            };
+        }
         Error::Sqlite(e)
     }
 }

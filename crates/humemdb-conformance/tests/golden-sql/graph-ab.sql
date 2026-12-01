@@ -80,7 +80,7 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM
 
 -- case num.arithmetic (fixture toy)
 -- query
-SELECT (7 / 2) AS "c1", ((- 7) / 2) AS "c2", ((- 7) % 3) AS "c3", (7.0 / 2) AS "c4", ((CAST(2 AS REAL) * 2) * 2) AS "c5";
+SELECT (7 / 2) AS "c1", ((- 7) / 2) AS "c2", humemdb_mod((- 7), 3) AS "c3", (7.0 / 2) AS "c4", ((CAST(2 AS REAL) * 2) * 2) AS "c5";
 
 -- case num.div_zero (fixture toy)
 -- error: ArithmeticError
@@ -399,4 +399,24 @@ SELECT humemdb_lower('İ') AS "c1";
 -- case hunt.upper_dotless_i (fixture toy)
 -- query
 SELECT humemdb_upper('ı') AS "c1", humemdb_lower('I') AS "c2";
+
+-- case hunt.mod_float (fixture toy)
+-- query
+SELECT humemdb_mod(5.5, 2) AS "c1";
+
+-- case hunt.mod_signs (fixture toy)
+-- query
+SELECT humemdb_mod((- "m7"."c5"), 7) AS "c8", humemdb_mod("m7"."c5", (- 7)) AS "c9", humemdb_mod((- ("m7"."c5" + 0.5)), 7) AS "c10", humemdb_mod(("m7"."c5" + 0.5), (- 7)) AS "c11" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.mod_null (fixture toy)
+-- query
+SELECT humemdb_mod("m7"."c5", 2) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 2);
+
+-- case hunt.mod_zero_column (fixture toy)
+-- query
+SELECT humemdb_mod("m7"."c5", ("m7"."c5" - 30)) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.mod_float_zero (fixture toy)
+-- query
+SELECT humemdb_mod(("m7"."c5" + 0.5), ("m7"."c5" - 30)) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
 

@@ -38,8 +38,18 @@ jobs:
       - name: uv
         run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
       - name: The set is well formed, and the reference SQL gives the expected results on SQLite
-        run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 python bench/agent-tasks/validate.py'
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 python bench/agent-tasks/validate.py --reference-statements "$RUNNER_TEMP/statements.jsonl"'
       - name: Every prompt renders
         run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 python bench/agent-tasks/prompt.py --out "$RUNNER_TEMP/prompts.jsonl"'
       - name: The reference Cypher gives the expected results on Neo4j
         run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 --with neo4j==6.4.1 python bench/agent-tasks/run_neo4j.py --references'
+      # The reference Cypher stands in for the replies and Neo4j for HumemDB: this tests the two
+      # scripts, and is not a score of anything.
+      - name: The Neo4j runner and the scorer work end to end
+        run: |
+          uv="$RUNNER_TEMP/uv/uv"; t="$RUNNER_TEMP"
+          "$uv" run --no-project --python 3.13 --with neo4j==6.4.1 python bench/agent-tasks/run_neo4j.py \
+            --statements "$t/statements.jsonl" --out "$t/neo4j.jsonl" --wipe
+          "$uv" run --no-project --python 3.13 python bench/agent-tasks/score.py --statements "$t/statements.jsonl" \
+            --humemdb "$t/neo4j.jsonl" --neo4j "$t/neo4j.jsonl" --out "$t/score.json" --md "$t/score.md"
+          "$uv" run --no-project --python 3.13 python -c 'import json, sys; r = json.load(open(sys.argv[1])); assert [d["passed"] for d in r["runs"].values()] == [100, 100, 100], r["runs"]; assert r["task_gate"] == "not evaluated"' "$t/score.json"

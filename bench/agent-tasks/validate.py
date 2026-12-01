@@ -5,11 +5,13 @@ state. The other checks guard against tasks that are ambiguous or that a wrong s
 pass by accident. The reference Cypher is checked against Neo4j by run_neo4j.py --references.
 """
 
+import argparse
 import collections
 import json
 import math
 import re
 import sqlite3
+from pathlib import Path
 
 import common
 import score
@@ -172,7 +174,19 @@ def check_scorer(tasks, answers, expected):
     assert score.score(statements, results, {})["task_gate"] == "not evaluated"
 
 
+def reference_statements(tasks, answers):
+    """The reference Cypher written as replies, to run the Neo4j runner and the scorer end to end."""
+    hashes = {p["task_id"]: p["prompt_sha256"] for p in score.prompt.prompts()}
+    for run in common.GATE_RUNS:
+        for tid in tasks:
+            reply = {"language": "cypher", "statements": [{"text": q} for q in answers[tid]["cypher"]]}
+            yield {"task_id": tid, "run": run, "model": "reference", "prompt_sha256": hashes[tid], "response": json.dumps(reply)}
+
+
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--reference-statements", help="also write the reference Cypher as a statements file")
+    args = ap.parse_args()
     schema, fixtures, tasks, answers = common.load_set()
     assert len(tasks) == 100 and tasks.keys() == answers.keys()
     assert len({t["task"] for t in tasks.values()}) == len(tasks), "two tasks have the same text"
@@ -193,6 +207,9 @@ def main():
     print(json.dumps(got, indent=1))
     assert got == EXPECTED_MIX, "the mix differs from the one the README states"
     check_scorer(tasks, answers, expected)
+    if args.reference_statements:
+        lines = [json.dumps(s) + "\n" for s in reference_statements(tasks, answers)]
+        Path(args.reference_statements).write_text("".join(lines), encoding="utf-8")
     print(f"ok: {len(tasks)} tasks, SQLite {sqlite3.sqlite_version}, set digest {common.digest()}")
 
 

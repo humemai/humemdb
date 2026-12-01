@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FROZEN_FILES = ("schema.json", "fixtures.json", "tasks.jsonl", "answers.jsonl", "prompt.py", "common.py", "score.py")
+FROZEN_FILES = ("schema.json", "fixtures.json", "tasks.jsonl", "answers.jsonl", "prompt.py", "common.py", "score.py",
+                "run_neo4j.py")
 GATE_MODEL = "claude-sonnet-5-5"
 GATE_RUNS = (1, 2, 3)
 BAR = 0.80

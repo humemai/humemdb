@@ -119,11 +119,12 @@ def main():
         ap.error("--statements needs --out")
     schema, fixtures, tasks, answers = common.load_set()
     _, _, expected = score.expected_results()
-    with neo4j.GraphDatabase.driver(args.uri, auth=("neo4j", os.environ["NEO4J_PASSWORD"])) as driver, \
+    with neo4j.GraphDatabase.driver(args.uri, auth=("neo4j", os.environ["NEO4J_PASSWORD"]),
+                                    notifications_min_severity="OFF") as driver, \
             driver.session() as session:
         if not args.wipe and session.run("MATCH (n) RETURN count(n)").single()[0]:
             sys.exit("the database is not empty: this script deletes everything in it (--wipe to allow)")
-        version = session.run("CALL dbms.components() YIELD versions RETURN versions[0]").single()[0]
+        version = session.run("CALL dbms.components() YIELD name, versions WHERE name = 'Neo4j Kernel' RETURN versions[0]").single()[0]
         if args.references:
             failures = []
             for tid, task in tasks.items():

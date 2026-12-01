@@ -2,6 +2,8 @@
 
 HumemDB is an embedded database for agent memory. One file, two languages (SQL and Cypher), and two engines: SQLite runs transactions, DuckDB runs analytics, and HumemDB routes each query to the right one. Keyword and vector search are built in.
 
+Documentation: <https://docs.humem.ai/humemdb/>, for what works today and how to build it from source.
+
 Status: pre-alpha, restarted from scratch on 2026-11-15, and nothing can be installed yet. `humemdb-cypher` compiles the version 0 Cypher reads to SQLite (M1). `humemdb` has a minimal `Database` over one SQLite file, with SQL and Cypher in the same transactions and a cache of compiled Cypher; its API is unstable until [#19](https://github.com/humemai/humemdb/issues/19) settles it ([#21](https://github.com/humemai/humemdb/issues/21)). The first release (M2) runs everything on SQLite, with keyword and vector search. DuckDB, routing, the DuckDB renderer for Cypher, and tiervec come after.
 
 HumemDB is a database of its own. It ships and always uses its own bundled SQLite (3.54.1 through `rusqlite`'s `bundled` feature, with FTS5 and `vec1` built in, so search never loads an extension; see [`docs/components.md`](docs/components.md)). You open a file through HumemDB, for example `humemdb.connect("memory.db")`, and run SQL and Cypher on its connection, in the same transactions. There is no option to hand in a SQLite connection of your own. You write one SQL dialect, SQLite's: a query that HumemDB sends to DuckDB is translated so that it keeps SQLite's meaning, and runs on SQLite when it cannot be ([#11](https://github.com/humemai/humemdb/issues/11)).
@@ -19,7 +21,7 @@ The idea behind it: an embedded database for agent memory in one process, writte
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
 | `crates/humemdb-python` | The Python binding (`humemdb` on PyPI later), built with PyO3 and maturin; see [Python](#python). Not published yet. |
 | `bench/crash` | The crash test of HumemDB ([#18](https://github.com/humemai/humemdb/issues/18)): a worker writes through the crate, a driver kills it with `SIGKILL` and checks the invariants on reopen. A short run is part of `cargo test`; the long run is nightly ([crash testing](docs/research/crash-testing.md#against-the-crate)). Never published. |
-| `docs` | The [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. [`docs/components.md`](docs/components.md) lists every bundled component (the parser, SQLite and its compile options, and the rest of Cargo.lock) with its version, licence, and pin; `scripts/components.py` writes it and CI fails when it drifts. |
+| `docs` | The pages of the [documentation site](https://docs.humem.ai/humemdb/) ([its sources](#documentation-site)), the [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. [`docs/components.md`](docs/components.md) lists every bundled component (the parser, SQLite and its compile options, and the rest of Cargo.lock) with its version, licence, and pin; `scripts/components.py` writes it and CI fails when it drifts. |
 
 CypherGlot had its own repository until 2026-11-28, when it was merged into this one. Its crate here was renamed to `humemdb-cypher` on 2026-11-30 and is the Cypher path of HumemDB. At the merge both were plans with placeholder crates, and nobody used either. One repository gives one tracker, one CI and one place for the contract between the two. It was a hard cut with no backward compatibility.
 
@@ -79,6 +81,12 @@ for _ in range(3):
 Parameters need no preparation. As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset: `2026-01-01T10:30:00+01:00` is not equal to `2026-01-01T09:30:00+00:00` and comes after it. A naive datetime is a local datetime: it equals no value of a `datetime` column, and ordering the two is refused. `toString()` of a date or datetime is refused.
 
 The index uses plain SQL, so other SQLite programs can keep writing the table; each write checks the new value against the index's condition.
+
+## Documentation site
+
+The pages of <https://docs.humem.ai/humemdb/> are `docs/*.md` (all but `docs/README.md` and `docs/components.md`), listed in [`mkdocs.yml`](mkdocs.yml). They are built with MkDocs Material and the HumemAI theme vendored in `docs/brand` from [humemai/design-system](https://github.com/humemai/design-system) (never edit that copy). Build them with `uv run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict`.
+
+Every block of code on a page is run in CI, and a `text` block must be exactly what the block before it prints: Python blocks against the wheel of the pull request (`docs-site/run_snippets.py python`, in [`ci.yml`](.github/workflows/ci.yml)), Rust blocks as doctests of the `humemdb` crate (a new page with Rust code is added to `crates/humemdb/src/lib.rs`), and shell blocks, which clone and build the public `main` branch, in [`build-docs.yml`](.github/workflows/build-docs.yml). A push to `main` that changes a page deploys the version `dev`, which is the default of the site until a release ([`deploy-docs.yml`](.github/workflows/deploy-docs.yml)).
 
 ## Research notes
 

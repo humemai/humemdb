@@ -1,0 +1,68 @@
+# Builds the documentation site with `mkdocs build --strict`, so a link that points nowhere (a renamed
+# page, a missing heading) fails the pull request that did it. It checks the vendored design system
+# copy in docs/brand, that the "not released" banner is on every page, and that the shell commands the
+# pages show run and print what the pages say. The Python blocks of the pages run in ci.yml, against the
+# wheel it builds, and the Rust blocks run as doctests in ci.yml's `cargo test`. Nothing is published
+# here: deploy-docs.yml publishes, and only from main.
+name: build docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-docs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-docs:
+    name: docs build (strict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The design system in docs/brand is vendored, never edited here: it must still match the hash in
+      # its VERSION.md.
+      - name: Check the vendored design system copy
+        run: bash docs/brand/verify.sh
+      - name: uv
+        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+      - name: Build docs
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict'
+      - name: Check the banner is on every page
+        run: |
+          pages=$(find site -name index.html -not -path 'site/brand/*' | sort)
+          count=$(printf '%s\n' "$pages" | wc -l)
+          echo "pages built: $count"
+          test "$count" -ge 9
+          missing=0
+          for page in $pages; do
+            if ! grep -q '<strong>Not released\.</strong>' "$page"; then
+              echo "no banner: $page"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  # The commands of the pages as a reader types them: they clone and build the public main branch.
+  commands:
+    name: docs commands
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: Run the shell blocks of the pages
+        run: uv run --no-project --python 3.12 docs-site/run_snippets.py bash

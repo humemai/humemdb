@@ -1,0 +1,39 @@
+# Limits
+
+## Status
+
+- HumemDB is pre-alpha and not released. The Python and Rust APIs are unstable and will change.
+- There is no package on PyPI or crates.io for it. [Build it from source](install.md).
+- DuckDB, query routing, and tiervec are not built. Everything runs on SQLite.
+
+## Cypher
+
+- Reads, search, and schema commands only. [Writes are refused](cypher.md#what-is-refused): write with SQL.
+- A variable-length pattern needs an upper bound.
+- A statement is at most 65,536 bytes.
+- A `MATCH` is expanded into one branch for each way it can match: each length of a variable-length path and each combination of tables. More than 64 branches are refused, so [a large upper bound](cypher.md#what-is-refused) is refused too.
+- Point values are not supported.
+
+## Mapping
+
+- A table without a primary key or a unique constraint is not mapped.
+- From Python, a declared mapping holds node tables only, and it replaces the inferred one.
+- The mapping is not stored in the file.
+- A search index covers one node table with a single integer key.
+
+## Values
+
+- Integers are 64-bit, as SQLite stores them.
+- SQLite does not check what a column holds.
+- A `NaN` parameter, and a list or dict parameter that holds `NaN` or an infinity, are refused, since they would arrive as null.
+- Dates and datetimes follow [one stored form](dates.md), with at most microseconds.
+
+## Files and processes
+
+- A file is opened in WAL mode.
+- Open one file in one process through one library: [a second SQLite library in the same process can lose commits](transactions.md#other-sqlite-programs).
+- A block that holds the writer makes other writes wait, and fail after 5 seconds.
+
+## Platforms
+
+CI builds the Python wheel for Linux (manylinux_2_28 on x86-64 and arm64, and musllinux_1_2 on x86-64), macOS (arm64 and x86-64), and Windows x86-64. Those wheels are build results, not releases. The Python binding needs CPython 3.11 or later, and the Rust crates need Rust 1.94 or later.

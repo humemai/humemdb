@@ -1,5 +1,7 @@
 # build and tooling
 /target
+# the documentation site that `mkdocs build` writes
+/site/
 .venv/
 .pytest_cache/
 __pycache__/

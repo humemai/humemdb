@@ -1,0 +1,119 @@
+# Tables as a graph
+
+Cypher in HumemDB reads your own tables. There are no special vertex or edge tables. A mapping says which tables are nodes and which are relationships, and HumemDB infers one from the keys of your tables.
+
+## The inferred mapping
+
+| In the database | In the graph |
+|---|---|
+| a table with a primary key or a unique constraint | a node label with the table's name, and one node per row. Every column is a property. |
+| a foreign key of such a table | a relationship from the row to the row it references. Its type is the column name without a trailing `_id`, or the referenced table's name for a key of several columns. |
+| a table whose key is exactly the columns of its two foreign keys | a relationship with the table's name as its type. The other columns are its properties. |
+| a table with no primary key and no unique constraint | not mapped |
+
+For a table that becomes a relationship, the foreign key that holds the first column of the key is the start. If another table references such a table, it stays a node. Names are used as you wrote them, so a table `person` gives the label `person`, not `Person`.
+
+```python
+import humemdb
+
+conn = humemdb.connect(":memory:")
+conn.executescript(
+    """
+    CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE person(
+        id INTEGER PRIMARY KEY,
+        name TEXT,
+        city_id INTEGER REFERENCES city(id)  -- a relationship of type city
+    );
+    CREATE TABLE knows(
+        src INTEGER REFERENCES person(id),
+        dst INTEGER REFERENCES person(id),
+        since INTEGER,
+        PRIMARY KEY (src, dst)  -- a relationship of type knows, from src to dst
+    );
+    CREATE TABLE log(line TEXT);  -- no key: not mapped
+    INSERT INTO city VALUES (1, 'Amsterdam');
+    INSERT INTO person VALUES (1, 'Ada', 1), (2, 'Grace', NULL);
+    INSERT INTO knows VALUES (1, 2, 2020);
+    """
+)
+
+rows = conn.cypher(
+    """
+    MATCH (c:city)<-[:city]-(a:person)-[k:knows]->(b:person)
+    RETURN a.name AS a, c.name AS city, k.since AS since, b.name AS b
+    """
+)
+print(rows.data())
+```
+
+```text
+[{'a': 'Ada', 'city': 'Amsterdam', 'since': 2020, 'b': 'Grace'}]
+```
+
+## A name that the mapping does not have
+
+As in Neo4j, a label, relationship type, or property that does not exist matches nothing. It is not an error. The result lists such names in `notices`.
+
+```python
+missing = conn.cypher("MATCH (p:Person) RETURN p.name AS name")
+print(missing.data())
+for notice in missing.notices:
+    print(notice)
+```
+
+```text
+[]
+the label Person is not in the mapping
+the property name of p is not in the mapping
+```
+
+## Value types
+
+The type of a property comes from the declared type of its column, by SQLite's affinity rules, not from the values stored in it.
+
+| Declared type contains | Property type |
+|---|---|
+| `INT` | integer |
+| `CHAR`, `CLOB`, or `TEXT` | string |
+| `BLOB` | bytes |
+| `BOOL` | boolean |
+| `REAL`, `FLOA`, or `DOUB` | float |
+| nothing is declared | taken as stored |
+| anything else, such as `NUMERIC` or `DATE` | float |
+
+The rules apply from the top. Dates and datetimes are never inferred. To compare them, [declare their types](dates.md).
+
+## A declared mapping
+
+In Python, you can pass `mapping=` to `connect()` to declare node tables instead of inferring them. Each property is a column of the same name, with one of the types `integer`, `float`, `string`, `boolean`, `bytes`, `any`, `json`, `date`, `datetime`, or `localdatetime`.
+
+```python
+declared = humemdb.connect(
+    ":memory:",
+    mapping={
+        "nodes": [
+            {
+                "table": "event",
+                "labels": ["Event"],
+                "key": ["id"],
+                "properties": {"id": "integer", "name": "string"},
+            }
+        ]
+    },
+)
+declared.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT)")
+declared.execute("INSERT INTO event(name) VALUES ('launch')")
+print(declared.cypher("MATCH (e:Event) RETURN e.name AS name").data())
+```
+
+```text
+[{'name': 'launch'}]
+```
+
+Keep two things in mind:
+
+- The declared mapping replaces the inferred one. From Python you cannot declare relationships yet, so a connection with a declared mapping has only the nodes you list.
+- The mapping is not stored in the file. Pass it again each time you open the database.
+
+The Rust API takes a whole mapping, relationships included, in `Options::with_mapping`; its types are in the `humemdb-cypher` crate.

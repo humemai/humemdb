@@ -1,0 +1,111 @@
+site_name: HumemDB
+site_url: https://docs.humem.ai/humemdb/
+site_description: Documentation for HumemDB, an embedded database for agent memory with SQL and Cypher over one SQLite file (not released)
+site_author: HumemAI
+repo_url: https://github.com/humemai/humemdb
+repo_name: humemai/humemdb
+edit_uri: edit/main/docs/
+
+copyright: Copyright &copy; 2026 HumemAI
+
+theme:
+  name: material
+  language: en
+  # HumemAI design system (github.com/humemai/design-system), vendored in
+  # docs/brand: oxblood palette, Schibsted Grotesk + DM Mono (Newsreader
+  # headings come from brand/css/mkdocs.css), the white mark in the header.
+  font:
+    text: Schibsted Grotesk
+    code: DM Mono
+  logo: brand/logo/mark-white.svg
+  favicon: brand/export/favicon.svg
+  palette:
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.path
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil
+
+plugins:
+  - search
+
+# docs-site/hooks.py puts the "not released" banner on every page.
+hooks:
+  - docs-site/hooks.py
+
+# A link that MkDocs cannot resolve is a warning, so `mkdocs build --strict` fails on it.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/humemai/humemdb
+  version:
+    provider: mike
+
+# The site is the pages below. The research notes, the component list, and the state of the research
+# stay on GitHub; the vendored design system's bookkeeping stays out of the built site.
+exclude_docs: |
+  /README.md
+  /components.md
+  /research/
+  brand/VERSION.md
+  brand/verify.sh
+
+extra_css:
+  - brand/css/mkdocs.css
+  - stylesheets/humemdb.css
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Build from source: install.md
+      - Quickstart in Python: quickstart-python.md
+      - Quickstart in Rust: quickstart-rust.md
+  - Guide:
+      - Tables as a graph: mapping.md
+      - Cypher support: cypher.md
+      - Dates and datetimes: dates.md
+      - Transactions and concurrency: transactions.md
+  - Limits: limits.md

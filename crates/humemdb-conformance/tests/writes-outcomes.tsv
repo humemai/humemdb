@@ -1,13 +1,13 @@
 agent.add_observation	refused with a named fix	read.map_list: build the list in the host, or collect() the values
-agent.append_message	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
-agent.batch_memories	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent.append_message	same answer	1 rows
+agent.batch_memories	refused with a named fix	write.merge.node: no primary key or unique constraint of memory is exactly (id), so MERGE could not keep the node single: run CREATE CONSTRAINT Memory_id IF NOT EXISTS FOR (n:Memory) REQUIRE n.id IS UNIQUE
 agent.clear_role	same answer	1 rows
 agent.forget_memory	same answer	0 rows
 agent.link_memory_topic	same answer	1 rows
 agent.set_properties	same answer	1 rows
-agent.store_memory	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent.store_memory	same answer	1 rows
 agent.update_preference	same answer	1 rows
-agent.upsert_person	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent.upsert_person	refused with a named fix	write.merge.node: the table person has no property created_at: add the column, as in ALTER TABLE "person" ADD COLUMN "created_at" (and to the mapping when you declare one), or leave the property out
 agent-memory.adopt_label_to_entity_query.1933	refused with a named fix	ext.label_predicate: put the label in the pattern
 agent-memory.module.1029	refused with a named fix	read.functions.scalar: write the expression in Cypher or in the host
 agent-memory.module.1076	refused with a named fix	write.merge.node: no node table has the labels (:Extractor): create it, as in CREATE TABLE "Extractor"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person
@@ -17,7 +17,7 @@ agent-memory.module.1106	refused with a named fix	write.merge.rel: a relationshi
 agent-memory.module.1212	same answer	1 rows
 agent-memory.module.1235	refused with a named fix	write.create.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1279	wrong	statement 1: raised SyntaxError (9:23: unexpected token `{`, expected clause) where Neo4j answered
-agent-memory.module.1463	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent-memory.module.1463	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
 agent-memory.module.147	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 agent-memory.module.1612	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 agent-memory.module.1627	refused with a named fix	write.create.node: no node table has the labels (:Schema): create it, as in CREATE TABLE "Schema"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person), (:
@@ -35,7 +35,7 @@ agent-memory.module.225	same answer	1 rows
 agent-memory.module.232	same answer	1 rows
 agent-memory.module.307	refused with a named fix	write.merge.node: write every label of the node's table: (:Entity:Object), (:Entity:Person)
 agent-memory.module.365	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
-agent-memory.module.386	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent-memory.module.386	refused with a named fix	write.create.node: the table preference has no property metadata: add the column, as in ALTER TABLE "preference" ADD COLUMN "metadata" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.415	refused with a named fix	write.create.node: the table fact has no property valid_from: add the column, as in ALTER TABLE "fact" ADD COLUMN "valid_from" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.431	refused with a named fix	ext.list_slice: index single elements, as in list[0], or slice in the host
 agent-memory.module.493	same answer	0 rows
@@ -46,10 +46,10 @@ agent-memory.module.645	refused with a named fix	write.set.property: the table r
 agent-memory.module.655	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 agent-memory.module.671	refused with a named fix	write.merge.node: no node table has the labels (:SchemaMigration): create it, as in CREATE TABLE "SchemaMigration"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:E
 agent-memory.module.677	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
-agent-memory.module.688	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent-memory.module.688	refused with a named fix	write.create.node: the table reasoningtrace has no property metadata: add the column, as in ALTER TABLE "reasoningtrace" ADD COLUMN "metadata" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.7	wrong	statement 1: raised SyntaxError (22:10: unexpected token `{`, expected clause) where Neo4j answered
-agent-memory.module.703	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
-agent-memory.module.71	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent-memory.module.703	same answer	0 rows
+agent-memory.module.71	same answer	1 rows
 agent-memory.module.711	refused with a named fix	write.create.node: the table reasoningstep has no property observation: add the column, as in ALTER TABLE "reasoningstep" ADD COLUMN "observation" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.727	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 agent-memory.module.797	same answer	1 rows
@@ -61,8 +61,8 @@ agent-memory.module.899	refused with a named fix	write.merge.node: write every l
 agent-memory.module.910	refused with a named fix	write.merge.node: write every label of the node's table: (:Entity:Object), (:Entity:Person)
 agent-memory.module.935	same answer	0 rows
 agent-memory.relabel_entities_query.2199	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
-cognee._execute_edge_feedback_updates.1660	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
-cognee._execute_node_feedback_updates.1637	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+cognee._execute_edge_feedback_updates.1660	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
+cognee._execute_node_feedback_updates.1637	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 cognee._write_edge_provenance.721	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
 cognee._write_node_provenance.682	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 cognee.add_edge.1222	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
@@ -77,7 +77,7 @@ cognee.remove_belongs_to_set_tags.490	refused with a named fix	read.quantifier: 
 cognee.remove_connection_to_predecessors_of.1817	same answer	0 rows
 cognee.remove_connection_to_successors_of.1846	same answer	0 rows
 cognee.set_graph_metadata.1107	refused with a named fix	write.merge.node: no node table has the labels (:GraphMetadata): create it, as in CREATE TABLE "GraphMetadata"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:DocumentChunk:__Node__), (:Entity:__Node
-cognee.update_chunk_index.558	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+cognee.update_chunk_index.558	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 graphiti.clear_data.43	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 graphiti.clear_data.47	same answer	0 rows
 graphiti.delete.72	same answer	0 rows
@@ -165,7 +165,7 @@ mem0._add_entities.478	refused with a named fix	write.multipart: end the stateme
 mem0._add_entities.527	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 mem0._add_entities.568	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 mem0._add_entities.613	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-mem0._delete_entities.423	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+mem0._delete_entities.423	same answer	1 rows
 mem0.delete_all.163	same answer	0 rows
 mem0.reset.741	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 neo4j-graphrag-python.db_cleaning_query.150	same error	SyntaxError

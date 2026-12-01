@@ -1216,6 +1216,9 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
             (ValueType::Point, _) => {
                 format!("the property {name} is a point, which is not written yet")
             }
+            (_, Certain::Is(t)) if t.is_temporal() => format!(
+                "the property {name} is declared {kind}, and the value is a date or a datetime, which only a column declared date, datetime, or localdatetime holds as one: declare the column in the mapping, or write a value of the column's type"
+            ),
             _ => format!(
                 "the property {name} is declared {kind}, and the value is of another type: write a value of that type, or convert it with toString() or toFloat()"
             ),

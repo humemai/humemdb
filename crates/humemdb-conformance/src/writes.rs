@@ -7,9 +7,10 @@
 //! row of every table as it was, and the database must pass `foreign_key_check` and
 //! `integrity_check`. See `README.md`, "Write cases".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
@@ -641,6 +642,123 @@ impl GeneratedKeys {
     }
 }
 
+/// The clock readings of one case. The recorder wrote a value that was the time of the case as
+/// `{"$now": kind}` (`stable` in `tools/record_writes.py`): a datetime, a local datetime, or a
+/// timestamp in milliseconds within 5 seconds of the case, or a text that reads as one, unless
+/// the fixture or a parameter held that very value. The judge applies the same rule to what a
+/// subject wrote and returned, so that `datetime()` and `timestamp()` compare equal to Neo4j's
+/// whatever the time was. The marker does not say that the readings of one statement are one
+/// value: a test of the database does (`one_clock_reading_for_a_whole_statement`).
+pub struct Clock {
+    /// Microseconds since 1970-01-01T00:00:00 UTC, when the case started and when it ended.
+    start: i64,
+    end: i64,
+    /// Strings of the graph before the case and of the parameters: no clock readings.
+    known: BTreeSet<String>,
+}
+
+/// The seconds, in microseconds, between the clock of the subject and the one of Neo4j.
+const SLACK: i64 = 5_000_000;
+
+fn unix_micros() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+}
+
+fn collect_strings(v: &Value, into: &mut BTreeSet<String>) {
+    match v {
+        Value::String(s) => {
+            into.insert(s.clone());
+        }
+        Value::Array(items) => items.iter().for_each(|x| collect_strings(x, into)),
+        Value::Object(map) => map.values().for_each(|x| collect_strings(x, into)),
+        _ => {}
+    }
+}
+
+impl Clock {
+    /// A clock that starts now, for a case that starts from the graph that `generated` holds.
+    pub fn start(generated: &GeneratedKeys, statements: &[Statement]) -> Clock {
+        let mut known = BTreeSet::new();
+        generated
+            .before
+            .nodes
+            .iter()
+            .chain(&generated.before.relationships)
+            .for_each(|x| collect_strings(x, &mut known));
+        statements
+            .iter()
+            .for_each(|s| collect_strings(&s.params, &mut known));
+        let now = unix_micros();
+        Clock {
+            start: now,
+            end: now,
+            known,
+        }
+    }
+
+    /// The case is over.
+    pub fn stop(&mut self) {
+        self.end = unix_micros();
+    }
+
+    fn within(&self, micros: i64) -> bool {
+        self.start - SLACK <= micros && micros <= self.end + SLACK
+    }
+
+    fn is_now(&self, text: &str) -> bool {
+        !self.known.contains(text)
+            && humemdb_cypher::temporal::epoch_micros(text).is_some_and(|m| self.within(m))
+    }
+
+    /// `v` with each clock reading in it replaced by its marker.
+    pub fn mark(&self, v: &mut Value) {
+        let kind = match &*v {
+            Value::Object(map) if map.len() == 1 => match map.iter().next() {
+                Some((tag, Value::String(text)))
+                    if matches!(tag.as_str(), "$datetime" | "$localdatetime")
+                        && self.is_now(text) =>
+                {
+                    Some(tag[1..].to_owned())
+                }
+                _ => None,
+            },
+            Value::Number(n) => n
+                .as_i64()
+                .filter(|i| self.within(i.saturating_mul(1000)))
+                .map(|_| "timestamp".to_owned()),
+            Value::String(text) => {
+                let b = text.as_bytes();
+                let dated = b.len() > 10
+                    && b[..4].iter().all(u8::is_ascii_digit)
+                    && b[4] == b'-'
+                    && b[10] == b'T';
+                (dated && self.is_now(text)).then(|| "text".to_owned())
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            *v = json!({ "$now": kind });
+            return;
+        }
+        match v {
+            Value::Array(items) => items.iter_mut().for_each(|x| self.mark(x)),
+            Value::Object(map) => map.values_mut().for_each(|x| self.mark(x)),
+            _ => {}
+        }
+    }
+
+    /// The nodes and relationships of `graph` with each clock reading replaced by its marker.
+    pub fn graph(&self, graph: &mut Graph) {
+        graph
+            .nodes
+            .iter_mut()
+            .chain(&mut graph.relationships)
+            .for_each(|x| self.mark(x));
+    }
+}
+
 /// `id()` of an entity that the statement created is a number Neo4j chose: where the recorded
 /// rows hold such an id, every id of both sides compares as an id and nothing more.
 fn mask_ids(v: &mut Value) {
@@ -683,6 +801,7 @@ fn judge_statement(
     response: &WriteResponse,
     fixture: &Fixture,
     generated: &GeneratedKeys,
+    clock: &Clock,
 ) -> (Outcome, String) {
     let mut expected = answer.expected.clone();
     let response = match response.clone() {
@@ -700,6 +819,7 @@ fn judge_statement(
             rows.iter_mut()
                 .flatten()
                 .for_each(|v| generated.value(v, &case.graph));
+            rows.iter_mut().flatten().for_each(|v| clock.mark(v));
             let sets = label_sets(&fixture.mapping);
             rows.iter_mut()
                 .flatten()
@@ -734,6 +854,7 @@ pub fn run_case(
     let db = fixture.open().map_err(fail)?;
     let before = dump(&db).map_err(fail)?;
     let generated = GeneratedKeys::of(&db, &fixture.mapping)?;
+    let mut clock = Clock::start(&generated, &case.statements);
     if case.block {
         db.execute_batch("BEGIN IMMEDIATE").map_err(fail)?;
     }
@@ -754,6 +875,7 @@ pub fn run_case(
             break;
         }
     }
+    clock.stop();
     let mut commit_failed = None;
     if case.block
         && let Err(e) = db.execute_batch("COMMIT")
@@ -772,7 +894,7 @@ pub fn run_case(
         .iter()
         .zip(&case.answers)
         .zip(&responses)
-        .map(|((s, a), r)| judge_statement(case, s, a, r, fixture, &generated))
+        .map(|((s, a), r)| judge_statement(case, s, a, r, fixture, &generated, &clock))
         .collect();
     if let Some((i, (_, why))) = judged
         .iter()
@@ -809,6 +931,7 @@ pub fn run_case(
     }
     let mut graph = export(&db, &fixture.mapping)?;
     generated.graph(&mut graph, &case.graph);
+    clock.graph(&mut graph);
     let got = graph.signature()?;
     let want = case.graph.signature()?;
     if got != want {

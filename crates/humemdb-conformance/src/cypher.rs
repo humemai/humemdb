@@ -779,7 +779,7 @@ impl Compiler {
             }
         };
         for p in &program.parameters {
-            if params.get(&p.name).is_none() {
+            if params.get(&p.name).is_none() && !humemdb_cypher::temporal::is_clock(&p.name) {
                 return Err(Response::Error {
                     class: "ParameterMissing".into(),
                     message: format!("expected parameter(s): {}", p.name),
@@ -976,6 +976,36 @@ pub(crate) fn write(
     id_columns: &[usize],
 ) -> Result<Written, Response> {
     let failed = |e: rusqlite::Error| write_error(&e, "the transaction");
+    // `datetime()` and `timestamp()`: one clock reading for the whole statement
+    let with_clock;
+    let params = if program
+        .parameters
+        .iter()
+        .any(|p| humemdb_cypher::temporal::is_clock(&p.name))
+    {
+        let millis: i64 = db
+            .query_row(humemdb_cypher::temporal::CLOCK_SQL, [], |r| r.get(0))
+            .map_err(failed)?;
+        let Some(text) = humemdb_cypher::temporal::now_text(millis * 1000) else {
+            return Err(Response::Error {
+                class: "Clock".into(),
+                message: "the clock of SQLite is outside the years 0000 to 9999".into(),
+            });
+        };
+        let mut map = params.as_object().cloned().unwrap_or_default();
+        map.insert(
+            humemdb_cypher::temporal::NOW_DATETIME.into(),
+            serde_json::json!({ "$datetime": text }),
+        );
+        map.insert(
+            humemdb_cypher::temporal::NOW_TIMESTAMP.into(),
+            serde_json::json!(millis),
+        );
+        with_clock = Value::Object(map);
+        &with_clock
+    } else {
+        params
+    };
     let own = db.is_autocommit();
     if own {
         db.execute_batch("BEGIN IMMEDIATE").map_err(failed)?;

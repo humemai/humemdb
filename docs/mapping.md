@@ -64,6 +64,8 @@ for notice in missing.notices:
 
 ```text
 []
+the label Person is not in the mapping
+the property name of p is not in the mapping
 ```
 
 ## Value types

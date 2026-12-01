@@ -66,10 +66,12 @@ query = "MATCH (e:Event) WHERE e.day >= $since RETURN e.name AS name"
 try:
     conn.cypher(query, since=since)
 except humemdb.NotSupportedError as error:
-    print(error)
+    message = str(error)
+    print(message[: message.index(" WHERE ")], "WHERE ...")  # the condition is long
 ```
 
 ```text
+not supported yet (read.temporal): to compare event.day, create the index that finds values in another form, run: CREATE INDEX "humemdb_form_event.day" ON "event"("day") WHERE ...
 ```
 
 HumemDB creates no index and rewrites no value by itself. There are up to two statements to run:
@@ -100,6 +102,12 @@ print(conn.execute("SELECT at FROM event ORDER BY id").fetchall())
 ```
 
 ```text
+running: CREATE
+[{'name': 'review'}]
+running: CREATE
+running: UPDATE
+[{'name': 'kickoff'}, {'name': 'review'}]
+[('2026-01-01T09:30:00+00:00',), ('2026-03-01T10:00:00+00:00',)]
 ```
 
 The index uses plain SQL, so other SQLite programs can keep writing the table. Each write checks the new value against the index's condition.

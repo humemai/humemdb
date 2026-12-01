@@ -55,6 +55,8 @@ print(result.data())
 ```
 
 ```text
+[{'name': 'Alan'}, {'name': 'Grace'}]
+[{'name': 'Ada', 'friends': 1}, {'name': 'Alan', 'friends': 0}, {'name': 'Grace', 'friends': 1}]
 ```
 
 ## What is refused
@@ -69,6 +71,23 @@ except humemdb.NotSupportedError as error:
 ```
 
 ```text
+not supported yet (read.var_length.unbounded): give an upper bound, at most 6, as in *1..6
+```
+
+A variable-length path needs an upper bound. The message above suggests at most 6, but that number is not a limit. HumemDB expands the path into one branch for each length (and each combination of tables), and refuses a `MATCH` with more than 64 branches. So a bound of 10 runs here and a bound of 100 does not:
+
+```python
+for hops in (10, 100):
+    query = f"MATCH (a:person {{id: 1}})-[:knows*1..{hops}]->(b:person) RETURN b.name"
+    try:
+        print(hops, "runs:", len(conn.cypher(query)), "rows")
+    except humemdb.NotSupportedError as error:
+        print(hops, "refused:", str(error).partition(")")[0].partition("(")[2])
+```
+
+```text
+10 runs: 2 rows
+100 refused: read.match.untyped_rel
 ```
 
 Each of these statements is refused, with the id shown:
@@ -101,6 +120,22 @@ for query in [
 ```
 
 ```text
+write.create.node | CREATE (p:person {name: 'Barbara'})
+write.merge.node | MERGE (p:person {id: 9})
+write.set.property | MATCH (p:person) SET p.name = 'x'
+write.remove.property | MATCH (p:person) REMOVE p.name
+write.delete | MATCH (p:person) DELETE p
+write.detach_delete | MATCH (p:person) DETACH DELETE p
+read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
+read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
+read.quantifier | RETURN any(x IN [1, 2] WHERE x = 1) AS found
+read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
+read.where.exists_subquery | MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name
+read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name
+read.union | MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n
+read.temporal | RETURN date('2026-01-01') AS day
+read.call | CALL db.labels()
+schema.show | SHOW INDEXES
 ```
 
 Not supported today:
@@ -125,6 +160,7 @@ except humemdb.ProgrammingError as error:
 ```
 
 ```text
+Neo.ClientError.Statement.ParameterMissing: expected parameter $id
 ```
 
 ## Indexes and constraints
@@ -142,6 +178,7 @@ conn.cypher("DROP INDEX person_name")
 ```
 
 ```text
+not supported yet (schema.drop.user): HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL
 ```
 
 ## Keyword and vector search
@@ -180,6 +217,8 @@ print(near.data())
 ```
 
 ```text
+[{'title': 'red apple'}]
+[{'title': 'green pear'}, {'title': 'red apple'}]
 ```
 
 How search differs from Neo4j:

@@ -212,11 +212,12 @@ def check_results(language, path, tasks, answers, expected):
             # a vector task's reference calls cosine(), which validate.py adds to SQLite and HumemDB lacks
             ok = right or ("vector" in answer["search"] and got["status"] == "error")
         elif task["op"] == "write":
-            # once built, a write over a relationship can still fail, since none is mapped (setup_gaps)
+            # once one write is built, others can still be refused
             ok = writes_built or got.get("error_type") == "NotSupportedError"
         else:
-            # most Cypher reads need what HumemDB cannot do yet; one node lookup must work
-            ok = right or tid != "K01"
+            # many Cypher reads need what HumemDB cannot do yet; one node lookup and one read over a
+            # declared relationship must work
+            ok = right or tid not in ("K01", "K02")
         if not ok:
             failures.append(f"{tid} run {run}: {json.dumps(got)[:600]}")
     if failures:

@@ -145,22 +145,21 @@ Comparison: columns by position (names are ignored), rows in order only where th
 | part | how |
 |---|---|
 | tables and data | as the prompt lists them: `id TEXT PRIMARY KEY`, vectors as JSON text, no foreign keys |
-| mapping | declared at `connect()`: every node table with its label and property types (`datetime`, and `json` for a vector) |
-| datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such node property |
+| mapping | declared at `connect()`: every node table with its label and property types (`datetime`, and `json` for a vector), and every relationship table with its type, its ends, and its property types. A relationship table is keyed by its `id`, or else by all its columns |
+| datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such property |
 | search indexes | HumemDB's `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` |
 
 In CI the reference statements stand in for the replies. Every reference SQL statement without a vector search must give the expected result. Those with one call `cosine()`, which `validate.py` adds to SQLite and HumemDB does not have, so they may be refused. While no reference Cypher write gives the expected state, which is so until writes are built, every one must be refused with `NotSupportedError`. These checks test the runner. They are not a score.
 
 ### What HumemDB cannot set up today
 
-The runner records both in `setup_gaps`, and the statements run without them. The verdicts count what follows as failures, so a score today would measure these gaps too.
+The runner records it in `setup_gaps`, and the statements run without it. The verdicts count what follows as failures, so a score today would measure this gap too.
 
 | gap | effect |
 |---|---|
-| The Python package declares node tables only, so no relationship of any schema is in the mapping | a Cypher pattern with a relationship matches nothing, with a notice. If Neo4j finds rows, the verdict is `divergence` |
-| A search index needs a node table with one integer key, and every `id` here is text | all search index commands are refused, so the Cypher search procedures find no index. SQL on the tables is not affected |
+| A search index needs a node table with one integer key, and every `id` here is text ([#238](https://github.com/humemai/humemdb/issues/238)) | all search index commands are refused, so the Cypher search procedures find no index. SQL on the tables is not affected |
 
-When the package takes relationships in a declared mapping, the runner stops and asks for them to be added to it. That changes the set digest but no prompt, and a report after such a change names both digests. Before the set is frozen, decide whether these gaps are closed first or count against HumemDB.
+A change to the runner changes the set digest but no prompt, and a report after such a change names both digests. Before the set is frozen, decide whether this gap is closed first or counts against HumemDB.
 
 ## Checks against ambiguity
 

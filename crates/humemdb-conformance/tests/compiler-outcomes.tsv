@@ -248,6 +248,12 @@ graph-ab	hunt.trim_tab_param	same answer	1 rows
 graph-ab	hunt.ltrim_tab	same answer	1 rows
 graph-ab	hunt.rtrim_newline	same answer	1 rows
 graph-ab	hunt.trim_unicode_space	same answer	1 rows
+graph-ab	hunt.where_integer	same error	TypeError
+graph-ab	hunt.lower_integer	same error	TypeError
+graph-ab	hunt.mul_string	same error	TypeError
+graph-ab	hunt.sum_strings	same error	TypeError
+graph-ab	hunt.neg_string	same error	TypeError
+graph-ab	hunt.abs_string	same error	TypeError
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

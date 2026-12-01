@@ -354,3 +354,21 @@ SELECT rtrim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8
 -- query, binds ?1=$s, ?2=$s, ?3=$s
 SELECT trim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c1", ltrim(?2, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c2", rtrim(?3, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8200, 8201, 8202, 8232, 8233, 8287, 12288)) AS "c3";
 
+-- case hunt.where_integer (fixture toy)
+-- error: TypeError
+
+-- case hunt.lower_integer (fixture toy)
+-- error: TypeError
+
+-- case hunt.mul_string (fixture toy)
+-- error: TypeError
+
+-- case hunt.sum_strings (fixture toy)
+-- error: TypeError
+
+-- case hunt.neg_string (fixture toy)
+-- error: TypeError
+
+-- case hunt.abs_string (fixture toy)
+-- error: TypeError
+

@@ -133,3 +133,195 @@ SELECT "m31"."c8" AS "c32", "m31"."c10" AS "c33" FROM (SELECT "n11"."id" AS "c3"
 -- query
 SELECT "m27"."c3" AS "c28", "m27"."c22" AS "c29", "m27"."c8" AS "c30" FROM (SELECT "r26"."message_id" AS "c3", "r26"."ok" AS "c8", "n25"."name" AS "c22" FROM "tool" AS "n25" JOIN "message_tool" AS "r26" WHERE (("r26"."message_id" IS NOT NULL) AND ("r26"."tool_id" = "n25"."id"))) AS "m27";
 
+-- case hunt.float_text (fixture toy)
+-- query
+SELECT CAST((0.1 + 0.2) AS TEXT) AS "c1";
+
+-- case hunt.case_simple_cross_type (fixture toy)
+-- query
+SELECT 'miss' AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.union_distinct (fixture toy)
+-- refused: read.union
+
+-- case hunt.collect_skips_null (fixture toy)
+-- query
+SELECT json_array_length(json_group_array("m7"."c5") FILTER (WHERE ("m7"."c5" IS NOT NULL))) AS "c8", json_array_length(json_group_array(DISTINCT "m7"."c5") FILTER (WHERE ("m7"."c5" IS NOT NULL))) AS "c9" FROM (SELECT "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7";
+
+-- case hunt.chained_comparison (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ((26 < "m7"."c5") AND ("m7"."c5" < 40));
+
+-- case hunt2.undirected_self_loop (fixture toy)
+-- query
+SELECT "m31"."c8" AS "c32", "m31"."c22" AS "c33" FROM (SELECT "r27"."a" AS "c3", "r27"."id" AS "c8", "r27"."b" AS "c22" FROM "knows" AS "r27" WHERE (("r27"."a" IS NOT NULL) AND ("r27"."b" IS NOT NULL)) UNION ALL SELECT "r30"."b" AS "c3", "r30"."id" AS "c8", "r30"."a" AS "c22" FROM "knows" AS "r30" WHERE ((("r30"."a" IS NOT NULL) AND ("r30"."b" IS NOT NULL)) AND (NOT ("r30"."a" = "r30"."b")))) AS "m31" WHERE ("m31"."c3" = 3);
+
+-- case hunt2.rel_unique_directed (fixture toy)
+-- query
+SELECT "m49"."c8" AS "c50", "m49"."c27" AS "c51" FROM (SELECT "r47"."a" AS "c3", "r47"."id" AS "c8", "r48"."id" AS "c27" FROM "knows" AS "r47" JOIN "knows" AS "r48" WHERE ((((("r47"."a" IS NOT NULL) AND ("r47"."b" IS NOT NULL)) AND ("r48"."a" IS NOT NULL)) AND ("r48"."b" = "r47"."b")) AND (NOT ("r47"."id" = "r48"."id")))) AS "m49" WHERE ("m49"."c3" = 1);
+
+-- case hunt2.rel_unique_undirected (fixture toy)
+-- query
+SELECT "m64"."c8" AS "c65", "m64"."c27" AS "c66", "m64"."c41" AS "c67" FROM (SELECT "r47"."a" AS "c3", "r47"."id" AS "c8", "r48"."id" AS "c27", "r48"."b" AS "c41" FROM "knows" AS "r47" JOIN "knows" AS "r48" WHERE ((((("r47"."a" IS NOT NULL) AND ("r47"."b" IS NOT NULL)) AND ("r48"."a" = "r47"."b")) AND ("r48"."b" IS NOT NULL)) AND (NOT ("r47"."id" = "r48"."id"))) UNION ALL SELECT "r52"."a" AS "c3", "r52"."id" AS "c8", "r53"."id" AS "c27", "r53"."a" AS "c41" FROM "knows" AS "r52" JOIN "knows" AS "r53" WHERE (((((("r52"."a" IS NOT NULL) AND ("r52"."b" IS NOT NULL)) AND ("r53"."a" IS NOT NULL)) AND ("r53"."b" = "r52"."b")) AND (NOT ("r53"."a" = "r53"."b"))) AND (NOT ("r52"."id" = "r53"."id"))) UNION ALL SELECT "r57"."b" AS "c3", "r57"."id" AS "c8", "r58"."id" AS "c27", "r58"."b" AS "c41" FROM "knows" AS "r57" JOIN "knows" AS "r58" WHERE (((((("r57"."a" IS NOT NULL) AND ("r57"."b" IS NOT NULL)) AND (NOT ("r57"."a" = "r57"."b"))) AND ("r58"."a" = "r57"."a")) AND ("r58"."b" IS NOT NULL)) AND (NOT ("r57"."id" = "r58"."id"))) UNION ALL SELECT "r62"."b" AS "c3", "r62"."id" AS "c8", "r63"."id" AS "c27", "r63"."a" AS "c41" FROM "knows" AS "r62" JOIN "knows" AS "r63" WHERE ((((((("r62"."a" IS NOT NULL) AND ("r62"."b" IS NOT NULL)) AND (NOT ("r62"."a" = "r62"."b"))) AND ("r63"."a" IS NOT NULL)) AND ("r63"."b" = "r62"."a")) AND (NOT ("r63"."a" = "r63"."b"))) AND (NOT ("r62"."id" = "r63"."id")))) AS "m64" WHERE ("m64"."c3" = 4);
+
+-- case hunt2.rel_unique_comma (fixture toy)
+-- query
+SELECT "m64"."c8" AS "c65", "m64"."c27" AS "c66" FROM (SELECT "r47"."a" AS "c3", "r47"."id" AS "c8", "r48"."id" AS "c27", "r48"."b" AS "c41" FROM "knows" AS "r47" JOIN "knows" AS "r48" WHERE ((((("r47"."a" IS NOT NULL) AND ("r47"."b" IS NOT NULL)) AND ("r48"."a" = "r47"."b")) AND ("r48"."b" IS NOT NULL)) AND (NOT ("r47"."id" = "r48"."id"))) UNION ALL SELECT "r52"."a" AS "c3", "r52"."id" AS "c8", "r53"."id" AS "c27", "r53"."a" AS "c41" FROM "knows" AS "r52" JOIN "knows" AS "r53" WHERE (((((("r52"."a" IS NOT NULL) AND ("r52"."b" IS NOT NULL)) AND ("r53"."a" IS NOT NULL)) AND ("r53"."b" = "r52"."b")) AND (NOT ("r53"."a" = "r53"."b"))) AND (NOT ("r52"."id" = "r53"."id"))) UNION ALL SELECT "r57"."b" AS "c3", "r57"."id" AS "c8", "r58"."id" AS "c27", "r58"."b" AS "c41" FROM "knows" AS "r57" JOIN "knows" AS "r58" WHERE (((((("r57"."a" IS NOT NULL) AND ("r57"."b" IS NOT NULL)) AND (NOT ("r57"."a" = "r57"."b"))) AND ("r58"."a" = "r57"."a")) AND ("r58"."b" IS NOT NULL)) AND (NOT ("r57"."id" = "r58"."id"))) UNION ALL SELECT "r62"."b" AS "c3", "r62"."id" AS "c8", "r63"."id" AS "c27", "r63"."a" AS "c41" FROM "knows" AS "r62" JOIN "knows" AS "r63" WHERE ((((((("r62"."a" IS NOT NULL) AND ("r62"."b" IS NOT NULL)) AND (NOT ("r62"."a" = "r62"."b"))) AND ("r63"."a" IS NOT NULL)) AND ("r63"."b" = "r62"."a")) AND (NOT ("r63"."a" = "r63"."b"))) AND (NOT ("r62"."id" = "r63"."id")))) AS "m64" WHERE (("m64"."c3" = 4) AND ("m64"."c41" = 4));
+
+-- case hunt2.rel_separate_match (fixture toy)
+-- query
+SELECT "m31"."c8" AS "c63", "m62"."c39" AS "c64" FROM (SELECT "r27"."a" AS "c3", "r27"."id" AS "c8", "r27"."b" AS "c20" FROM "knows" AS "r27" WHERE (("r27"."a" IS NOT NULL) AND ("r27"."b" IS NOT NULL)) UNION ALL SELECT "r30"."b" AS "c3", "r30"."id" AS "c8", "r30"."a" AS "c20" FROM "knows" AS "r30" WHERE ((("r30"."a" IS NOT NULL) AND ("r30"."b" IS NOT NULL)) AND (NOT ("r30"."a" = "r30"."b")))) AS "m31" JOIN (SELECT "r58"."a" AS "c32", "r58"."id" AS "c39", "r58"."b" AS "c53" FROM "knows" AS "r58" WHERE (("r58"."a" IS NOT NULL) AND ("r58"."b" IS NOT NULL)) UNION ALL SELECT "r61"."b" AS "c32", "r61"."id" AS "c39", "r61"."a" AS "c53" FROM "knows" AS "r61" WHERE ((("r61"."a" IS NOT NULL) AND ("r61"."b" IS NOT NULL)) AND (NOT ("r61"."a" = "r61"."b")))) AS "m62" ON ("m31"."c20" = "m62"."c32") WHERE ("m31"."c3" = 4) AND ("m62"."c53" = 4);
+
+-- case hunt2.optional_where (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c26", "m25"."c19" AS "c27" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "r24"."a" AS "c8", "r24"."b" AS "c19" FROM "knows" AS "r24" WHERE (("r24"."a" IS NOT NULL) AND ("r24"."b" IS NOT NULL))) AS "m25" ON (("m7"."c1" = "m25"."c8") AND ("m25"."c19" = 2));
+
+-- case hunt2.optional_count (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c26", count("m25"."c17") AS "c27" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "r24"."a" AS "c8", "r24"."b" AS "c17" FROM "knows" AS "r24" WHERE (("r24"."a" IS NOT NULL) AND ("r24"."b" IS NOT NULL))) AS "m25" ON ("m7"."c1" = "m25"."c8") GROUP BY "m7"."c3";
+
+-- case hunt2.optional_two (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c40", "m21"."c18" AS "c41", "m39"."c33" AS "c42" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "n19"."id" AS "c8", "n20"."name" AS "c18" FROM "person" AS "n19" JOIN "city" AS "n20" WHERE ("n19"."city_id" = "n20"."id")) AS "m21" ON ("m7"."c1" = "m21"."c8") LEFT JOIN (SELECT "r38"."a" AS "c22", "r38"."b" AS "c33" FROM "knows" AS "r38" WHERE (("r38"."a" IS NOT NULL) AND ("r38"."b" IS NOT NULL))) AS "m39" ON (("m7"."c1" = "m39"."c22") AND ("m39"."c33" = 3));
+
+-- case hunt2.optional_collect (fixture toy)
+-- query
+SELECT json_group_array("m25"."c19") FILTER (WHERE ("m25"."c19" IS NOT NULL)) AS "c26" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "r24"."a" AS "c8", "r24"."b" AS "c19" FROM "knows" AS "r24" WHERE (("r24"."a" IS NOT NULL) AND ("r24"."b" IS NOT NULL))) AS "m25" ON ("m7"."c1" = "m25"."c8") WHERE ("m7"."c3" = 5);
+
+-- case hunt2.order_nulls_asc (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY "c9" ASC NULLS LAST, "c8" ASC NULLS LAST;
+
+-- case hunt2.order_nulls_desc (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY "m7"."c5" DESC NULLS FIRST, "c8" ASC NULLS LAST;
+
+-- case hunt2.order_nulls_limit (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY "m7"."c5" ASC NULLS LAST LIMIT 1;
+
+-- case hunt2.order_alias_nulls (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY "c9" ASC NULLS LAST, "c8" ASC NULLS LAST;
+
+-- case hunt2.with_order_limit_match (fixture toy)
+-- query
+SELECT "w13"."c10" AS "c32", "m31"."c25" AS "c33" FROM (SELECT "m7"."c1" AS "c8", "m7"."c3" AS "c10" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" ORDER BY "c10" ASC NULLS LAST LIMIT 2) AS "w13" JOIN (SELECT "r30"."a" AS "c14", "r30"."b" AS "c25" FROM "knows" AS "r30" WHERE (("r30"."a" IS NOT NULL) AND ("r30"."b" IS NOT NULL))) AS "m31" ON ("w13"."c8" = "m31"."c14");
+
+-- case hunt2.with_agg_where (fixture toy)
+-- query
+SELECT "w25"."c21" AS "c26", "w25"."c24" AS "c27" FROM (SELECT "m18"."c1" AS "c19", "m18"."c2" AS "c20", "m18"."c3" AS "c21", "m18"."c4" AS "c22", "m18"."c5" AS "c23", count("m18"."c10") AS "c24" FROM (SELECT "n15"."id" AS "c1", '["Person"]' AS "c2", "n15"."id" AS "c3", "n15"."name" AS "c4", "n15"."age" AS "c5", "r17"."b" AS "c10" FROM "person" AS "n15" JOIN "knows" AS "r17" WHERE (("r17"."a" = "n15"."id") AND ("r17"."b" IS NOT NULL))) AS "m18" GROUP BY "m18"."c1", "m18"."c2", "m18"."c3", "m18"."c4", "m18"."c5") AS "w25" WHERE ("w25"."c24" > 1);
+
+-- case hunt2.with_distinct (fixture toy)
+-- query
+SELECT count(*) AS "c25" FROM (SELECT DISTINCT "m18"."c10" AS "c19", "m18"."c11" AS "c20", "m18"."c12" AS "c21", "m18"."c13" AS "c22", "m18"."c14" AS "c23" FROM (SELECT "n16"."id" AS "c10", '["Person"]' AS "c11", "n16"."id" AS "c12", "n16"."name" AS "c13", "n16"."age" AS "c14" FROM "person" AS "n16" JOIN "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" = "n16"."id"))) AS "m18") AS "w24";
+
+-- case hunt2.with_shadow (fixture toy)
+-- query
+SELECT DISTINCT "w24"."c21" AS "c25" FROM (SELECT "m18"."c12" AS "c21" FROM (SELECT "r17"."a" AS "c3", "r17"."b" AS "c12" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL))) AS "m18" WHERE ("m18"."c3" = 1)) AS "w24";
+
+-- case hunt2.varlen_zero (fixture toy)
+-- query
+SELECT "m16"."c8" AS "c17" FROM (SELECT "n11"."id" AS "c3", "n12"."id" AS "c8" FROM "person" AS "n11" JOIN "person" AS "n12" WHERE ("n11"."id" = "n12"."id") UNION ALL SELECT "r15"."a" AS "c3", "r15"."b" AS "c8" FROM "knows" AS "r15" WHERE (("r15"."a" IS NOT NULL) AND ("r15"."b" IS NOT NULL))) AS "m16" WHERE ("m16"."c3" = 5);
+
+-- case hunt2.varlen_two_paths (fixture toy)
+-- query
+SELECT "m16"."c8" AS "c17" FROM (SELECT "r14"."a" AS "c3", "r15"."b" AS "c8" FROM "knows" AS "r14" JOIN "knows" AS "r15" WHERE ((((("r14"."a" IS NOT NULL) AND ("r14"."b" IS NOT NULL)) AND ("r15"."a" = "r14"."b")) AND ("r15"."b" IS NOT NULL)) AND (NOT ("r14"."id" = "r15"."id")))) AS "m16" WHERE ("m16"."c3" = 4);
+
+-- case hunt2.varlen_self_loop (fixture toy)
+-- query
+SELECT "m16"."c8" AS "c17" FROM (SELECT "r14"."a" AS "c3", "r15"."b" AS "c8" FROM "knows" AS "r14" JOIN "knows" AS "r15" WHERE ((((("r14"."a" IS NOT NULL) AND ("r14"."b" IS NOT NULL)) AND ("r15"."a" = "r14"."b")) AND ("r15"."b" IS NOT NULL)) AND (NOT ("r14"."id" = "r15"."id")))) AS "m16" WHERE ("m16"."c3" = 3);
+
+-- case hunt2.varlen_one_one (fixture toy)
+-- query
+SELECT "m14"."c8" AS "c15" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FROM "knows" AS "r13" WHERE (("r13"."a" IS NOT NULL) AND ("r13"."b" IS NOT NULL))) AS "m14" WHERE ("m14"."c3" = 1);
+
+-- case hunt2.varlen_undirected_loop (fixture toy)
+-- query
+SELECT "m17"."c8" AS "c18" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FROM "knows" AS "r13" WHERE (("r13"."a" IS NOT NULL) AND ("r13"."b" IS NOT NULL)) UNION ALL SELECT "r16"."b" AS "c3", "r16"."a" AS "c8" FROM "knows" AS "r16" WHERE ((("r16"."a" IS NOT NULL) AND ("r16"."b" IS NOT NULL)) AND (NOT ("r16"."a" = "r16"."b")))) AS "m17" WHERE ("m17"."c3" = 3);
+
+-- case hunt2.distinct_order_limit (fixture toy)
+-- query
+SELECT "m18"."c12" AS "c19" FROM (SELECT "r17"."b" AS "c12" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL))) AS "m18" GROUP BY ("m18"."c12" IS NULL), "m18"."c12" ORDER BY ("m18"."c12" IS NULL) DESC, "m18"."c12" DESC LIMIT 2;
+
+-- case hunt2.agg_skip (fixture toy)
+-- query
+SELECT count(*) AS "c8" FROM (SELECT 1 FROM "person" AS "n6") AS "m7" LIMIT -1 OFFSET 1;
+
+-- case hunt2.alias_quote (fixture toy)
+-- query
+SELECT "m7"."c4" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt2.undirected_any_count (fixture toy)
+-- query
+SELECT count(*) AS "c24" FROM (SELECT "r17"."a" AS "c3" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL)) UNION ALL SELECT "r20"."b" AS "c3" FROM "knows" AS "r20" WHERE ((("r20"."a" IS NOT NULL) AND ("r20"."b" IS NOT NULL)) AND (NOT ("r20"."a" = "r20"."b"))) UNION ALL SELECT "n21"."id" AS "c3" FROM "person" AS "n21" WHERE ("n21"."city_id" IS NOT NULL)) AS "m23" WHERE ("m23"."c3" = 3);
+
+-- case hunt2.varlen_backward (fixture toy)
+-- query
+SELECT "m16"."c8" AS "c17" FROM (SELECT "r14"."b" AS "c3", "r15"."a" AS "c8" FROM "knows" AS "r14" JOIN "knows" AS "r15" WHERE ((((("r14"."a" IS NOT NULL) AND ("r14"."b" IS NOT NULL)) AND ("r15"."a" IS NOT NULL)) AND ("r15"."b" = "r14"."a")) AND (NOT ("r14"."id" = "r15"."id")))) AS "m16" WHERE ("m16"."c3" = 2);
+
+-- case hunt2.varlen_undirected_two (fixture toy)
+-- query
+SELECT "m31"."c8" AS "c32" FROM (SELECT "r14"."a" AS "c3", "r15"."b" AS "c8" FROM "knows" AS "r14" JOIN "knows" AS "r15" WHERE ((((("r14"."a" IS NOT NULL) AND ("r14"."b" IS NOT NULL)) AND ("r15"."a" = "r14"."b")) AND ("r15"."b" IS NOT NULL)) AND (NOT ("r14"."id" = "r15"."id"))) UNION ALL SELECT "r19"."a" AS "c3", "r20"."a" AS "c8" FROM "knows" AS "r19" JOIN "knows" AS "r20" WHERE (((((("r19"."a" IS NOT NULL) AND ("r19"."b" IS NOT NULL)) AND ("r20"."a" IS NOT NULL)) AND ("r20"."b" = "r19"."b")) AND (NOT ("r20"."a" = "r20"."b"))) AND (NOT ("r19"."id" = "r20"."id"))) UNION ALL SELECT "r24"."b" AS "c3", "r25"."b" AS "c8" FROM "knows" AS "r24" JOIN "knows" AS "r25" WHERE (((((("r24"."a" IS NOT NULL) AND ("r24"."b" IS NOT NULL)) AND (NOT ("r24"."a" = "r24"."b"))) AND ("r25"."a" = "r24"."a")) AND ("r25"."b" IS NOT NULL)) AND (NOT ("r24"."id" = "r25"."id"))) UNION ALL SELECT "r29"."b" AS "c3", "r30"."a" AS "c8" FROM "knows" AS "r29" JOIN "knows" AS "r30" WHERE ((((((("r29"."a" IS NOT NULL) AND ("r29"."b" IS NOT NULL)) AND (NOT ("r29"."a" = "r29"."b"))) AND ("r30"."a" IS NOT NULL)) AND ("r30"."b" = "r29"."a")) AND (NOT ("r30"."a" = "r30"."b"))) AND (NOT ("r29"."id" = "r30"."id")))) AS "m31" WHERE ("m31"."c3" = 4);
+
+-- case hunt2.varlen_undirected_loop_two (fixture toy)
+-- query
+SELECT "m31"."c8" AS "c32" FROM (SELECT "r14"."a" AS "c3", "r15"."b" AS "c8" FROM "knows" AS "r14" JOIN "knows" AS "r15" WHERE ((((("r14"."a" IS NOT NULL) AND ("r14"."b" IS NOT NULL)) AND ("r15"."a" = "r14"."b")) AND ("r15"."b" IS NOT NULL)) AND (NOT ("r14"."id" = "r15"."id"))) UNION ALL SELECT "r19"."a" AS "c3", "r20"."a" AS "c8" FROM "knows" AS "r19" JOIN "knows" AS "r20" WHERE (((((("r19"."a" IS NOT NULL) AND ("r19"."b" IS NOT NULL)) AND ("r20"."a" IS NOT NULL)) AND ("r20"."b" = "r19"."b")) AND (NOT ("r20"."a" = "r20"."b"))) AND (NOT ("r19"."id" = "r20"."id"))) UNION ALL SELECT "r24"."b" AS "c3", "r25"."b" AS "c8" FROM "knows" AS "r24" JOIN "knows" AS "r25" WHERE (((((("r24"."a" IS NOT NULL) AND ("r24"."b" IS NOT NULL)) AND (NOT ("r24"."a" = "r24"."b"))) AND ("r25"."a" = "r24"."a")) AND ("r25"."b" IS NOT NULL)) AND (NOT ("r24"."id" = "r25"."id"))) UNION ALL SELECT "r29"."b" AS "c3", "r30"."a" AS "c8" FROM "knows" AS "r29" JOIN "knows" AS "r30" WHERE ((((((("r29"."a" IS NOT NULL) AND ("r29"."b" IS NOT NULL)) AND (NOT ("r29"."a" = "r29"."b"))) AND ("r30"."a" IS NOT NULL)) AND ("r30"."b" = "r29"."a")) AND (NOT ("r30"."a" = "r30"."b"))) AND (NOT ("r29"."id" = "r30"."id")))) AS "m31" WHERE ("m31"."c3" = 3);
+
+-- case hunt2.varlen_and_fixed_unique (fixture toy)
+-- query
+SELECT "m106"."c8" AS "c107" FROM (SELECT "r33"."a" AS "c3", "r33"."b" AS "c8", "r34"."b" AS "c27" FROM "knows" AS "r33" JOIN "knows" AS "r34" WHERE ((((("r33"."a" IS NOT NULL) AND ("r33"."b" IS NOT NULL)) AND ("r34"."a" = "r33"."b")) AND ("r34"."b" IS NOT NULL)) AND (NOT ("r33"."id" = "r34"."id"))) UNION ALL SELECT "r38"."a" AS "c3", "r38"."b" AS "c8", "r39"."a" AS "c27" FROM "knows" AS "r38" JOIN "knows" AS "r39" WHERE (((((("r38"."a" IS NOT NULL) AND ("r38"."b" IS NOT NULL)) AND ("r39"."a" IS NOT NULL)) AND ("r39"."b" = "r38"."b")) AND (NOT ("r39"."a" = "r39"."b"))) AND (NOT ("r38"."id" = "r39"."id"))) UNION ALL SELECT "r43"."b" AS "c3", "r43"."a" AS "c8", "r44"."b" AS "c27" FROM "knows" AS "r43" JOIN "knows" AS "r44" WHERE (((((("r43"."a" IS NOT NULL) AND ("r43"."b" IS NOT NULL)) AND (NOT ("r43"."a" = "r43"."b"))) AND ("r44"."a" = "r43"."a")) AND ("r44"."b" IS NOT NULL)) AND (NOT ("r43"."id" = "r44"."id"))) UNION ALL SELECT "r48"."b" AS "c3", "r48"."a" AS "c8", "r49"."a" AS "c27" FROM "knows" AS "r48" JOIN "knows" AS "r49" WHERE ((((((("r48"."a" IS NOT NULL) AND ("r48"."b" IS NOT NULL)) AND (NOT ("r48"."a" = "r48"."b"))) AND ("r49"."a" IS NOT NULL)) AND ("r49"."b" = "r48"."a")) AND (NOT ("r49"."a" = "r49"."b"))) AND (NOT ("r48"."id" = "r49"."id"))) UNION ALL SELECT "r54"."a" AS "c3", "r55"."b" AS "c8", "r56"."b" AS "c27" FROM "knows" AS "r54" JOIN "knows" AS "r55" JOIN "knows" AS "r56" WHERE ((((((((("r54"."a" IS NOT NULL) AND ("r54"."b" IS NOT NULL)) AND ("r55"."a" = "r54"."b")) AND ("r55"."b" IS NOT NULL)) AND ("r56"."a" = "r55"."b")) AND ("r56"."b" IS NOT NULL)) AND (NOT ("r54"."id" = "r55"."id"))) AND (NOT ("r54"."id" = "r56"."id"))) AND (NOT ("r55"."id" = "r56"."id"))) UNION ALL SELECT "r61"."a" AS "c3", "r62"."b" AS "c8", "r63"."a" AS "c27" FROM "knows" AS "r61" JOIN "knows" AS "r62" JOIN "knows" AS "r63" WHERE (((((((((("r61"."a" IS NOT NULL) AND ("r61"."b" IS NOT NULL)) AND ("r62"."a" = "r61"."b")) AND ("r62"."b" IS NOT NULL)) AND ("r63"."a" IS NOT NULL)) AND ("r63"."b" = "r62"."b")) AND (NOT ("r63"."a" = "r63"."b"))) AND (NOT ("r61"."id" = "r62"."id"))) AND (NOT ("r61"."id" = "r63"."id"))) AND (NOT ("r62"."id" = "r63"."id"))) UNION ALL SELECT "r68"."a" AS "c3", "r69"."a" AS "c8", "r70"."b" AS "c27" FROM "knows" AS "r68" JOIN "knows" AS "r69" JOIN "knows" AS "r70" WHERE (((((((((("r68"."a" IS NOT NULL) AND ("r68"."b" IS NOT NULL)) AND ("r69"."a" IS NOT NULL)) AND ("r69"."b" = "r68"."b")) AND (NOT ("r69"."a" = "r69"."b"))) AND ("r70"."a" = "r69"."a")) AND ("r70"."b" IS NOT NULL)) AND (NOT ("r68"."id" = "r69"."id"))) AND (NOT ("r68"."id" = "r70"."id"))) AND (NOT ("r69"."id" = "r70"."id"))) UNION ALL SELECT "r75"."a" AS "c3", "r76"."a" AS "c8", "r77"."a" AS "c27" FROM "knows" AS "r75" JOIN "knows" AS "r76" JOIN "knows" AS "r77" WHERE ((((((((((("r75"."a" IS NOT NULL) AND ("r75"."b" IS NOT NULL)) AND ("r76"."a" IS NOT NULL)) AND ("r76"."b" = "r75"."b")) AND (NOT ("r76"."a" = "r76"."b"))) AND ("r77"."a" IS NOT NULL)) AND ("r77"."b" = "r76"."a")) AND (NOT ("r77"."a" = "r77"."b"))) AND (NOT ("r75"."id" = "r76"."id"))) AND (NOT ("r75"."id" = "r77"."id"))) AND (NOT ("r76"."id" = "r77"."id"))) UNION ALL SELECT "r82"."b" AS "c3", "r83"."b" AS "c8", "r84"."b" AS "c27" FROM "knows" AS "r82" JOIN "knows" AS "r83" JOIN "knows" AS "r84" WHERE (((((((((("r82"."a" IS NOT NULL) AND ("r82"."b" IS NOT NULL)) AND (NOT ("r82"."a" = "r82"."b"))) AND ("r83"."a" = "r82"."a")) AND ("r83"."b" IS NOT NULL)) AND ("r84"."a" = "r83"."b")) AND ("r84"."b" IS NOT NULL)) AND (NOT ("r82"."id" = "r83"."id"))) AND (NOT ("r82"."id" = "r84"."id"))) AND (NOT ("r83"."id" = "r84"."id"))) UNION ALL SELECT "r89"."b" AS "c3", "r90"."b" AS "c8", "r91"."a" AS "c27" FROM "knows" AS "r89" JOIN "knows" AS "r90" JOIN "knows" AS "r91" WHERE ((((((((((("r89"."a" IS NOT NULL) AND ("r89"."b" IS NOT NULL)) AND (NOT ("r89"."a" = "r89"."b"))) AND ("r90"."a" = "r89"."a")) AND ("r90"."b" IS NOT NULL)) AND ("r91"."a" IS NOT NULL)) AND ("r91"."b" = "r90"."b")) AND (NOT ("r91"."a" = "r91"."b"))) AND (NOT ("r89"."id" = "r90"."id"))) AND (NOT ("r89"."id" = "r91"."id"))) AND (NOT ("r90"."id" = "r91"."id"))) UNION ALL SELECT "r96"."b" AS "c3", "r97"."a" AS "c8", "r98"."b" AS "c27" FROM "knows" AS "r96" JOIN "knows" AS "r97" JOIN "knows" AS "r98" WHERE ((((((((((("r96"."a" IS NOT NULL) AND ("r96"."b" IS NOT NULL)) AND (NOT ("r96"."a" = "r96"."b"))) AND ("r97"."a" IS NOT NULL)) AND ("r97"."b" = "r96"."a")) AND (NOT ("r97"."a" = "r97"."b"))) AND ("r98"."a" = "r97"."a")) AND ("r98"."b" IS NOT NULL)) AND (NOT ("r96"."id" = "r97"."id"))) AND (NOT ("r96"."id" = "r98"."id"))) AND (NOT ("r97"."id" = "r98"."id"))) UNION ALL SELECT "r103"."b" AS "c3", "r104"."a" AS "c8", "r105"."a" AS "c27" FROM "knows" AS "r103" JOIN "knows" AS "r104" JOIN "knows" AS "r105" WHERE (((((((((((("r103"."a" IS NOT NULL) AND ("r103"."b" IS NOT NULL)) AND (NOT ("r103"."a" = "r103"."b"))) AND ("r104"."a" IS NOT NULL)) AND ("r104"."b" = "r103"."a")) AND (NOT ("r104"."a" = "r104"."b"))) AND ("r105"."a" IS NOT NULL)) AND ("r105"."b" = "r104"."a")) AND (NOT ("r105"."a" = "r105"."b"))) AND (NOT ("r103"."id" = "r104"."id"))) AND (NOT ("r103"."id" = "r105"."id"))) AND (NOT ("r104"."id" = "r105"."id")))) AS "m106" WHERE (("m106"."c3" = 4) AND ("m106"."c27" = 4));
+
+-- case hunt2.all_nodes_count_id (fixture toy)
+-- refused: read.match.unlabeled
+
+-- case hunt2.all_nodes_equal (fixture toy)
+-- refused: read.match.unlabeled
+
+-- case hunt2.all_nodes_order_limit (fixture toy)
+-- refused: read.match.unlabeled
+
+-- case hunt2.all_nodes_distinct_order (fixture toy)
+-- refused: read.match.unlabeled
+
+-- case hunt2.all_nodes_skip_limit (fixture toy)
+-- refused: read.match.unlabeled
+
+-- case hunt2.all_nodes_min_max (fixture toy)
+-- refused: read.match.unlabeled
+
+-- case hunt2.city_undirected_any (fixture toy)
+-- query
+SELECT "m14"."c9" AS "c15" FROM (SELECT "n13"."city_id" AS "c3", "n13"."id" AS "c9" FROM "person" AS "n13" WHERE ("n13"."city_id" IS NOT NULL)) AS "m14" WHERE ("m14"."c3" = 1);
+
+-- case hunt2.optional_where_outer (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c22", "m21"."c18" AS "c23" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "n19"."id" AS "c8", "n20"."name" AS "c18" FROM "person" AS "n19" JOIN "city" AS "n20" WHERE ("n19"."city_id" = "n20"."id")) AS "m21" ON (("m7"."c1" = "m21"."c8") AND ("m7"."c5" > 30));
+
+-- case hunt2.with_agg_order_limit (fixture toy)
+-- query
+SELECT "w25"."c21" AS "c26", "w25"."c24" AS "c27" FROM (SELECT "m18"."c10" AS "c19", "m18"."c11" AS "c20", "m18"."c12" AS "c21", "m18"."c13" AS "c22", "m18"."c14" AS "c23", count(*) AS "c24" FROM (SELECT "n16"."id" AS "c10", '["Person"]' AS "c11", "n16"."id" AS "c12", "n16"."name" AS "c13", "n16"."age" AS "c14" FROM "person" AS "n16" JOIN "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" = "n16"."id"))) AS "m18" GROUP BY "m18"."c10", "m18"."c11", "m18"."c12", "m18"."c13", "m18"."c14" ORDER BY "c24" DESC NULLS FIRST, "c21" ASC NULLS LAST LIMIT 1) AS "w25";
+
+-- case hunt2.same_node_directed (fixture toy)
+-- query
+SELECT "m22"."c8" AS "c23" FROM (SELECT "r21"."id" AS "c8" FROM "knows" AS "r21" WHERE (("r21"."a" IS NOT NULL) AND ("r21"."b" = "r21"."a"))) AS "m22";
+
+-- case hunt2.same_node_undirected (fixture toy)
+-- query
+SELECT "m24"."c8" AS "c25" FROM (SELECT "r21"."id" AS "c8" FROM "knows" AS "r21" WHERE (("r21"."a" IS NOT NULL) AND ("r21"."b" = "r21"."a")) UNION ALL SELECT "r23"."id" AS "c8" FROM "knows" AS "r23" WHERE ((("r23"."a" IS NOT NULL) AND ("r23"."b" = "r23"."a")) AND (NOT ("r23"."a" = "r23"."b")))) AS "m24";
+
+-- case hunt2.in_with_null (fixture toy)
+-- query
+SELECT (NULL IN (1, 2)) AS "c1", (3 IN (1, NULL)) AS "c2", (1 IN (1, NULL)) AS "c3";
+
+-- case hunt2.optional_first (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT 1) AS "unit" LEFT JOIN (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" ON ("m7"."c3" = 99);
+
+-- case hunt2.empty_agg_grouped (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", count(*) AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 99) GROUP BY "m7"."c3";
+
+-- case hunt2.list_concat (fixture toy)
+-- refused: read.map_list
+

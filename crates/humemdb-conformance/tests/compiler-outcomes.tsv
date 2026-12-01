@@ -191,11 +191,56 @@ graph-ab	own.s12	same answer	2 rows
 graph-ab	own.s13	same answer	5 rows
 graph-ab	own.s14	same answer	1 rows
 graph-ab	own.used	same answer	1 rows
-graph-ab	hunt.float_text	same answer	
-graph-ab	hunt.case_simple_cross_type	same answer	
-graph-ab	hunt.union_distinct	refused with a named fix	
-graph-ab	hunt.collect_skips_null	same answer	
-graph-ab	hunt.chained_comparison	same answer	
+graph-ab	hunt.float_text	same answer	1 rows
+graph-ab	hunt.case_simple_cross_type	same answer	1 rows
+graph-ab	hunt.union_distinct	refused with a named fix	read.union: run each part as its own query
+graph-ab	hunt.collect_skips_null	same answer	1 rows
+graph-ab	hunt.chained_comparison	same answer	2 rows
+graph-ab	hunt2.undirected_self_loop	same answer	3 rows
+graph-ab	hunt2.rel_unique_directed	same answer	2 rows
+graph-ab	hunt2.rel_unique_undirected	same answer	4 rows
+graph-ab	hunt2.rel_unique_comma	same answer	0 rows
+graph-ab	hunt2.rel_separate_match	same answer	1 rows
+graph-ab	hunt2.optional_where	same answer	7 rows
+graph-ab	hunt2.optional_count	same answer	6 rows
+graph-ab	hunt2.optional_two	same answer	6 rows
+graph-ab	hunt2.optional_collect	same answer	1 rows
+graph-ab	hunt2.order_nulls_asc	same answer	6 rows
+graph-ab	hunt2.order_nulls_desc	same answer	6 rows
+graph-ab	hunt2.order_nulls_limit	same answer	1 rows
+graph-ab	hunt2.order_alias_nulls	same answer	6 rows
+graph-ab	hunt2.with_order_limit_match	same answer	4 rows
+graph-ab	hunt2.with_agg_where	same answer	3 rows
+graph-ab	hunt2.with_distinct	same answer	1 rows
+graph-ab	hunt2.with_shadow	same answer	1 rows
+graph-ab	hunt2.varlen_zero	same answer	1 rows
+graph-ab	hunt2.varlen_two_paths	same answer	2 rows
+graph-ab	hunt2.varlen_self_loop	same answer	3 rows
+graph-ab	hunt2.varlen_one_one	same answer	2 rows
+graph-ab	hunt2.varlen_undirected_loop	same answer	3 rows
+graph-ab	hunt2.distinct_order_limit	same answer	2 rows
+graph-ab	hunt2.agg_skip	same answer	0 rows
+graph-ab	hunt2.alias_quote	same answer	1 rows
+graph-ab	hunt2.undirected_any_count	same answer	1 rows
+graph-ab	hunt2.varlen_backward	same answer	6 rows
+graph-ab	hunt2.varlen_undirected_two	same answer	4 rows
+graph-ab	hunt2.varlen_undirected_loop_two	same answer	9 rows
+graph-ab	hunt2.varlen_and_fixed_unique	same answer	0 rows
+graph-ab	hunt2.all_nodes_count_id	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+graph-ab	hunt2.all_nodes_equal	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+graph-ab	hunt2.all_nodes_order_limit	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+graph-ab	hunt2.all_nodes_distinct_order	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+graph-ab	hunt2.all_nodes_skip_limit	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+graph-ab	hunt2.all_nodes_min_max	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+graph-ab	hunt2.city_undirected_any	same answer	2 rows
+graph-ab	hunt2.optional_where_outer	same answer	6 rows
+graph-ab	hunt2.with_agg_order_limit	same answer	1 rows
+graph-ab	hunt2.same_node_directed	same answer	1 rows
+graph-ab	hunt2.same_node_undirected	same answer	1 rows
+graph-ab	hunt2.in_with_null	same answer	1 rows
+graph-ab	hunt2.optional_first	same answer	1 rows
+graph-ab	hunt2.empty_agg_grouped	same answer	0 rows
+graph-ab	hunt2.list_concat	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

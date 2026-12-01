@@ -15,7 +15,6 @@ const DATA: &str =
     (6, 'Carl', 'carl', 'Carl'), (7, NULL, NULL, NULL);";
 
 #[test]
-#[ignore = "#235: a COLLATE column answers wrong rows until it is fixed"]
 fn a_collate_column_answers_as_neo4j_does_or_is_refused() {
     let property = |n: &str, t: &str| json!({"name": n, "column": n, "type": t});
     let fixture = Fixture {

@@ -1715,7 +1715,7 @@ impl Resolver<'_> {
             }
             B::Divide | B::Modulo
                 if matches!(b, Expr::Float(f) if *f == 0.0)
-                    || (matches!(op, B::Divide) && matches!(b, Expr::Int(0)) && ta == Type::Float) =>
+                    || (matches!(b, Expr::Int(0)) && ta == Type::Float) =>
             {
                 Err(self.refuse(
                     "read.functions.scalar",
@@ -1738,9 +1738,7 @@ impl Resolver<'_> {
                 "compare values of one type: convert one side with toInteger(), toFloat() or toString()",
             )),
             B::Divide | B::Modulo
-                if matches!(b, Expr::Int(0))
-                    && (matches!(op, B::Modulo) || ta != Type::Float)
-                    && ta != Type::Null =>
+                if matches!(b, Expr::Int(0)) && ta != Type::Float && ta != Type::Null =>
             {
                 Err(self.semantic(
                     "ArithmeticError",
@@ -2474,6 +2472,8 @@ pub(crate) mod tests {
         }
         assert_eq!(code("WITH 123 AS x RETURN x.num"), "TypeError");
         assert_eq!(refused("RETURN 0.0 / 0.0 = 1").0, "read.functions.scalar");
+        // Neo4j answers NaN, which SQLite cannot hold
+        assert_eq!(refused("RETURN 5.5 % 0 AS m").0, "read.functions.scalar");
         assert_eq!(refused("RETURN [1, 0] >= [1]").0, "read.where");
         assert_eq!(
             refused("UNWIND [1, 'a', [1]] AS x RETURN x").0,

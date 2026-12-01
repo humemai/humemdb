@@ -455,6 +455,12 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
 }
 
 /// Resolve `query` (parsed from `text`) against `mapping`.
+/// A type that no arithmetic takes (a string or a boolean), as far as the mapping or the query
+/// says.
+fn not_number(t: &Type) -> bool {
+    matches!(t, Type::String | Type::Boolean)
+}
+
 pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Bound, Error> {
     let mut r = Resolver {
         text,
@@ -795,7 +801,9 @@ impl Resolver<'_> {
     fn match_clause(&mut self, mc: &ast::Match) -> Result<Clause, Error> {
         let (paths, mut filter) = self.bind_paths(&mc.patterns, false)?;
         if let Some(w) = &mc.where_clause {
-            filter.push(self.expr(w, false)?);
+            let f = self.expr(w, false)?;
+            self.predicate(&f, w.span)?;
+            filter.push(f);
         }
         Ok(Clause::Match {
             optional: mc.optional,
@@ -1333,6 +1341,7 @@ impl Resolver<'_> {
                     }
                 }
                 let f = self.expr(w, false)?;
+                self.predicate(&f, w.span)?;
                 for (v, h, name) in extra {
                     self.scope.remove(&name);
                     if mentions(&f, h) {
@@ -1472,6 +1481,16 @@ impl Resolver<'_> {
                 let x = self.boxed(x, agg)?;
                 if matches!(op, UnaryOp::Not) {
                     self.boolean_operand(&x, e.span)?;
+                } else {
+                    let t = type_of(self.m, &self.vars, &x);
+                    if not_number(&t) {
+                        return Err(self.type_error(
+                            "unary - and + take a number",
+                            &t,
+                            "convert it with toInteger() or toFloat()",
+                            e.span,
+                        ));
+                    }
                 }
                 Expr::Unary(*op, x)
             }
@@ -1567,6 +1586,30 @@ impl Resolver<'_> {
         ))
     }
 
+    /// The predicate of a `WHERE` takes a boolean: a number or a string there is Neo4j's
+    /// `TypeError` ("Don't know how to treat that as a predicate"), where SQLite would take a
+    /// number other than 0 as true.
+    fn predicate(&self, x: &Expr, span: Span) -> Result<(), Error> {
+        let t = type_of(self.m, &self.vars, x);
+        if matches!(t, Type::Integer | Type::Float | Type::String) {
+            return Err(self.type_error(
+                "WHERE takes a boolean",
+                &t,
+                "compare the value, as in WHERE x IS NOT NULL or WHERE x <> 0",
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    /// An operand whose type the mapping or the query gives and that the operator or function
+    /// never takes. Neo4j raises `TypeError` when it meets such a value, where SQLite reads text
+    /// as 0 and a number as text; it is raised when compiling, since every value of that type
+    /// would raise it, so the message names the conversion that makes the statement run.
+    fn type_error(&self, what: &str, t: &Type, fix: &str, span: Span) -> Error {
+        self.semantic("TypeError", format!("{what}, not a {t:?}: {fix}"), span)
+    }
+
     fn no_aggregate(&self, span: Span) -> Error {
         self.semantic(
             "SyntaxError",
@@ -1650,6 +1693,17 @@ impl Resolver<'_> {
                 span,
                 "use a literal integer exponent from 0 to 16, or compute the power in the host",
             )),
+            B::Subtract | B::Multiply | B::Divide | B::Modulo | B::Power
+                if not_number(&ta) || not_number(&tb) =>
+            {
+                let t = if not_number(&ta) { &ta } else { &tb };
+                Err(self.type_error(
+                    "-, *, /, % and ^ take numbers",
+                    t,
+                    "convert the operand with toInteger() or toFloat()",
+                    span,
+                ))
+            }
             B::Add | B::Subtract | B::Multiply | B::Divide | B::Modulo
                 if ta.is_json() || tb.is_json() =>
             {
@@ -1779,6 +1833,15 @@ impl Resolver<'_> {
             let arg = self.expr(&args[0], false);
             self.in_aggregate = outer;
             let arg = arg?;
+            let t = type_of(self.m, &self.vars, &arg);
+            if matches!(a, Agg::Sum | Agg::Avg) && not_number(&t) {
+                return Err(self.type_error(
+                    &format!("{}() takes numbers", name.text),
+                    &t,
+                    &format!("convert them, as in {}(toInteger(x))", name.text),
+                    span,
+                ));
+            }
             if matches!(a, Agg::Min | Agg::Max)
                 && matches!(
                     type_of(self.m, &self.vars, &arg),
@@ -1849,6 +1912,27 @@ impl Resolver<'_> {
             ) && type_of(self.m, &self.vars, &args[0]).is_json()
             {
                 return Err(self.refuse("read.functions.scalar", span, FUNCTION_FIX));
+            }
+            let t = type_of(self.m, &self.vars, &args[0]);
+            if matches!(
+                f,
+                Func::ToLower | Func::ToUpper | Func::Trim | Func::LTrim | Func::RTrim
+            ) && matches!(t, Type::Integer | Type::Float | Type::Boolean)
+            {
+                return Err(self.type_error(
+                    &format!("{}() takes a string", name.text),
+                    &t,
+                    &format!("convert it, as in {}(toString(x))", name.text),
+                    span,
+                ));
+            }
+            if f == Func::Abs && not_number(&t) {
+                return Err(self.type_error(
+                    "abs() takes a number",
+                    &t,
+                    "convert it, as in abs(toInteger(x))",
+                    span,
+                ));
             }
             if matches!(f, Func::ToInteger | Func::ToFloat)
                 && type_of(self.m, &self.vars, &args[0]) == Type::String

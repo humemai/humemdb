@@ -16,6 +16,12 @@ concurrency:
   group: components-${{ github.ref }}
   cancel-in-progress: true
 
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
 jobs:
   page:
     runs-on: ubuntu-latest

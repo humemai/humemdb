@@ -1,26 +1,29 @@
-//! Writes: `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` (#48).
+//! Writes: `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` (#48).
 //!
 //! A statement is read in full before it writes. Its [`Program`] holds the rows of the reading
 //! part, with the keys and values that the writes need, in the temporary table [`HELD`]; checks
 //! the values against the types the mapping declares; runs each writing clause over the held rows,
-//! one row at a time ([`create`], [`set`]); reads what was written back; and runs the `RETURN`
+//! one row at a time ([`create`], [`merge`], [`set`]); reads what was written back; and runs the
+//! `RETURN`
 //! over the held rows joined to the tables again. A write
 //! leaves the graph Neo4j would, or fails and changes nothing: what a table cannot do that way is
 //! refused with the fix, when the statement compiles where that is known there, else by a check
 //! while it runs. The runner gives the whole program one transaction (`BEGIN IMMEDIATE` outside
 //! a block) and a savepoint that a failure rolls back.
 //!
-//! This module does no I/O. [`create`] is the loop of a [`Step::Create`] and [`set`] that of a
-//! [`Step::Set`], run through the [`Host`] that a runner implements over its connection. The
+//! This module does no I/O. [`create`] is the loop of a [`Step::Create`], [`merge`] that of a
+//! [`Step::Merge`], and [`set`] that of a [`Step::Set`], run through the [`Host`] that a runner implements over its connection. The
 //! `DELETE` clauses end the writes of a statement and are compiled apart (see [`Delete`]), as are
 //! the relationships of a `CREATE` (see [`Link`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 mod linking;
+mod merging;
 mod removal;
 
 pub use linking::{Fill, Link};
+pub use merging::{Merge, merge};
 pub use removal::{Delete, GONE, Removal, delete};
 
 use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
@@ -28,8 +31,8 @@ use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
     self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
-    Expr, Func, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE, SetOp, Type,
-    UnaryOp, VarId, VarKind,
+    Expr, Func, MERGE_NODE, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE,
+    SetOp, Type, UnaryOp, VarId, VarKind,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -201,7 +204,7 @@ pub trait Host {
     fn is_null(value: &Self::Value) -> bool;
 }
 
-/// Why a [`Step::Create`] or a [`Step::Set`] stopped. The runner rolls the statement back.
+/// Why a [`Step::Create`], a [`Step::Merge`], or a [`Step::Set`] stopped. The runner rolls the statement back.
 #[derive(Debug)]
 pub enum Stopped<E> {
     /// SQLite raised it at this write: a constraint of the table, for example, or an error of
@@ -220,7 +223,7 @@ pub enum Stopped<E> {
     Refused { feature: &'static str, fix: String },
 }
 
-/// What a [`Step::Create`] did.
+/// What a [`Step::Create`] or a [`Step::Merge`] did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Created {
     pub counters: Counters,
@@ -318,13 +321,18 @@ fn insert_row<H: Host>(
     row: &[H::Value],
     done: &mut Created,
 ) -> Result<(), Stopped<H::Error>> {
+    let verb = if node.feature == MERGE_NODE {
+        "MERGE"
+    } else {
+        "CREATE"
+    };
     let refused = |why: &str| Stopped::Refused {
         feature: node.feature,
-        fix: format!("{}:{}: CREATE {}: {why}", node.line, node.column, node.node),
+        fix: format!("{}:{}: {verb} {}: {why}", node.line, node.column, node.node),
     };
     let failed = |error: H::Error| Stopped::Write {
         error,
-        clause: format!("CREATE {}", node.node),
+        clause: format!("{verb} {}", node.node),
         line: node.line,
         column: node.column,
     };
@@ -409,6 +417,8 @@ pub struct Update {
     /// What must hold of the held row `?1` and of the target before it is written.
     pub checks: Vec<RowCheck>,
     pub columns: Vec<Assigned>,
+    /// For an item of `ON MATCH SET`, the held column that is set on the rows it applies to.
+    pub when: Option<String>,
     /// An expression over the held row `h`: how many keys of the item's map name no property
     /// (each holds null). Neo4j counts them as properties set.
     pub unnamed: String,
@@ -549,96 +559,108 @@ pub fn set<H: Host>(
     for row in 1..=count {
         let row = [H::integer(row)];
         for item in &set.items {
-            let at = format!("{}:{}: {}", item.line, item.column, item.item);
-            let refused = |why: &str| Stopped::Refused {
-                feature: item.feature,
-                fix: format!("{at}: {why}"),
-            };
-            let failed = |error: H::Error| Stopped::Write {
-                error,
-                clause: item.item.clone(),
-                line: item.line,
-                column: item.column,
-            };
-            let found = host.rows(&item.target(), &row).map_err(Stopped::Failed)?;
-            let found: Vec<Option<i64>> = found
-                .first()
-                .map(|r| r.iter().map(H::as_integer).collect())
-                .unwrap_or_default();
-            let unnamed = match found.as_slice() {
-                [Some(0), ..] => continue,
-                [Some(1), Some(1), Some(unnamed)] => u64::try_from(*unnamed).unwrap_or(0),
-                _ => {
-                    return Err(refused(&format!(
-                        "the row of the table {} that the statement matched is gone: check the table's triggers",
-                        item.table
-                    )));
-                }
-            };
-            for (sql, parameters) in &item.compute {
-                let mut values = binds(parameters);
-                values.extend(row.iter().cloned());
-                host.rows(sql, &values).map_err(failed)?;
-            }
-            for check in &item.checks {
-                if !host
-                    .rows(&check.sql, &row)
-                    .map_err(Stopped::Failed)?
-                    .is_empty()
-                {
-                    return Err(Stopped::Check {
-                        code: check.code.clone(),
-                        message: check.message.clone(),
-                    });
-                }
-            }
-            counters.properties_set += unnamed;
-            if item.columns.is_empty() {
-                continue;
-            }
-            let state = host.rows(&item.state(), &row).map_err(Stopped::Failed)?;
-            let state: Vec<bool> = state
-                .first()
-                .map(|r| r.iter().map(|v| H::as_integer(v) == Some(1)).collect())
-                .unwrap_or_default();
-            if state.len() != 4 * item.columns.len() {
-                return Err(refused("a held row of the statement is gone"));
-            }
-            let mut written = Vec::new();
-            for (c, s) in item.columns.iter().zip(state.chunks(4)) {
-                let (present, new, old, named) = (s[0], s[1], s[2], s[3]);
-                // Neo4j counts each value set, each property removed, and each key of a map
-                if present && (new || old || named) {
-                    counters.properties_set += 1;
-                }
-                if present && (new || old) && !c.fixed {
-                    written.push(c);
-                }
-            }
-            if written.is_empty() {
-                continue;
-            }
-            host.rows(&item.update(&written), &row).map_err(failed)?;
-            let changed = host.changes();
-            if changed != 1 {
-                return Err(refused(&format!(
-                    "the update changed {changed} rows of the table {} where it must change one: a trigger may have skipped it; check the table's triggers",
-                    item.table
-                )));
-            }
-            if !host
-                .rows(&item.read_back(&written), &row)
-                .map_err(Stopped::Failed)?
-                .is_empty()
-            {
-                return Err(refused(&format!(
-                    "a row of the table {} does not hold what was written: a trigger, a column's type, or another part of the schema changed it; check the table's triggers and declared types",
-                    item.table
-                )));
-            }
+            update_row(host, item, &row, &mut binds, &mut counters)?;
         }
     }
     Ok(counters)
+}
+
+/// One item of a `SET`, a `REMOVE`, or an `ON MATCH SET` for one held row.
+fn update_row<H: Host>(
+    host: &mut H,
+    item: &Update,
+    row: &[H::Value],
+    binds: &mut impl FnMut(&[Bind]) -> Vec<H::Value>,
+    counters: &mut Counters,
+) -> Result<(), Stopped<H::Error>> {
+    let at = format!("{}:{}: {}", item.line, item.column, item.item);
+    let refused = |why: &str| Stopped::Refused {
+        feature: item.feature,
+        fix: format!("{at}: {why}"),
+    };
+    let failed = |error: H::Error| Stopped::Write {
+        error,
+        clause: item.item.clone(),
+        line: item.line,
+        column: item.column,
+    };
+    let found = host.rows(&item.target(), row).map_err(Stopped::Failed)?;
+    let found: Vec<Option<i64>> = found
+        .first()
+        .map(|r| r.iter().map(H::as_integer).collect())
+        .unwrap_or_default();
+    let unnamed = match found.as_slice() {
+        [Some(0), ..] => return Ok(()),
+        [Some(1), Some(1), Some(unnamed)] => u64::try_from(*unnamed).unwrap_or(0),
+        _ => {
+            return Err(refused(&format!(
+                "the row of the table {} that the statement matched is gone: check the table's triggers",
+                item.table
+            )));
+        }
+    };
+    for (sql, parameters) in &item.compute {
+        let mut values = binds(parameters);
+        values.extend(row.iter().cloned());
+        host.rows(sql, &values).map_err(failed)?;
+    }
+    for check in &item.checks {
+        if !host
+            .rows(&check.sql, row)
+            .map_err(Stopped::Failed)?
+            .is_empty()
+        {
+            return Err(Stopped::Check {
+                code: check.code.clone(),
+                message: check.message.clone(),
+            });
+        }
+    }
+    counters.properties_set += unnamed;
+    if item.columns.is_empty() {
+        return Ok(());
+    }
+    let state = host.rows(&item.state(), row).map_err(Stopped::Failed)?;
+    let state: Vec<bool> = state
+        .first()
+        .map(|r| r.iter().map(|v| H::as_integer(v) == Some(1)).collect())
+        .unwrap_or_default();
+    if state.len() != 4 * item.columns.len() {
+        return Err(refused("a held row of the statement is gone"));
+    }
+    let mut written = Vec::new();
+    for (c, s) in item.columns.iter().zip(state.chunks(4)) {
+        let (present, new, old, named) = (s[0], s[1], s[2], s[3]);
+        // Neo4j counts each value set, each property removed, and each key of a map
+        if present && (new || old || named) {
+            counters.properties_set += 1;
+        }
+        if present && (new || old) && !c.fixed {
+            written.push(c);
+        }
+    }
+    if written.is_empty() {
+        return Ok(());
+    }
+    host.rows(&item.update(&written), row).map_err(failed)?;
+    let changed = host.changes();
+    if changed != 1 {
+        return Err(refused(&format!(
+            "the update changed {changed} rows of the table {} where it must change one: a trigger may have skipped it; check the table's triggers",
+            item.table
+        )));
+    }
+    if !host
+        .rows(&item.read_back(&written), row)
+        .map_err(Stopped::Failed)?
+        .is_empty()
+    {
+        return Err(refused(&format!(
+            "a row of the table {} does not hold what was written: a trigger, a column's type, or another part of the schema changed it; check the table's triggers and declared types",
+            item.table
+        )));
+    }
+    Ok(())
 }
 
 fn held_rows<H: Host>(host: &mut H) -> Result<i64, Stopped<H::Error>> {
@@ -741,13 +763,15 @@ fn own_end(e: &crate::mapping::End, node: &NodeSource) -> bool {
 
 /// The checks that no row already names a node that the statement created, which would give the
 /// node a relationship that Neo4j would not: a dangling reference left by a deferred or switched
-/// off foreign key, or by a relationship that no foreign key enforces.
+/// off foreign key, or by a relationship that no foreign key enforces. Each is a fix with the
+/// `FROM` and the conditions that find such a row, for the held rows that `only` picks.
 fn dangling(
     m: &Mapping,
     node: &NodeSource,
     key: &[(String, String)],
     created: &[(usize, Vec<(String, String)>)],
-) -> Vec<String> {
+    only: Option<&str>,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (j, r) in m.relationships.iter().enumerate() {
         let (holder, foreign_key) = match &r.origin {
@@ -787,15 +811,18 @@ fn dangling(
                     )
                 })
                 .collect();
-            let but = if own.is_empty() {
+            let conditions: Vec<&str> = only
+                .into_iter()
+                .chain(own.iter().map(String::as_str))
+                .collect();
+            let but = if conditions.is_empty() {
                 String::new()
             } else {
-                format!(" WHERE {}", own.join(" AND "))
+                format!(" WHERE {}", conditions.join(" AND "))
             };
-            out.push(refusal(
-                CREATE_NODE,
-                &fix,
-                &format!(
+            out.push((
+                fix,
+                format!(
                     "FROM {HELD_SQL} AS h JOIN main.{} AS n ON {} JOIN main.{} AS r ON {}{but}",
                     quote(&node.table),
                     same_key("n", key),
@@ -1332,6 +1359,8 @@ struct Compiled {
     values: Vec<Step>,
     /// The read-back of its rows, after the writes.
     read_back: String,
+    /// What the row `w` of the table holds when it is the inserted row of the held row `h`.
+    same: Vec<String>,
     source: usize,
 }
 
@@ -1495,10 +1524,12 @@ impl<'a> Writer<'a> {
         Ok((columns, values))
     }
 
-    /// The insert of one node, with the foreign key relationships `fills` that it writes;
-    /// `later` holds the columns that an update fills afterwards.
+    /// The insert of one node of a `CREATE` or a `MERGE` (`feature`), with the foreign key
+    /// relationships `fills` that it writes; `later` holds the columns that an update fills
+    /// afterwards.
     fn node(
         &mut self,
+        feature: &'static str,
         node: &'a NewNode,
         fills: &[(&'a NewRel, removal::Edge<'a>)],
         later: Vec<String>,
@@ -1513,7 +1544,7 @@ impl<'a> Writer<'a> {
             linked.push(self.folded(rel, edge, &columns, created)?);
             filling.extend(columns);
         }
-        self.feature = CREATE_NODE;
+        self.feature = feature;
         let m = self.m;
         let source = &m.nodes[node.source];
         let table = &source.table;
@@ -1563,6 +1594,12 @@ impl<'a> Writer<'a> {
                 } else {
                     "it is NOT NULL, so the node cannot exist without the relationship"
                 };
+                if feature == MERGE_NODE {
+                    return Err(self.refuse(
+                        node.span,
+                        format!("the column {} of {table} holds the relationship {rel_type}, and {why}: MERGE does not create a node with a relationship, so insert the row in SQL", c.name),
+                    ));
+                }
                 return Err(self.refuse(
                     node.span,
                     format!("the column {} of {table} holds the relationship {rel_type}, and {why}: create the relationship with the node, as in CREATE (n{labels})-[:{rel_type}]->(m) where the row of {table} is the start, or insert the row in SQL", c.name),
@@ -1576,7 +1613,11 @@ impl<'a> Writer<'a> {
                     .map_or(c.name.as_str(), |p| p.name.as_str());
                 return Err(self.refuse(
                     node.span,
-                    format!("the key column {} of {table} is not generated: give it in the pattern, as in {{{property}: $value}}", c.name),
+                    if feature == MERGE_NODE {
+                        format!("the key column {} of {table} is not generated: give {property} in the pattern, or in ON CREATE SET n.{property} = $value", c.name)
+                    } else {
+                        format!("the key column {} of {table} is not generated: give it in the pattern, as in {{{property}: $value}}", c.name)
+                    },
                 ));
             }
             // a property that the statement does not write, and that the node has anyway
@@ -1630,7 +1671,7 @@ impl<'a> Writer<'a> {
             }
         }
         let read_back = refusal(
-            CREATE_NODE,
+            feature,
             &format!(
                 "a row that the statement inserted into {table} does not hold what was written: a trigger, a column's type, or another part of the schema changed or removed it; check the table's triggers and declared types"
             ),
@@ -1643,7 +1684,7 @@ impl<'a> Writer<'a> {
         let (line, column) = node.span.line_column(self.text);
         let compiled = Compiled {
             insert: Insert {
-                feature: CREATE_NODE,
+                feature,
                 table: table.clone(),
                 columns,
                 key,
@@ -1657,6 +1698,7 @@ impl<'a> Writer<'a> {
             },
             values,
             read_back,
+            same,
             source: node.source,
         };
         Ok((compiled, linked))
@@ -1911,8 +1953,10 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// One item of a `SET` or `REMOVE`: `s` is the number of its clause, `i` its number there.
-    fn item(&mut self, op: &'a SetOp, s: usize, i: usize) -> Result<Item<'a>, Error> {
+    /// One item of a `SET`, a `REMOVE`, or an `ON MATCH SET`: `s` is the number of its
+    /// clause, `i` its number there. With `every`, its checks of the held values apply to every
+    /// row, since the target is known only while the statement runs.
+    fn item(&mut self, op: &'a SetOp, s: usize, i: usize, every: bool) -> Result<Item<'a>, Error> {
         let target = op.target;
         self.feature = match &op.change {
             Change::Property {
@@ -1934,6 +1978,7 @@ impl<'a> Writer<'a> {
                 compute: Vec::new(),
                 checks: Vec::new(),
                 columns: Vec::new(),
+                when: None,
                 unnamed: "0".to_owned(),
                 item: String::new(),
                 line: 0,
@@ -1954,7 +1999,11 @@ impl<'a> Writer<'a> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let has_target = format!("h.{} IS NOT NULL", quote(&key.1));
+        let has_target = if every {
+            "1".to_owned()
+        } else {
+            format!("h.{} IS NOT NULL", quote(&key.1))
+        };
         // each written property with its value, and for a map's the held column that says the
         // map holds it
         // with what says that the item's map names the property
@@ -2296,6 +2345,17 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Whether a value of `properties` reads a node or a relationship.
+fn reads_entity(bound: &Bound, properties: &[(usize, Expr)]) -> bool {
+    properties.iter().any(|(_, value)| {
+        bound
+            .vars
+            .iter()
+            .enumerate()
+            .any(|(v, var)| !matches!(var.kind, VarKind::Value(_)) && resolve::mentions(value, v))
+    })
+}
+
 /// A key that a JSON path does not find in every case.
 fn odd_key(key: &str) -> bool {
     key.contains(|c: char| c == '"' || c == '\\' || c.is_control())
@@ -2419,22 +2479,46 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
     out
 }
 
-/// The read-back of every column that a `SET` wrote, after all writes of the statement, against
-/// the last item that wrote it.
-fn final_read_back(clauses: &[&[Item<'_>]]) -> Vec<Step> {
+/// The read-back of every column that a `SET` or an `ON MATCH SET` wrote, after all writes of
+/// the statement, against the last item that wrote it. Each clause says whether it is a
+/// `MERGE`, whose rows may change one node one after another: there a later row's write is the
+/// later one. The rows of a `SET` that write one node write the same.
+fn final_read_back(clauses: &[(&[Item<'_>], bool)]) -> Vec<Step> {
     let mut out = Vec::new();
-    let all: Vec<(usize, usize, &Item<'_>)> = clauses
+    let all: Vec<(usize, usize, &Item<'_>, bool)> = clauses
         .iter()
         .enumerate()
-        .flat_map(|(s, items)| items.iter().enumerate().map(move |(i, item)| (s, i, item)))
+        .flat_map(|(s, (items, merge))| {
+            items
+                .iter()
+                .enumerate()
+                .map(move |(i, item)| (s, i, item, *merge))
+        })
         .collect();
-    for (n, (s, _, item)) in all.iter().enumerate() {
+    for &(s, i, item, merge) in &all {
         for c in item.update.columns.iter().filter(|c| !c.fixed) {
             let mut conditions = vec![
                 format!("h.{} IS NOT NULL", quote(&item.update.key.1)),
                 c.present("h"),
             ];
-            for (later_s, _, later) in &all[n + 1..] {
+            if let Some(when) = &item.update.when {
+                conditions.push(format!("h.{} IS NOT NULL", quote(when)));
+            }
+            for &(later_s, later_i, later, _) in &all {
+                // the rows whose write by `later` comes after this one
+                let rows = if later_s > s {
+                    ""
+                } else if later_s < s {
+                    continue;
+                } else if merge && later_i > i {
+                    "g.rowid >= h.rowid AND "
+                } else if merge {
+                    "g.rowid > h.rowid AND "
+                } else if later_i > i {
+                    "g.rowid = h.rowid AND "
+                } else {
+                    continue;
+                };
                 if !later.update.table.eq_ignore_ascii_case(&item.update.table) {
                     continue;
                 }
@@ -2442,13 +2526,12 @@ fn final_read_back(clauses: &[&[Item<'_>]]) -> Vec<Step> {
                     if !other.column.eq_ignore_ascii_case(&c.column) {
                         continue;
                     }
-                    let same_row = if later_s == s {
-                        "g.rowid = h.rowid AND "
-                    } else {
-                        ""
-                    };
+                    let applies =
+                        later.update.when.as_ref().map_or_else(String::new, |w| {
+                            format!(" AND g.{} IS NOT NULL", quote(w))
+                        });
                     conditions.push(format!(
-                        "NOT EXISTS (SELECT 1 FROM {HELD_SQL} AS g WHERE {same_row}g.{} = h.{} AND {})",
+                        "NOT EXISTS (SELECT 1 FROM {HELD_SQL} AS g WHERE {rows}g.{} = h.{} AND {}{applies})",
                         quote(&later.update.key.1),
                         quote(&item.update.key.1),
                         other.present("g")
@@ -2481,34 +2564,52 @@ enum Part<'a> {
         relationships: Vec<linking::Linked<'a>>,
     },
     Set(Vec<Item<'a>>),
+    Merge(Box<merging::Merging<'a>>),
 }
 
 impl<'a> Part<'a> {
     fn nodes(&self) -> &[(&'a NewNode, Compiled)] {
         match self {
             Part::Create { nodes, .. } => nodes,
-            Part::Set(_) => &[],
+            Part::Set(_) | Part::Merge(_) => &[],
         }
     }
 
     fn relationships(&self) -> &[linking::Linked<'a>] {
         match self {
             Part::Create { relationships, .. } => relationships,
-            Part::Set(_) => &[],
+            Part::Set(_) | Part::Merge(_) => &[],
         }
     }
 
     fn links(&self) -> &[Link] {
         match self {
             Part::Create { links, .. } => links,
-            Part::Set(_) => &[],
+            Part::Set(_) | Part::Merge(_) => &[],
         }
     }
 
-    fn set(&self) -> Option<&Vec<Item<'a>>> {
+    /// The items that change nodes and relationships.
+    fn items(&self) -> &[Item<'a>] {
         match self {
-            Part::Set(items) => Some(items),
-            Part::Create { .. } => None,
+            Part::Set(items) => items,
+            Part::Merge(merge) => &merge.items,
+            Part::Create { .. } => &[],
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut [Item<'a>] {
+        match self {
+            Part::Set(items) => items,
+            Part::Merge(merge) => &mut merge.items,
+            Part::Create { .. } => &mut [],
+        }
+    }
+
+    fn merge(&self) -> Option<&merging::Merging<'a>> {
+        match self {
+            Part::Merge(merge) => Some(merge),
+            _ => None,
         }
     }
 }
@@ -2527,7 +2628,10 @@ pub(crate) fn compile(
         .position(|c| {
             matches!(
                 c,
-                Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. }
+                Clause::Create { .. }
+                    | Clause::Merge { .. }
+                    | Clause::Set(_)
+                    | Clause::Delete { .. }
             )
         })
         .unwrap_or(bound.clauses.len());
@@ -2536,7 +2640,10 @@ pub(crate) fn compile(
     let mut returning = None;
     for c in rest {
         match c {
-            Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. }
+            Clause::Create { .. }
+            | Clause::Merge { .. }
+            | Clause::Set(_)
+            | Clause::Delete { .. }
                 if returning.is_none() =>
             {
                 writes.push(c)
@@ -2563,6 +2670,8 @@ pub(crate) fn compile(
         keys: BTreeSet::new(),
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
+    // whether an earlier clause changes properties, so a value read before the first write
+    // may be stale
     let mut set_before = false;
     // the `DELETE` clauses, which end the writes, and the variables they remove
     let mut deletes: Vec<removal::Clause<'_>> = Vec::new();
@@ -2589,6 +2698,23 @@ pub(crate) fn compile(
         .iter()
         .flat_map(|(nodes, _)| nodes.iter().map(|n| n.var))
         .collect();
+    let merged: BTreeSet<VarId> = writes
+        .iter()
+        .filter_map(|c| match c {
+            Clause::Merge { node, .. } => Some(node.var),
+            _ => None,
+        })
+        .collect();
+    if !merged.is_empty()
+        && let Some(Clause::Delete { detach, span, .. }) =
+            writes.iter().find(|c| matches!(c, Clause::Delete { .. }))
+    {
+        w.feature = if *detach { DETACH_DELETE } else { DELETE };
+        return Err(w.refuse(
+            *span,
+            "DELETE in a statement with a MERGE is not built yet: send it as a statement of its own, in the same transaction block".to_owned(),
+        ));
+    }
     let placed = w.place(&creating)?;
     // the columns of new rows that an update fills after their insert
     let mut later: BTreeMap<VarId, Vec<String>> = BTreeMap::new();
@@ -2626,14 +2752,7 @@ pub(crate) fn compile(
                             .map(|r| (CREATE_REL, r.span, &r.properties)),
                     );
                 for (feature, span, properties) in values {
-                    if set_before
-                        && properties.iter().any(|(_, value)| {
-                            bound.vars.iter().enumerate().any(|(v, var)| {
-                                !matches!(var.kind, VarKind::Value(_))
-                                    && resolve::mentions(value, v)
-                            })
-                        })
-                    {
+                    if set_before && reads_entity(bound, properties) {
                         return Err(w.refuse_at(
                             feature,
                             span,
@@ -2648,7 +2767,7 @@ pub(crate) fn compile(
                 let mut linked = Vec::new();
                 for (n, fills) in &place.nodes {
                     let later = later.get(&n.var).cloned().unwrap_or_default();
-                    let (node, relationships) = w.node(n, fills, later, &new_nodes)?;
+                    let (node, relationships) = w.node(CREATE_NODE, n, fills, later, &new_nodes)?;
                     compiled.push((*n, node));
                     linked.extend(relationships);
                 }
@@ -2668,7 +2787,7 @@ pub(crate) fn compile(
                 set_before = true;
                 let mut items = Vec::new();
                 for (i, op) in ops.iter().enumerate() {
-                    items.push(w.item(op, s, i)?);
+                    items.push(w.item(op, s, i, false)?);
                     if deleted.contains(&op.target) {
                         return Err(w.refuse(
                             op.span,
@@ -2678,6 +2797,23 @@ pub(crate) fn compile(
                     }
                 }
                 parts.push(Part::Set(items));
+            }
+            Clause::Merge {
+                node,
+                pattern,
+                on_match,
+                ..
+            } => {
+                if set_before && reads_entity(bound, &node.properties) {
+                    return Err(w.refuse_at(
+                        MERGE_NODE,
+                        node.span,
+                        "a MERGE after a SET cannot read a node or relationship yet: send it as a statement of its own, in the same transaction block".to_owned(),
+                    ));
+                }
+                set_before |= !on_match.is_empty();
+                let merge = w.merge(node, *pattern, on_match, s, &new_nodes)?;
+                parts.push(Part::Merge(Box::new(merge)));
             }
             Clause::Delete {
                 detach,
@@ -2694,11 +2830,13 @@ pub(crate) fn compile(
     let creates: Vec<&(&NewNode, Compiled)> = parts.iter().flat_map(Part::nodes).collect();
     let relationships: Vec<&linking::Linked<'_>> =
         parts.iter().flat_map(Part::relationships).collect();
-    // what the RETURN reads of the rows before and after the writes
+    // what the RETURN reads of the rows before and after the writes; `created` holds what the
+    // writes bind: the new nodes and relationships, and the nodes of each MERGE
     let created: BTreeSet<VarId> = creates
         .iter()
         .map(|(n, _)| n.var)
         .chain(relationships.iter().map(|r| r.rel.var))
+        .chain(merged.iter().copied())
         .collect();
     let mut keep: Vec<(Keep<'_>, String)> = Vec::new();
     let mut returned: Vec<(VarId, String)> = Vec::new();
@@ -2819,7 +2957,11 @@ pub(crate) fn compile(
     let written = creates
         .iter()
         .map(|(n, _)| (n.var, &n.properties))
-        .chain(relationships.iter().map(|r| (r.rel.var, &r.rel.properties)));
+        .chain(relationships.iter().map(|r| (r.rel.var, &r.rel.properties)))
+        .chain(writes.iter().filter_map(|c| match c {
+            Clause::Merge { node, .. } => Some((node.var, &node.properties)),
+            _ => None,
+        }));
     for (var, properties) in written {
         for (i, (_, value)) in properties.iter().enumerate() {
             let list = matches!(
@@ -2843,16 +2985,27 @@ pub(crate) fn compile(
             keep.push((Keep::Key(v), held));
         }
     }
+    // a node that a MERGE binds gets its key as the statement runs
     for &v in &w.keys {
         let held = held_key(v, 0);
-        if !kept(&keep, &held) {
+        if !merged.contains(&v) && !kept(&keep, &held) {
             keep.push((Keep::Key(v), held));
         }
     }
+    for part in parts.iter().filter_map(Part::merge) {
+        w.keys.insert(part.var);
+        let Some((column, _)) = part.step.insert.key.first() else {
+            continue;
+        };
+        matched.push((
+            part.step.insert.table.clone(),
+            column.clone(),
+            held_key(part.var, 0),
+        ));
+    }
     let mut computes = Vec::new();
     for part in &mut parts {
-        let Part::Set(items) = part else { continue };
-        for item in items {
+        for item in part.items_mut() {
             keep.append(&mut item.keeps);
             for (held, reads) in &item.reads {
                 for (v, name) in &reads.values {
@@ -2895,8 +3048,7 @@ pub(crate) fn compile(
     )?;
     let mut computed = planned.computes.iter();
     for part in &mut parts {
-        let Part::Set(items) = part else { continue };
-        for item in items {
+        for item in part.items_mut() {
             for (held, _) in &item.reads {
                 let Some((plan, binds)) = computed.next() else {
                     continue;
@@ -2948,7 +3100,16 @@ pub(crate) fn compile(
     for r in parts.iter().flat_map(Part::relationships) {
         all.extend(r.held.iter().cloned());
     }
-    for item in parts.iter().filter_map(Part::set).flatten() {
+    for merge in parts.iter().filter_map(Part::merge) {
+        // a statement may read the key of the node, which another list holds already
+        for (_, k) in &merge.step.insert.key {
+            if !all.contains(k) {
+                all.push(k.clone());
+            }
+        }
+        all.extend([merge.found.clone(), merge.inserted.clone()]);
+    }
+    for item in parts.iter().flat_map(Part::items) {
         for c in &item.update.columns {
             if !all.contains(&c.held) {
                 all.push(c.held.clone());
@@ -3003,38 +3164,53 @@ pub(crate) fn compile(
     for r in parts.iter().flat_map(Part::relationships) {
         steps.extend(r.schema.iter().cloned());
     }
-    for part in &parts {
+    // the checks of the clauses up to the first MERGE run before the first write; those of a
+    // later clause just before it, when the nodes that the MERGEs bind have their keys
+    let first_merge = parts
+        .iter()
+        .position(|p| p.merge().is_some())
+        .unwrap_or(parts.len());
+    let checks = |part: &Part<'_>| -> Vec<Step> {
         match part {
             Part::Create {
                 nodes,
                 relationships,
                 ..
-            } => {
-                for (_, c) in nodes {
-                    steps.extend(c.values.iter().cloned());
-                }
-                for r in relationships {
-                    steps.extend(r.values.iter().cloned());
-                }
-            }
-            Part::Set(items) => {
-                for item in items {
-                    steps.extend(item.values.iter().cloned());
-                }
-                steps.extend(order_checks(items));
-            }
+            } => nodes
+                .iter()
+                .flat_map(|(_, c)| c.values.iter())
+                .chain(relationships.iter().flat_map(|r| r.values.iter()))
+                .cloned()
+                .collect(),
+            Part::Set(items) => items
+                .iter()
+                .flat_map(|item| item.values.iter().cloned())
+                .chain(order_checks(items))
+                .collect(),
+            Part::Merge(merge) => merge.checks.clone(),
         }
+    };
+    for part in &parts[..first_merge] {
+        steps.extend(checks(part));
     }
     let removal = w.deletes(&deletes)?;
     steps.extend(removal.before);
-    for part in &parts {
+    for (i, part) in parts.iter().enumerate() {
+        if i >= first_merge {
+            steps.extend(checks(part));
+        }
+        let updates = |items: &[Item<'_>]| items.iter().map(|item| item.update.clone()).collect();
         steps.push(match part {
             Part::Create { nodes, .. } => Step::Create(Create {
                 nodes: nodes.iter().map(|(_, c)| c.insert.clone()).collect(),
                 relationships: part.links().to_vec(),
             }),
             Part::Set(items) => Step::Set(Set {
-                items: items.iter().map(|item| item.update.clone()).collect(),
+                items: updates(items),
+            }),
+            Part::Merge(merge) => Step::Merge(Merge {
+                on_match: updates(&merge.items),
+                ..merge.step.clone()
             }),
         });
     }
@@ -3075,8 +3251,8 @@ pub(crate) fn compile(
     for (_, c) in parts.iter().flat_map(Part::nodes) {
         steps.push(check_step(c.read_back.clone()));
         let node = &mapping.nodes[c.source];
-        for sql in dangling(mapping, node, &c.insert.key, &own_rows) {
-            let step = check_step(sql);
+        for (fix, rest) in dangling(mapping, node, &c.insert.key, &own_rows, None) {
+            let step = check_step(refusal(CREATE_NODE, &fix, &rest));
             if !steps.contains(&step) {
                 steps.push(step);
             }
@@ -3085,13 +3261,45 @@ pub(crate) fn compile(
     for r in parts.iter().flat_map(Part::relationships) {
         steps.push(r.read_back.clone());
     }
-    let sets: Vec<&[Item<'_>]> = parts
+    let sets: Vec<(&[Item<'_>], bool)> = parts
         .iter()
-        .filter_map(Part::set)
-        .map(Vec::as_slice)
+        .map(|p| (p.items(), p.merge().is_some()))
         .collect();
     steps.extend(final_read_back(&sets));
-    let mut keys: BTreeMap<&str, Vec<&[(String, String)]>> = BTreeMap::new();
+    // a node that a MERGE inserted still holds what the insert wrote, but for what a later
+    // item changes
+    for (i, part) in parts.iter().enumerate() {
+        let Some(merge) = part.merge() else { continue };
+        let insert = &merge.step.insert;
+        let changed: Vec<&str> = parts[i..]
+            .iter()
+            .flat_map(Part::items)
+            .filter(|item| item.update.table.eq_ignore_ascii_case(&insert.table))
+            .flat_map(|item| item.update.columns.iter().map(|c| c.column.as_str()))
+            .collect();
+        let mut same = vec![same_key("w", &insert.key)];
+        same.extend(
+            insert
+                .columns
+                .iter()
+                .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
+                .map(Written::kept),
+        );
+        steps.push(check_step(refusal(
+            MERGE_NODE,
+            &format!("a row that the statement inserted into {} does not hold what was written: a trigger, or another part of the schema, changed or removed it; check the table's triggers", insert.table),
+            &format!(
+                "FROM {HELD_SQL} AS h WHERE h.{} IS NOT NULL AND (SELECT count(*) FROM main.{} AS w WHERE {}) <> 1",
+                quote(&merge.inserted),
+                quote(&insert.table),
+                same.join(" AND ")
+            ),
+        )));
+    }
+    // by table: the key of each insert, with the held column that is set on the rows that made
+    // it, where not all do
+    type Inserted<'k> = (&'k [(String, String)], Option<&'k str>);
+    let mut keys: BTreeMap<&str, Vec<Inserted<'_>>> = BTreeMap::new();
     let rows = parts.iter().flat_map(Part::links).filter_map(|l| match l {
         Link::Row(insert) => Some(insert),
         Link::Column(_) => None,
@@ -3102,19 +3310,28 @@ pub(crate) fn compile(
         .map(|(_, c)| &c.insert)
         .chain(rows)
     {
-        keys.entry(&insert.table).or_default().push(&insert.key);
+        keys.entry(&insert.table)
+            .or_default()
+            .push((&insert.key, None));
+    }
+    for merge in parts.iter().filter_map(Part::merge) {
+        keys.entry(&merge.step.insert.table)
+            .or_default()
+            .push((&merge.step.insert.key, Some(&merge.inserted)));
     }
     for (table, inserts) in &keys {
-        let columns: Vec<String> = (0..inserts[0].len()).map(|i| format!("c{i}")).collect();
+        let columns: Vec<String> = (0..inserts[0].0.len()).map(|i| format!("c{i}")).collect();
         let selects: Vec<String> = inserts
             .iter()
-            .map(|key| {
+            .map(|(key, inserted)| {
                 let items: Vec<String> = key
                     .iter()
                     .zip(&columns)
                     .map(|((_, held), c)| format!("{} AS {c}", quote(held)))
                     .collect();
-                format!("SELECT {} FROM {HELD_SQL}", items.join(", "))
+                let only = inserted
+                    .map_or_else(String::new, |c| format!(" WHERE {} IS NOT NULL", quote(c)));
+                format!("SELECT {} FROM {HELD_SQL}{only}", items.join(", "))
             })
             .collect();
         // a trigger that removes a new row lets SQLite give its rowid to the next one
@@ -3145,7 +3362,7 @@ pub(crate) fn compile(
     steps.extend(removal.after);
     let mut written: BTreeSet<&str> = keys.keys().copied().collect();
     written.extend(removal.tables.iter().map(String::as_str));
-    for item in parts.iter().filter_map(Part::set).flatten() {
+    for item in parts.iter().flat_map(Part::items) {
         written.insert(&item.update.table);
     }
     for r in parts.iter().flat_map(Part::relationships) {

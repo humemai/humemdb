@@ -443,7 +443,7 @@ mod tests {
                 "CREATE (n:Person {name: 'Ada'}) WITH n MATCH (m:Person) RETURN m",
                 "write.multipart",
             ),
-            ("MERGE (n:Person {id: 1})", "write.merge.node"),
+            ("MERGE (a)-[:KNOWS]->(b)", "write.merge.rel"),
             ("MATCH (n) SET n:Done", "write.set.label"),
             ("MATCH (n) REMOVE n:Done", "write.set.label"),
             ("MATCH (n) SET n.x = 1, n:Done", "write.set.label"),

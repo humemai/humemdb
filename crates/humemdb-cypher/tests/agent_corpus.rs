@@ -82,16 +82,14 @@ fn every_write_that_is_not_built_is_refused() {
         writes += 1;
         match syntax::parse(&s.text) {
             Ok(tree) => assert!(
-                tree.clauses
+                tree.clauses.iter().any(|c| matches!(
+                    c,
+                    Clause::Create(_) | Clause::Merge(_) | Clause::Set(_) | Clause::Delete(_)
+                )) && s
+                    .features
                     .iter()
-                    .any(|c| matches!(c, Clause::Create(_) | Clause::Set(_) | Clause::Delete(_)))
-                    && s.features
-                        .iter()
-                        .filter(|f| f.starts_with("write."))
-                        .all(
-                            |f| !["write.merge.node", "write.merge.rel", "write.set.label"]
-                                .contains(&f.as_str())
-                        ),
+                    .filter(|f| f.starts_with("write."))
+                    .all(|f| !["write.merge.rel", "write.set.label"].contains(&f.as_str())),
                 "{}: became a tree, with {:?}",
                 s.id,
                 s.features

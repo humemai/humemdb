@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use humemdb::{Counters, Database, Error, Mapping, Options, Rows, Transaction, Value};
 use humemdb_conformance::cypher::adapt;
-use humemdb_conformance::writes::{WriteCase, WriteSuite, dump, export};
+use humemdb_conformance::writes::{GeneratedKeys, WriteCase, WriteSuite, dump, export};
 use humemdb_conformance::{Expected, Fixture, Response, judge};
 use humemdb_cypher::mapping::{
     End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
@@ -165,6 +165,7 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
     ))
     .unwrap();
     let before = dump(&plain(&file.0)).unwrap();
+    let generated = GeneratedKeys::of(&plain(&file.0), &fixture.mapping)?;
     let (results, commit_failed) = run(&db, case);
     drop(db);
     let after = plain(&file.0);
@@ -180,7 +181,13 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
         .zip(&case.answers)
         .zip(&results)
         .map(|((s, a), r)| {
-            let (o, why) = judge(&a.expected, &response(r), s.ordered);
+            let mut response = response(r);
+            if let Response::Rows { rows, .. } = &mut response {
+                rows.iter_mut()
+                    .flatten()
+                    .for_each(|v| generated.value(v, &case.graph));
+            }
+            let (o, why) = judge(&a.expected, &response, s.ordered);
             (o.name().to_owned(), why)
         })
         .collect();
@@ -215,7 +222,9 @@ fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), Strin
             if commit_failed != case.commit.is_some() {
                 return Err("the commit ended otherwise".into());
             }
-            let got = export(&after, &fixture.mapping)?.signature()?;
+            let mut graph = export(&after, &fixture.mapping)?;
+            generated.graph(&mut graph, &case.graph);
+            let got = graph.signature()?;
             let want = case.graph.signature()?;
             if got != want {
                 return Err(format!("the graph differs: {got:?} against {want:?}"));
@@ -1515,4 +1524,243 @@ fn a_create_of_a_relationship_that_the_tables_cannot_hold_changes_nothing() {
         assert_eq!(contents(&db), before, "{trigger}");
         db.execute("DROP TRIGGER more", &[]).unwrap();
     }
+}
+
+/// `query` is a `MERGE` of a node that is refused; the fix.
+fn merge_refused(db: &Database, query: &str, params: &[(&str, Value)]) -> String {
+    match db.cypher(query, params) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.merge.node", "{query}: {fix}");
+            fix
+        }
+        other => panic!("{query}: expected a refusal, got {other:?}"),
+    }
+}
+
+const UPSERT: &str = "MERGE (c:city {name: $name}) ON CREATE SET c.visits = 1 \
+                      ON MATCH SET c.visits = c.visits + 1";
+
+const CITIES: &str = "CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT UNIQUE, visits INTEGER)";
+
+fn cities() -> (TempFile, Database) {
+    let file = TempFile::new();
+    let db = Database::open(&file.0).unwrap();
+    db.execute(CITIES, &[]).unwrap();
+    (file, db)
+}
+
+fn visits(db: &Database) -> Vec<Vec<Value>> {
+    db.query("SELECT name, visits FROM city ORDER BY name", &[])
+        .unwrap()
+        .rows
+}
+
+#[test]
+fn a_merge_creates_once_and_then_matches() {
+    let (_file, db) = cities();
+    let name = [("name", Value::from("Delft"))];
+    let first = db.cypher(UPSERT, &name).unwrap().counters.unwrap();
+    assert_eq!((first.nodes_created, first.properties_set), (1, 2));
+    let second = db.cypher(UPSERT, &name).unwrap().counters.unwrap();
+    assert_eq!((second.nodes_created, second.properties_set), (0, 1));
+    db.transaction(|tx| {
+        tx.cypher(UPSERT, &[("name", Value::from("Gouda"))])?;
+        tx.cypher(UPSERT, &[("name", Value::from("Gouda"))])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        visits(&db),
+        vec![
+            vec![Value::from("Delft"), Value::from(2)],
+            vec![Value::from("Gouda"), Value::from(2)],
+        ]
+    );
+}
+
+/// Two writers of one file merge the same keys at once: each key stays one row, which one
+/// writer created and every other call matched.
+#[test]
+fn two_writers_that_merge_one_key_make_one_node() {
+    const ROUNDS: i64 = 100;
+    let (file, db) = cities();
+    let other = Database::open(&file.0).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let created: u64 = std::thread::scope(|s| {
+        let writers: Vec<_> = [&db, &other]
+            .into_iter()
+            .map(|db| {
+                let start = &start;
+                s.spawn(move || {
+                    start.wait();
+                    (0..ROUNDS)
+                        .map(|i| {
+                            let name = [("name", Value::from(format!("city {i}")))];
+                            let rows = db.cypher(UPSERT, &name).unwrap();
+                            rows.counters.unwrap().nodes_created
+                        })
+                        .sum::<u64>()
+                })
+            })
+            .collect();
+        writers.into_iter().map(|w| w.join().unwrap()).sum()
+    });
+    assert_eq!(created, ROUNDS as u64);
+    assert_eq!(count(&db, "city"), Value::from(ROUNDS));
+    let twice = db
+        .query("SELECT count(*) FROM city WHERE visits = 2", &[])
+        .unwrap();
+    assert_eq!(twice.rows[0][0], Value::from(ROUNDS));
+}
+
+/// A `MERGE` that starts while another writer holds the lock, and has added the node but not
+/// committed it, waits and then matches that node.
+#[test]
+fn a_merge_that_waits_for_a_writer_matches_what_it_committed() {
+    let (file, db) = cities();
+    let other = rusqlite::Connection::open(&file.0).unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO city(name, visits) VALUES ('Delft', 10)")
+        .unwrap();
+    let rows = std::thread::scope(|s| {
+        let merge = s.spawn(|| db.cypher(UPSERT, &[("name", Value::from("Delft"))]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        other.execute_batch("COMMIT").unwrap();
+        merge.join().unwrap().unwrap()
+    });
+    assert_eq!(rows.counters.unwrap().nodes_created, 0);
+    assert_eq!(
+        visits(&db),
+        vec![vec![Value::from("Delft"), Value::from(11)]]
+    );
+}
+
+#[test]
+fn a_merge_without_a_unique_constraint_is_refused_with_the_command_that_makes_one() {
+    let (file, db) = database();
+    db.execute("CREATE TABLE tag(id INTEGER PRIMARY KEY, name TEXT)", &[])
+        .unwrap();
+    let merge = "MERGE (t:tag {name: 'tea'})";
+    let fix = merge_refused(&db, merge, &[]);
+    let command = "CREATE CONSTRAINT tag_name IF NOT EXISTS FOR (n:tag) REQUIRE n.name IS UNIQUE";
+    assert!(fix.ends_with(command), "{fix}");
+    db.cypher(command, &[]).unwrap();
+    db.cypher(merge, &[]).unwrap();
+    db.cypher(merge, &[]).unwrap();
+    assert_eq!(count(&db, "tag"), Value::from(1));
+    // another connection drops the constraint: the program that was compiled with it does not
+    // run again
+    let other = rusqlite::Connection::open(&file.0).unwrap();
+    let index: String = other
+        .query_row(
+            "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'tag'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    other
+        .execute_batch(&format!("DROP INDEX \"{index}\""))
+        .unwrap();
+    merge_refused(&db, merge, &[]);
+    assert_eq!(count(&db, "tag"), Value::from(1));
+
+    for (query, names) in [
+        ("MERGE (c:city)", "needs the properties"),
+        (
+            "MERGE (c:city {id: 1, name: 'a'})",
+            "more properties than the unique key",
+        ),
+        (
+            "MERGE (c:city {name: 'a'}) ON CREATE SET c.name = 'b'",
+            "write each property once",
+        ),
+        (
+            "MERGE (c:city {name: 'a'}) ON MATCH SET c.id = 7",
+            "holds the key",
+        ),
+        (
+            "MATCH (p:person) MERGE (c:city {name: 'a'}) ON CREATE SET p.name = 'b'",
+            "changes the node of its MERGE",
+        ),
+        (
+            "MERGE (c:city {name: 'a'}) CREATE (:note {body: c.name})",
+            "MERGE",
+        ),
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Refused { fix, .. }) => assert!(fix.contains(names), "{query}: {fix}"),
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+    assert_eq!(count(&db, "city"), Value::from(0));
+}
+
+#[test]
+fn a_merge_that_the_constraint_and_cypher_would_answer_otherwise_is_refused() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TABLE word(name TEXT PRIMARY KEY COLLATE NOCASE);
+         CREATE TABLE exact(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE);
+         CREATE UNIQUE INDEX exact_name ON exact(name COLLATE BINARY);
+         CREATE TABLE folded(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE UNIQUE INDEX folded_name ON folded(name COLLATE NOCASE);
+         CREATE TABLE padded(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE UNIQUE INDEX padded_name ON padded(name COLLATE RTRIM);
+         INSERT INTO word VALUES ('Ada');
+         INSERT INTO exact(name) VALUES ('Ada');
+         INSERT INTO folded(name) VALUES ('Ada');
+         INSERT INTO padded(name) VALUES ('Ada');",
+    )
+    .unwrap();
+    for (table, name) in [("word", "ada"), ("folded", "ADA"), ("padded", "Ada ")] {
+        let query = format!("MERGE (n:{table} {{name: $name}})");
+        let fix = merge_refused(&db, &query, &[("name", Value::from(name))]);
+        assert!(fix.contains("second node"), "{fix}");
+        // the stored spelling is found
+        let rows = db.cypher(&query, &[("name", Value::from("Ada"))]).unwrap();
+        assert_eq!(rows.counters.unwrap().nodes_created, 0, "{table}");
+        assert_eq!(count(&db, table), Value::from(1), "{table}");
+    }
+    // the constraint tells the spellings apart, so Neo4j's second node fits, and a match by
+    // the column's own collation would be wrong
+    let rows = db.cypher("MERGE (n:exact {name: 'ada'})", &[]).unwrap();
+    assert_eq!(rows.counters.unwrap().nodes_created, 1);
+    assert_eq!(count(&db, "exact"), Value::from(2));
+}
+
+#[test]
+fn a_merge_takes_what_the_table_can_hold_or_changes_nothing() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TABLE doc(id TEXT PRIMARY KEY, title TEXT NOT NULL, made TEXT DEFAULT 'today');",
+    )
+    .unwrap();
+    // a row that would be created has no value for a NOT NULL column
+    for query in [
+        "MERGE (d:doc {id: 'a'})",
+        "MERGE (d:doc {id: 'a'}) SET d.title = 'later'",
+        "MERGE (d:doc {id: 'a'}) ON CREATE SET d.title = null",
+    ] {
+        let fix = merge_refused(&db, query, &[]);
+        assert!(fix.contains("NOT NULL"), "{query}: {fix}");
+    }
+    assert_eq!(count(&db, "doc"), Value::from(0));
+    let write = "MERGE (d:doc {id: 'a'}) ON CREATE SET d.title = 'first' RETURN d.made AS made";
+    let rows = db.cypher(write, &[]).unwrap();
+    assert_eq!(rows.rows, vec![vec![Value::from("today")]]);
+    assert!(rows.notices.iter().any(|n| n.contains("made")), "{rows:?}");
+    // a matched row takes no default, and says so
+    let rows = db.cypher(write, &[]).unwrap();
+    assert!(rows.notices.is_empty(), "{:?}", rows.notices);
+    // a row that matches needs none of what a created one would
+    db.cypher("MERGE (d:doc {id: 'a'})", &[])
+        .unwrap_or_else(|e| panic!("{e}"));
+    // a failure on a later row undoes the earlier ones
+    let rows = "UNWIND $ids AS i MERGE (d:doc {id: i}) ON CREATE SET d.title = 'x'";
+    let ids = Value::List(vec![Value::from("b"), Value::Null]);
+    match db.cypher(rows, &[("ids", ids)]) {
+        Err(Error::Statement { code, .. }) => assert!(code.ends_with("SemanticError"), "{code}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&db, "doc"), Value::from(1));
 }

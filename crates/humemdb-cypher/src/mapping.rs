@@ -198,6 +198,8 @@ pub struct TableFacts {
     /// The column sets that the primary key and the unique indexes (not partial, on columns
     /// only) keep unique.
     pub unique: Vec<Vec<String>>,
+    /// For each of [`TableFacts::unique`], the collation its index compares each column by.
+    pub collations: Vec<Vec<String>>,
     /// The column that is the rowid (`INTEGER PRIMARY KEY`), which SQLite generates.
     pub rowid: Option<String>,
 }
@@ -219,6 +221,9 @@ WHERE schema = 'main' \
 UNION ALL SELECT 'column', name, \"notnull\", hidden, pk, dflt_value \
 FROM pragma_table_xinfo(?1, 'main') \
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
+FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+WHERE il.\"unique\" AND NOT il.partial AND ix.key \
+UNION ALL SELECT 'collation', il.name, ix.seqno, 0, 0, ix.coll \
 FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key";
 
@@ -555,6 +560,8 @@ impl Mapping {
         let mut primary: Vec<(i64, String)> = Vec::new();
         // each unique index: its columns, and whether one is an expression
         let mut indexes: BTreeMap<String, (Vec<String>, bool)> = BTreeMap::new();
+        // the collation of each column of each unique index, by its place
+        let mut collated: BTreeMap<String, BTreeMap<i64, String>> = BTreeMap::new();
         let mut key_index = false;
         for r in rows {
             match r.what.as_str() {
@@ -582,6 +589,14 @@ impl Mapping {
                         _ => index.1 = true,
                     }
                 }
+                "collation" => {
+                    if let Some(collation) = r.text {
+                        collated
+                            .entry(r.name)
+                            .or_default()
+                            .insert(r.first, collation);
+                    }
+                }
                 _ => {}
             }
         }
@@ -589,11 +604,14 @@ impl Mapping {
             self.tables.remove(table);
             return;
         }
-        facts.unique = indexes
-            .into_values()
-            .filter(|(_, expression)| !expression)
-            .map(|(columns, _)| columns)
-            .collect();
+        for (name, (columns, expression)) in indexes {
+            if expression {
+                continue;
+            }
+            let by = collated.remove(&name).unwrap_or_default();
+            facts.collations.push(by.into_values().collect());
+            facts.unique.push(columns);
+        }
         // a primary key of one column without an index of its own is the rowid
         if !facts.view
             && !without_rowid
@@ -602,6 +620,7 @@ impl Mapping {
         {
             facts.rowid = Some(column.clone());
             facts.unique.push(vec![column.clone()]);
+            facts.collations.push(vec!["BINARY".to_owned()]);
         }
         self.tables.insert(table.to_owned(), facts);
     }

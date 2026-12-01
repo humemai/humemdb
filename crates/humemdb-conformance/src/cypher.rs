@@ -1048,6 +1048,13 @@ fn write_steps(
                 counters.relationships_created += done.counters.relationships_created;
                 counters.properties_set += done.counters.properties_set;
             }
+            Step::Merge(merge) => {
+                let done = humemdb_cypher::write::merge(&mut Host(db), merge, &values)
+                    .map_err(|e| write_stopped(e, "MERGE"))?;
+                counters.nodes_created += done.counters.nodes_created;
+                counters.relationships_created += done.counters.relationships_created;
+                counters.properties_set += done.counters.properties_set;
+            }
             Step::Set(set) => {
                 let done = humemdb_cypher::write::set(&mut Host(db), set, &values)
                     .map_err(|e| write_stopped(e, "SET"))?;

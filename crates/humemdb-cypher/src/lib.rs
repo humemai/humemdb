@@ -1,5 +1,5 @@
-//! humemdb-cypher: Cypher reads, `CREATE` of nodes, `SET`, and `REMOVE`, over your own SQLite
-//! tables, through a mapping, compiled to SQL.
+//! humemdb-cypher: Cypher reads and writes (`CREATE`, `MERGE` of a node, `SET`, `REMOVE`, and
+//! `DELETE`) over your own SQLite tables, through a mapping, compiled to SQL.
 //!
 //! Pre-alpha. The crate does no I/O: it takes text and a mapping and returns SQL. The design is in
 //! `docs/research/cypher-architecture.md`, and the decisions are on the state page, `docs/README.md`.
@@ -118,6 +118,8 @@ pub enum Step {
     Create(write::Create),
     /// Update the rows of one `SET` or `REMOVE`, row by row, with [`write::set`].
     Set(write::Set),
+    /// Bind or create the nodes of one `MERGE`, row by row, with [`write::merge`].
+    Merge(write::Merge),
     /// Remove rows, or empty relationship columns, for the `DELETE` clauses, with
     /// [`write::delete`].
     Delete(write::Delete),
@@ -149,8 +151,9 @@ pub enum Access {
     /// Creates or drops indexes, search tables, and triggers, and writes the record: `Execute`
     /// steps, after the `Check` steps that may stop them, and no rows come back.
     Schema,
-    /// Writes rows of the mapped tables ([`write`]): `Check`, `Execute`, `Create`, `Set`,
-    /// `Delete`, `Guard`, and `Notice` steps, and a `Query` when the statement has a `RETURN`.
+    /// Writes rows of the mapped tables ([`write`]): `Check`, `Execute`, `Create`, `Merge`,
+    /// `Set`, `Delete`, `Guard`, and `Notice` steps, and a `Query` when the statement has a
+    /// `RETURN`.
     Write,
 }
 
@@ -304,7 +307,8 @@ pub struct Program {
     pub notes: Vec<resolve::Notice>,
 }
 
-/// Compile one Cypher read, one write (`CREATE` of nodes, `SET`, `REMOVE`), or one schema command (`CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT
+/// Compile one Cypher read, one write (`CREATE`, `MERGE` of a node, `SET`, `REMOVE`,
+/// `DELETE`), or one schema command (`CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT
 /// EXISTS`, `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE`, `DROP INDEX`, `DROP
 /// CONSTRAINT`), against a mapping. A caller that runs schema commands reads the record into
 /// the mapping first ([`mapping::Mapping::record`]), so that a `DROP` and a search find what the
@@ -340,6 +344,7 @@ pub fn compile_with_types(
         matches!(
             c,
             syntax::ast::Clause::Create(_)
+                | syntax::ast::Clause::Merge(_)
                 | syntax::ast::Clause::Set(_)
                 | syntax::ast::Clause::Delete(_)
         )

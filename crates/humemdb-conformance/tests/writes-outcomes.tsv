@@ -1,9 +1,9 @@
 agent.add_observation	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 agent.append_message	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
-agent.batch_memories	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent.batch_memories	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 agent.clear_role	same answer	1 rows
 agent.forget_memory	same answer	0 rows
-agent.link_memory_topic	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent.link_memory_topic	same answer	1 rows
 agent.set_properties	same answer	1 rows
 agent.store_memory	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 agent.update_preference	same answer	1 rows
@@ -12,8 +12,8 @@ agent-memory.adopt_label_to_entity_query.1933	refused with a named fix	ext.label
 agent-memory.module.1029	refused with a named fix	read.functions.scalar: write the expression in Cypher or in the host
 agent-memory.module.1076	refused with a named fix	write.merge.node: no node table has the labels (:Extractor): create it, as in CREATE TABLE "Extractor"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person
 agent-memory.module.109	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-agent-memory.module.1090	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.1106	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1090	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
+agent-memory.module.1106	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1212	same answer	1 rows
 agent-memory.module.1235	refused with a named fix	write.create.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1279	wrong	statement 1: raised SyntaxError (9:23: unexpected token `{`, expected clause) where Neo4j answered
@@ -37,15 +37,15 @@ agent-memory.module.307	refused with a named fix	write.merge.node: write every l
 agent-memory.module.365	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 agent-memory.module.386	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 agent-memory.module.415	refused with a named fix	write.create.node: the table fact has no property valid_from: add the column, as in ALTER TABLE "fact" ADD COLUMN "valid_from" (and to the mapping when you declare one), or leave the property out
-agent-memory.module.431	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.431	refused with a named fix	ext.list_slice: index single elements, as in list[0], or slice in the host
 agent-memory.module.493	same answer	0 rows
-agent-memory.module.541	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.566	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.606	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.541	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
+agent-memory.module.566	refused with a named fix	ext.list_slice: index single elements, as in list[0], or slice in the host
+agent-memory.module.606	refused with a named fix	ext.list_slice: index single elements, as in list[0], or slice in the host
 agent-memory.module.645	refused with a named fix	write.set.property: the table related_to has no property type: add the column, as in ALTER TABLE "related_to" ADD COLUMN "type" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.655	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 agent-memory.module.671	refused with a named fix	write.merge.node: no node table has the labels (:SchemaMigration): create it, as in CREATE TABLE "SchemaMigration"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:E
-agent-memory.module.677	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.677	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.688	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 agent-memory.module.7	wrong	statement 1: raised SyntaxError (22:10: unexpected token `{`, expected clause) where Neo4j answered
 agent-memory.module.703	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
@@ -53,19 +53,19 @@ agent-memory.module.71	refused with a named fix	read.temporal: pass the time as 
 agent-memory.module.711	refused with a named fix	write.create.node: the table reasoningstep has no property observation: add the column, as in ALTER TABLE "reasoningstep" ADD COLUMN "observation" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.727	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 agent-memory.module.797	same answer	1 rows
-agent-memory.module.866	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.873	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.880	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.891	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.899	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-agent-memory.module.910	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.866	same answer	1 rows
+agent-memory.module.873	refused with a named fix	write.merge.rel: the mapping has no relationship of the type INITIATED_BY from (:ReasoningTrace) to (:Message); the types from the first to the second are: none; from the second to the first: none
+agent-memory.module.880	refused with a named fix	write.merge.rel: the mapping has no relationship of the type TRIGGERED_BY from (:ToolCall) to (:Message); the types from the first to the second are: none; from the second to the first: none
+agent-memory.module.891	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
+agent-memory.module.899	refused with a named fix	write.merge.node: write every label of the node's table: (:Entity:Object), (:Entity:Person)
+agent-memory.module.910	refused with a named fix	write.merge.node: write every label of the node's table: (:Entity:Object), (:Entity:Person)
 agent-memory.module.935	same answer	0 rows
 agent-memory.relabel_entities_query.2199	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 cognee._execute_edge_feedback_updates.1660	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 cognee._execute_node_feedback_updates.1637	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 cognee._write_edge_provenance.721	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
 cognee._write_node_provenance.682	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
-cognee.add_edge.1222	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+cognee.add_edge.1222	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 cognee.add_edges.1306	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 cognee.add_node.330	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 cognee.add_nodes.388	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
@@ -98,22 +98,22 @@ graphiti.delete_by_uuids.97	same answer	0 rows
 graphiti.delete_by_uuids.97b	same answer	0 rows
 graphiti.get_community_edge_save_query.231	refused with a named fix	read.match.multi_label: write the labels a node must all carry as (n:A:B); `|`, `&`, `!`, and `%` are later
 graphiti.get_community_node_save_query.295	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-graphiti.get_entity_edge_save_query.88	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+graphiti.get_entity_edge_save_query.88	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 graphiti.get_entity_node_save_bulk_query.223	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 graphiti.get_entity_node_save_query.148	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 graphiti.get_episode_node_save_bulk_query.75	refused with a named fix	write.merge.node: no primary key or unique constraint of episodic is exactly (uuid), so MERGE could not keep the node single: run CREATE CONSTRAINT Episodic_uuid IF NOT EXISTS FOR (n:Episodic) REQUIRE n.uuid IS UNIQUE
 graphiti.get_episode_node_save_query.47	refused with a named fix	write.merge.node: no primary key or unique constraint of episodic is exactly (uuid), so MERGE could not keep the node single: run CREATE CONSTRAINT Episodic_uuid IF NOT EXISTS FOR (n:Episodic) REQUIRE n.uuid IS UNIQUE
-graphiti.get_episodic_edge_save_bulk_query.31	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_episodic_edge_save_bulk_query.31	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 graphiti.get_saga_node_save_query.325	refused with a named fix	write.merge.node: no primary key or unique constraint of saga is exactly (uuid), so MERGE could not keep the node single: run CREATE CONSTRAINT Saga_uuid IF NOT EXISTS FOR (n:Saga) REQUIRE n.uuid IS UNIQUE
-graphiti.module.19	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-graphiti.module.249	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-graphiti.module.268	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.module.19	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
+graphiti.module.249	same answer	1 rows
+graphiti.module.268	same answer	1 rows
 graphiti.to_update.247	same error	SyntaxError
 graphrag.batched_import.10-12	refused with a named fix	read.map_list: project a node or relationship, or build the map with {key: value}
 graphrag.module.18-1	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 graphrag.module.21-1	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphrag.module.24-1	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.24-1	refused with a named fix	read.functions.scalar: pass strings, and the text to replace as a literal that is not empty, as in replace(n.name, ' ', '_')
 graphrag.module.27-1	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 graphrag.module.30-2	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 graphrag.module.33-2	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
@@ -154,10 +154,10 @@ llama-index.delete_rel.185	same answer	0 rows
 llama-index.upsert_nodes.365	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 llama-index.upsert_nodes.383	wrong	statement 1: raised SyntaxError (9:35: unexpected token `{`, expected clause) where Neo4j answered
 llama-index.upsert_relations.412	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
-llama-index.upsert_triplet.163	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: no node table has the labels (:Entity): create it, as in CREATE TABLE "Entity"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Chunk:__Node__), (:ORGANIZATION:__Entity__:__Node__), 
 mcp-neo4j.add_observations.216	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
 mcp-neo4j.create_entities.183	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
-mcp-neo4j.create_relations.197	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+mcp-neo4j.create_relations.197	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 mcp-neo4j.delete_entities.236	same answer	0 rows
 mcp-neo4j.delete_observations.248	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
 mcp-neo4j.delete_relations.264	same answer	0 rows
@@ -187,11 +187,11 @@ form.create_path	same answer	1 rows
 form.create_per_row	same answer	0 rows
 form.create_rel_returns	same answer	1 rows
 form.detach_delete_relationships	same answer	0 rows
-form.merge_foreign_key	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
-form.merge_match_many	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_foreign_key	refused with a named fix	write.merge.rel: 1:53: MERGE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the re
+form.merge_match_many	refused with a named fix	write.merge.rel: 1:55: MERGE -[r:KNOWS]->: more than one row of the table knows has these values, and Neo4j would bind each of them, so rows that repeat them would multiply: keep the table's rows unique
 form.merge_node_return	same answer	1 rows
 form.merge_null	same error	SemanticError
-form.merge_rel_create	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_rel_create	same answer	1 rows
 form.remove_property	same answer	1 rows
 form.remove_unknown	same answer	1 rows
 form.set_add_empty_map	same answer	1 rows
@@ -246,7 +246,7 @@ record.deleted_relationship_end	refused with a named fix	write.delete: RETURN af
 record.deleted_relationship_property	refused with a named fix	write.delete: RETURN reads what the statement deletes inside count() only: take the other values before the DELETE, as in WITH n, n.name AS name DELETE n RETURN name
 record.deleted_relationship_type	refused with a named fix	write.delete: RETURN reads what the statement deletes inside count() only: take the other values before the DELETE, as in WITH n, n.name AS name DELETE n RETURN name
 record.detach_delete_null	same answer	1 rows
-record.merge_rel_null_end	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+record.merge_rel_null_end	same error	ArgumentError
 record.return_after_rows	refused with a named fix	write.set.property: one row of the statement reads a property of person that another row writes, and Cypher fixes no order of the rows: write each node or relationship from one row, or send a statement for each step
 record.return_after_sets	same answer	1 rows
 record.return_aggregate_after_writes	same answer	1 rows
@@ -272,7 +272,7 @@ semantics.delete_fk_edge	same answer	0 rows
 semantics.delete_fk_only	same error	ConstraintValidationFailed
 semantics.delete_target_fk	same answer	0 rows
 semantics.detach_delete	same answer	0 rows
-semantics.merge_edge	refused with a named fix	write.merge.rel: of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like
+semantics.merge_edge	same answer	0 rows
 semantics.merge_node_create	same answer	0 rows
 semantics.merge_node_match	same answer	0 rows
 semantics.merge_rows	same answer	0 rows
@@ -315,7 +315,7 @@ merge.on_match_counts_rows	same answer	5 rows
 merge.on_match_map	same answer	1 rows
 merge.other_unique_taken	same error	ConstraintValidationFailed
 merge.rows_differ_matched	same answer	2 rows
-merge.rows_differ_on_create	refused with a named fix	write.merge.node: two rows of the statement merge one node of Folder with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each key, as with WITH and an aggregation
+merge.rows_differ_on_create	refused with a named fix	write.merge.node: two rows of the statement merge one node of Folder with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each node, as with WITH and an aggregation
 merge.then_set_map	same answer	1 rows
 merge.after_create	same answer	1 rows
 merge.after_set	same answer	1 rows
@@ -327,3 +327,18 @@ merge.on_create_reads_pattern	same answer	1 rows
 merge.then_relationship	same answer	1 rows
 merge.then_set	same answer	2 rows
 merge.two_clauses	same answer	1 rows
+merge_rel.after_merge_node	same answer	1 rows
+merge_rel.existing	same answer	1 rows
+merge_rel.fill_foreign_key	same answer	1 rows
+merge_rel.fill_twice	refused with a named fix	write.merge.rel: 1:72: MERGE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the re
+merge_rel.generated_key	same answer	1 rows
+merge_rel.incoming	same answer	1 rows
+merge_rel.match_by_property	same answer	1 rows
+merge_rel.new_nodes	same answer	1 rows
+merge_rel.null_property	same error	SemanticError
+merge_rel.other_direction	same answer	1 rows
+merge_rel.rows_differ	refused with a named fix	write.merge.rel: two rows of the statement merge one relationship of knows with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each relationship, as with WITH and an aggregation
+merge_rel.rows_pairs	same answer	1 rows
+merge_rel.rows_repeat	same answer	3 rows
+merge_rel.self_loop	same answer	1 rows
+merge_rel.then_set	same answer	1 rows

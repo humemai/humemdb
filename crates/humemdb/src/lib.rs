@@ -1007,6 +1007,12 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
         | A::DropTempView { .. }
         | A::Attach { .. }
         | A::Detach { .. } => local(seen),
+        // ATTACH ?1 and DETACH ?1: a bound name is not known while the statement is prepared
+        A::Unknown { code, .. }
+            if code == rusqlite::ffi::SQLITE_ATTACH || code == rusqlite::ffi::SQLITE_DETACH =>
+        {
+            local(seen)
+        }
         A::CreateVtable { .. } | A::DropVtable { .. } if ctx.database_name == Some("temp") => {
             local(seen)
         }

@@ -166,9 +166,110 @@ def test_a_datetime_finer_than_a_microsecond_is_refused(events):
         events.cypher("RETURN $t AS t", t=Fine(2026, 1, 1))
 
 
+def node(table, label, **properties):
+    return {"table": table, "labels": [label], "key": ["id"], "properties": {"id": "string", **properties}}
+
+
+def end(table, column, **more):
+    return {"table": table, "columns": [column], **more}
+
+
+# neither table declares a foreign key, so nothing of this graph can be inferred
+GRAPH = {
+    "nodes": [node("person", "Person", name="string", city="string"), node("town", "City", name="string")],
+    "relationships": [
+        {"type": "KNOWS", "table": "knows", "key": ["src", "dst"], "from": end("person", "src"),
+         "to": end("person", "dst"), "properties": {"since": "integer"}},
+        # a foreign key of a node table: from the person to the city
+        {"type": "LIVES_IN", "table": "person", "to": end("town", "city")},
+        # an end that references a column other than the key
+        {"type": "VISITED", "table": "visit", "key": ["who", "place"], "from": end("person", "who"),
+         "to": end("town", "place", referenced=["name"])},
+    ],
+}
+
+
+@pytest.fixture
+def graph():
+    conn = humemdb.connect(":memory:", mapping=GRAPH)
+    conn.executescript(
+        """
+        CREATE TABLE town(id TEXT PRIMARY KEY, name TEXT UNIQUE);
+        CREATE TABLE person(id TEXT PRIMARY KEY, name TEXT, city TEXT);
+        CREATE TABLE knows(src TEXT, dst TEXT, since INTEGER);
+        CREATE TABLE visit(who TEXT, place TEXT);
+        INSERT INTO town VALUES ('c1', 'Delft'), ('c2', 'Leiden');
+        INSERT INTO person VALUES ('p1', 'Ada', 'c1'), ('p2', 'Bob', 'c2'), ('p3', 'Cyn', NULL);
+        INSERT INTO knows VALUES ('p1', 'p2', 2020), ('p2', 'p3', 2024), ('p3', 'p3', 2025);
+        INSERT INTO visit VALUES ('p1', 'Leiden');
+        """
+    )
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "query, rows",
+    [
+        ("MATCH (a:Person)-[k:KNOWS]->(b) RETURN a.name, k.since, b.name",
+         [["Ada", 2020, "Bob"], ["Bob", 2024, "Cyn"], ["Cyn", 2025, "Cyn"]]),
+        ("MATCH (:Person {name: 'Bob'})<-[:KNOWS]-(a) RETURN a.name", [["Ada"]]),
+        # undirected: both directions, and the relationship from Cyn to Cyn once
+        ("MATCH (:Person {name: 'Cyn'})-[k:KNOWS]-(x) RETURN x.name, k.since", [["Bob", 2024], ["Cyn", 2025]]),
+        ("MATCH (:Person {name: 'Ada'})-[:KNOWS*1..2]->(x) RETURN x.name", [["Bob"], ["Cyn"]]),
+        ("MATCH (p:Person)-[:LIVES_IN]->(c:City) RETURN p.name, c.name", [["Ada", "Delft"], ["Bob", "Leiden"]]),
+        ("MATCH (:City {name: 'Leiden'})<-[:LIVES_IN]-(p) RETURN p.name", [["Bob"]]),
+        ("MATCH (p)-[:VISITED]->(c:City) RETURN p.name, c.id", [["Ada", "c2"]]),
+        ("MATCH (a:Person)-[:KNOWS]->(b)-[:LIVES_IN]->(c) WHERE a.name = 'Ada' RETURN b.name, c.name",
+         [["Bob", "Leiden"]]),
+        ("MATCH (p:Person) OPTIONAL MATCH (p)-[r]->(c:City) RETURN p.name, type(r), c.name",
+         [["Ada", "LIVES_IN", "Delft"], ["Ada", "VISITED", "Leiden"], ["Bob", "LIVES_IN", "Leiden"],
+          ["Cyn", None, None]]),
+    ],
+)
+def test_declared_relationships_match(graph, query, rows):
+    result = graph.cypher(query)
+    assert result.notices == []
+    assert sorted((list(r.values()) for r in result), key=repr) == sorted(rows, key=repr)
+
+
+def test_a_declared_mapping_with_relationships_names_one_database(tmp_path):
+    path = tmp_path / "graph.db"
+    first = humemdb.connect(path, mapping=GRAPH)
+    humemdb.connect(path, mapping=GRAPH).close()
+    with pytest.raises(humemdb.Error):
+        humemdb.connect(path, mapping={"nodes": GRAPH["nodes"]})
+    first.close()
+
+
+KNOWS = GRAPH["relationships"][0]
+
+
+@pytest.mark.parametrize(
+    "relationship, says",
+    [
+        ({}, 'has no "type"'),
+        ({k: v for k, v in KNOWS.items() if k != "key"}, "give both"),
+        ({k: v for k, v in KNOWS.items() if k != "from"}, "give both"),
+        ({k: v for k, v in KNOWS.items() if k != "to"}, 'has no "to"'),
+        ({**KNOWS, "key": []}, "is empty"),
+        ({**KNOWS, "propertys": {}}, 'unknown key "propertys"'),
+        ({**KNOWS, "to": end("nobody", "dst")}, "not a node table"),
+        ({**KNOWS, "to": end("person", "dst", reference=["id"])}, 'unknown key "reference"'),
+        ({**KNOWS, "to": {"table": "person", "columns": ["src", "dst"]}}, "has 2 columns for the 1"),
+        ({**KNOWS, "properties": {"since": "point"}}, "unknown type"),
+        # a foreign key whose table is no node table
+        ({"type": "KNOWS", "table": "knows", "to": end("person", "dst")}, "not a node table"),
+    ],
+)
+def test_a_declared_relationship_is_checked(relationship, says):
+    with pytest.raises(humemdb.ProgrammingError, match=says):
+        humemdb.connect(":memory:", mapping={"nodes": GRAPH["nodes"], "relationships": [relationship]})
+
+
 def test_a_declared_mapping_is_checked():
-    with pytest.raises(humemdb.NotSupportedError, match="relationships"):
-        humemdb.connect(":memory:", mapping={"nodes": [], "relationships": [{}]})
+    with pytest.raises(humemdb.ProgrammingError, match="unknown key"):
+        humemdb.connect(":memory:", mapping={"nodes": [], "edges": []})
     with pytest.raises(humemdb.ProgrammingError, match="unknown type"):
         humemdb.connect(
             ":memory:",

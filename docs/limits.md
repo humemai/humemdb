@@ -17,7 +17,7 @@
 ## Mapping
 
 - A table without a primary key or a unique constraint is not mapped.
-- From Python, a declared mapping holds node tables only, and it replaces the inferred one.
+- A declared mapping replaces the inferred one. It is not checked against the database, and neither is the uniqueness of a [declared relationship key](mapping.md#declared-relationships).
 - The mapping is not stored in the file.
 - A search index covers one node table with a single integer key.
 

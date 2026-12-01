@@ -67,9 +67,14 @@ def connect(
 
     Connecting again to a file open in this process shares its database. `readers` is the most
     read-only connections beside the writer (4), `cache_entries` the most compiled Cypher
-    programs kept (256), and `mapping` declares node tables in place of the inferred mapping:
-    {"nodes": [{"table": "event", "labels": ["Event"], "key": ["id"],
-    "properties": {"name": "string", "day": "date", "at": "datetime"}}]} (unstable). A
+    programs kept (256), and `mapping` declares node and relationship sources in place of the
+    inferred mapping (unstable): {"nodes": [{"table": "event", "labels": ["Event"],
+    "key": ["id"], "properties": {"name": "string", "day": "date", "at": "datetime"}}],
+    "relationships": [{"type": "FOLLOWS", "table": "follows", "key": ["src", "dst"],
+    "from": {"table": "event", "columns": ["src"]},
+    "to": {"table": "event", "columns": ["dst"]}}]}. A relationship with "type", "table", and
+    "to" only is a foreign key of the node table "table". An end may name the node columns it
+    references in "referenced" (the node's key when left out). A
     "date", "datetime", or "localdatetime" column holds one standard text form; a statement
     that compares it is refused until the SQL its message names has run (README, "Dates and
     datetimes").

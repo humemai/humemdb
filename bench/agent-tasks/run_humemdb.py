@@ -38,21 +38,24 @@ def load_inputs():
     return common.load_json("schema.json"), common.load_json("fixtures.json"), tasks
 
 
-def node_mapping(spec):
-    """The node tables of the schema as a mapping that the Python package takes."""
-    return {"nodes": [{"table": n["table"], "labels": [label], "key": ["id"],
-                       "properties": {c: PROPERTY_TYPES[t] for c, t in n["columns"].items()}}
-                      for label, n in spec["nodes"].items()]}
+def declared_mapping(spec):
+    """The schema as a mapping that the Python package takes: its node and relationship tables."""
+    def properties(columns):
+        return {c: PROPERTY_TYPES[t] for c, t in columns.items()}
 
+    def end(label, column):
+        return {"table": spec["nodes"][label]["table"], "columns": [column]}
 
-def relationship_gap():
-    """Why the package cannot declare the relationships of a schema. Stops once it can."""
-    try:
-        humemdb.connect(":memory:", mapping={"nodes": [], "relationships": []}).close()
-    except humemdb.NotSupportedError as error:
-        return str(error)
-    sys.exit("this package takes relationships in a declared mapping: declare those of schema.json in "
-             "run_humemdb.py (node_mapping) before running anything")
+    return {
+        "nodes": [{"table": n["table"], "labels": [label], "key": ["id"], "properties": properties(n["columns"])}
+                  for label, n in spec["nodes"].items()],
+        # a relationship table is keyed by its id, or else by every column it has
+        "relationships": [{"type": kind, "table": r["table"],
+                           "key": ["id"] if "id" in r["columns"] else ["src", "dst", *r["columns"]],
+                           "from": end(r["from"], "src"), "to": end(r["to"], "dst"),
+                           "properties": properties(r["columns"])}
+                          for kind, r in spec["relationships"].items()],
+    }
 
 
 def create_tables(conn, spec, fixture):
@@ -76,9 +79,10 @@ def vector_columns(spec):
     return {(n["table"], c) for n in spec["nodes"].values() for c, t in n["columns"].items() if t == "vector4"}
 
 
-def prepare_datetime(conn, label, column):
-    """Runs the SQL that HumemDB asks for before it compares a datetime column (docs/dates.md)."""
-    query = f"MATCH (n:{label}) WHERE n.{column} >= $since RETURN count(*)"
+def prepare_datetime(conn, pattern, column):
+    """Runs the SQL that HumemDB asks for before it compares a datetime column (docs/dates.md).
+    `pattern` binds `x` to the nodes or relationships that have the column."""
+    query = f"MATCH {pattern} WHERE x.{column} >= $since RETURN count(*)"
     for _ in range(3):
         try:
             conn.cypher(query, {"since": EPOCH})
@@ -88,7 +92,7 @@ def prepare_datetime(conn, label, column):
             if not found:
                 raise
             conn.executescript(sql)
-    raise RuntimeError(f"{label}.{column} is still refused after the SQL that HumemDB named")
+    raise RuntimeError(f"{column} of {pattern} is still refused after the SQL that HumemDB named")
 
 
 def create_indexes(conn, spec):
@@ -110,13 +114,17 @@ def create_indexes(conn, spec):
 
 def setup(path, spec, fixture):
     """A new database file for one task. Returns the connection and the refused indexes."""
-    conn = humemdb.connect(path, mapping=node_mapping(spec))
+    conn = humemdb.connect(path, mapping=declared_mapping(spec))
     create_tables(conn, spec, fixture)
     gaps = create_indexes(conn, spec)
     for label, n in spec["nodes"].items():
         for column, kind in n["columns"].items():
             if kind == "datetime":
-                prepare_datetime(conn, label, column)
+                prepare_datetime(conn, f"(x:{label})", column)
+    for name, r in spec["relationships"].items():
+        for column, kind in r["columns"].items():
+            if kind == "datetime":
+                prepare_datetime(conn, f"()-[x:{name}]->()", column)
     return conn, gaps
 
 
@@ -226,13 +234,12 @@ def main():
     if not args.statements or not args.out:
         ap.error("--statements and --out are needed")
     schema, fixtures, tasks = load_inputs()
-    relationships = relationship_gap()
     gaps = {}
     for name, spec in schema.items():
         with tempfile.TemporaryDirectory() as directory:
             conn, refused = setup(Path(directory) / "memory.db", spec, fixtures[name])
             conn.close()
-        gaps[name] = [f"relationships {', '.join(spec['relationships'])}: {relationships}", *refused]
+        gaps[name] = refused
         for gap in gaps[name]:
             print(f"setup gap, {name}: {gap}")
     version = f"{importlib.metadata.version('humemdb')} (SQLite {humemdb.sqlite_version})"

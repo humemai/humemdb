@@ -98,7 +98,7 @@ Cypher compares strings exactly, as Neo4j does, whatever collation a column decl
 
 ## A declared mapping
 
-In Python, you can pass `mapping=` to `connect()` to declare node tables instead of inferring them. Each property is a column of the same name, with one of the types `integer`, `float`, `string`, `boolean`, `bytes`, `any`, `json`, `date`, `datetime`, or `localdatetime`.
+In Python, you can pass `mapping=` to `connect()` to declare the graph instead of inferring it: node tables under `nodes`, relationships under `relationships`. Each property is a column of the same name, with one of the types `integer`, `float`, `string`, `boolean`, `bytes`, `any`, `json`, `date`, `datetime`, or `localdatetime`.
 
 ```python
 declared = humemdb.connect(
@@ -123,9 +123,66 @@ print(declared.cypher("MATCH (e:Event) RETURN e.name AS name").data())
 [{'name': 'launch'}]
 ```
 
+### Declared relationships
+
+A relationship comes from one of two sources. Neither needs a foreign key in the database.
+
+| Source | Keys | The relationship |
+|---|---|---|
+| a table of relationships | `type`, `table`, `key`, `from`, `to`, and optionally `properties` | one for each row of `table`, from the node that `from` finds to the node that `to` finds |
+| a foreign key of a node table | `type`, `table`, `to`, and optionally `properties` | from the node of a row of `table` to the node that `to` finds |
+
+`from` and `to` each name a node table in `table` and, in `columns`, the columns of the relationship's `table` that hold the reference. They point to the node's key, or to the node columns listed in `referenced`. `key` lists the columns that tell the rows of a relationship table apart. HumemDB does not check that they are unique, and rows that share a key can give wrong results.
+
+```python
+graph = humemdb.connect(
+    ":memory:",
+    mapping={
+        "nodes": [
+            {"table": "person", "labels": ["Person"], "key": ["id"], "properties": {"name": "string"}},
+            {"table": "town", "labels": ["City"], "key": ["id"], "properties": {"name": "string"}},
+        ],
+        "relationships": [
+            {
+                "type": "KNOWS",
+                "table": "knows",
+                "key": ["src", "dst"],
+                "from": {"table": "person", "columns": ["src"]},
+                "to": {"table": "person", "columns": ["dst"]},
+                "properties": {"since": "integer"},
+            },
+            {"type": "LIVES_IN", "table": "person", "to": {"table": "town", "columns": ["town_id"]}},
+        ],
+    },
+)
+graph.executescript(
+    """
+    CREATE TABLE town(id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE person(id TEXT PRIMARY KEY, name TEXT, town_id TEXT);
+    CREATE TABLE knows(src TEXT, dst TEXT, since INTEGER);
+    INSERT INTO town VALUES ('t1', 'Delft');
+    INSERT INTO person VALUES ('p1', 'Ada', NULL), ('p2', 'Grace', 't1');
+    INSERT INTO knows VALUES ('p1', 'p2', 2020);
+    """
+)
+found = graph.cypher(
+    """
+    MATCH (a:Person)-[k:KNOWS]->(b:Person)-[:LIVES_IN]->(c:City)
+    RETURN a.name AS a, k.since AS since, b.name AS b, c.name AS city
+    """
+)
+print(found.data())
+```
+
+```text
+[{'a': 'Ada', 'since': 2020, 'b': 'Grace', 'city': 'Delft'}]
+```
+
 Keep two things in mind:
 
-- The declared mapping replaces the inferred one. From Python you cannot declare relationships yet, so a connection with a declared mapping has only the nodes you list.
+- The declared mapping replaces the inferred one. A connection with a declared mapping has only the nodes and relationships you list.
 - The mapping is not stored in the file. Pass it again each time you open the database.
 
-The Rust API takes a whole mapping, relationships included, in `Options::with_mapping`; its types are in the `humemdb-cypher` crate.
+`connect()` checks that the declaration is complete and that each end names a node table of it. It does not look at the database, so the tables may be created afterwards. A table or column that is still missing makes the statement that reads it fail.
+
+The Rust API takes a mapping in `Options::with_mapping`; its types are in the `humemdb-cypher` crate.

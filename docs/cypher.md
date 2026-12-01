@@ -274,21 +274,21 @@ Two writers cannot both create one node. A write takes the write lock of the fil
 memory = humemdb.connect(":memory:")
 memory.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
 memory.execute(
-    "CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES person(id), "
-    "b INTEGER NOT NULL REFERENCES person(id), since INTEGER)"
+    "CREATE TABLE knows(a INTEGER REFERENCES person(id), b INTEGER REFERENCES person(id), "
+    "since INTEGER, PRIMARY KEY (a, b))"
 )
 memory.execute("INSERT INTO person VALUES (1, 'Ada'), (2, 'Alan')")
-for since in (2020, 2020, 2021):
+for _ in range(3):
     memory.cypher(
         "MATCH (a:person {id: 1}), (b:person {id: 2}) "
         "MERGE (a)-[r:knows {since: $since}]->(b)",
-        since=since,
+        since=2020,
     )
-print(memory.execute("SELECT a, b, since FROM knows ORDER BY since").fetchall())
+print(memory.execute("SELECT a, b, since FROM knows").fetchall())
 ```
 
 ```text
-[(1, 2, 2020), (1, 2, 2021)]
+[(1, 2, 2020)]
 ```
 
 | Rule | What happens otherwise |

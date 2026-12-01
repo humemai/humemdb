@@ -191,28 +191,6 @@ graph-ab	own.s12	same answer	2 rows
 graph-ab	own.s13	same answer	5 rows
 graph-ab	own.s14	same answer	1 rows
 graph-ab	own.used	same answer	1 rows
-graph-ab	hunt2.order_mixed_types	same answer	
-graph-ab	hunt2.max_mixed_types	same answer	
-graph-ab	hunt2.min_mixed_types	same answer	
-graph-ab	hunt2.agg_with_literal	same answer	
-graph-ab	hunt2.varlen_backward	same answer	
-graph-ab	hunt2.varlen_undirected_two	same answer	
-graph-ab	hunt2.varlen_undirected_loop_two	same answer	
-graph-ab	hunt2.varlen_and_fixed_unique	same answer	
-graph-ab	hunt2.all_nodes_count_id	same answer	
-graph-ab	hunt2.all_nodes_equal	same answer	
-graph-ab	hunt2.all_nodes_order_limit	same answer	
-graph-ab	hunt2.all_nodes_distinct_order	same answer	
-graph-ab	hunt2.all_nodes_skip_limit	same answer	
-graph-ab	hunt2.all_nodes_min_max	same answer	
-graph-ab	hunt2.city_undirected_any	same answer	
-graph-ab	hunt2.optional_where_outer	same answer	
-graph-ab	hunt2.with_agg_order_limit	same answer	
-graph-ab	hunt2.same_node_directed	same answer	
-graph-ab	hunt2.same_node_undirected	same answer	
-graph-ab	hunt2.in_with_null	same answer	
-graph-ab	hunt2.optional_first	same answer	
-graph-ab	hunt2.empty_agg_grouped	same answer	
 graph-ab	hunt2.undirected_self_loop	same answer	
 graph-ab	hunt2.rel_unique_directed	same answer	
 graph-ab	hunt2.rel_unique_undirected	same answer	
@@ -239,6 +217,30 @@ graph-ab	hunt2.distinct_order_limit	same answer
 graph-ab	hunt2.agg_skip	same answer	
 graph-ab	hunt2.alias_quote	same answer	
 graph-ab	hunt2.undirected_any_count	same answer	
+graph-ab	hunt2.order_mixed_types	same answer	
+graph-ab	hunt2.max_mixed_types	same answer	
+graph-ab	hunt2.min_mixed_types	same answer	
+graph-ab	hunt2.agg_with_literal	same answer	
+graph-ab	hunt2.varlen_backward	same answer	
+graph-ab	hunt2.varlen_undirected_two	same answer	
+graph-ab	hunt2.varlen_undirected_loop_two	same answer	
+graph-ab	hunt2.varlen_and_fixed_unique	same answer	
+graph-ab	hunt2.all_nodes_count_id	same answer	
+graph-ab	hunt2.all_nodes_equal	same answer	
+graph-ab	hunt2.all_nodes_order_limit	same answer	
+graph-ab	hunt2.all_nodes_distinct_order	same answer	
+graph-ab	hunt2.all_nodes_skip_limit	same answer	
+graph-ab	hunt2.all_nodes_min_max	same answer	
+graph-ab	hunt2.city_undirected_any	same answer	
+graph-ab	hunt2.optional_where_outer	same answer	
+graph-ab	hunt2.with_agg_order_limit	same answer	
+graph-ab	hunt2.same_node_directed	same answer	
+graph-ab	hunt2.same_node_undirected	same answer	
+graph-ab	hunt2.in_with_null	same answer	
+graph-ab	hunt2.optional_first	same answer	
+graph-ab	hunt2.empty_agg_grouped	same answer	
+graph-ab	hunt2.pow_zero_null	same answer	
+graph-ab	hunt2.list_concat	same answer	
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

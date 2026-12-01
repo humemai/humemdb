@@ -1,25 +1,26 @@
-//! Writes: `CREATE` of nodes (#48, part 2).
+//! Writes: `CREATE` of nodes, `SET`, and `REMOVE` (#48).
 //!
 //! A statement is read in full before it writes. Its [`Program`] holds the rows of the reading
-//! part, with every value to write, in the temporary table [`HELD`]; checks the values against
-//! the types the mapping declares; inserts the nodes, one row at a time ([`create`]); reads every
-//! written row back; and runs the `RETURN` over the held rows joined to the tables again. A write
+//! part, with the keys and values that the writes need, in the temporary table [`HELD`]; checks
+//! the values against the types the mapping declares; runs each writing clause over the held rows,
+//! one row at a time ([`create`], [`set`]); reads what was written back; and runs the `RETURN`
+//! over the held rows joined to the tables again. A write
 //! leaves the graph Neo4j would, or fails and changes nothing: what a table cannot do that way is
 //! refused with the fix, when the statement compiles where that is known there, else by a check
 //! while it runs. The runner gives the whole program one transaction (`BEGIN IMMEDIATE` outside
 //! a block) and a savepoint that a failure rolls back.
 //!
-//! This module does no I/O. [`create`] is the loop of a [`Step::Create`], run through the
-//! [`Host`] that a runner implements over its connection.
+//! This module does no I/O. [`create`] is the loop of a [`Step::Create`] and [`set`] that of a
+//! [`Step::Set`], run through the [`Host`] that a runner implements over its connection.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mapping::{Mapping, NodeSource, RelationshipOrigin, TableFacts, ValueType};
-use crate::plan::{self, Bind, Keep};
+use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
+use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
-    self, Agg, BinaryOp, Bound, CREATE_NODE, Clause, Expr, Func, NewNode, Notice, Type, UnaryOp,
-    VarId, VarKind,
+    self, Agg, BinaryOp, Bound, CREATE_NODE, Change, Clause, Expr, Func, NewNode, Notice,
+    REMOVE_PROPERTY, SET_PROPERTY, SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -138,23 +139,26 @@ pub trait Host {
         sql: &str,
         binds: &[Self::Value],
     ) -> Result<Vec<Vec<Self::Value>>, Self::Error>;
-    /// The rows that the last `INSERT` changed itself (`sqlite3_changes`).
+    /// The rows that the last `INSERT` or `UPDATE` changed itself (`sqlite3_changes`).
     fn changes(&mut self) -> u64;
     fn integer(value: i64) -> Self::Value;
     fn as_integer(value: &Self::Value) -> Option<i64>;
     fn is_null(value: &Self::Value) -> bool;
 }
 
-/// Why a [`Step::Create`] stopped. The runner rolls the statement back.
+/// Why a [`Step::Create`] or a [`Step::Set`] stopped. The runner rolls the statement back.
 #[derive(Debug)]
 pub enum Stopped<E> {
-    /// SQLite raised it, at the insert of this node: a constraint of the table, for example.
-    Insert {
+    /// SQLite raised it at this write: a constraint of the table, for example, or an error of
+    /// the value it computes.
+    Write {
         error: E,
-        node: String,
+        clause: String,
         line: usize,
         column: usize,
     },
+    /// A [`RowCheck`] found a row: its code, as in a [`Step::Check`] row, and message.
+    Check { code: String, message: String },
     /// SQLite raised it elsewhere.
     Failed(E),
     /// The table did not take the write as written: the support matrix id and the fix.
@@ -173,14 +177,7 @@ pub struct Created {
 /// came to be and that it has a key, and keep that key on the held row. The program's checks
 /// after it read every written row back.
 pub fn create<H: Host>(host: &mut H, create: &Create) -> Result<Created, Stopped<H::Error>> {
-    let count = host
-        .rows(&format!("SELECT count(*) FROM {HELD_SQL}"), &[])
-        .map_err(Stopped::Failed)?;
-    let count = count
-        .first()
-        .and_then(|r| r.first())
-        .and_then(H::as_integer)
-        .unwrap_or(0);
+    let count = held_rows(host)?;
     let mut done = Created::default();
     for row in 1..=count {
         let row = [H::integer(row)];
@@ -202,9 +199,9 @@ pub fn create<H: Host>(host: &mut H, create: &Create) -> Result<Created, Stopped
             let binds: &[H::Value] = if present.contains(&true) { &row } else { &[] };
             let inserted =
                 host.rows(&node.insert(&present), binds)
-                    .map_err(|error| Stopped::Insert {
+                    .map_err(|error| Stopped::Write {
                         error,
-                        node: node.node.clone(),
+                        clause: format!("CREATE {}", node.node),
                         line: node.line,
                         column: node.column,
                     })?;
@@ -246,6 +243,260 @@ pub fn create<H: Host>(host: &mut H, create: &Create) -> Result<Created, Stopped
     Ok(done)
 }
 
+/// One `SET` or `REMOVE` clause: for each held row, in order, each of its items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Set {
+    pub items: Vec<Update>,
+}
+
+/// One item of a `SET` or `REMOVE`: the properties it writes of one node or relationship.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    /// The support matrix id of the item.
+    pub feature: &'static str,
+    pub table: String,
+    /// The key column of the table, and the held column with the target's key, which is null
+    /// where the target is null.
+    pub key: (String, String),
+    /// The statements that compute the values that read the tables, as they are then, into the
+    /// held row, each with its parameters; the row's number is the placeholder after them.
+    pub compute: Vec<(String, Vec<Bind>)>,
+    /// What must hold of the held row `?1` and of the target before it is written.
+    pub checks: Vec<RowCheck>,
+    pub columns: Vec<Assigned>,
+    /// The item as written, for messages, and where it is in the statement.
+    pub item: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// One column that an item of a `SET` may write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assigned {
+    pub column: String,
+    /// The held column with the new value.
+    pub held: String,
+    /// The held column whose value is not null where the item sets the column (a map that
+    /// `+=` adds holds some keys only); `None` where it always does.
+    pub present: Option<String>,
+    /// A key, a column of a relationship, or a generated column: never written, so the value
+    /// has to be the one the column holds.
+    pub fixed: bool,
+}
+
+/// A query of the held row `?1` that returns a row when the statement must stop: with this
+/// code, as in a [`Step::Check`] row, and this message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowCheck {
+    pub sql: String,
+    pub code: String,
+    pub message: String,
+}
+
+impl Assigned {
+    /// Whether the item sets the column, on the held row `alias`.
+    fn present(&self, alias: &str) -> String {
+        match &self.present {
+            None => "1".to_owned(),
+            Some(held) => format!("{alias}.{} IS NOT NULL", quote(held)),
+        }
+    }
+
+    /// Whether the column of the row `w` holds the held value, with its type.
+    fn holds(&self) -> String {
+        let (c, h) = (quote(&self.column), quote(&self.held));
+        format!(
+            "((h.{h} IS NULL AND w.{c} IS NULL) OR (typeof(w.{c}) = typeof(h.{h}) AND w.{c} IS h.{h} COLLATE BINARY))"
+        )
+    }
+}
+
+impl Update {
+    fn table_sql(&self) -> String {
+        format!("main.{}", quote(&self.table))
+    }
+
+    fn same(&self) -> String {
+        same_key("w", std::slice::from_ref(&self.key))
+    }
+
+    /// Of the held row `?1`: whether the target is not null, and the rows of the table with
+    /// its key.
+    fn target(&self) -> String {
+        format!(
+            "SELECT h.{} IS NOT NULL, (SELECT count(*) FROM {} AS w WHERE {}) FROM {HELD_SQL} AS h WHERE h.rowid = ?1",
+            quote(&self.key.1),
+            self.table_sql(),
+            self.same()
+        )
+    }
+
+    /// Of the held row `?1`, for each column: whether the item sets it, whether the new value
+    /// is not null, and whether the value of the column now is not null.
+    fn state(&self) -> String {
+        let columns: Vec<String> = self
+            .columns
+            .iter()
+            .map(|c| {
+                format!(
+                    "{}, h.{} IS NOT NULL, w.{} IS NOT NULL",
+                    c.present("h"),
+                    quote(&c.held),
+                    quote(&c.column)
+                )
+            })
+            .collect();
+        format!(
+            "SELECT {} FROM {HELD_SQL} AS h JOIN {} AS w ON {} WHERE h.rowid = ?1",
+            columns.join(", "),
+            self.table_sql(),
+            self.same()
+        )
+    }
+
+    /// The update of the target of the held row `?1`. `OR ABORT` overrides a table's own
+    /// `ON CONFLICT` clause.
+    fn update(&self, written: &[&Assigned]) -> String {
+        let set: Vec<String> = written
+            .iter()
+            .map(|c| format!("{} = h.{}", quote(&c.column), quote(&c.held)))
+            .collect();
+        format!(
+            "UPDATE OR ABORT {} AS w SET {} FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {}",
+            self.table_sql(),
+            set.join(", "),
+            self.same()
+        )
+    }
+
+    /// A row when the target of the held row `?1` does not hold what was written.
+    fn read_back(&self, written: &[&Assigned]) -> String {
+        let mut same = vec![self.same()];
+        same.extend(written.iter().map(|c| c.holds()));
+        format!(
+            "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND (SELECT count(*) FROM {} AS w WHERE {}) <> 1",
+            self.table_sql(),
+            same.join(" AND ")
+        )
+    }
+}
+
+/// Run one `SET` or `REMOVE`: for each held row, in order, each item. An item computes its
+/// values from the tables as they are then, checks them, updates its target where it is not
+/// null, checks that exactly one row changed, and reads the written columns back. `binds` gives
+/// the values of an item's parameters.
+pub fn set<H: Host>(
+    host: &mut H,
+    set: &Set,
+    mut binds: impl FnMut(&[Bind]) -> Vec<H::Value>,
+) -> Result<Counters, Stopped<H::Error>> {
+    let count = held_rows(host)?;
+    let mut counters = Counters::default();
+    for row in 1..=count {
+        let row = [H::integer(row)];
+        for item in &set.items {
+            let at = format!("{}:{}: {}", item.line, item.column, item.item);
+            let refused = |why: &str| Stopped::Refused {
+                feature: item.feature,
+                fix: format!("{at}: {why}"),
+            };
+            let failed = |error: H::Error| Stopped::Write {
+                error,
+                clause: item.item.clone(),
+                line: item.line,
+                column: item.column,
+            };
+            let found = host.rows(&item.target(), &row).map_err(Stopped::Failed)?;
+            let found: Vec<Option<i64>> = found
+                .first()
+                .map(|r| r.iter().map(H::as_integer).collect())
+                .unwrap_or_default();
+            match found.as_slice() {
+                [Some(0), _] => continue,
+                [Some(1), Some(1)] => {}
+                _ => {
+                    return Err(refused(&format!(
+                        "the row of the table {} that the statement matched is gone: check the table's triggers",
+                        item.table
+                    )));
+                }
+            }
+            for (sql, parameters) in &item.compute {
+                let mut values = binds(parameters);
+                values.extend(row.iter().cloned());
+                host.rows(sql, &values).map_err(failed)?;
+            }
+            for check in &item.checks {
+                if !host
+                    .rows(&check.sql, &row)
+                    .map_err(Stopped::Failed)?
+                    .is_empty()
+                {
+                    return Err(Stopped::Check {
+                        code: check.code.clone(),
+                        message: check.message.clone(),
+                    });
+                }
+            }
+            if item.columns.is_empty() {
+                continue;
+            }
+            let state = host.rows(&item.state(), &row).map_err(Stopped::Failed)?;
+            let state: Vec<bool> = state
+                .first()
+                .map(|r| r.iter().map(|v| H::as_integer(v) == Some(1)).collect())
+                .unwrap_or_default();
+            if state.len() != 3 * item.columns.len() {
+                return Err(refused("a held row of the statement is gone"));
+            }
+            let mut written = Vec::new();
+            for (c, s) in item.columns.iter().zip(state.chunks(3)) {
+                let (present, new, old) = (s[0], s[1], s[2]);
+                // Neo4j counts each value set, and each property removed
+                if present && (new || old) {
+                    counters.properties_set += 1;
+                    if !c.fixed {
+                        written.push(c);
+                    }
+                }
+            }
+            if written.is_empty() {
+                continue;
+            }
+            host.rows(&item.update(&written), &row).map_err(failed)?;
+            let changed = host.changes();
+            if changed != 1 {
+                return Err(refused(&format!(
+                    "the update changed {changed} rows of the table {} where it must change one: a trigger may have skipped it; check the table's triggers",
+                    item.table
+                )));
+            }
+            if !host
+                .rows(&item.read_back(&written), &row)
+                .map_err(Stopped::Failed)?
+                .is_empty()
+            {
+                return Err(refused(&format!(
+                    "a row of the table {} does not hold what was written: a trigger, a column's type, or another part of the schema changed it; check the table's triggers and declared types",
+                    item.table
+                )));
+            }
+        }
+    }
+    Ok(counters)
+}
+
+fn held_rows<H: Host>(host: &mut H) -> Result<i64, Stopped<H::Error>> {
+    let count = host
+        .rows(&format!("SELECT count(*) FROM {HELD_SQL}"), &[])
+        .map_err(Stopped::Failed)?;
+    Ok(count
+        .first()
+        .and_then(|r| r.first())
+        .and_then(H::as_integer)
+        .unwrap_or(0))
+}
+
 /// The notice of a column that takes its default.
 pub fn default_notice(table: &str, column: &str, default: &str) -> String {
     format!(
@@ -258,10 +509,10 @@ fn text(s: &str) -> String {
 }
 
 /// A check that refuses the statement with `fix` when `rest` returns a row.
-fn refusal(fix: &str, rest: &str) -> String {
+fn refusal(feature: &str, fix: &str, rest: &str) -> String {
     format!(
         "SELECT {}, {} {rest} LIMIT 1",
-        text(&format!("{REFUSAL_PREFIX}{CREATE_NODE}")),
+        text(&format!("{REFUSAL_PREFIX}{feature}")),
         text(fix)
     )
 }
@@ -362,6 +613,7 @@ fn dangling(m: &Mapping, node: &NodeSource, key: &[(String, String)]) -> Vec<Str
                 r.rel_type
             );
             out.push(refusal(
+                CREATE_NODE,
                 &fix,
                 &format!(
                     "FROM {HELD_SQL} AS h JOIN main.{} AS n ON {} JOIN main.{} AS r ON {}",
@@ -908,18 +1160,23 @@ struct Writer<'a> {
     m: &'a Mapping,
     typer: Typer<'a>,
     notices: Vec<Notice>,
-    /// The parameters whose maps the writes read: whether each is a list, and the keys read.
-    entries: BTreeMap<String, (bool, BTreeSet<String>)>,
+    /// The parameters whose maps the writes read: whether each is a list, the keys read, and
+    /// the support matrix id of the first write that reads one.
+    entries: BTreeMap<String, (bool, BTreeSet<String>, &'static str)>,
+    /// The support matrix id of the write being compiled.
+    feature: &'static str,
+    /// The nodes and relationships whose keys the writes need.
+    keys: BTreeSet<VarId>,
 }
 
 impl<'a> Writer<'a> {
     fn refuse(&self, span: Span, fix: String) -> Error {
-        syntax::refuse_with(self.text, CREATE_NODE, span, fix).into()
+        syntax::refuse_with(self.text, self.feature, span, fix).into()
     }
 
-    fn facts(&self, source: &NodeSource, span: Span) -> Result<&TableFacts, Error> {
-        let table = &source.table;
-        let Some(facts) = self.m.tables.get(table) else {
+    fn facts(&self, table: &str, key: &[String], span: Span) -> Result<&'a TableFacts, Error> {
+        let m: &'a Mapping = self.m;
+        let Some(facts) = m.tables.get(table) else {
             return Err(self.refuse(
                 span,
                 format!("the table {table} is not described to the compiler, so it cannot be written (Mapping::describe)"),
@@ -934,7 +1191,7 @@ impl<'a> Writer<'a> {
         if !facts
             .unique
             .iter()
-            .any(|u| !u.is_empty() && u.iter().all(|c| has(&source.key, c)))
+            .any(|u| !u.is_empty() && u.iter().all(|c| has(key, c)))
         {
             return Err(self.refuse(
                 span,
@@ -942,7 +1199,7 @@ impl<'a> Writer<'a> {
                     "nothing keeps the key of {table} unique, so a new row could not be told from another: run CREATE UNIQUE INDEX {} ON {}({})",
                     quote(&format!("{table}_key")),
                     quote(table),
-                    source.key.iter().map(|k| quote(k)).collect::<Vec<_>>().join(", ")
+                    key.iter().map(|k| quote(k)).collect::<Vec<_>>().join(", ")
                 ),
             ));
         }
@@ -953,7 +1210,7 @@ impl<'a> Writer<'a> {
         let m = self.m;
         let source = &m.nodes[node.source];
         let table = &source.table;
-        let facts = self.facts(source, node.span)?.clone();
+        let facts = self.facts(&source.table, &source.key, node.span)?;
         let column = |name: &str| {
             facts
                 .columns
@@ -1020,11 +1277,7 @@ impl<'a> Writer<'a> {
                             format!("the value of {} is read under a key with a quote, a backslash, or a control character: rename the key", p.name),
                         ));
                     }
-                    let (_, keys) = self
-                        .entries
-                        .entry(entry.parameter.to_owned())
-                        .or_insert((entry.list, BTreeSet::new()));
-                    keys.insert(entry.key.to_owned());
+                    self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
                     let json = held_type(node.var, i);
                     entry_rules(p.value_type, &held, &json, &p.name, entry.key)
                 }
@@ -1043,6 +1296,7 @@ impl<'a> Writer<'a> {
                 match r {
                     Rule::None => {}
                     Rule::Refuse(bad, fix) => values.push(check_step(refusal(
+                        CREATE_NODE,
                         &fix,
                         &format!("FROM {HELD_SQL} AS h WHERE {bad}"),
                     ))),
@@ -1138,6 +1392,7 @@ impl<'a> Writer<'a> {
             same.push(format!("w.{} IS NULL", quote(c)));
         }
         let read_back = refusal(
+            CREATE_NODE,
             &format!(
                 "a row that the statement inserted into {table} does not hold what was written: a trigger, a column's type, or another part of the schema changed or removed it; check the table's triggers and declared types"
             ),
@@ -1196,7 +1451,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             }
             Clause::Search(s) => out.extend([s.node, s.score]),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
-            Clause::Create(_) => {}
+            Clause::Create(_) | Clause::Set(_) => {}
         }
     }
     out
@@ -1208,7 +1463,724 @@ fn holds(t: &Type) -> bool {
     simple(t) || matches!(t, Type::List(x) if simple(x))
 }
 
-/// The program of a write: the bound statement has one `CREATE` clause or more after its reading
+/// Where the new value of a column comes from.
+enum NewValue<'a> {
+    /// Null: `REMOVE`, the literal null, and what `=` leaves out of its map.
+    Null,
+    /// A key of a map, read before the first write: the map, the path of keys from it, and the
+    /// held column of the JSON type.
+    Entry(&'a Expr, Vec<&'a str>, String),
+    /// A value computed while the statement runs, from the tables as they are then.
+    Computed(&'a Expr, bool),
+}
+
+/// What a value reads that may differ between held rows, or that a write may change.
+#[derive(Default)]
+struct Reads {
+    /// Nodes and relationships, each with its table, the held column of its key, and the
+    /// columns read; `None` for all of them.
+    entities: Vec<(VarId, String, String, Option<BTreeSet<String>>)>,
+    values: Vec<(VarId, String)>,
+}
+
+/// One column of an item, compiled.
+struct Target<'a> {
+    assigned: Assigned,
+    value: NewValue<'a>,
+}
+
+/// One item of a `SET` or `REMOVE`, compiled.
+struct Item<'a> {
+    update: Update,
+    columns: Vec<Target<'a>>,
+    /// What each computed value reads, by the held column it is kept in.
+    reads: Vec<(String, Reads)>,
+    /// The values the reading part keeps.
+    keeps: Vec<(Keep<'a>, String)>,
+    /// Checks of those values, before the first write.
+    values: Vec<Step>,
+}
+
+/// The table behind a node or a relationship variable that a write can address by one key.
+struct Entity<'a> {
+    table: String,
+    key: String,
+    /// The properties, each with its column and its type.
+    properties: &'a [Property],
+    /// The columns that hold the key or a relationship.
+    fixed: Vec<(String, &'static str)>,
+}
+
+impl<'a> Writer<'a> {
+    fn entity(&self, v: VarId, span: Span) -> Result<Entity<'a>, Error> {
+        let m = self.m;
+        match &self.typer.b.vars[v].kind {
+            VarKind::Node { labels } => {
+                let [label] = labels.as_slice() else {
+                    return Err(self.refuse(
+                        span,
+                        "a write addresses a node of one table: match it with the labels of its table".to_owned(),
+                    ));
+                };
+                let source = &m.nodes[*label];
+                let [key] = source.key.as_slice() else {
+                    return Err(self.refuse(
+                        span,
+                        format!("a write after a MATCH addresses a node by a key of one column, which {} does not have: write the row in SQL", source.table),
+                    ));
+                };
+                self.facts(&source.table, &source.key, span)?;
+                let mut fixed = vec![(key.clone(), "the key")];
+                fixed.extend(
+                    relationship_columns(m, source)
+                        .into_iter()
+                        .map(|(c, _)| (c, "a relationship")),
+                );
+                Ok(Entity {
+                    table: source.table.clone(),
+                    key: key.clone(),
+                    properties: &source.properties,
+                    fixed,
+                })
+            }
+            VarKind::Relationship { sources, .. } => {
+                let [source] = sources.as_slice() else {
+                    return Err(self.refuse(
+                        span,
+                        "a write addresses a relationship of one table: name its type, and the labels at its ends".to_owned(),
+                    ));
+                };
+                let r = &m.relationships[*source];
+                let RelationshipOrigin::Table { table, key } = &r.origin else {
+                    return Err(self.refuse(
+                        span,
+                        format!("the relationship {} is a foreign key, which holds no property of its own: use an edge table", r.rel_type),
+                    ));
+                };
+                let [one] = key.as_slice() else {
+                    return Err(self.refuse(
+                        span,
+                        format!("a write addresses a relationship by a key of one column, which {table} does not have: write the row in SQL"),
+                    ));
+                };
+                self.facts(table, key, span)?;
+                let mut fixed = vec![(one.clone(), "the key")];
+                for c in r.from.columns.iter().chain(&r.to.columns) {
+                    fixed.push((c.clone(), "the ends of the relationship"));
+                }
+                Ok(Entity {
+                    table: table.clone(),
+                    key: one.clone(),
+                    properties: &r.properties,
+                    fixed,
+                })
+            }
+            VarKind::Value(_) => Err(self.refuse(
+                span,
+                "SET and REMOVE change a node or a relationship that a MATCH binds".to_owned(),
+            )),
+        }
+    }
+
+    /// What `e` reads of variables, for the checks that no order of the rows changes the
+    /// result.
+    fn reads(&mut self, e: &Expr, out: &mut Reads, span: Span) -> Result<(), Error> {
+        let (v, property) = match e {
+            Expr::Var(v) => (*v, None),
+            Expr::Prop(v, name) => (*v, Some(name.as_str())),
+            Expr::MapProjection(v, _, entries) => {
+                for (_, x) in entries {
+                    self.reads(x, out, span)?;
+                }
+                (*v, None)
+            }
+            e => {
+                for x in resolve::children(e) {
+                    self.reads(x, out, span)?;
+                }
+                return Ok(());
+            }
+        };
+        match &self.typer.b.vars[v].kind {
+            VarKind::Value(t) => {
+                if !holds(t) {
+                    return Err(self.refuse(
+                        span,
+                        "a SET computes its values from simple values, lists of them, and the properties of nodes and relationships: pass this value as a parameter, or read it under one key of a map".to_owned(),
+                    ));
+                }
+                if !out.values.iter().any(|(x, _)| *x == v) {
+                    out.values.push((v, format!("v{v}")));
+                }
+            }
+            _ => {
+                let entity = self.entity(v, span)?;
+                let columns = property.map(|name| {
+                    entity
+                        .properties
+                        .iter()
+                        .filter(|p| p.name == name)
+                        .map(|p| p.column.to_ascii_lowercase())
+                        .collect::<BTreeSet<_>>()
+                });
+                self.keys.insert(v);
+                match out.entities.iter_mut().find(|(x, ..)| *x == v) {
+                    Some((.., have)) => match (have.as_mut(), columns) {
+                        (Some(have), Some(more)) => have.extend(more),
+                        _ => *have = None,
+                    },
+                    None => out
+                        .entities
+                        .push((v, entity.table, held_key(v, 0), columns)),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One item of a `SET` or `REMOVE`: `s` is the number of its clause, `i` its number there.
+    fn item(&mut self, op: &'a SetOp, s: usize, i: usize) -> Result<Item<'a>, Error> {
+        let target = op.target;
+        self.feature = match &op.change {
+            Change::Property {
+                value: Expr::Null, ..
+            } => REMOVE_PROPERTY,
+            Change::Property { .. } | Change::Map { replace: false, .. } => SET_PROPERTY,
+            Change::Map { replace: true, .. } => SET_REPLACE,
+        };
+        let entity = self.entity(target, op.span)?;
+        let table = entity.table.clone();
+        self.keys.insert(target);
+        let key = (entity.key.clone(), held_key(target, 0));
+        let facts = self.facts(&table, std::slice::from_ref(&entity.key), op.span)?;
+        let mut item = Item {
+            update: Update {
+                feature: self.feature,
+                table: table.clone(),
+                key: key.clone(),
+                compute: Vec::new(),
+                checks: Vec::new(),
+                columns: Vec::new(),
+                item: String::new(),
+                line: 0,
+                column: 0,
+            },
+            columns: Vec::new(),
+            reads: Vec::new(),
+            keeps: Vec::new(),
+            values: Vec::new(),
+        };
+        let (line, column) = op.span.line_column(self.text);
+        item.update.line = line;
+        item.update.column = column;
+        item.update.item = self
+            .text
+            .get(op.span.start..op.span.end)
+            .unwrap_or("SET")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let has_target = format!("h.{} IS NOT NULL", quote(&key.1));
+        // each written property with its value, and for a map's the held column that says the
+        // map holds it
+        let mut assigned: Vec<(&'a Property, NewValue<'a>, Option<String>)> = Vec::new();
+        match &op.change {
+            Change::Property { name, value } => {
+                match entity.properties.iter().find(|p| p.name == *name) {
+                    Some(p) => {
+                        if let Some((_, what)) = entity
+                            .fixed
+                            .iter()
+                            .find(|(c, _)| c.eq_ignore_ascii_case(&p.column))
+                        {
+                            return Err(self.refuse(
+                                op.span,
+                                format!("the column {} of {table} holds {what}, which SET does not change: delete the row and create it again", p.column),
+                            ));
+                        }
+                        let value = self.value(value, p, format!("st{s}_{i}_0"));
+                        assigned.push((p, value, None));
+                    }
+                    // `REMOVE` of a property that no node of the table has does nothing
+                    None if *value == Expr::Null => {}
+                    None => return Err(self.no_property(&table, name, op.span)),
+                }
+            }
+            Change::Map {
+                replace,
+                value: Expr::Map(entries),
+            } => {
+                for (n, (name, value)) in entries.iter().enumerate() {
+                    if entries[..n].iter().any(|(k, _)| k == name) {
+                        return Err(self.refuse(op.span, "write each property once".to_owned()));
+                    }
+                    if *value != Expr::Null && !entity.properties.iter().any(|p| p.name == *name) {
+                        return Err(self.no_property(&table, name, op.span));
+                    }
+                }
+                for p in &entity.properties {
+                    match entries.iter().find(|(k, _)| *k == p.name) {
+                        Some((_, value)) => {
+                            let json = format!("st{s}_{i}_{}", assigned.len());
+                            let value = self.value(value, p, json);
+                            assigned.push((p, value, None));
+                        }
+                        None if *replace => assigned.push((p, NewValue::Null, None)),
+                        None => {}
+                    }
+                }
+            }
+            Change::Map { replace, value } => {
+                // the map: a parameter's, an element of a parameter's list, or a key of one
+                let (base, path): (&'a Expr, Vec<&'a str>) = if self.typer.map_of(value).is_some() {
+                    (value, Vec::new())
+                } else if let Some(entry) = self.typer.entry(value) {
+                    (entry.base, vec![entry.key])
+                } else {
+                    return Err(self.refuse(
+                        op.span,
+                        "SET takes the properties from a map written out, from a parameter that is a map, from a row of UNWIND $rows AS row, or from one key of either".to_owned(),
+                    ));
+                };
+                let Some((parameter, list)) = self.typer.map_of(base) else {
+                    return Err(self.refuse(op.span, "pass the map as a parameter".to_owned()));
+                };
+                if let Some(p) = entity.properties.iter().find(|p| odd_key(&p.name)) {
+                    return Err(self.refuse(
+                        op.span,
+                        format!("the property {:?} of {table} has a quote, a backslash, or a control character, which a map's key is not read by: set the properties one by one", p.name),
+                    ));
+                }
+                let read: Vec<String> = match path.first() {
+                    Some(key) => vec![(*key).to_owned()],
+                    None => entity.properties.iter().map(|p| p.name.clone()).collect(),
+                };
+                if read.iter().any(|k| odd_key(k)) {
+                    return Err(self.refuse(
+                        op.span,
+                        "the map is read under a key with a quote, a backslash, or a control character: rename the key".to_owned(),
+                    ));
+                }
+                self.map_parameter(parameter, list, read);
+                let map = format!("m{s}_{i}");
+                let kind = format!("mt{s}_{i}");
+                item.keeps.push(match path.as_slice() {
+                    [] => (Keep::Written(value, true), map.clone()),
+                    path => (Keep::Entry(base, path.to_vec()), map.clone()),
+                });
+                // what is no map: Neo4j raises on some of these, and removes nothing on none
+                let no_map = if path.is_empty() {
+                    format!("h.{} IS NULL", quote(&map))
+                } else {
+                    item.keeps
+                        .push((Keep::EntryType(base, path.clone()), kind.clone()));
+                    format!("coalesce(h.{}, '') <> 'object'", quote(&kind))
+                };
+                item.values.push(check_step(refusal(
+                    self.feature,
+                    "SET takes its properties from a map on every row: pass a map, as {} where there is nothing to set",
+                    &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {no_map}"),
+                )));
+                let names: Vec<String> = entity.properties.iter().map(|p| text(&p.name)).collect();
+                item.values.push(check_step(refusal(
+                    self.feature,
+                    &format!("a map holds a key that the table {table} has no property for: add the column, as in ALTER TABLE {} ADD COLUMN (and to the mapping when you declare one), or leave the key out", quote(&table)),
+                    &format!(
+                        "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.type <> 'null' AND e.key NOT IN ({})",
+                        quote(&map),
+                        names.join(", ")
+                    ),
+                )));
+                for (c, p) in entity.properties.iter().enumerate() {
+                    let json = format!("st{s}_{i}_{c}");
+                    let mut keys = path.clone();
+                    keys.push(&p.name);
+                    let present = (!*replace).then(|| json.clone());
+                    assigned.push((p, NewValue::Entry(base, keys, json), present));
+                }
+            }
+        }
+        for (c, (p, value, present)) in assigned.into_iter().enumerate() {
+            let Some(facts_column) = facts
+                .columns
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(&p.column))
+            else {
+                return Err(self.refuse(
+                    op.span,
+                    format!(
+                        "the table {table} has no column {}: add it, or correct the mapping",
+                        p.column
+                    ),
+                ));
+            };
+            if entity
+                .properties
+                .iter()
+                .any(|o| o.name != p.name && o.column.eq_ignore_ascii_case(&p.column))
+            {
+                return Err(self.refuse(
+                    op.span,
+                    format!("the column {} of {table} backs more than one property: update the row in SQL", facts_column.name),
+                ));
+            }
+            let held = format!("s{s}_{i}_{c}");
+            let fixed = facts_column.generated
+                || entity
+                    .fixed
+                    .iter()
+                    .any(|(f, _)| f.eq_ignore_ascii_case(&p.column));
+            if facts_column.generated && matches!(op.change, Change::Property { .. }) {
+                return Err(self.refuse(
+                    op.span,
+                    format!("the column {} of {table} is generated: SET the columns it is computed from", facts_column.name),
+                ));
+            }
+            let assigned = Assigned {
+                column: facts_column.name.clone(),
+                held: held.clone(),
+                present,
+                fixed,
+            };
+            let applies = format!("{has_target} AND {}", assigned.present("h"));
+            let row = format!(
+                "FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {}",
+                assigned.present("h")
+            );
+            match &value {
+                NewValue::Null => {}
+                NewValue::Entry(base, keys, json) => {
+                    item.keeps
+                        .push((Keep::Entry(base, keys.clone()), held.clone()));
+                    item.keeps
+                        .push((Keep::EntryType(base, keys.clone()), json.clone()));
+                    let name = keys.last().copied().unwrap_or_default();
+                    let rules = match entry_rules(p.value_type, &held, json, &p.name, name) {
+                        Ok(rules) => rules,
+                        // a map may leave the key out, or hold null
+                        Err(fix) if matches!(op.change, Change::Map { .. }) => {
+                            vec![Rule::Refuse(format!("h.{} <> 'null'", quote(json)), fix)]
+                        }
+                        Err(fix) => return Err(self.refuse(op.span, fix)),
+                    };
+                    for r in rules {
+                        let (bad, code, message) = self.rule_parts(r, &p.name);
+                        let Some(bad) = bad else { continue };
+                        item.values.push(check_step(format!(
+                            "SELECT {}, {} FROM {HELD_SQL} AS h WHERE {applies} AND ({bad}) LIMIT 1",
+                            text(&code),
+                            text(&message)
+                        )));
+                    }
+                }
+                NewValue::Computed(e, _) => {
+                    let Some(certain) = self.typer.certain(e) else {
+                        return Err(self.refuse(
+                            op.span,
+                            format!("the statement does not fix one type for the value of {} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, read it from a mapped property, or read it under one key of a parameter's map, as row.id after UNWIND $rows AS row", p.name),
+                        ));
+                    };
+                    let mut reads = Reads::default();
+                    self.reads(e, &mut reads, op.span)?;
+                    item.reads.push((held.clone(), reads));
+                    let r = rule(p.value_type, &certain, &held, &p.name)
+                        .map_err(|fix| self.refuse(op.span, fix))?;
+                    let (bad, code, message) = self.rule_parts(r, &p.name);
+                    if let Some(bad) = bad {
+                        item.update.checks.push(RowCheck {
+                            sql: format!("SELECT 1 {row} AND ({bad})"),
+                            code,
+                            message,
+                        });
+                    }
+                }
+            }
+            if fixed {
+                item.update.checks.push(RowCheck {
+                    sql: format!(
+                        "SELECT 1 FROM {HELD_SQL} AS h JOIN main.{} AS w ON {} WHERE h.rowid = ?1 AND {} AND NOT {}",
+                        quote(&table),
+                        same_key("w", std::slice::from_ref(&key)),
+                        assigned.present("h"),
+                        assigned.holds()
+                    ),
+                    code: format!("{REFUSAL_PREFIX}{}", self.feature),
+                    message: format!("the column {} of {table} holds the key, a relationship, or a generated value, which SET does not change: give the value it holds, or delete the row and create it again", assigned.column),
+                });
+            } else {
+                // no `ON UPDATE` action runs, and no reference is left dangling
+                let (t, c) = (text(&table), text(&assigned.column));
+                item.values.push(check_step(refusal(
+                    self.feature,
+                    &format!("a foreign key references the column {} of {table}, which SET does not change: delete the row and create it again", assigned.column),
+                    &format!(
+                        "FROM {HELD_SQL} AS h WHERE {applies} AND EXISTS (SELECT 1 FROM pragma_table_list AS t, pragma_foreign_key_list(t.name, t.schema) AS f \
+                         WHERE t.schema = 'main' AND f.\"table\" = {t} COLLATE NOCASE AND (f.\"to\" = {c} COLLATE NOCASE \
+                         OR (f.\"to\" IS NULL AND EXISTS (SELECT 1 FROM pragma_table_xinfo({t}, 'main') AS x WHERE x.pk > 0 AND x.name = {c} COLLATE NOCASE))))"
+                    ),
+                )));
+            }
+            item.update.columns.push(assigned.clone());
+            item.columns.push(Target { assigned, value });
+        }
+        Ok(item)
+    }
+
+    /// The value of a property written by name: a key of a map, or a value to compute.
+    /// `json` is the held column for the JSON type, where the value is a key of a map.
+    fn value(&mut self, value: &'a Expr, p: &Property, json: String) -> NewValue<'a> {
+        if *value == Expr::Null {
+            return NewValue::Null;
+        }
+        match self.typer.entry(value) {
+            Some(entry) if !odd_key(entry.key) => {
+                self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
+                NewValue::Entry(entry.base, vec![entry.key], json)
+            }
+            _ => {
+                let list = matches!(
+                    self.typer.certain(value),
+                    Some(Certain::Is(Type::List(_) | Type::Json))
+                ) || p.value_type == ValueType::Json;
+                NewValue::Computed(value, list)
+            }
+        }
+    }
+
+    fn map_parameter(&mut self, parameter: &str, list: bool, keys: Vec<String>) {
+        let feature = self.feature;
+        self.entries
+            .entry(parameter.to_owned())
+            .or_insert((list, BTreeSet::new(), feature))
+            .1
+            .extend(keys);
+    }
+
+    fn no_property(&self, table: &str, name: &str, span: Span) -> Error {
+        self.refuse(
+            span,
+            format!(
+                "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
+                quote(table),
+                quote(name),
+            ),
+        )
+    }
+
+    /// The condition on which a rule stops the statement, with the code and message of that.
+    fn rule_parts(&self, rule: Rule, name: &str) -> (Option<String>, String, String) {
+        match rule {
+            Rule::None => (None, String::new(), String::new()),
+            Rule::Refuse(bad, fix) => (Some(bad), format!("{REFUSAL_PREFIX}{}", self.feature), fix),
+            Rule::MapValue(bad) => (
+                Some(bad),
+                "Neo.ClientError.Statement.TypeError".to_owned(),
+                format!(
+                    "property {name}: a property value is a simple value or a list of them, not a map"
+                ),
+            ),
+        }
+    }
+}
+
+/// A key that a JSON path does not find in every case.
+fn odd_key(key: &str) -> bool {
+    key.contains(|c: char| c == '"' || c == '\\' || c.is_control())
+}
+
+/// A value of a held column as text that no two different values share.
+fn exact(column: &str) -> String {
+    let c = quote(column);
+    format!(
+        "CASE typeof({c}) WHEN 'text' THEN 'T' || hex({c}) WHEN 'blob' THEN 'B' || hex({c}) ELSE quote({c}) END"
+    )
+}
+
+/// The checks that the order of the held rows, which neither Cypher nor SQL fixes, does not
+/// change what one `SET` clause leaves: no row reads a column of a node or relationship that
+/// another row writes, and two rows that write one column of one write it from the same inputs.
+fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
+    // by table: the writes, each as one `SELECT` of the key and the row
+    let mut writes: BTreeMap<String, Vec<(usize, &Item<'_>, &Target<'_>)>> = BTreeMap::new();
+    for (i, item) in clause.iter().enumerate() {
+        for c in &item.columns {
+            writes
+                .entry(item.update.table.to_ascii_lowercase())
+                .or_default()
+                .push((i, item, c));
+        }
+    }
+    let mut out = Vec::new();
+    let rows_of = |item: &Item<'_>, c: &Target<'_>| {
+        let k = quote(&item.update.key.1);
+        format!(
+            "FROM {HELD_SQL} AS h WHERE {k} IS NOT NULL AND {}",
+            c.assigned.present("h")
+        )
+    };
+    for (table, written) in &writes {
+        // reads of a column that this clause writes
+        let mut reads = Vec::new();
+        for reader in clause {
+            for (_, r) in &reader.reads {
+                for (_, read_table, key, columns) in &r.entities {
+                    if !read_table.eq_ignore_ascii_case(table) {
+                        continue;
+                    }
+                    let touched = written.iter().any(|(_, _, c)| {
+                        columns
+                            .as_ref()
+                            .is_none_or(|x| x.contains(&c.assigned.column.to_ascii_lowercase()))
+                    });
+                    if touched {
+                        reads.push(format!(
+                            "SELECT {} AS k, rowid AS r, 0 AS w FROM {HELD_SQL} WHERE {} IS NOT NULL AND {} IS NOT NULL",
+                            quote(key),
+                            quote(key),
+                            quote(&reader.update.key.1)
+                        ));
+                    }
+                }
+            }
+        }
+        if !reads.is_empty() {
+            let mut all: Vec<String> = written
+                .iter()
+                .map(|(_, item, c)| {
+                    format!(
+                        "SELECT {} AS k, rowid AS r, 1 AS w {}",
+                        quote(&item.update.key.1),
+                        rows_of(item, c)
+                    )
+                })
+                .collect();
+            all.extend(reads);
+            all.dedup();
+            out.push(check_step(refusal(
+                written[0].1.update.feature,
+                &format!("one row of the statement reads a property of {table} that another row writes, and Cypher fixes no order of the rows: write each node or relationship from one row, or send a statement for each step"),
+                &format!(
+                    "FROM ({}) GROUP BY k HAVING max(w) = 1 AND min(w) = 0 AND count(DISTINCT r) > 1",
+                    all.join(" UNION ALL ")
+                ),
+            )));
+        }
+        // two rows that write one column of one node or relationship
+        let mut columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (i, item, c) in written {
+            let mut inputs = vec![i.to_string()];
+            match &c.value {
+                NewValue::Null => {}
+                NewValue::Entry(_, _, json) => {
+                    inputs.push(exact(&c.assigned.held));
+                    inputs.push(exact(json));
+                }
+                NewValue::Computed(..) => {
+                    for (_, r) in item.reads.iter().filter(|(h, _)| *h == c.assigned.held) {
+                        inputs.extend(r.entities.iter().map(|(_, _, key, _)| exact(key)));
+                        inputs.extend(r.values.iter().map(|(_, held)| exact(held)));
+                    }
+                }
+            }
+            columns
+                .entry(c.assigned.column.to_ascii_lowercase())
+                .or_default()
+                .push(format!(
+                    "SELECT {} AS k, rowid AS r, {} AS s {}",
+                    quote(&item.update.key.1),
+                    inputs.join(" || ',' || "),
+                    rows_of(item, c)
+                ));
+        }
+        for (column, selects) in columns {
+            out.push(check_step(refusal(
+                written[0].1.update.feature,
+                &format!("two rows of the statement write the column {column} of one row of {table} from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation"),
+                &format!(
+                    "FROM ({}) GROUP BY k HAVING count(DISTINCT r) > 1 AND count(DISTINCT s) > 1",
+                    selects.join(" UNION ALL ")
+                ),
+            )));
+        }
+    }
+    out
+}
+
+/// The read-back of every column that a `SET` wrote, after all writes of the statement, against
+/// the last item that wrote it.
+fn final_read_back(clauses: &[&[Item<'_>]]) -> Vec<Step> {
+    let mut out = Vec::new();
+    let all: Vec<(usize, usize, &Item<'_>)> = clauses
+        .iter()
+        .enumerate()
+        .flat_map(|(s, items)| items.iter().enumerate().map(move |(i, item)| (s, i, item)))
+        .collect();
+    for (n, (s, _, item)) in all.iter().enumerate() {
+        for c in item.update.columns.iter().filter(|c| !c.fixed) {
+            let mut conditions = vec![
+                format!("h.{} IS NOT NULL", quote(&item.update.key.1)),
+                c.present("h"),
+            ];
+            for (later_s, _, later) in &all[n + 1..] {
+                if !later.update.table.eq_ignore_ascii_case(&item.update.table) {
+                    continue;
+                }
+                for other in &later.update.columns {
+                    if !other.column.eq_ignore_ascii_case(&c.column) {
+                        continue;
+                    }
+                    let same_row = if later_s == s {
+                        "g.rowid = h.rowid AND "
+                    } else {
+                        ""
+                    };
+                    conditions.push(format!(
+                        "NOT EXISTS (SELECT 1 FROM {HELD_SQL} AS g WHERE {same_row}g.{} = h.{} AND {})",
+                        quote(&later.update.key.1),
+                        quote(&item.update.key.1),
+                        other.present("g")
+                    ));
+                }
+            }
+            conditions.push(format!(
+                "(SELECT count(*) FROM main.{} AS w WHERE {} AND {}) <> 1",
+                quote(&item.update.table),
+                same_key("w", std::slice::from_ref(&item.update.key)),
+                c.holds()
+            ));
+            out.push(check_step(refusal(
+                item.update.feature,
+                &format!("a row of {} does not hold what the statement wrote: a trigger, or another part of the schema, changed or removed it; check the table's triggers", item.update.table),
+                &format!("FROM {HELD_SQL} AS h WHERE {}", conditions.join(" AND ")),
+            )));
+        }
+    }
+    out
+}
+
+/// A writing clause, compiled.
+enum Part<'a> {
+    Create(Vec<(&'a NewNode, Compiled)>),
+    Set(Vec<Item<'a>>),
+}
+
+impl<'a> Part<'a> {
+    fn created(&self) -> Option<&Vec<(&'a NewNode, Compiled)>> {
+        match self {
+            Part::Create(c) => Some(c),
+            Part::Set(_) => None,
+        }
+    }
+
+    fn set(&self) -> Option<&Vec<Item<'a>>> {
+        match self {
+            Part::Set(items) => Some(items),
+            Part::Create(_) => None,
+        }
+    }
+}
+
+/// The program of a write: the bound statement has one writing clause or more after its reading
 /// clauses, then at most a `RETURN`.
 pub(crate) fn compile(
     text_: &str,
@@ -1219,14 +2191,14 @@ pub(crate) fn compile(
     let first = bound
         .clauses
         .iter()
-        .position(|c| matches!(c, Clause::Create(_)))
+        .position(|c| matches!(c, Clause::Create(_) | Clause::Set(_)))
         .unwrap_or(bound.clauses.len());
     let (reading, rest) = bound.clauses.split_at(first);
-    let mut creates = Vec::new();
+    let mut writes: Vec<&Clause> = Vec::new();
     let mut returning = None;
     for c in rest {
         match c {
-            Clause::Create(nodes) if returning.is_none() => creates.push(nodes),
+            Clause::Create(_) | Clause::Set(_) if returning.is_none() => writes.push(c),
             Clause::Project(p) if p.last && returning.is_none() => returning = Some(p),
             _ => {
                 return Err(syntax::refuse(
@@ -1245,21 +2217,56 @@ pub(crate) fn compile(
         typer: Typer::new(bound, mapping),
         notices: Vec::new(),
         entries: BTreeMap::new(),
+        feature: CREATE_NODE,
+        keys: BTreeSet::new(),
     };
-    let mut compiled = Vec::new();
-    for nodes in &creates {
-        let mut clause = Vec::new();
-        for n in nodes.iter() {
-            clause.push((n, w.node(n)?));
+    let mut parts: Vec<Part<'_>> = Vec::new();
+    let mut set_before = false;
+    for (s, clause) in writes.iter().enumerate() {
+        match clause {
+            Clause::Create(nodes) => {
+                w.feature = CREATE_NODE;
+                let mut compiled = Vec::new();
+                for n in nodes {
+                    // a CREATE reads its values before the first write
+                    if set_before
+                        && n.properties.iter().any(|(_, value)| {
+                            bound.vars.iter().enumerate().any(|(v, var)| {
+                                !matches!(var.kind, VarKind::Value(_))
+                                    && resolve::mentions(value, v)
+                            })
+                        })
+                    {
+                        return Err(w.refuse(
+                            n.span,
+                            "a CREATE after a SET cannot read a node or relationship yet: send it as a statement of its own, in the same transaction block".to_owned(),
+                        ));
+                    }
+                    compiled.push((n, w.node(n)?));
+                }
+                parts.push(Part::Create(compiled));
+            }
+            Clause::Set(ops) => {
+                set_before = true;
+                let mut items = Vec::new();
+                for (i, op) in ops.iter().enumerate() {
+                    items.push(w.item(op, s, i)?);
+                }
+                parts.push(Part::Set(items));
+            }
+            _ => {}
         }
-        compiled.push(clause);
     }
-    // what the RETURN reads of the rows before and after the writes
-    let created: BTreeMap<VarId, &NewNode> = creates
+    let creates: Vec<&(&NewNode, Compiled)> = parts
         .iter()
-        .flat_map(|c| c.iter())
-        .map(|n| (n.var, n))
+        .filter_map(|p| match p {
+            Part::Create(c) => Some(c),
+            Part::Set(_) => None,
+        })
+        .flatten()
         .collect();
+    // what the RETURN reads of the rows before and after the writes
+    let created: BTreeMap<VarId, &NewNode> = creates.iter().map(|(n, _)| (n.var, *n)).collect();
     let mut keep: Vec<(Keep<'_>, String)> = Vec::new();
     let mut returned: Vec<(VarId, String)> = Vec::new();
     let mut matched = Vec::new();
@@ -1280,7 +2287,7 @@ pub(crate) fn compile(
                 VarKind::Node { labels } => {
                     let [label] = labels.as_slice() else {
                         return Err(no(
-                            "RETURN after a write reads a node of one table: match it with its labels, or RETURN its values through WITH before the CREATE",
+                            "RETURN after a write reads a node of one table: match it with its labels, or RETURN its values through WITH before the write",
                         ));
                     };
                     let source = &mapping.nodes[*label];
@@ -1292,7 +2299,7 @@ pub(crate) fn compile(
                     let held = held_key(v, 0);
                     if !created.contains_key(&v) {
                         keep.push((Keep::Key(v), held.clone()));
-                        matched.push((source, held.clone()));
+                        matched.push((source.table.clone(), source.key[0].clone(), held.clone()));
                     }
                     returned.push((v, held));
                 }
@@ -1306,25 +2313,90 @@ pub(crate) fn compile(
                         "RETURN after a write reads values of simple types and lists of them from before the write: RETURN this one in a statement of its own",
                     ));
                 }
-                VarKind::Relationship { .. } => {
-                    return Err(no(
-                        "RETURN after a write does not read a relationship yet: match it in a statement of its own, in the same transaction block",
-                    ));
+                VarKind::Relationship {
+                    sources,
+                    start,
+                    end,
+                } => {
+                    let table = match sources.as_slice() {
+                        [source] => match &mapping.relationships[*source].origin {
+                            RelationshipOrigin::Table { table, key } if key.len() == 1 => {
+                                Some((table.clone(), key[0].clone()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let ends = [*start, *end]
+                        .into_iter()
+                        .flatten()
+                        .any(|e| read.iter().any(|x| resolve::mentions(x, e)));
+                    let (Some((table, key)), false) = (table, ends) else {
+                        return Err(no(
+                            "RETURN after a write reads a relationship of one edge table with a key of one column, without its ends: match it in a statement of its own, in the same transaction block",
+                        ));
+                    };
+                    let held = held_key(v, 0);
+                    keep.push((Keep::Key(v), held.clone()));
+                    matched.push((table, key, held.clone()));
+                    returned.push((v, held));
                 }
             }
         }
     }
-    for clause in &creates {
-        for n in clause.iter() {
-            for (i, (_, value)) in n.properties.iter().enumerate() {
-                let list = matches!(
-                    w.typer.certain(value),
-                    Some(Certain::Is(Type::List(_) | Type::Json))
-                );
-                keep.push((Keep::Written(value, list), held_value(n.var, i)));
-                if let Some(entry) = w.typer.entry(value) {
-                    keep.push((Keep::EntryType(entry.base, entry.key), held_type(n.var, i)));
+    for (n, _) in &creates {
+        for (i, (_, value)) in n.properties.iter().enumerate() {
+            let list = matches!(
+                w.typer.certain(value),
+                Some(Certain::Is(Type::List(_) | Type::Json))
+            );
+            keep.push((Keep::Written(value, list), held_value(n.var, i)));
+            if let Some(entry) = w.typer.entry(value) {
+                keep.push((
+                    Keep::EntryType(entry.base, vec![entry.key]),
+                    held_type(n.var, i),
+                ));
+            }
+        }
+    }
+    // what the SETs need of the reading part: keys, values, and keys of maps
+    let kept = |keep: &[(Keep<'_>, String)], name: &str| keep.iter().any(|(_, n)| n == name);
+    for &v in &w.keys {
+        let held = held_key(v, 0);
+        if !kept(&keep, &held) {
+            keep.push((Keep::Key(v), held));
+        }
+    }
+    let mut computes = Vec::new();
+    for part in &mut parts {
+        let Part::Set(items) = part else { continue };
+        for item in items {
+            keep.append(&mut item.keeps);
+            for (held, reads) in &item.reads {
+                for (v, name) in &reads.values {
+                    if !kept(&keep, name) {
+                        keep.push((Keep::Value(*v), name.clone()));
+                    }
                 }
+                let Some(NewValue::Computed(expr, list)) = item
+                    .columns
+                    .iter()
+                    .find(|c| c.assigned.held == *held)
+                    .map(|c| &c.value)
+                else {
+                    continue;
+                };
+                let vars = reads
+                    .entities
+                    .iter()
+                    .map(|(v, _, key, _)| (*v, key.clone()))
+                    .chain(reads.values.iter().cloned())
+                    .collect();
+                computes.push(Compute {
+                    expr,
+                    list: *list,
+                    vars,
+                });
             }
         }
     }
@@ -1336,7 +2408,29 @@ pub(crate) fn compile(
         &keep,
         HELD,
         returning.map(|p| (p, returned.as_slice())),
+        &computes,
     )?;
+    let mut computed = planned.computes.iter();
+    for part in &mut parts {
+        let Part::Set(items) = part else { continue };
+        for item in items {
+            for (held, _) in &item.reads {
+                let Some((plan, binds)) = computed.next() else {
+                    continue;
+                };
+                item.update.compute.push((
+                    format!(
+                        "UPDATE {HELD_SQL} SET {} = (SELECT q.\"c\" FROM ({}) AS q WHERE q.\"r\" = {}.rowid) WHERE rowid = ?{}",
+                        quote(held),
+                        render::render(plan, dialect),
+                        quote(HELD),
+                        binds.len() + 1
+                    ),
+                    binds.clone(),
+                ));
+            }
+        }
+    }
 
     let mut steps = Vec::new();
     // a temporary table or view of the caller's with the name of a mapped table would take the
@@ -1354,6 +2448,7 @@ pub(crate) fn compile(
         .collect();
     let names = names.into_iter().collect::<Vec<_>>().join(", ");
     steps.push(check_step(refusal(
+        CREATE_NODE,
         "a temporary table or view has the name of a mapped table: drop it, or rename it, before writing",
         &format!(
             "FROM temp.sqlite_schema WHERE type IN ('table', 'view') AND name COLLATE NOCASE IN ({names})"
@@ -1364,8 +2459,15 @@ pub(crate) fn compile(
     let mut held: Vec<String> = vec!["one".to_owned()];
     held.extend(keep.iter().map(|(_, name)| name.clone()));
     let mut all = held.clone();
-    for (_, c) in compiled.iter().flatten() {
+    for (_, c) in parts.iter().filter_map(Part::created).flatten() {
         all.extend(c.insert.key.iter().map(|(_, k)| k.clone()));
+    }
+    for item in parts.iter().filter_map(Part::set).flatten() {
+        for c in &item.update.columns {
+            if !all.contains(&c.held) {
+                all.push(c.held.clone());
+            }
+        }
     }
     let list = |names: &[String]| {
         names
@@ -1388,16 +2490,46 @@ pub(crate) fn compile(
         ),
         binds: planned.reading_binds.clone(),
     });
-    for (_, c) in compiled.iter().flatten() {
-        steps.extend(c.values.iter().cloned());
+    // a row whose key is null would read as a target that is null
+    let mut addressed: BTreeSet<(String, String)> = BTreeSet::new();
+    for &v in &w.keys {
+        let entity = w.entity(v, Span::default())?;
+        addressed.insert((entity.table, entity.key));
     }
-    for clause in &compiled {
-        steps.push(Step::Create(Create {
-            nodes: clause.iter().map(|(_, c)| c.insert.clone()).collect(),
-        }));
+    for (table, key) in &addressed {
+        steps.push(check_step(refusal(
+            SET_PROPERTY,
+            &format!("the table {table} holds a row whose key {key} is null, which a write cannot address: give every row a key"),
+            &format!("FROM main.{} WHERE {} IS NULL", quote(table), quote(key)),
+        )));
+    }
+    for part in &parts {
+        match part {
+            Part::Create(c) => {
+                for (_, c) in c {
+                    steps.extend(c.values.iter().cloned());
+                }
+            }
+            Part::Set(items) => {
+                for item in items {
+                    steps.extend(item.values.iter().cloned());
+                }
+                steps.extend(order_checks(items));
+            }
+        }
+    }
+    for part in &parts {
+        steps.push(match part {
+            Part::Create(c) => Step::Create(Create {
+                nodes: c.iter().map(|(_, c)| c.insert.clone()).collect(),
+            }),
+            Part::Set(items) => Step::Set(Set {
+                items: items.iter().map(|item| item.update.clone()).collect(),
+            }),
+        });
     }
     // the guards, over what the tables hold after every write
-    for (_, c) in compiled.iter().flatten() {
+    for (_, c) in parts.iter().filter_map(Part::created).flatten() {
         steps.push(check_step(c.read_back.clone()));
         for sql in &c.dangling {
             let step = check_step(sql.clone());
@@ -1406,8 +2538,14 @@ pub(crate) fn compile(
             }
         }
     }
+    let sets: Vec<&[Item<'_>]> = parts
+        .iter()
+        .filter_map(Part::set)
+        .map(Vec::as_slice)
+        .collect();
+    steps.extend(final_read_back(&sets));
     let mut keys: BTreeMap<&str, Vec<&[(String, String)]>> = BTreeMap::new();
-    for (_, c) in compiled.iter().flatten() {
+    for (_, c) in parts.iter().filter_map(Part::created).flatten() {
         keys.entry(&c.insert.table).or_default().push(&c.insert.key);
     }
     for (table, inserts) in &keys {
@@ -1425,6 +2563,7 @@ pub(crate) fn compile(
             .collect();
         // a trigger that removes a new row lets SQLite give its rowid to the next one
         steps.push(check_step(refusal(
+            CREATE_NODE,
             &format!("two nodes that the statement created in {table} ended with one key: a trigger removed a row; check the table's triggers"),
             &format!(
                 "FROM ({}) GROUP BY {} HAVING count(*) > 1",
@@ -1433,20 +2572,25 @@ pub(crate) fn compile(
             ),
         )));
     }
-    for (source, held) in matched {
-        let key = [(source.key[0].clone(), held.clone())];
+    for (table, column, held) in matched {
+        let key = [(column, held.clone())];
         steps.push(check_step(refusal(
-            &format!("a node of {} that the statement matched is gone after its writes: check the table's triggers", source.table),
+            CREATE_NODE,
+            &format!("a row of {table} that the statement matched is gone after its writes: check the table's triggers"),
             &format!(
                 "FROM {HELD_SQL} AS h WHERE h.{} IS NOT NULL AND NOT EXISTS \
                  (SELECT 1 FROM main.{} AS w WHERE {})",
                 quote(&held),
-                quote(&source.table),
+                quote(&table),
                 same_key("w", &key)
             ),
         )));
     }
-    let tables: Vec<String> = keys.keys().map(|t| text(t)).collect();
+    let mut written: BTreeSet<&str> = keys.keys().copied().collect();
+    for item in parts.iter().filter_map(Part::set).flatten() {
+        written.insert(&item.update.table);
+    }
+    let tables: Vec<String> = written.iter().map(|t| text(t)).collect();
     // HumemDB's own triggers keep its search tables, and are not named
     steps.push(Step::Notice {
         sql: format!(
@@ -1481,10 +2625,10 @@ pub(crate) fn compile(
             } else {
                 w.entries
                     .get(name)
-                    .map(|(list, keys)| ParameterCheck::MapEntries {
+                    .map(|(list, keys, feature)| ParameterCheck::MapEntries {
                         list: *list,
                         keys: keys.iter().cloned().collect(),
-                        feature: CREATE_NODE,
+                        feature: *feature,
                     })
             },
         })

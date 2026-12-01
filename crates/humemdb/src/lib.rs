@@ -1620,6 +1620,13 @@ impl Connection {
                     }
                     notices.extend(done.notices);
                 }
+                Step::Set(set) => {
+                    let done =
+                        write::set(&mut WriteHost(&self.conn), set, &binds).map_err(write_error)?;
+                    if let Some(c) = &mut counters {
+                        c.properties_set += done.properties_set;
+                    }
+                }
                 Step::Notice { sql } => {
                     let mut st = self.conn.prepare_cached(sql)?;
                     let mut found = st.query([])?;
@@ -1656,7 +1663,7 @@ fn stopped(code: String, message: String) -> Error {
     }
 }
 
-/// The connection that a `CREATE` writes through.
+/// The connection that a write goes through.
 struct WriteHost<'a>(&'a rusqlite::Connection);
 
 impl write::Host for WriteHost<'_> {
@@ -1707,20 +1714,21 @@ fn is_constraint(e: &rusqlite::Error) -> bool {
         if f.code == rusqlite::ErrorCode::ConstraintViolation)
 }
 
-/// The error of a `CREATE` that stopped: a table's constraint is Neo4j's
+/// The error of a write that stopped: a table's constraint is Neo4j's
 /// `ConstraintValidationFailed`, with where the statement wrote.
 fn write_error(e: write::Stopped<rusqlite::Error>) -> Error {
     match e {
-        write::Stopped::Insert {
+        write::Stopped::Write {
             error,
-            node,
+            clause,
             line,
             column,
         } if is_constraint(&error) => Error::Statement {
             code: CONSTRAINT_FAILED.into(),
-            message: format!("{line}:{column}: CREATE {node}: {error}"),
+            message: format!("{line}:{column}: {clause}: {error}"),
         },
-        write::Stopped::Insert { error, .. } | write::Stopped::Failed(error) => error.into(),
+        write::Stopped::Write { error, .. } | write::Stopped::Failed(error) => error.into(),
+        write::Stopped::Check { code, message } => stopped(code, message),
         write::Stopped::Refused { feature, fix } => Error::Refused {
             feature: feature.into(),
             fix,

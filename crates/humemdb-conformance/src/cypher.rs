@@ -244,6 +244,12 @@ impl Uses {
                 }
                 ast::Clause::Unwind(w) => u.expr(&w.expression),
                 ast::Clause::Create(c) => c.patterns.iter().for_each(|p| u.path(p)),
+                ast::Clause::Set(s) => s.items.iter().for_each(|item| match item {
+                    ast::SetItem::Property { value, .. } => {
+                        value.iter().for_each(|v| u.expr(v));
+                    }
+                    ast::SetItem::Map { value, .. } => u.expr(value),
+                }),
                 ast::Clause::Call(c) => {
                     c.arguments.iter().for_each(|a| u.expr(a));
                     c.where_clause.iter().for_each(|w| u.expr(w));
@@ -1024,18 +1030,15 @@ fn write_steps(
                     .map_err(|e| write_error(&e, sql))?;
             }
             Step::Create(create) => {
-                let done =
-                    humemdb_cypher::write::create(&mut Host(db), create).map_err(|e| match e {
-                        Stopped::Insert { error, .. } | Stopped::Failed(error) => {
-                            write_error(&error, "CREATE")
-                        }
-                        Stopped::Refused { feature, fix } => Response::Refused {
-                            feature: feature.into(),
-                            fix,
-                        },
-                    })?;
+                let done = humemdb_cypher::write::create(&mut Host(db), create)
+                    .map_err(|e| write_stopped(e, "CREATE"))?;
                 counters.nodes_created += done.counters.nodes_created;
                 counters.properties_set += done.counters.properties_set;
+            }
+            Step::Set(set) => {
+                let done = humemdb_cypher::write::set(&mut Host(db), set, &values)
+                    .map_err(|e| write_stopped(e, "SET"))?;
+                counters.properties_set += done.properties_set;
             }
             Step::Notice { sql } => {
                 db.prepare(sql)
@@ -1072,7 +1075,19 @@ fn write_steps(
     Ok((columns, rows, counters))
 }
 
-/// The connection that a `CREATE` writes through.
+/// The response for a write that stopped.
+fn write_stopped(e: Stopped<rusqlite::Error>, clause: &str) -> Response {
+    match e {
+        Stopped::Write { error, .. } | Stopped::Failed(error) => write_error(&error, clause),
+        Stopped::Check { code, message } => stopped_by(code, message),
+        Stopped::Refused { feature, fix } => Response::Refused {
+            feature: feature.into(),
+            fix,
+        },
+    }
+}
+
+/// The connection that a write goes through.
 struct Host<'a>(&'a Connection);
 
 impl humemdb_cypher::write::Host for Host<'_> {

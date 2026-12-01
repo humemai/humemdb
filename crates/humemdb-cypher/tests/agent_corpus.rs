@@ -82,11 +82,21 @@ fn every_write_but_create_of_nodes_is_refused() {
         writes += 1;
         match syntax::parse(&s.text) {
             Ok(tree) => assert!(
-                tree.clauses.iter().any(|c| matches!(c, Clause::Create(_)))
+                tree.clauses
+                    .iter()
+                    .any(|c| matches!(c, Clause::Create(_) | Clause::Set(_)))
                     && s.features
                         .iter()
                         .filter(|f| f.starts_with("write."))
-                        .all(|f| f == "write.create.node"),
+                        .all(|f| ![
+                            "write.merge.node",
+                            "write.merge.rel",
+                            "write.delete",
+                            "write.detach_delete",
+                            "write.create.rel",
+                            "write.set.label"
+                        ]
+                        .contains(&f.as_str())),
                 "{}: became a tree, with {:?}",
                 s.id,
                 s.features

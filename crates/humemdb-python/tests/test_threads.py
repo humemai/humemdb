@@ -140,3 +140,27 @@ def test_close_while_a_block_waits_for_the_writer_leaves_no_block(path):
     assert b.execute("SELECT count(*) FROM t").fetchone() == (0,)
     b.execute("INSERT INTO t VALUES (2)")
     b.close()
+
+
+def test_a_write_through_a_second_handle_does_not_wait_for_a_block_without_end(path):
+    a = humemdb.connect(path)
+    a.execute("CREATE TABLE t(x INTEGER)")
+    b = humemdb.connect(path)
+    got = []
+
+    def other():
+        try:
+            b.execute("INSERT INTO t VALUES (2)")
+            got.append(None)
+        except humemdb.Error as e:
+            got.append(e)
+
+    with a.transaction():
+        t = threading.Thread(target=other, daemon=True)
+        t.start()
+        # the block waits for the thread, which waits for the block's writer
+        t.join(15)
+        assert not t.is_alive(), "the write waited for the block without end"
+    assert isinstance(got[0], humemdb.OperationalError) and "end the block" in str(got[0]), got
+    a.close()
+    b.close()

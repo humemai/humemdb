@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::{Access, CheckedValue, Dialect, Program, REFUSAL_PREFIX, Step};
@@ -80,7 +80,8 @@ pub const NAME: &str = "humemdb";
 pub const SQLITE_FLOOR: i32 = 3_051_003;
 
 /// How long a connection waits for a lock held by another connection before it fails
-/// (`docs/research/concurrency-and-durability.md`).
+/// (`docs/research/concurrency-and-durability.md`), and how long a call waits for the writer
+/// while one transaction block holds it before it fails with [`Error::Busy`].
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -161,9 +162,11 @@ struct Shared {
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
-    /// The thread inside [`Database::transaction`], which holds the writer: a call on the
-    /// `Database` from that thread that needs the writer would wait for itself.
-    holder: Mutex<Option<ThreadId>>,
+    /// The transaction block that holds the writer: a call on the `Database` from its thread
+    /// that needs the writer would wait for itself.
+    holder: Mutex<Option<Hold>>,
+    /// The number of the next transaction block.
+    blocks: AtomicU64,
     /// A database in memory lives while a connection to it is open: this one.
     _keep: Option<Mutex<rusqlite::Connection>>,
 }
@@ -282,6 +285,7 @@ impl Database {
                 writer: Pool::new(1, false),
                 readers: Pool::new(readers, true),
                 holder: Mutex::new(None),
+                blocks: AtomicU64::new(0),
                 _keep: keep.map(Mutex::new),
             }),
         }
@@ -349,7 +353,7 @@ impl Database {
         let conn = self.writer()?;
         conn.begin()?;
         // dropped before `conn`, whose drop rolls back a transaction still open
-        let _holder = Holder::set(&self.shared.holder);
+        let _holder = Holder::set(&self.shared);
         let value = f(&Transaction {
             conn: &conn,
             shared: &self.shared,
@@ -362,16 +366,22 @@ impl Database {
     /// [`OwnedTransaction::rollback`], or until it is dropped, which rolls back: the same
     /// transaction as [`Database::transaction`], for a caller that cannot pass a closure, such as
     /// Python's `with conn.transaction():`. Prefer the closure in Rust. Until it ends, a call on
-    /// the `Database` from this thread that needs the writer fails with [`Error::Misuse`].
+    /// the `Database` that needs the writer fails with [`Error::Misuse`] on the thread that
+    /// holds the transaction: the one that began it, or the last one that ran a statement in
+    /// it, since the value may move to another thread. On other threads such a call waits, and
+    /// fails with [`Error::Busy`] when the transaction holds the writer for longer than
+    /// [`BUSY_TIMEOUT`] of its wait.
     pub fn begin(&self) -> Result<OwnedTransaction> {
         let conn = self.writer()?.into_inner();
+        let hold = Hold::new(&self.shared);
         // dropped on an error below, it goes back to the pool
         let tx = OwnedTransaction {
             shared: self.shared.clone(),
             conn: Some(conn),
+            block: hold.block,
         };
         tx.conn().begin()?;
-        *lock(&self.shared.holder) = Some(std::thread::current().id());
+        *lock(&self.shared.holder) = Some(hold);
         Ok(tx)
     }
 
@@ -382,14 +392,16 @@ impl Database {
 
     fn writer(&self) -> Result<Lease<'_>> {
         let sh = &*self.shared;
-        if *lock(&sh.holder) == Some(std::thread::current().id()) {
+        let here = std::thread::current().id();
+        if lock(&sh.holder).is_some_and(|h| h.thread == here) {
             return Err(Error::Misuse(
-                "this thread is inside Database::transaction, which holds the writer: run the \
-                 statement on the block's Transaction"
+                "this thread holds the writer in an open transaction block: run the statement \
+                 on the block's Transaction"
                     .into(),
             ));
         }
-        sh.writer.get(&sh.target, sh.path.is_some())
+        sh.writer
+            .get(&sh.target, sh.path.is_some(), Some(&sh.holder))
     }
 
     fn reader(&self) -> Result<Option<Lease<'_>>> {
@@ -397,7 +409,7 @@ impl Database {
         if sh.readers.max == 0 {
             return Ok(None);
         }
-        sh.readers.get(&sh.target, true).map(Some)
+        sh.readers.get(&sh.target, true, None).map(Some)
     }
 
     /// Run a call on the writer as its own transaction: a transaction that the call began and
@@ -496,6 +508,8 @@ pub struct OwnedTransaction {
     shared: Arc<Shared>,
     /// The writer, taken out of its pool; `None` only inside `drop`.
     conn: Option<Connection>,
+    /// Its number in [`Shared::holder`].
+    block: u64,
 }
 
 impl std::fmt::Debug for OwnedTransaction {
@@ -520,24 +534,37 @@ impl OwnedTransaction {
         }
     }
 
+    /// The transaction for a statement of this thread, which holds it from now on: the Misuse
+    /// check follows the value to the thread that uses it.
+    fn held(&self) -> Transaction<'_> {
+        let here = std::thread::current().id();
+        if let Some(h) = lock(&self.shared.holder)
+            .as_mut()
+            .filter(|h| h.block == self.block)
+        {
+            h.thread = here;
+        }
+        self.tx()
+    }
+
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        self.tx().execute(sql, params)
+        self.held().execute(sql, params)
     }
 
     /// Run SQL statements separated by semicolons, without parameters.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.tx().execute_batch(sql)
+        self.held().execute_batch(sql)
     }
 
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        self.tx().query(sql, params)
+        self.held().query(sql, params)
     }
 
     /// Run one Cypher statement in the transaction, as [`Transaction::cypher`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
-        self.tx().cypher(query, params)
+        self.held().cypher(query, params)
     }
 
     /// Whether the transaction is still open, as [`Transaction::is_open`].
@@ -566,18 +593,40 @@ impl Drop for OwnedTransaction {
     fn drop(&mut self) {
         // the mark goes first: once the writer is back, another thread may take it and mark
         // itself
-        *lock(&self.shared.holder) = None;
+        let mut holder = lock(&self.shared.holder);
+        if holder.is_some_and(|h| h.block == self.block) {
+            *holder = None;
+        }
+        drop(holder);
         self.shared.writer.put(self.conn.take());
     }
 }
 
-/// Marks the thread that holds the writer in a transaction block, until dropped.
-struct Holder<'a>(&'a Mutex<Option<ThreadId>>);
+/// The transaction block that holds the writer: its number, and the thread that holds it.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    block: u64,
+    thread: ThreadId,
+}
+
+impl Hold {
+    /// A new block, held by this thread.
+    fn new(sh: &Shared) -> Hold {
+        Hold {
+            block: sh.blocks.fetch_add(1, Ordering::Relaxed),
+            thread: std::thread::current().id(),
+        }
+    }
+}
+
+/// Marks the writer as held by the block of [`Database::transaction`] on this thread, until
+/// dropped. Its [`Transaction`] is not `Send`, so the block stays on this thread.
+struct Holder<'a>(&'a Mutex<Option<Hold>>);
 
 impl<'a> Holder<'a> {
-    fn set(slot: &'a Mutex<Option<ThreadId>>) -> Holder<'a> {
-        *lock(slot) = Some(std::thread::current().id());
-        Holder(slot)
+    fn set(sh: &'a Shared) -> Holder<'a> {
+        *lock(&sh.holder) = Some(Hold::new(sh));
+        Holder(&sh.holder)
     }
 }
 
@@ -614,8 +663,20 @@ impl Pool {
         }
     }
 
-    fn get(&self, target: &str, file: bool) -> Result<Lease<'_>> {
+    /// A connection, opened when none is idle and fewer than `max` are open, or the next one
+    /// given back. With `held`, the writer's [`Shared::holder`], the wait ends with
+    /// [`Error::Busy`] when one transaction block holds the writer for [`BUSY_TIMEOUT`] of it,
+    /// so that a thread that waits for a block it holds itself, or that the block waits for,
+    /// gets an error and not a wait without end.
+    fn get(
+        &self,
+        target: &str,
+        file: bool,
+        held: Option<&Mutex<Option<Hold>>>,
+    ) -> Result<Lease<'_>> {
         let mut idle = lock(&self.idle);
+        // the block that held the writer when this began to wait for it, and since when
+        let mut waited: Option<(u64, Instant)> = None;
         loop {
             if let Some(conn) = idle.conns.pop() {
                 return Ok(Lease {
@@ -638,10 +699,38 @@ impl Pool {
                     }
                 };
             }
+            let Some(held) = held else {
+                idle = self
+                    .freed
+                    .wait(idle)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let now = Instant::now();
+            let block = lock(held).map(|h| h.block);
+            waited = match (block, waited) {
+                (Some(b), Some((w, since))) if b == w => {
+                    if now.duration_since(since) >= BUSY_TIMEOUT {
+                        return Err(Error::Busy(format!(
+                            "the writer is held by an open transaction block, which did not end \
+                             in {} s: end the block (commit or roll back), or run this statement \
+                             in it",
+                            BUSY_TIMEOUT.as_secs()
+                        )));
+                    }
+                    Some((w, since))
+                }
+                (Some(b), _) => Some((b, now)),
+                (None, _) => None,
+            };
+            let left = waited.map_or(BUSY_TIMEOUT, |(_, since)| {
+                BUSY_TIMEOUT.saturating_sub(now.duration_since(since))
+            });
             idle = self
                 .freed
-                .wait(idle)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(idle, left.max(Duration::from_millis(1)))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 

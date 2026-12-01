@@ -136,7 +136,10 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
         }
         E::Statement { .. } => ProgrammingError::new_err(message),
         // a block whose transaction SQLite rolled back by itself (#175)
-        E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) => OperationalError::new_err(message),
+        // and a wait for the writer that a block held for too long
+        E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) => {
+            OperationalError::new_err(message)
+        }
         E::Program(_) => InternalError::new_err(message),
         _ => DatabaseError::new_err(message),
     };

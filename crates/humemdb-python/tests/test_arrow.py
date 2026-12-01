@@ -134,14 +134,16 @@ def test_cypher_columns_are_typed_by_the_compiled_query(events, pa):
         pa.timestamp("us"),
         pa.list_(pa.int64()),
     ]
-    utc = datetime.timezone.utc
-    assert table.to_pylist() == [
+    # a zoned timestamp read back as UTC without a zone: pyarrow needs tzdata for the zone on
+    # Windows, which is not this test's subject
+    at = table.column("at").cast(pa.timestamp("us")).to_pylist()
+    assert at == [datetime.datetime(2026, 1, 1, 9, 30), datetime.datetime(2026, 2, 1, 9, 0)]
+    assert table.drop_columns(["at"]).to_pylist() == [
         {
             "name": "launch",
             "size": 3,
             "score": 0.5,
             "day": datetime.date(2026, 1, 1),
-            "at": datetime.datetime(2026, 1, 1, 9, 30, tzinfo=utc),
             "local": datetime.datetime(2026, 1, 1, 9, 30),
             "sizes": [3],
         },
@@ -150,7 +152,6 @@ def test_cypher_columns_are_typed_by_the_compiled_query(events, pa):
             "size": None,
             "score": 2.0,
             "day": datetime.date(2026, 2, 1),
-            "at": datetime.datetime(2026, 2, 1, 9, 0, tzinfo=utc),
             "local": None,
             "sizes": [],
         },

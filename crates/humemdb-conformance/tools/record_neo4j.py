@@ -16,7 +16,9 @@ agent-corpus  the 158 statements of docs/research/experiments/agent-cypher that 
               one table per label set, one per relationship type and pair of end tables, a hidden
               integer key `_key`, and one column per property.
 graph-ab      the read cases of docs/research/experiments/graph-ab (groups awkward and own) over that
-              experiment's own application tables (toy, chain, empty, memory0).
+              experiment's own application tables (toy, chain, empty, memory0), and the hand-written
+              cases of fixtures/graph-ab/hand-written.jsonl (id, fixture, statement, params, ordered,
+              title; the group is the id up to its first dot) on the same tables.
 schema        the schema commands of the corpus (CREATE, DROP, SHOW for indexes and constraints) on
               the agent-corpus fixtures, and the hand-written cases of SCHEMA_CASES. Each runs in
               auto-commit transactions after its setup and is undone by dropping every index and
@@ -54,6 +56,7 @@ import run_neo4j as rn  # noqa: E402  (the corpus run: fixtures, parameters, loa
 import harness  # noqa: E402  (the A/B run: one CREATE for a graph)
 
 WRITE = re.compile(r"\b(CREATE|MERGE|SET|REMOVE|DELETE|DETACH)\b", re.I)
+HAND_WRITTEN = CRATE / "fixtures" / "graph-ab" / "hand-written.jsonl"
 ELEMENT_ID = re.compile(r"^\d+:[0-9a-f-]{36}:\d+$")
 
 
@@ -459,6 +462,9 @@ def graph_ab(driver, out):
     graphs = data["graphs"]
     reads = [c for c in data["cases"] if c["group"] in ("awkward", "own") and len(c["statements"]) == 1
              and not WRITE.search(re.sub(r"'(?:\\.|[^'\\])*'", "''", c["statements"][0]))]
+    hand = [json.loads(x) for x in HAND_WRITTEN.read_text().splitlines() if x.strip()] if HAND_WRITTEN.exists() else []
+    reads += [{"id": h["id"], "group": h["id"].split(".", 1)[0], "start": h["fixture"], "statements": [h["statement"]],
+               "params": h.get("params", {}), "ordered": h.get("ordered", False), "title": h["title"]} for h in hand]
     cases = []
     for start in sorted({c["start"] for c in reads}):
         ddl, rows, mapping = ab_tables(start, graphs[start])
@@ -478,7 +484,7 @@ def graph_ab(driver, out):
                       "statement": c["statements"][0], "params": c["params"], "ordered": c["ordered"],
                       "expected": expected(answer, ids, c["ordered"], c["statements"][0], {}, label_sets),
                       "source": {"title": c["title"], "graph_nodes": len(nodes), "graph_relationships": len(rels)}})
-    print(f"graph-ab: {len(cases)} read cases over {sorted({c['start'] for c in reads})}")
+    print(f"graph-ab: {len(cases)} read cases ({len(hand)} hand-written) over {sorted({c['start'] for c in reads})}")
     return cases
 
 
@@ -627,6 +633,7 @@ def main():
                 if committed.get(c["id"], {}).get("expected") != c["expected"]:
                     differ += 1
                     print(f"differs: {suite} {c['id']}")
+                    print("recorded: " + json.dumps(c["expected"], ensure_ascii=False, sort_keys=True))
     if not check:
         meta = {"image": image, "server": comps, "python_driver": neo4j.__version__,
                 "recorded": dt.date.today().isoformat(), "how": "tools/record.sh"}

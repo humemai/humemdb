@@ -31,7 +31,8 @@ pub enum Error {
     /// transaction where the handle manages it.
     Misuse(String),
     /// For a transaction block to return when it wants its transaction rolled back; the text
-    /// is the caller's reason.
+    /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
+    /// back by itself: for each later statement in the block, and for its commit.
     Rollback(String),
 }
 

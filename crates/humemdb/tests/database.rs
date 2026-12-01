@@ -331,18 +331,21 @@ fn misuse_names_the_fix_and_leaves_no_transaction_open() {
         .unwrap();
     assert_eq!(count(&db, "person"), Value::from(3));
 
-    db.transaction(|tx| {
+    let ended = db.transaction(|tx| {
         // the writer is the block's: a write on the `Database` fails instead of waiting
         match db.execute("INSERT INTO person VALUES (4, 'Edsger')", &[]) {
             Err(Error::Misuse(fix)) => assert!(fix.contains("Transaction"), "{fix}"),
             other => panic!("{other:?}"),
         }
         assert!(matches!(db.transaction(|_| Ok(())), Err(Error::Misuse(_))));
-        // ending the block's transaction in SQL is refused
+        // ending the block's transaction in SQL is refused, and the block is over
         assert!(matches!(tx.execute("COMMIT", &[]), Err(Error::Misuse(_))));
+        assert!(!tx.is_open());
+        let after = tx.execute("INSERT INTO person VALUES (5, 'Grace')", &[]);
+        assert!(matches!(after, Err(Error::Rollback(_))), "{after:?}");
         Ok(())
-    })
-    .unwrap();
+    });
+    assert!(matches!(ended, Err(Error::Rollback(_))), "{ended:?}");
     // nothing is held after the block
     db.execute("INSERT INTO person VALUES (4, 'Edsger')", &[])
         .unwrap();
@@ -703,4 +706,93 @@ fn rows_carry_changes_for_sql_and_column_types_for_cypher() {
         .cypher("MATCH (e:ev) RETURN e.name AS name, e.at AS at", &[])
         .unwrap();
     assert_eq!(r.types, vec![humemdb::Type::String, humemdb::Type::Integer]);
+}
+
+/// A table with row 1, for the blocks that SQLite rolls back by itself (#175).
+fn one_row() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
+        .unwrap();
+    db
+}
+
+fn max_id(db: &Database) -> Value {
+    one(&db.query("SELECT max(id) FROM t", &[]).unwrap())
+}
+
+#[test]
+fn a_statement_after_sqlite_rolled_the_block_back_is_not_committed() {
+    let db = one_row();
+    let out = db.transaction(|tx| {
+        tx.execute("INSERT INTO t VALUES (2)", &[])?;
+        // the conflict makes SQLite roll back the whole transaction, row 2 with it
+        let dup = tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)", &[]);
+        assert!(
+            matches!(dup, Err(Error::Sqlite(_))),
+            "its own error: {dup:?}"
+        );
+        assert!(!tx.is_open());
+        // the block's transaction is gone: this must not run as a transaction of its own
+        let after = tx.execute("INSERT INTO t VALUES (3)", &[]);
+        assert!(matches!(after, Err(Error::Rollback(_))), "{after:?}");
+        after?;
+        Ok(())
+    });
+    assert!(matches!(out, Err(Error::Rollback(_))), "{out:?}");
+    // a failed block leaves nothing behind: row 3 is not there
+    assert_eq!(max_id(&db), Value::from(1));
+}
+
+#[test]
+fn a_block_that_sqlite_rolled_back_does_not_return_ok() {
+    let db = one_row();
+    let out = db.transaction(|tx| {
+        tx.execute("INSERT INTO t VALUES (2)", &[])?;
+        // the conflict makes SQLite roll back the whole transaction, row 2 with it
+        let dup = tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)", &[]);
+        assert!(dup.is_err(), "the conflict is an error");
+        // Cypher and queries in the dead block do not run either
+        assert!(matches!(tx.query("SELECT 1", &[]), Err(Error::Rollback(_))));
+        assert!(matches!(
+            tx.cypher("MATCH (n:t) RETURN n.id AS id", &[]),
+            Err(Error::Rollback(_))
+        ));
+        Ok(())
+    });
+    assert_eq!(count(&db, "t"), Value::from(1));
+    match out {
+        Err(Error::Rollback(why)) => assert!(why.contains("INSERT OR ROLLBACK"), "{why}"),
+        other => panic!("row 2 was not committed, so not Ok: {other:?}"),
+    }
+    // the writer is free, and the next block works
+    db.transaction(|tx| tx.execute("INSERT INTO t VALUES (2)", &[]).map(drop))
+        .unwrap();
+    assert_eq!(max_id(&db), Value::from(2));
+}
+
+#[test]
+fn an_owned_transaction_that_sqlite_rolled_back_fails_its_commit() {
+    let db = one_row();
+    let tx = db.begin().unwrap();
+    tx.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+    assert!(tx.is_open());
+    assert!(
+        tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)", &[])
+            .is_err()
+    );
+    assert!(!tx.is_open());
+    let after = tx.execute_batch("INSERT INTO t VALUES (3)");
+    assert!(matches!(after, Err(Error::Rollback(_))), "{after:?}");
+    let commit = tx.commit();
+    assert!(matches!(commit, Err(Error::Rollback(_))), "{commit:?}");
+    assert_eq!(max_id(&db), Value::from(1));
+    // a rollback of a dead block is Ok
+    let tx = db.begin().unwrap();
+    assert!(
+        tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)", &[])
+            .is_err()
+    );
+    tx.rollback().unwrap();
+    db.execute("INSERT INTO t VALUES (4)", &[]).unwrap();
+    assert_eq!(max_id(&db), Value::from(4));
 }

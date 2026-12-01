@@ -20,8 +20,8 @@ use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
 use humemdb_cypher::write::Stopped;
 use humemdb_cypher::{
-    Access, CheckedValue, Dialect, Error, Options, Program, REFUSAL_PREFIX, Step,
-    compile_with_types,
+    Access, CheckedValue, Dialect, Error, Options, ParameterCheck, Program, REFUSAL_PREFIX, Step,
+    Unkept, compile_with_types,
 };
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
@@ -337,6 +337,41 @@ fn plain(v: &Value) -> Value {
         Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), plain(x))).collect()),
         v => v.clone(),
     }
+}
+
+/// What `ParameterCheck::MapEntries` asks of a parameter in the README's tagged JSON: whether it
+/// is null, or a map (with `list`, a list of maps and nulls), and whether a value under one of
+/// `keys` holds a date or a datetime. JSON has no bytes.
+fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedValue {
+    fn tagged(o: &serde_json::Map<String, Value>) -> bool {
+        o.len() == 1 && o.keys().all(|k| k.starts_with('$'))
+    }
+    fn temporal(v: &Value) -> bool {
+        match v {
+            Value::Array(a) => a.iter().any(temporal),
+            Value::Object(o) => tagged(o) || o.values().any(temporal),
+            _ => false,
+        }
+    }
+    let maps = match v {
+        Value::Null => return CheckedValue::Null,
+        Value::Array(items) if list => items.as_slice(),
+        Value::Object(_) if !list => std::slice::from_ref(v),
+        _ => return CheckedValue::Other,
+    };
+    let mut found = None;
+    for map in maps {
+        match map {
+            Value::Null => {}
+            Value::Object(o) if !tagged(o) => {
+                if keys.iter().filter_map(|k| o.get(k)).any(temporal) {
+                    found = Some(Unkept::Temporal);
+                }
+            }
+            _ => return CheckedValue::Other,
+        }
+    }
+    CheckedValue::Maps(found)
 }
 
 /// A parameter as SQLite takes it: temporal values as their ISO text, lists and maps as JSON.
@@ -737,16 +772,24 @@ impl Compiler {
         for p in &program.parameters {
             let Some(check) = &p.check else { continue };
             let v = plain(&params[&p.name]);
-            let value = match v.as_i64() {
-                Some(n) => CheckedValue::Integer(n),
-                None if v.is_null() => CheckedValue::Null,
-                None => CheckedValue::Other,
+            let value = match check {
+                ParameterCheck::NonNegativeInteger => match v.as_i64() {
+                    Some(n) => CheckedValue::Integer(n),
+                    None if v.is_null() => CheckedValue::Null,
+                    None => CheckedValue::Other,
+                },
+                ParameterCheck::MapEntries { list, keys, .. } => {
+                    checked_maps(&params[&p.name], *list, keys)
+                }
+                other => {
+                    return Err(Response::Error {
+                        class: "Program".into(),
+                        message: format!("a parameter check this runner does not know: {other:?}"),
+                    });
+                }
             };
             if let Some((code, message)) = check.violation(&p.name, value) {
-                return Err(Response::Error {
-                    class: code.rsplit('.').next().unwrap_or_default().into(),
-                    message,
-                });
+                return Err(stopped_by(code, message));
             }
         }
         Ok((program, id_columns))

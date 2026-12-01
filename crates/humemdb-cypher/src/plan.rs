@@ -189,6 +189,8 @@ pub enum SqlFn {
     Abs,
     Coalesce,
     Length,
+    /// The JSON type of the value at a path: `true`, `integer`, `real`, `text`, `array`, ...
+    JsonType,
     /// A value as Cypher's text, a float in Java's form (`functions::TEXT`).
     CastText,
     CastInteger,
@@ -437,6 +439,8 @@ pub(crate) enum Keep<'a> {
     Value(VarId),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
+    /// The JSON type of what a map holds under a key, for a value to write that is read from it.
+    EntryType(&'a Expr, &'a str),
 }
 
 /// The two queries of a write.
@@ -471,6 +475,10 @@ pub(crate) fn plan_write(
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
+            Keep::EntryType(base, key) => SExpr::Call(
+                SqlFn::JsonType,
+                vec![p.list(base)?, SExpr::Str(key_path(key))],
+            ),
         };
         items.push((e, name.clone()));
     }

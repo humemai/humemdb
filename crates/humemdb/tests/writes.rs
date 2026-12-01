@@ -678,3 +678,248 @@ fn a_rolled_back_write_leaves_the_vector_index_as_it_was() {
     assert_eq!(found(), 1);
     refused(&db, "CREATE (:Doc {id: 3, v: [1, 'a']})", &[]);
 }
+
+fn map(entries: &[(&str, Value)]) -> Value {
+    Value::Map(
+        entries
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_value_read_under_a_key_of_a_map_arrives_as_it_was_passed() {
+    let (_file, db) = database();
+    // floats of any bit pattern, which SQLite reads from JSON text
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut floats = vec![0.1 + 0.2, f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e23, 2.0];
+    while floats.len() < 20_000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let f = f64::from_bits(state);
+        if f.is_finite() {
+            floats.push(f);
+        }
+    }
+    let rows = Value::List(
+        floats
+            .iter()
+            .enumerate()
+            .map(|(i, f)| map(&[("id", (i as i64).into()), ("score", (*f).into())]))
+            .collect(),
+    );
+    db.cypher(
+        "UNWIND $rows AS row CREATE (:person {id: row.id, score: row.score})",
+        &[("rows", rows)],
+    )
+    .unwrap();
+    let stored = db
+        .query("SELECT score FROM person ORDER BY id", &[])
+        .unwrap()
+        .rows;
+    assert_eq!(stored.len(), floats.len());
+    let changed: Vec<(f64, &Value)> = floats
+        .iter()
+        .zip(&stored)
+        .filter(|(f, row)| !matches!(&row[0], Value::Real(s) if s == *f))
+        .map(|(f, row)| (*f, &row[0]))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "{} changed: {:?}",
+        changed.len(),
+        &changed[..changed.len().min(5)]
+    );
+    // text with a NUL and with characters that JSON escapes, and the ends of the integers
+    let text = "a\u{0}b \"c\" \\ \n \u{1} é 😀 [1]";
+    let row = map(&[
+        ("id", i64::MIN.into()),
+        ("name", text.into()),
+        ("age", i64::MAX.into()),
+    ]);
+    let query = "WITH $row AS m CREATE (p:person {id: m.id, name: m['name'], age: m.age}) \
+                 RETURN p.name AS name";
+    let rows = db.cypher(query, &[("row", row)]).unwrap();
+    assert_eq!(rows.rows, vec![vec![Value::from(text)]]);
+    let got = db
+        .query(
+            &format!("SELECT name, age FROM person WHERE id = {}", i64::MIN),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(got.rows, vec![vec![text.into(), i64::MAX.into()]]);
+    // a missing key and a null set nothing, so the default applies; an untyped column keeps
+    // the type
+    let rows = Value::List(vec![
+        map(&[("loose", 2.0.into())]),
+        map(&[("loose", 2.into()), ("made", Value::Null)]),
+        map(&[("loose", "2".into()), ("made", "then".into())]),
+        Value::Null,
+    ]);
+    let done = db
+        .cypher(
+            "UNWIND $rows AS row CREATE (n:note {loose: row.loose, made: row.made}) \
+             RETURN n.loose AS loose, n.made AS made",
+            &[("rows", rows)],
+        )
+        .unwrap();
+    assert_eq!(
+        done.rows,
+        vec![
+            vec![2.0.into(), "today".into()],
+            vec![2.into(), "today".into()],
+            vec!["2".into(), "then".into()],
+            vec![Value::Null, "today".into()],
+        ]
+    );
+    assert_eq!(done.counters.unwrap().properties_set, 4);
+    // an empty batch writes nothing
+    let none = db
+        .cypher(
+            "UNWIND $rows AS row CREATE (:note {body: row.body})",
+            &[("rows", Value::List(Vec::new()))],
+        )
+        .unwrap();
+    assert_eq!(none.counters, Some(Counters::default()));
+}
+
+#[test]
+fn a_value_under_a_key_that_a_column_would_change_is_refused() {
+    // declared, since a column's SQL type names no list and no date
+    let table = |name: &str, columns: &[(&str, ValueType)]| NodeSource {
+        labels: vec![name.into()],
+        table: name.into(),
+        key: vec!["id".into()],
+        properties: columns
+            .iter()
+            .map(|(column, value_type)| Property {
+                name: (*column).into(),
+                column: (*column).into(),
+                value_type: *value_type,
+            })
+            .collect(),
+    };
+    let declared = Mapping {
+        nodes: vec![
+            table(
+                "person",
+                &[
+                    ("name", ValueType::String),
+                    ("age", ValueType::Integer),
+                    ("score", ValueType::Float),
+                ],
+            ),
+            table(
+                "note",
+                &[("body", ValueType::String), ("loose", ValueType::Any)],
+            ),
+            table(
+                "flag",
+                &[
+                    ("raised", ValueType::Boolean),
+                    ("tags", ValueType::Json),
+                    ("day", ValueType::Date),
+                ],
+            ),
+        ],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL);
+         CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT, loose);
+         CREATE TABLE flag(id INTEGER PRIMARY KEY, raised BOOLEAN, tags TEXT, day TEXT)",
+    )
+    .unwrap();
+    let batch = |label: &str, property: &str| {
+        format!("UNWIND $rows AS row CREATE (:{label} {{{property}: row.v}})")
+    };
+    let rows = |v: Value| [("rows", Value::List(vec![map(&[("v", v)])]))];
+    let date = || Value::Date("2026-01-31".into());
+    let when = || Value::DateTime("2026-01-31T09:30:00+01:00".into());
+    let list = |items: Vec<Value>| Value::List(items);
+    for (label, property, value) in [
+        ("person", "age", Value::from(true)),
+        ("person", "age", "30".into()),
+        ("person", "age", 30.0.into()),
+        ("person", "age", list(vec![30.into()])),
+        ("person", "score", 1.into()),
+        ("person", "name", 1.into()),
+        ("person", "name", false.into()),
+        ("person", "name", list(vec!["a".into()])),
+        ("person", "name", date()),
+        ("person", "name", when()),
+        ("note", "loose", true.into()),
+        ("note", "loose", list(vec![1.into()])),
+        ("note", "loose", Value::Blob(vec![1])),
+        ("note", "loose", date()),
+        ("flag", "raised", 1.into()),
+        ("flag", "raised", "true".into()),
+        ("flag", "tags", "[1]".into()),
+        ("flag", "tags", Value::Blob(vec![1])),
+        ("flag", "tags", list(vec![date()])),
+        ("flag", "tags", list(vec![1.into(), "a".into()])),
+        ("flag", "tags", list(vec![Value::Null])),
+        ("flag", "day", date()),
+        ("flag", "day", "2026-01-31".into()),
+    ] {
+        let fix = refused(&db, &batch(label, property), &rows(value.clone()));
+        assert!(!fix.is_empty(), "{label}.{property}: {value:?}");
+    }
+    // a map is Neo4j's TypeError
+    match db.cypher(&batch("person", "name"), &rows(map(&[("a", 1.into())]))) {
+        Err(Error::Statement { code, .. }) => assert!(code.ends_with("TypeError"), "{code}"),
+        other => panic!("{other:?}"),
+    }
+    // a parameter that is not what the statement reads, and keys that a path may not find
+    for (query, value) in [
+        (
+            batch("note", "body"),
+            list(vec![map(&[("v", "x".into())]), 1.into()]),
+        ),
+        (
+            batch("note", "body"),
+            list(vec![map(&[("v", "x".into())]), r#"{"v": "x"}"#.into()]),
+        ),
+        (
+            "CREATE (:note {body: $rows.v.w})".to_owned(),
+            map(&[("v", r#"{"w": "x"}"#.into())]),
+        ),
+        (
+            "CREATE (:note {body: $rows.`a\\b`})".to_owned(),
+            map(&[("a\\b", "x".into())]),
+        ),
+        (
+            "UNWIND $rows AS row WITH row.v AS v CREATE (:note {body: v})".to_owned(),
+            list(vec![map(&[("v", "x".into())])]),
+        ),
+    ] {
+        match db.cypher(&query, &[("rows", value)]) {
+            Err(Error::Refused { .. }) => {}
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+    // one bad row, and no row is written
+    let two = list(vec![map(&[("v", "x".into())]), map(&[("v", 2.into())])]);
+    refused(&db, &batch("note", "body"), &[("rows", two)]);
+    for table in ["person", "note", "flag"] {
+        assert_eq!(count(&db, table), Value::from(0), "{table}");
+    }
+    // what the columns do take
+    db.cypher(
+        "UNWIND $rows AS row CREATE (:flag {raised: row.raised, tags: row.tags})",
+        &[(
+            "rows",
+            list(vec![map(&[
+                ("raised", true.into()),
+                ("tags", list(vec!["a".into(), "b".into()])),
+                ("unread", date()),
+            ])]),
+        )],
+    )
+    .unwrap();
+    let got = db.query("SELECT raised, tags FROM flag", &[]).unwrap();
+    assert_eq!(got.rows, vec![vec![1.into(), r#"["a","b"]"#.into()]]);
+}

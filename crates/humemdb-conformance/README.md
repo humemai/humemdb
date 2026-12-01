@@ -46,7 +46,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 
 ## Write cases
 
-`fixtures/writes` holds 267 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE` of nodes is the one write built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 5 of them, raises Neo4j's error on 12, refuses 237 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
+`fixtures/writes` holds 281 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE` of nodes is the one write built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 13 of them, raises Neo4j's error on 13, refuses 242 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
 
 | group | what | cases |
 |---|---|---:|
@@ -55,6 +55,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 | `report` | the open reports on other engines ([survey](../../docs/research/cypher-writes-survey.md#reports-that-become-test-cases)) | 7 |
 | `record` | edge cases to record before the code that depends on them | 40 |
 | `atomic` | statements that fail on a later row or clause | 4 |
+| `map` | values read under a key of a parameter's map, with the types a column cannot take | 14 |
 | `form` | forms the write design accepts or refuses | 25 |
 | `hostile` | tables that can change or drop a write: conflict clauses, triggers, `NOCASE` and nullable keys, cascades, deferred foreign keys, a float column | 21 |
 

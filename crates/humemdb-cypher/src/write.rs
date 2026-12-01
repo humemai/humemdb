@@ -23,7 +23,7 @@ use crate::resolve::{
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
-use crate::{Access, Dialect, Error, Parameter, Program, REFUSAL_PREFIX, Step};
+use crate::{Access, Dialect, Error, Parameter, ParameterCheck, Program, REFUSAL_PREFIX, Step};
 
 /// The temporary table that holds the rows of the reading part while a write runs. The program
 /// creates it and drops it again; a runner keeps its creation from counting as a table of the
@@ -392,6 +392,16 @@ enum Source<'a> {
     Element(&'a Expr),
 }
 
+/// A value that is read under a key of a map which a parameter holds: `row.id` after
+/// `UNWIND $rows AS row`, or `$map.id`.
+struct Entry<'a> {
+    base: &'a Expr,
+    key: &'a str,
+    parameter: &'a str,
+    /// The parameter is a list of the maps.
+    list: bool,
+}
+
 /// The types of the values to write. The planner's types are what a value is where it is one
 /// type; this says whether it is one type on every row, since SQLite stores a boolean as an
 /// integer and a list or a date as text, and a write must not turn one into the other.
@@ -456,6 +466,58 @@ impl<'a> Typer<'a> {
             }
         }
         Typer { b, m, sources }
+    }
+
+    /// The value as a key of a parameter's map, where it is one. The types the statement is
+    /// compiled for say that the parameter is a map, or a list of maps; its
+    /// [`ParameterCheck::MapEntries`] holds the value to that before anything runs.
+    fn entry(&self, e: &'a Expr) -> Option<Entry<'a>> {
+        let (base, key) = match e {
+            Expr::Field(base, key) => (&**base, key.as_str()),
+            Expr::Index(base, index) => match &**index {
+                Expr::Str(key) => (&**base, key.as_str()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (parameter, list) = self.map_of(base)?;
+        Some(Entry {
+            base,
+            key,
+            parameter,
+            list,
+        })
+    }
+
+    /// The parameter whose map `e` is, and whether it is an element of the parameter's list.
+    fn map_of(&self, e: &'a Expr) -> Option<(&'a str, bool)> {
+        match e {
+            Expr::Param(name, Type::Map | Type::Null) => Some((name, false)),
+            Expr::Var(v) => match self.sources.get(v)? {
+                Source::Value(e) => self.map_of(e),
+                Source::Element(list) => match self.parameter_of(list)? {
+                    (name, Type::Null) => Some((name, true)),
+                    // `Any` is the element of an empty list
+                    (name, Type::List(t)) if matches!(**t, Type::Map | Type::Any) => {
+                        Some((name, true))
+                    }
+                    _ => None,
+                },
+            },
+            _ => None,
+        }
+    }
+
+    /// The parameter that `e` is, through any `WITH`, with its type.
+    fn parameter_of(&self, e: &'a Expr) -> Option<(&'a str, &'a Type)> {
+        match e {
+            Expr::Param(name, t) => Some((name, t)),
+            Expr::Var(v) => match self.sources.get(v)? {
+                Source::Value(e) => self.parameter_of(e),
+                Source::Element(_) => None,
+            },
+            _ => None,
+        }
     }
 
     fn element(&self, list: &Expr) -> Option<Certain> {
@@ -641,7 +703,7 @@ enum Rule {
     None,
     /// Rows where this condition on the held column holds cannot be written: the fix.
     Refuse(String, String),
-    /// A map: Neo4j's `TypeError` where it is not null.
+    /// A map: Neo4j's `TypeError` on a row where this condition holds.
     MapValue(String),
 }
 
@@ -667,7 +729,7 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
         return Ok(Rule::None);
     }
     if *certain == Certain::Is(Type::Map) && declared != ValueType::Point {
-        return Ok(Rule::MapValue(c));
+        return Ok(Rule::MapValue(format!("{c} IS NOT NULL")));
     }
     let mismatch = || -> Result<Rule, String> {
         Err(match (declared, certain) {
@@ -757,6 +819,80 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
     }
 }
 
+/// How a value read under a key of a map is written to a property of type `declared`: the
+/// value is in the held column `held` and its JSON type in `json`. SQLite reads a JSON boolean
+/// as an integer and a list as text, so each row's JSON type is checked before the first write.
+/// A missing key and a JSON null are null.
+fn entry_rules(
+    declared: ValueType,
+    held: &str,
+    json: &str,
+    name: &str,
+    key: &str,
+) -> Result<Vec<Rule>, String> {
+    let c = format!("h.{}", quote(held));
+    let t = format!("h.{}", quote(json));
+    let is = |json: &str, stored: &str| format!("({t} = '{json}' AND typeof({c}) = '{stored}')");
+    let (kind, takes, pass) = match declared {
+        ValueType::Integer => (
+            "an integer",
+            is("integer", "integer"),
+            "an integer of 64 bits",
+        ),
+        ValueType::Float => (
+            "a float",
+            is("real", "real"),
+            "a float, as 2.0 and not 2, since Neo4j would keep an integer here",
+        ),
+        ValueType::String => ("a string", is("text", "text"), "a string"),
+        ValueType::Boolean => (
+            "a boolean",
+            format!("({t} IN ('true', 'false') AND typeof({c}) = 'integer')"),
+            "a boolean",
+        ),
+        ValueType::Json => ("a list", is("array", "text"), "a list"),
+        ValueType::Any => (
+            "an integer, a float, or a string (the property has no declared type, so a boolean or a list would read back as another type)",
+            [
+                is("integer", "integer"),
+                is("real", "real"),
+                is("text", "text"),
+            ]
+            .join(" OR "),
+            "an integer, a float, or a string, or declare the column's type in the mapping",
+        ),
+        ValueType::Date | ValueType::DateTime | ValueType::LocalDateTime => {
+            return Err(format!(
+                "the property {name} is a date or a datetime, and a key of a map cannot say that its value is one: pass it as a parameter of its own"
+            ));
+        }
+        ValueType::Bytes => {
+            return Err(format!(
+                "the property {name} is bytes, which a key of a map does not keep: pass them as a parameter of their own"
+            ));
+        }
+        ValueType::Point => {
+            return Err(format!(
+                "the property {name} is a point, which is not written yet"
+            ));
+        }
+    };
+    let mut rules = vec![
+        Rule::MapValue(format!("{t} = 'object'")),
+        Rule::Refuse(
+            format!("{t} NOT IN ('null', 'object') AND NOT ({takes})"),
+            format!(
+                "a value of the property {name}, read under the key `{key}`, is not {kind}: pass {pass}"
+            ),
+        ),
+    ];
+    if declared == ValueType::Json {
+        // the items of the list, as for a list from anywhere else
+        rules.push(rule(declared, &Certain::Is(Type::Json), held, name)?);
+    }
+    Ok(rules)
+}
+
 /// The write of one node, compiled.
 struct Compiled {
     insert: Insert,
@@ -772,9 +908,11 @@ struct Writer<'a> {
     m: &'a Mapping,
     typer: Typer<'a>,
     notices: Vec<Notice>,
+    /// The parameters whose maps the writes read: whether each is a list, and the keys read.
+    entries: BTreeMap<String, (bool, BTreeSet<String>)>,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
     fn refuse(&self, span: Span, fix: String) -> Error {
         syntax::refuse_with(self.text, CREATE_NODE, span, fix).into()
     }
@@ -811,7 +949,7 @@ impl Writer<'_> {
         Ok(facts)
     }
 
-    fn node(&mut self, node: &NewNode) -> Result<Compiled, Error> {
+    fn node(&mut self, node: &'a NewNode) -> Result<Compiled, Error> {
         let m = self.m;
         let source = &m.nodes[node.source];
         let table = &source.table;
@@ -873,28 +1011,50 @@ impl Writer<'_> {
                 ));
             }
             let held = held_value(node.var, i);
-            let Some(certain) = self.typer.certain(value) else {
-                return Err(self.refuse(
-                    node.span,
-                    format!("the statement does not fix one type for the value of {} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, or read it from a mapped property", p.name),
-                ));
-            };
-            match rule(p.value_type, &certain, &held, &p.name)
-                .map_err(|fix| self.refuse(node.span, fix))?
-            {
-                Rule::None => {}
-                Rule::Refuse(bad, fix) => values.push(check_step(refusal(
-                    &fix,
-                    &format!("FROM {HELD_SQL} AS h WHERE {bad}"),
-                ))),
-                Rule::MapValue(c) => values.push(check_step(format!(
-                    "SELECT 'Neo.ClientError.Statement.TypeError', {} FROM {HELD_SQL} AS h \
-                     WHERE {c} IS NOT NULL LIMIT 1",
-                    text(&format!(
-                        "property {}: a property value is a simple value or a list of them, not a map",
-                        p.name
-                    ))
-                ))),
+            let rules = match self.typer.entry(value) {
+                Some(entry) => {
+                    // SQLite does not find every such key in a JSON path
+                    if entry.key.contains(|c: char| c == '"' || c == '\\' || c.is_control()) {
+                        return Err(self.refuse(
+                            node.span,
+                            format!("the value of {} is read under a key with a quote, a backslash, or a control character: rename the key", p.name),
+                        ));
+                    }
+                    let (_, keys) = self
+                        .entries
+                        .entry(entry.parameter.to_owned())
+                        .or_insert((entry.list, BTreeSet::new()));
+                    keys.insert(entry.key.to_owned());
+                    let json = held_type(node.var, i);
+                    entry_rules(p.value_type, &held, &json, &p.name, entry.key)
+                }
+                None => {
+                    let Some(certain) = self.typer.certain(value) else {
+                        return Err(self.refuse(
+                            node.span,
+                            format!("the statement does not fix one type for the value of {} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, read it from a mapped property, or read it under one key of a parameter's map, as row.id after UNWIND $rows AS row", p.name),
+                        ));
+                    };
+                    rule(p.value_type, &certain, &held, &p.name).map(|r| vec![r])
+                }
+            }
+            .map_err(|fix| self.refuse(node.span, fix))?;
+            for r in rules {
+                match r {
+                    Rule::None => {}
+                    Rule::Refuse(bad, fix) => values.push(check_step(refusal(
+                        &fix,
+                        &format!("FROM {HELD_SQL} AS h WHERE {bad}"),
+                    ))),
+                    Rule::MapValue(bad) => values.push(check_step(format!(
+                        "SELECT 'Neo.ClientError.Statement.TypeError', {} FROM {HELD_SQL} AS h \
+                         WHERE {bad} LIMIT 1",
+                        text(&format!(
+                            "property {}: a property value is a simple value or a list of them, not a map",
+                            p.name
+                        ))
+                    ))),
+                }
             }
             columns.push(Written {
                 column: c.name.clone(),
@@ -1013,6 +1173,11 @@ fn held_value(v: VarId, i: usize) -> String {
     format!("p{v}_{i}")
 }
 
+/// The held column with the JSON type of a value read under a key of a map.
+fn held_type(v: VarId, i: usize) -> String {
+    format!("t{v}_{i}")
+}
+
 /// The variables that the reading part binds.
 fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
     let mut out = BTreeSet::new();
@@ -1079,6 +1244,7 @@ pub(crate) fn compile(
         m: mapping,
         typer: Typer::new(bound, mapping),
         notices: Vec::new(),
+        entries: BTreeMap::new(),
     };
     let mut compiled = Vec::new();
     for nodes in &creates {
@@ -1156,6 +1322,9 @@ pub(crate) fn compile(
                     Some(Certain::Is(Type::List(_) | Type::Json))
                 );
                 keep.push((Keep::Written(value, list), held_value(n.var, i)));
+                if let Some(entry) = w.typer.entry(value) {
+                    keep.push((Keep::EntryType(entry.base, entry.key), held_type(n.var, i)));
+                }
             }
         }
     }
@@ -1306,14 +1475,22 @@ pub(crate) fn compile(
         .map(|name| Parameter {
             name: name.clone(),
             json: binds.iter().any(|b| b.parameter == *name && b.json),
-            check: bound
-                .count_parameters
-                .contains(name)
-                .then_some(crate::ParameterCheck::NonNegativeInteger),
+            // a SKIP or LIMIT takes an integer, so such a parameter is no map
+            check: if bound.count_parameters.contains(name) {
+                Some(ParameterCheck::NonNegativeInteger)
+            } else {
+                w.entries
+                    .get(name)
+                    .map(|(list, keys)| ParameterCheck::MapEntries {
+                        list: *list,
+                        keys: keys.iter().cloned().collect(),
+                        feature: CREATE_NODE,
+                    })
+            },
         })
         .collect();
     let mut notes = bound.notices.clone();
-    for n in w.notices {
+    for n in std::mem::take(&mut w.notices) {
         if !notes.contains(&n) {
             notes.push(n);
         }

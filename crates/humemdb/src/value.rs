@@ -17,7 +17,9 @@ use rusqlite::types::{ToSqlOutput, ValueRef};
 /// `2026-01-31T09:30:00`, with an optional fraction of a second and an optional offset (`Z` or
 /// `+01:00`). A fraction finer than a microsecond (a digit other than 0 after the sixth) and
 /// any other text are refused with `Neo.ClientError.Statement.ArgumentError`. A list that mixes
-/// dates or datetimes with values of another type is refused. The comparison with a column is a
+/// dates or datetimes with values of another type is refused. `cypher` also refuses a float
+/// parameter that is NaN, and a list or a map parameter that holds NaN or an infinite float,
+/// since they would arrive as null. The comparison with a column is a
 /// comparison of the text, as between two columns, so it follows time order and finds equal
 /// times when the parameter is written as the column is: the same offset and the same number of
 /// fraction digits.
@@ -102,14 +104,31 @@ impl rusqlite::ToSql for Value {
     }
 }
 
-/// Check the dates and datetimes of one parameter of a Cypher statement, inside lists and maps
-/// too.
+/// Check one parameter of a Cypher statement, inside lists and maps too: its dates and
+/// datetimes, and its floats that are not finite.
 pub(crate) fn check_parameter(name: &str, v: &Value) -> crate::Result<()> {
+    check_value(name, v, false)
+}
+
+/// [`check_parameter`] for a value, which is `nested` when a list or a map holds it.
+fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
+    let refused = |fix: String| crate::Error::Refused {
+        feature: "read.params".to_owned(),
+        fix,
+    };
     let bad = |what: &str, text: &str, why: &str| crate::Error::Statement {
         code: "Neo.ClientError.Statement.ArgumentError".to_owned(),
         message: format!("${name}: {text:?} is not {what}: {why}"),
     };
     match v {
+        // SQLite stores NaN as NULL (#215)
+        Value::Real(f) if f.is_nan() => Err(refused(format!(
+            "pass null or a number as ${name}: it holds NaN, which SQLite stores as null"
+        ))),
+        // JSON, which carries a list or a map to SQLite, has no infinity (#215)
+        Value::Real(f) if nested && f.is_infinite() => Err(refused(format!(
+            "pass null or a finite number in ${name}: it holds an infinite float in a list or a map, which would arrive as null"
+        ))),
         Value::Date(s) if !is_date(s.as_bytes()) => Err(bad("a date", s, "write it as 2026-01-31")),
         Value::DateTime(s) => match fraction_of_datetime(s.as_bytes()) {
             None => Err(bad(
@@ -140,9 +159,9 @@ pub(crate) fn check_parameter(name: &str, v: &Value) -> crate::Result<()> {
                     });
                 }
             }
-            items.iter().try_for_each(|x| check_parameter(name, x))
+            items.iter().try_for_each(|x| check_value(name, x, true))
         }
-        Value::Map(m) => m.values().try_for_each(|x| check_parameter(name, x)),
+        Value::Map(m) => m.values().try_for_each(|x| check_value(name, x, true)),
         _ => Ok(()),
     }
 }

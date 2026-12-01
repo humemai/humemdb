@@ -596,6 +596,15 @@ fn reads_variable(e: &ast::Expr) -> bool {
 }
 const ROUND_FIX: &str =
     "round to a whole number with round(x), or round to a precision in the host";
+const NON_FINITE_FIX: &str = "test for the string in Cypher or in the host: Cypher reads it as NaN or Infinity, and SQLite cannot hold NaN, nor its JSON functions Infinity";
+
+/// Whether Cypher reads the string `s` as a float that is not finite: `NaN` or `Infinity` in this
+/// spelling, with an optional sign and surrounding space, as Java's `Double.parseDouble` does.
+fn is_non_finite(s: &str) -> bool {
+    let s = s.trim();
+    matches!(s.strip_prefix(['+', '-']).unwrap_or(s), "NaN" | "Infinity")
+}
+
 const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
 const SUBSTRING_FIX: &str = "pass a string, and the start and length as literal integers of 0 or more, as in substring(n.text, 0, 100); convert other values with toString()";
 const REPLACE_FIX: &str = "pass strings, and the text to replace as a literal that is not empty, as in replace(n.name, ' ', '_')";
@@ -2022,6 +2031,9 @@ impl Resolver<'_> {
                     Expr::Str(s) => s.as_str(),
                     _ => "1-",
                 };
+                if f == Func::ToFloat && is_non_finite(s) {
+                    return Err(self.refuse("read.functions.scalar", span, NON_FINITE_FIX));
+                }
                 return match (f, s.parse::<i64>(), s.parse::<f64>()) {
                     (Func::ToInteger, Ok(i), _) => Ok(Expr::Int(i)),
                     (Func::ToFloat, _, Ok(x)) if s.bytes().all(|b| b"0123456789.-".contains(&b)) => {
@@ -2373,6 +2385,27 @@ pub(crate) mod tests {
         let e = bind("MATCH (p:Person) WITH p.name AS n RETURN p.age").unwrap_err();
         assert!(matches!(&e, Error::Semantic(s) if s.message.contains("`p` not defined")));
         assert!(bind("MATCH (p:Person) WITH p, p.name AS n RETURN p.age, n").is_ok());
+    }
+
+    #[test]
+    fn to_float_of_a_string_that_names_no_finite_float_is_refused() {
+        for s in ["NaN", "Infinity", "+Infinity", "-Infinity", " NaN ", "-NaN"] {
+            let q = format!("RETURN toFloat('{s}') AS x");
+            assert_eq!(
+                refused(&q),
+                ("read.functions.scalar", NON_FINITE_FIX),
+                "{s}"
+            );
+            // an integer is never NaN or infinite: null, as in Neo4j
+            assert!(
+                bind(&format!("RETURN toInteger('{s}') AS x")).is_ok(),
+                "{s}"
+            );
+        }
+        // other spellings are no number: null, as in Neo4j
+        for s in ["nan", "inf", "-inf", "INF", "infinity", "abc", ""] {
+            assert!(bind(&format!("RETURN toFloat('{s}') AS x")).is_ok(), "{s}");
+        }
     }
 
     #[test]

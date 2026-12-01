@@ -26,3 +26,14 @@ humemdb-cypher = { path = "../humemdb-cypher" }
 # Pinned exactly, the same as in crates/humemdb/Cargo.toml, and moved with it: the binding reads
 # its errors to choose the Python exception.
 rusqlite = "=0.43.0"
+# Arrow out of a result through the Arrow PyCapsule interface (`__arrow_c_stream__`): arrow-rs's
+# arrays and its C stream interface (feature ffi), with no pyarrow at run time. Chosen over
+# pyo3-arrow, which adds arrow-cast and arrow-select and moves only in step with one PyO3 release.
+# Pinned exactly; arrow-array and arrow-schema move together, each arrow-rs release by Dependabot.
+arrow-array = { version = "=60.2.0", default-features = false, features = ["ffi"] }
+arrow-schema = { version = "=60.2.0", default-features = false, features = ["ffi"] }
+# The offsets and validity of a list column; moves with arrow-array.
+arrow-buffer = { version = "=60.2.0", default-features = false }
+# Parses the ISO-8601 text of dates and datetimes for Arrow's date32 and timestamp columns; already
+# in the tree through arrow-array.
+chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }

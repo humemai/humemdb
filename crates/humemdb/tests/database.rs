@@ -693,6 +693,10 @@ fn rows_carry_changes_for_sql_and_column_types_for_cypher() {
     assert_eq!((r.changes, r.last_insert_rowid), (Some(2), Some(2)));
     let r = db.query("SELECT count(*) FROM ev", &[]).unwrap();
     assert_eq!((r.changes, r.types.len()), (None, 0));
+    assert_eq!(r.declared, vec![None]);
+    let r = db.query("SELECT name, at, 1 FROM ev WHERE 0", &[]).unwrap();
+    let text = |s: &str| Some(s.to_owned());
+    assert_eq!(r.declared, vec![text("TEXT"), text("INTEGER"), None]);
     let r = db.query("CREATE TABLE other(x)", &[]).unwrap();
     assert_eq!(r.changes, None);
     let r = db

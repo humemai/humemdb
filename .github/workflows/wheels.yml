@@ -1,0 +1,137 @@
+name: wheels
+
+# The abi3 wheel of the Python binding (#19, #25) for each platform it ships on, built by maturin
+# and tested on the lowest Python (3.11) and the newest, with the Arrow tests on pyarrow where
+# pyarrow has a wheel. The wheels are uploaded as artifacts only: nothing is published.
+#
+# Pull requests that touch the crates, the lock file, the toolchain, or this file run the
+# platforms that ci.yml's python job does not (it builds and tests Linux x86-64 on every pull
+# request), and not Intel macOS. Pushes to main and workflow_dispatch run every platform.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/wheels.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - name: The platforms of this run
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        # pr: built on pull requests too. manylinux: maturin's container (manylinux_2_28, the
+        # glibc floor of pyarrow's wheels; musllinux_1_2 for Alpine), empty for a native build.
+        # arrow: pyarrow has a wheel there, so the Arrow tests run.
+        run: |
+          all='[
+            {"name": "manylinux-x86_64", "os": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "manylinux": "2_28", "pr": false, "arrow": true},
+            {"name": "manylinux-aarch64", "os": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "manylinux": "2_28", "pr": true, "arrow": true},
+            {"name": "musllinux-x86_64", "os": "ubuntu-24.04", "target": "x86_64-unknown-linux-musl", "manylinux": "musllinux_1_2", "pr": true, "arrow": false},
+            {"name": "macos-arm64", "os": "macos-15", "target": "aarch64-apple-darwin", "manylinux": "", "pr": true, "arrow": true},
+            {"name": "macos-x86_64", "os": "macos-15-intel", "target": "x86_64-apple-darwin", "manylinux": "", "pr": false, "arrow": true},
+            {"name": "windows-x86_64", "os": "windows-2025", "target": "x86_64-pc-windows-msvc", "manylinux": "", "pr": true, "arrow": true}
+          ]'
+          matrix=$(jq -c --arg event "$EVENT" '[.[] | select($event != "pull_request" or .pr)]' <<<"$all")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+  wheel:
+    needs: plan
+    name: wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      # the organisation's runners are shared
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        if: matrix.manylinux == ''
+        # each target here is the runner's own, which the toolchain brings
+        run: rustup toolchain install && rustc --version
+      - name: The abi3 wheel, built by maturin
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'off' }}
+          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
+      - name: Wheel size
+        run: |
+          wheel=$(ls dist/humemdb-*.whl)
+          bytes=$(wc -c < "$wheel" | tr -d ' ')
+          {
+            echo "| platform | wheel | bytes | MB |"
+            echo "|---|---|---:|---:|"
+            echo "| ${{ matrix.name }} | \`$(basename "$wheel")\` | $bytes | $(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1e6 }') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: uv (Linux and macOS)
+        if: runner.os != 'Windows' && matrix.manylinux != 'musllinux_1_2'
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: uv (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:UV_INSTALL_DIR = "$env:RUNNER_TEMP\uv"
+          $env:UV_NO_MODIFY_PATH = "1"
+          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/0.13.4/install.ps1 | iex"
+          "$env:RUNNER_TEMP\uv" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Tests and the example on Python 3.11 and 3.15
+        if: matrix.manylinux != 'musllinux_1_2'
+        run: |
+          wheel=$(ls dist/humemdb-*.whl)
+          for py in 3.11 3.15; do
+            uv run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 \
+              pytest crates/humemdb-python/tests
+            uv run --no-project --python "$py" --with "$wheel" \
+              python crates/humemdb-python/examples/quickstart.py
+            if [ "${{ matrix.arrow }}" = true ]; then
+              uv run --no-project --no-build --python "$py" --with "$wheel" --with pytest==9.2.0 \
+                --with pyarrow==26.0.1 pytest crates/humemdb-python/tests/test_arrow.py
+            fi
+          done
+      - name: Tests and the example on Python 3.11 and 3.15, in Alpine (musl)
+        if: matrix.manylinux == 'musllinux_1_2'
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io alpine:3.24.4 sh -euc '
+            apk add --no-cache curl >/dev/null
+            curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
+            wheel=$(ls dist/humemdb-*.whl)
+            for py in 3.11 3.15; do
+              /opt/uv/uv run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 \
+                pytest -p no:cacheprovider crates/humemdb-python/tests
+              /opt/uv/uv run --no-project --python "$py" --with "$wheel" \
+                python crates/humemdb-python/examples/quickstart.py
+            done'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/humemdb-*.whl
+          if-no-files-found: error

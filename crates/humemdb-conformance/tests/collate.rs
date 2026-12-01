@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use humemdb_conformance::{Case, Expected, Fixture, Outcome, Suite, cypher::Compiler, run};
 use serde_json::{Value, json};
 
-const SCHEMA: &str =
-    "CREATE TABLE P(id INTEGER PRIMARY KEY, nc TEXT COLLATE NOCASE, rt TEXT COLLATE RTRIM, plain TEXT);";
+const SCHEMA: &str = "CREATE TABLE P(id INTEGER PRIMARY KEY, nc TEXT COLLATE NOCASE, rt TEXT COLLATE RTRIM, plain TEXT);";
 
-const DATA: &str = "INSERT INTO P VALUES (1, 'alice', 'alice', 'alice'), (2, 'Alice', 'alice ', 'Alice'),
+const DATA: &str =
+    "INSERT INTO P VALUES (1, 'alice', 'alice', 'alice'), (2, 'Alice', 'alice ', 'Alice'),
     (3, 'ALICE', 'Alice', 'ALICE'), (4, 'bob', 'bob  ', 'bob'), (5, 'Bob', 'bob', 'Bob'),
     (6, 'Carl', 'carl', 'Carl'), (7, NULL, NULL, NULL);";
 
@@ -27,20 +27,43 @@ fn a_collate_column_answers_as_neo4j_does_or_is_refused() {
             property("plain", "string")]}], "relationships": [], "needs": []}),
     };
     let answers: [(&str, Value); 9] = [
-        ("MATCH (p:P) WHERE p.nc = $v RETURN p.id ORDER BY p.id", json!([[1]])),
-        ("MATCH (p:P) WHERE p.nc IN $l RETURN p.id ORDER BY p.id", json!([[1], [4]])),
-        ("MATCH (p:P) RETURN p.id ORDER BY p.nc, p.id", json!([[3], [2], [5], [6], [1], [4], [7]])),
+        (
+            "MATCH (p:P) WHERE p.nc = $v RETURN p.id ORDER BY p.id",
+            json!([[1]]),
+        ),
+        (
+            "MATCH (p:P) WHERE p.nc IN $l RETURN p.id ORDER BY p.id",
+            json!([[1], [4]]),
+        ),
+        (
+            "MATCH (p:P) RETURN p.id ORDER BY p.nc, p.id",
+            json!([[3], [2], [5], [6], [1], [4], [7]]),
+        ),
         ("MATCH (p:P) RETURN count(DISTINCT p.nc) AS n", json!([[6]])),
         (
             "MATCH (p:P) RETURN p.nc AS v, count(*) AS n ORDER BY v, n",
-            json!([["ALICE", 1], ["Alice", 1], ["Bob", 1], ["Carl", 1], ["alice", 1], ["bob", 1], [null, 1]]),
+            json!([
+                ["ALICE", 1],
+                ["Alice", 1],
+                ["Bob", 1],
+                ["Carl", 1],
+                ["alice", 1],
+                ["bob", 1],
+                [null, 1]
+            ]),
         ),
-        ("MATCH (p:P) RETURN min(p.nc) AS a, max(p.nc) AS b", json!([["ALICE", "bob"]])),
+        (
+            "MATCH (p:P) RETURN min(p.nc) AS a, max(p.nc) AS b",
+            json!([["ALICE", "bob"]]),
+        ),
         (
             "MATCH (a:P), (b:P) WHERE b.nc = a.plain RETURN a.id, b.id ORDER BY a.id, b.id",
             json!([[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6]]),
         ),
-        ("MATCH (p:P) WHERE p.rt = $v RETURN p.id ORDER BY p.id", json!([[1]])),
+        (
+            "MATCH (p:P) WHERE p.rt = $v RETURN p.id ORDER BY p.id",
+            json!([[1]]),
+        ),
         ("MATCH (p:P) RETURN count(DISTINCT p.rt) AS n", json!([[6]])),
     ];
     let cases = answers

@@ -98,11 +98,12 @@ impl Graph {
             .zip(&colors)
             .map(|(n, c)| format!("node {n} {c:016x}"))
             .collect();
-        lines.extend(
-            edges.iter().map(|(what, a, b)| {
-                format!("relationship {what} {:016x} {:016x}", colors[*a], colors[*b])
-            }),
-        );
+        lines.extend(edges.iter().map(|(what, a, b)| {
+            format!(
+                "relationship {what} {:016x} {:016x}",
+                colors[*a], colors[*b]
+            )
+        }));
         lines.sort();
         Ok(lines)
     }
@@ -214,7 +215,9 @@ pub fn export(db: &Connection, mapping: &Value) -> Result<Graph, String> {
                 node_of
                     .get(&(table.clone(), key.to_vec()))
                     .copied()
-                    .ok_or(format!("{rel_type}: no node of {table} with the key {key:?}"))
+                    .ok_or(format!(
+                        "{rel_type}: no node of {table} with the key {key:?}"
+                    ))
             };
             let (start, end) = (end("from", a)?, end("to", b)?);
             graph.relationships.push(

@@ -62,8 +62,6 @@ pub(super) struct Linked<'a> {
     /// The key columns of the new row of an edge table, each with its held column; empty for
     /// a foreign key.
     pub key: Vec<(String, String)>,
-    /// For a foreign key, the columns of the row at the start that it fills.
-    pub filled: Vec<String>,
     /// The held columns that the relationship needs.
     pub held: Vec<String>,
     /// Checks of the schema, before the first write.
@@ -337,7 +335,6 @@ impl<'a> Writer<'a> {
             rel,
             table: edge.table.to_owned(),
             key: Vec::new(),
-            filled: edge.source.to.columns.clone(),
             held: columns.iter().map(|c| c.held.clone()).collect(),
             schema: Vec::new(),
             values: Vec::new(),
@@ -635,7 +632,6 @@ impl<'a> Writer<'a> {
                 rel,
                 table: table.to_owned(),
                 key,
-                filled: Vec::new(),
                 held,
                 schema: Vec::new(),
                 values,

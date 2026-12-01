@@ -1333,8 +1333,6 @@ struct Compiled {
     /// The read-back of its rows, after the writes.
     read_back: String,
     source: usize,
-    /// The columns that foreign key relationships of the statement fill.
-    filled: Vec<String>,
 }
 
 struct Writer<'a> {
@@ -1660,7 +1658,6 @@ impl<'a> Writer<'a> {
             values,
             read_back,
             source: node.source,
-            filled,
         };
         Ok((compiled, linked))
     }

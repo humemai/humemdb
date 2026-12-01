@@ -80,6 +80,28 @@ def test_a_block_that_sqlite_rolled_back_does_not_end_as_if_committed(db):
     assert names(db) == ["Ada", "Bob"]
 
 
+@pytest.mark.parametrize(
+    "script",
+    [
+        "ROLLBACK; INSERT INTO person VALUES (3, 'Cleo'); BEGIN",
+        "COMMIT; INSERT INTO person VALUES (3, 'Cleo'); BEGIN IMMEDIATE",
+        "END; INSERT INTO person VALUES (3, 'Cleo'); SAVEPOINT s",
+    ],
+)
+def test_a_script_in_a_block_cannot_end_it_and_begin_another(db, script):
+    refused = None
+    with pytest.raises(Undo):
+        with db.transaction():
+            db.execute("INSERT INTO person VALUES (2, 'Bob')")
+            try:
+                db.executescript(script)
+            except humemdb.ProgrammingError as e:
+                refused = str(e)
+            raise Undo
+    assert names(db) == [], "committed outside the block"
+    assert refused is not None and "transaction block" in refused
+
+
 def test_with_conn_is_a_transaction_block(db):
     with db as conn:
         assert conn is db and db.in_transaction
@@ -106,12 +128,14 @@ def test_commit_and_rollback(db):
         with pytest.raises(humemdb.ProgrammingError, match="do not nest"):
             with db.transaction():
                 pass
-    # SQL that ends the block's transaction is refused, and the block is over (#175)
-    with pytest.raises(humemdb.OperationalError, match="ended the block's transaction in its SQL"):
-        with db.transaction():
-            with pytest.raises(humemdb.ProgrammingError, match="ended the block"):
-                db.execute("COMMIT")
-            assert not db.in_transaction
+    # SQL that begins or ends a transaction is refused, and the block goes on (#202)
+    with db.transaction():
+        db.execute("INSERT INTO person VALUES (2, 'Bob')")
+        for sql in ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT s", "RELEASE s"]:
+            with pytest.raises(humemdb.ProgrammingError, match="refused in a transaction block"):
+                db.execute(sql)
+            assert db.in_transaction
+    assert names(db) == ["Ada", "Bob"]
     with pytest.raises(humemdb.ProgrammingError, match="no transaction block"):
         db.transaction().__exit__(None, None, None)
 

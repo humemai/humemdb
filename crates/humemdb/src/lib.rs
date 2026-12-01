@@ -373,6 +373,12 @@ impl Database {
     /// Inside `f`, run statements on the [`Transaction`]: a call on the `Database` that needs
     /// the writer fails with [`Error::Misuse`] instead of waiting for itself.
     ///
+    /// The transaction is the block's: `BEGIN`, `COMMIT`, `END`, `ROLLBACK` (also
+    /// `ROLLBACK TO`), `SAVEPOINT`, and `RELEASE` in SQL run on the [`Transaction`] fail with
+    /// [`Error::Misuse`] before they run, and the block goes on (#202). Return `Ok` to commit,
+    /// or `Err` to roll back. In a batch, the statements before the refused one have run in the
+    /// block, and none after it runs.
+    ///
     /// When SQLite rolls the transaction back by itself inside the block (a conflict clause
     /// such as `INSERT OR ROLLBACK`, or an error such as a full disk), the block is over: every
     /// later statement in it returns [`Error::Rollback`] without running, and so does this call
@@ -493,17 +499,18 @@ impl std::fmt::Debug for Transaction<'_> {
 impl Transaction<'_> {
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        self.statement(sql, || self.conn.execute(sql, params))
+        self.sql(sql, || self.conn.execute(sql, params))
     }
 
-    /// Run SQL statements separated by semicolons, without parameters.
+    /// Run SQL statements separated by semicolons, without parameters. A transaction
+    /// statement among them is refused, as [`Database::transaction`] says.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.statement(sql, || self.conn.execute_batch(sql))
+        self.sql(sql, || self.conn.execute_batch(sql))
     }
 
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        self.statement(sql, || self.conn.query(sql, params))
+        self.sql(sql, || self.conn.query(sql, params))
     }
 
     /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
@@ -517,17 +524,27 @@ impl Transaction<'_> {
     }
 
     /// Whether the block's transaction is still open: `false` once SQLite rolled it back by
-    /// itself or a statement ended it, after which every statement returns
-    /// [`Error::Rollback`] without running.
+    /// itself, after which every statement returns [`Error::Rollback`] without running.
     pub fn is_open(&self) -> bool {
         self.conn.ended.borrow().is_none() && self.conn.in_transaction()
+    }
+
+    /// Run the caller's SQL as a statement of the block: the authorizer refuses the
+    /// transaction statements that SQLite prepares while it runs (#202). The block's own
+    /// `BEGIN`, `COMMIT`, and `ROLLBACK`, and the savepoints of its Cypher, are prepared
+    /// outside this.
+    fn sql<T>(&self, sql: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.statement(sql, || {
+            let _caller = CallerSql::mark(&self.conn.seen.caller_in_block);
+            run()
+        })
     }
 
     /// Run a statement of the block. In a block whose transaction is gone it does not run. After
     /// it ran, whether it succeeded or failed, the transaction must still be open: when SQLite
     /// rolled it back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error
-    /// such as a full disk) or the statement ended it (`COMMIT`, `ROLLBACK`), the block is over
-    /// from here on, and nothing after it runs outside the transaction.
+    /// such as a full disk), the block is over from here on, and nothing after it runs outside
+    /// the transaction.
     fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.block_open()?;
         let out = run();
@@ -535,14 +552,29 @@ impl Transaction<'_> {
         if self.conn.in_transaction() {
             return out;
         }
-        self.conn.end_block_at(text, out.is_err());
+        self.conn.end_block_at(text);
         // a statement that failed keeps its own error (the conflict, the full disk)
-        out?;
-        Err(Error::Misuse(
-            "the statement ended the block's transaction: return Ok from the block to commit, \
-             or Err to roll back"
-                .into(),
-        ))
+        let value = out?;
+        // no statement is known to succeed and leave no transaction; if one did, say so
+        self.conn.block_open()?;
+        Ok(value)
+    }
+}
+
+/// Marks the SQL a connection prepares as the caller's, inside a block, until dropped, also by
+/// a panic: the block's rollback must not be refused.
+struct CallerSql<'a>(&'a AtomicBool);
+
+impl<'a> CallerSql<'a> {
+    fn mark(flag: &'a AtomicBool) -> CallerSql<'a> {
+        flag.store(true, Ordering::Relaxed);
+        CallerSql(flag)
+    }
+}
+
+impl Drop for CallerSql<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
 }
 
@@ -952,9 +984,8 @@ struct Connection {
     /// in a transaction that has changed the schema is not cached: a rollback takes the change
     /// back, and the next change would reuse the same schema version.
     txn_start: Cell<Option<MappingVersion>>,
-    /// In a transaction block whose transaction ended inside the block (SQLite rolled it back
-    /// by itself, or a statement ended it): how, with the start of the statement. Cleared when
-    /// the next block begins.
+    /// In a transaction block whose transaction SQLite rolled back by itself: how, with the
+    /// start of the statement. Cleared when the next block begins.
     ended: RefCell<Option<String>>,
     /// What the authorizer saw while SQLite prepared statements here.
     seen: Arc<Seen>,
@@ -976,9 +1007,18 @@ struct Seen {
     state: AtomicBool,
     /// A statement set `foreign_keys`.
     foreign_keys: AtomicBool,
-    /// The fix for the PRAGMA that the authorizer refused.
+    /// The fix for the statement that the authorizer refused.
     refused: Mutex<Option<String>>,
+    /// SQLite is preparing the caller's SQL inside a transaction block ([`CallerSql`]).
+    caller_in_block: AtomicBool,
 }
+
+/// The fix for a transaction statement in the SQL of a block (#202).
+const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and RELEASE are \
+     refused in a transaction block, which begins and ends its own transaction: take the \
+     statement out, and end the block to commit or roll back (return Ok or Err from \
+     Database::transaction, or call OwnedTransaction::commit or OwnedTransaction::rollback; \
+     in Python, leave the `with` block, or raise an exception in it)";
 
 /// The functions whose answer is state of the connection that runs them.
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
@@ -988,8 +1028,9 @@ const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// The authorizer of a connection, called while SQLite prepares a statement: it notes what
-/// makes the writer's connection differ from a reader's, and on the writer it denies the
-/// PRAGMAs that would break the one writer beside read-only connections.
+/// makes the writer's connection differ from a reader's, on the writer it denies the PRAGMAs
+/// that would break the one writer beside read-only connections, and in the caller's SQL inside
+/// a block it denies the transaction statements.
 fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Authorization {
     use rusqlite::hooks::AuthAction as A;
     let local = |seen: &Seen| {
@@ -1034,6 +1075,12 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
             if pragma_name.eq_ignore_ascii_case("foreign_keys") {
                 seen.foreign_keys.store(true, Ordering::Relaxed);
             }
+        }
+        A::Transaction { .. } | A::Savepoint { .. }
+            if seen.caller_in_block.load(Ordering::Relaxed) =>
+        {
+            *lock(&seen.refused) = Some(TRANSACTION_IN_BLOCK.into());
+            return Authorization::Deny;
         }
         _ => {}
     }
@@ -1137,7 +1184,8 @@ impl Connection {
         }
     }
 
-    /// SQLite's error, or [`Error::Misuse`] with the fix for a PRAGMA the authorizer refused.
+    /// SQLite's error, or [`Error::Misuse`] with the fix for a statement the authorizer
+    /// refused.
     fn sql_error(&self, e: rusqlite::Error) -> Error {
         match lock(&self.seen.refused).take() {
             Some(fix) => Error::Misuse(fix),
@@ -1175,22 +1223,17 @@ impl Connection {
         Ok(())
     }
 
-    /// Record that the block's transaction ended at this statement: SQLite rolled it back
-    /// when the statement `failed`, and the statement's SQL ended it otherwise.
-    fn end_block_at(&self, text: &str, failed: bool) {
+    /// Record that SQLite rolled the block's transaction back at this statement.
+    fn end_block_at(&self, text: &str) {
         let text = text.trim();
         let mut at: String = text.chars().take(80).collect();
         if at.len() < text.len() {
             at.push_str("...");
         }
-        let how = if failed {
-            format!(
-                "SQLite rolled the block's transaction back by itself at the statement `{at}` (a \
-                 conflict clause such as INSERT OR ROLLBACK, or an error such as a full disk)"
-            )
-        } else {
-            format!("the statement `{at}` ended the block's transaction in its SQL")
-        };
+        let how = format!(
+            "SQLite rolled the block's transaction back by itself at the statement `{at}` (a \
+             conflict clause such as INSERT OR ROLLBACK, or an error such as a full disk)"
+        );
         self.txn_start.set(None);
         self.ended.replace(Some(how));
     }

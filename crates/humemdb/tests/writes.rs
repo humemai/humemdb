@@ -1,0 +1,680 @@
+//! Cypher writes through the Database API: every write case of the conformance suite must end as
+//! `crates/humemdb-conformance/tests/writes-outcomes.tsv` records it for the compiler, with
+//! Neo4j's rows, counters, errors, and graph, and what only a runner can show: the transaction,
+//! rollback, the readers, and the search tables.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use humemdb::{Counters, Database, Error, Mapping, Options, Rows, Transaction, Value};
+use humemdb_conformance::cypher::adapt;
+use humemdb_conformance::writes::{WriteCase, WriteSuite, dump, export};
+use humemdb_conformance::{Expected, Fixture, Response, judge};
+use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
+use serde_json::{Value as Json, json};
+
+/// A database file of its own, removed when dropped.
+struct TempFile(PathBuf);
+
+impl TempFile {
+    fn new() -> TempFile {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        TempFile(std::env::temp_dir().join(format!("humemdb-writes-{}-{n}.db", std::process::id())))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = self.0.clone().into_os_string();
+            p.push(suffix);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// A parameter in the README's tagged form as a value.
+fn param(v: &Json) -> Value {
+    match v {
+        Json::Object(o) if o.len() == 1 && o.contains_key("$date") => {
+            Value::Date(o["$date"].as_str().expect("ISO text").to_owned())
+        }
+        Json::Object(o)
+            if o.len() == 1
+                && (o.contains_key("$datetime") || o.contains_key("$localdatetime")) =>
+        {
+            let text = o.values().next().and_then(Json::as_str);
+            Value::DateTime(text.expect("ISO text").to_owned())
+        }
+        Json::Array(a) => Value::List(a.iter().map(param).collect()),
+        Json::Object(o) => Value::Map(o.iter().map(|(k, x)| (k.clone(), param(x))).collect()),
+        v => Value::from_json(v.clone()),
+    }
+}
+
+/// A result value in the tagged form: nodes and relationships wrapped.
+fn tag(v: Json) -> Json {
+    match v {
+        Json::Array(a) => Json::Array(a.into_iter().map(tag).collect()),
+        Json::Object(mut o) => {
+            let labels = o.remove("_labels");
+            let rel_type = o.remove("_type");
+            let props: serde_json::Map<String, Json> =
+                o.into_iter().map(|(k, x)| (k, tag(x))).collect();
+            match (labels, rel_type) {
+                (Some(labels), _) => {
+                    json!({"$node": {"labels": labels, "properties": props}})
+                }
+                (_, Some(t)) => json!({"$relationship": {"type": t, "properties": props}}),
+                _ => Json::Object(props),
+            }
+        }
+        v => v,
+    }
+}
+
+fn response(r: &Result<Rows, Error>) -> Response {
+    match r {
+        Ok(rows) => Response::Rows {
+            columns: rows.columns.clone(),
+            rows: rows
+                .rows
+                .iter()
+                .map(|r| r.iter().map(|v| tag(v.to_json())).collect())
+                .collect(),
+        },
+        Err(Error::Refused { feature, fix }) => Response::Refused {
+            feature: feature.clone(),
+            fix: fix.clone(),
+        },
+        Err(Error::Statement { code, message }) => Response::Error {
+            class: code.rsplit('.').next().unwrap_or_default().into(),
+            message: message.clone(),
+        },
+        Err(Error::Cypher(humemdb_cypher::Error::Syntax(e))) => Response::Error {
+            class: "SyntaxError".into(),
+            message: e.to_string(),
+        },
+        Err(Error::Cypher(humemdb_cypher::Error::Semantic(e))) => Response::Error {
+            class: e.code.into(),
+            message: e.message.clone(),
+        },
+        Err(e) => Response::Error {
+            class: "Other".into(),
+            message: e.to_string(),
+        },
+    }
+}
+
+/// Run a case on `db`; the results of the statements that ran, and the error of a block's
+/// commit. A block stops where the judge of the harness stops it.
+fn run(db: &Database, case: &WriteCase) -> (Vec<Result<Rows, Error>>, bool) {
+    let statement = |tx: Option<&Transaction<'_>>, i: usize| {
+        let s = &case.statements[i];
+        let params: Vec<(String, Value)> = s
+            .params
+            .as_object()
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), param(v))).collect())
+            .unwrap_or_default();
+        let params: Vec<(&str, Value)> = params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        match tx {
+            Some(tx) => tx.cypher(&s.statement, &params),
+            None => db.cypher(&s.statement, &params),
+        }
+    };
+    if !case.block {
+        return (vec![statement(None, 0)], false);
+    }
+    let mut results = Vec::new();
+    let committed = db.transaction(|tx| {
+        for (i, answer) in case.answers.iter().enumerate() {
+            let r = statement(Some(tx), i);
+            let stop = matches!(r, Err(Error::Refused { .. }))
+                || matches!(answer.expected, Expected::Error { .. });
+            results.push(r);
+            if stop {
+                break;
+            }
+        }
+        Ok(())
+    });
+    (results, committed.is_err())
+}
+
+fn plain(path: &PathBuf) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path).unwrap();
+    humemdb_conformance::register_functions(&db).unwrap();
+    db
+}
+
+fn check(case: &WriteCase, fixture: &Fixture, outcome: &str) -> Result<(), String> {
+    let file = TempFile::new();
+    let options = Options::with_mapping(adapt(&fixture.mapping).mapping);
+    let db = Database::open_with(&file.0, options).unwrap();
+    db.execute_batch(&fixture.schema).unwrap();
+    db.execute_batch(&fixture.data).unwrap();
+    db.execute_batch(&humemdb_conformance::cypher::temporal_indexes(
+        &fixture.mapping,
+    ))
+    .unwrap();
+    let before = dump(&plain(&file.0)).unwrap();
+    let (results, commit_failed) = run(&db, case);
+    drop(db);
+    let after = plain(&file.0);
+    let wrote = results.iter().zip(&case.statements).any(
+        |(r, _)| matches!(r, Ok(rows) if rows.counters.is_some_and(|c| c != Counters::default())),
+    );
+    if !wrote && dump(&after).unwrap() != before {
+        return Err("nothing was written, and the database changed".into());
+    }
+    let judged: Vec<(String, String)> = case
+        .statements
+        .iter()
+        .zip(&case.answers)
+        .zip(&results)
+        .map(|((s, a), r)| {
+            let (o, why) = judge(&a.expected, &response(r), s.ordered);
+            (o.name().to_owned(), why)
+        })
+        .collect();
+    let refused = judged.iter().any(|(o, _)| o == "refused with a named fix");
+    match outcome {
+        "refused with a named fix" if refused => Ok(()),
+        "same answer" | "same error" => {
+            if let Some((o, why)) = judged
+                .iter()
+                .find(|(o, _)| o != "same answer" && o != "same error")
+            {
+                return Err(format!("{o}: {why}"));
+            }
+            for (answer, r) in case.answers.iter().zip(&results) {
+                let got = match r {
+                    Ok(rows) => rows.counters.unwrap_or_default(),
+                    Err(_) => continue,
+                };
+                if got != answer.counters {
+                    return Err(format!("counted {got:?}, Neo4j {:?}", answer.counters));
+                }
+            }
+            // the graph of a block in which Neo4j failed a statement is the documented
+            // difference
+            let failed = case
+                .answers
+                .iter()
+                .any(|a| matches!(a.expected, Expected::Error { .. }));
+            if case.block && failed {
+                return Ok(());
+            }
+            if commit_failed != case.commit.is_some() {
+                return Err("the commit ended otherwise".into());
+            }
+            let got = export(&after, &fixture.mapping)?.signature()?;
+            let want = case.graph.signature()?;
+            if got != want {
+                return Err(format!("the graph differs: {got:?} against {want:?}"));
+            }
+            Ok(())
+        }
+        _ => Err(format!("recorded {outcome}, got {judged:?}")),
+    }
+}
+
+#[test]
+fn every_write_case_keeps_its_outcome_through_the_database() {
+    let suite = WriteSuite::load().unwrap();
+    let recorded: BTreeMap<String, String> = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../humemdb-conformance/tests/writes-outcomes.tsv"
+    ))
+    .unwrap()
+    .lines()
+    .filter_map(|l| {
+        let mut f = l.split('\t');
+        Some((f.next()?.to_owned(), f.next()?.to_owned()))
+    })
+    .collect();
+    let mut differ = Vec::new();
+    let mut answered = 0;
+    for case in &suite.cases {
+        let outcome = &recorded[&case.id];
+        // the known wrong cases are the parser's (#246)
+        if outcome == "wrong" {
+            continue;
+        }
+        answered += usize::from(outcome == "same answer");
+        if let Err(why) = check(case, &suite.fixtures[&case.fixture], outcome) {
+            differ.push(format!("{}: {why}", case.id));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    assert!(answered > 0);
+}
+
+const SCHEMA: &str = "
+CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL, city_id INTEGER REFERENCES city(id));
+CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT, made TEXT DEFAULT 'today', loose);
+";
+
+fn database() -> (TempFile, Database) {
+    let file = TempFile::new();
+    let db = Database::open(&file.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    (file, db)
+}
+
+fn count(db: &Database, table: &str) -> Value {
+    db.query(&format!("SELECT count(*) FROM {table}"), &[])
+        .unwrap()
+        .rows[0][0]
+        .clone()
+}
+
+fn refused(db: &Database, query: &str, params: &[(&str, Value)]) -> String {
+    match db.cypher(query, params) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node", "{query}: {fix}");
+            fix
+        }
+        other => panic!("{query}: expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_write_returns_its_counters_notices_and_generated_keys() {
+    let (_file, db) = database();
+    db.execute(
+        "CREATE TRIGGER note_made AFTER INSERT ON note BEGIN SELECT 1; END",
+        &[],
+    )
+    .unwrap();
+    let rows = db
+        .cypher(
+            "UNWIND $bodies AS body CREATE (n:note {body: body}) RETURN n.id AS id, n.made AS made, body",
+            &[("bodies", Value::List(vec!["a".into(), "b".into()]))],
+        )
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        vec![
+            vec![1.into(), "today".into(), "a".into()],
+            vec![2.into(), "today".into(), "b".into()],
+        ]
+    );
+    assert_eq!(
+        rows.counters,
+        Some(Counters {
+            nodes_created: 2,
+            properties_set: 2,
+            ..Counters::default()
+        })
+    );
+    let notices = rows.notices.join("\n");
+    assert!(
+        notices.contains("made") && notices.contains("note_made"),
+        "{notices}"
+    );
+    // a value that is null is not written, so the default applies
+    let rows = db
+        .cypher(
+            "CREATE (n:note {body: $body, made: $made}) RETURN n.made AS made",
+            &[("body", "c".into()), ("made", Value::Null)],
+        )
+        .unwrap();
+    assert_eq!(rows.rows, vec![vec![Value::from("today")]]);
+    assert_eq!(rows.counters.unwrap().properties_set, 1);
+    // an empty reading part writes nothing, and a read counts nothing
+    let rows = db
+        .cypher("MATCH (c:city {id: 9}) CREATE (:note {body: c.name})", &[])
+        .unwrap();
+    assert_eq!(rows.counters, Some(Counters::default()));
+    let read = db.cypher("MATCH (n:note) RETURN count(n)", &[]).unwrap();
+    assert_eq!(read.counters, None);
+}
+
+#[test]
+fn a_write_reads_before_it_writes_and_keeps_values_exactly() {
+    let (_file, db) = database();
+    // a reading clause after a write, without WITH, never runs before it
+    assert!(
+        db.cypher(
+            "CREATE (:note {body: 'x'}) MATCH (n:note) CREATE (:note {body: n.body})",
+            &[],
+        )
+        .is_err()
+    );
+    assert_eq!(count(&db, "note"), Value::from(0));
+    // a float computed in SQL keeps its value
+    let rows = db
+        .cypher(
+            "WITH $a + $b AS x CREATE (p:person {id: 1, name: 'f', score: x}) RETURN p.score AS s",
+            &[("a", 0.1.into()), ("b", 0.2.into())],
+        )
+        .unwrap();
+    assert_eq!(rows.rows, vec![vec![Value::from(0.1 + 0.2)]]);
+    // an empty batch writes nothing, and a batch of mixed types is checked row by row
+    let batch = "UNWIND $items AS x CREATE (:note {body: x})";
+    let rows = db
+        .cypher(batch, &[("items", Value::List(Vec::new()))])
+        .unwrap();
+    assert_eq!(rows.counters, Some(Counters::default()));
+    refused(
+        &db,
+        batch,
+        &[("items", Value::List(vec!["a".into(), 1.into()]))],
+    );
+    // bytes among other values would come out of a list as text
+    let mixed = Value::List(vec![Value::Blob(vec![1, 2]), "a".into()]);
+    assert!(db.cypher(batch, &[("items", mixed)]).is_err());
+    assert_eq!(count(&db, "note"), Value::from(0));
+    // the reading part is complete before the first write
+    db.execute("INSERT INTO note(body) VALUES ('seed')", &[])
+        .unwrap();
+    db.cypher("MATCH (n:note) CREATE (:note {body: n.body})", &[])
+        .unwrap();
+    assert_eq!(count(&db, "note"), Value::from(2));
+}
+
+#[test]
+fn a_failed_write_changes_nothing_and_a_block_keeps_its_earlier_writes() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TRIGGER third BEFORE INSERT ON note WHEN new.body = '3' \
+         BEGIN SELECT RAISE(ABORT, 'no third'); END",
+    )
+    .unwrap();
+    let write = "UNWIND [1, 2, 3] AS i CREATE (:note {body: toString(i)})";
+    match db.cypher(write, &[]) {
+        Err(Error::Statement { code, message }) => {
+            assert!(code.ends_with("ConstraintValidationFailed"), "{code}");
+            assert!(
+                message.contains("CREATE (:note)") && message.contains("no third"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&db, "note"), Value::from(0));
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO note(body) VALUES ('kept')", &[])?;
+        assert!(tx.cypher(write, &[]).is_err());
+        tx.cypher("CREATE (:note {body: 'after'})", &[])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count(&db, "note"), Value::from(2));
+    // a block that rolls back takes its Cypher writes along
+    let undone: Result<(), Error> = db.transaction(|tx| {
+        tx.cypher("CREATE (:note {body: 'gone'})", &[])?;
+        Err(Error::Rollback("give up".into()))
+    });
+    assert!(undone.is_err());
+    assert_eq!(count(&db, "note"), Value::from(2));
+    // the table of held rows is gone, and reads still run beside the writer
+    let block = db.begin().unwrap();
+    db.cypher("MATCH (n:note) RETURN count(n)", &[]).unwrap();
+    db.query("SELECT count(*) FROM note", &[]).unwrap();
+    assert_eq!(
+        block
+            .query("SELECT count(*) FROM temp.sqlite_schema", &[])
+            .unwrap()
+            .rows,
+        vec![vec![Value::from(0)]]
+    );
+    block.rollback().unwrap();
+}
+
+#[test]
+fn a_deferred_foreign_key_and_a_rollback_of_the_table_end_the_transaction() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TABLE log(id INTEGER PRIMARY KEY, city INTEGER REFERENCES city(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER logged AFTER INSERT ON note WHEN new.body = 'late' BEGIN INSERT INTO log(city) VALUES (99); END;
+         CREATE TRIGGER stop AFTER INSERT ON note WHEN new.body = 'stop' BEGIN SELECT RAISE(ROLLBACK, 'stopped'); END;",
+    )
+    .unwrap();
+    match db.cypher("CREATE (:note {body: 'late'})", &[]) {
+        Err(Error::Statement { code, .. }) => {
+            assert!(code.ends_with("ConstraintValidationFailed"), "{code}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(count(&db, "note"), Value::from(0));
+    assert!(db.cypher("CREATE (:note {body: 'stop'})", &[]).is_err());
+    let ended: Result<(), Error> = db.transaction(|tx| {
+        tx.cypher("CREATE (:note {body: 'first'})", &[])?;
+        assert!(tx.cypher("CREATE (:note {body: 'stop'})", &[]).is_err());
+        assert!(!tx.is_open());
+        Ok(())
+    });
+    assert!(matches!(ended, Err(Error::Rollback(_))), "{ended:?}");
+    assert_eq!(count(&db, "note"), Value::from(0));
+    db.cypher("CREATE (:note {body: 'works'})", &[]).unwrap();
+    assert_eq!(count(&db, "note"), Value::from(1));
+}
+
+#[test]
+fn a_write_waits_for_another_writer_of_the_file_and_changes_nothing() {
+    let (file, db) = database();
+    let other = rusqlite::Connection::open(&file.0).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    match db.cypher("CREATE (:note {body: 'busy'})", &[]) {
+        Err(Error::Sqlite(e)) => assert!(e.to_string().contains("locked"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(count(&db, "note"), Value::from(0));
+}
+
+#[test]
+fn what_a_table_cannot_hold_as_neo4j_would_is_refused() {
+    let (_file, db) = database();
+    // known when the statement compiles
+    for (query, names) in [
+        ("CREATE ({body: 'x'})", "(:note)"),
+        ("CREATE (:nothing {id: 1})", "CREATE TABLE"),
+        ("CREATE (:note {colour: 'red'})", "ALTER TABLE"),
+        ("CREATE (:person {score: 1})", "toFloat()"),
+        ("CREATE (:note {loose: true})", "declare"),
+        (
+            "CREATE (a:note {body: 'x'}) CREATE (:note {id: a.id + 1})",
+            "same statement",
+        ),
+        ("UNWIND [true, 1] AS x CREATE (:person {age: x})", ""),
+        (
+            "UNWIND [{b: true}] AS row CREATE (:note {body: row.b})",
+            "type",
+        ),
+        (
+            "MATCH (n:note) CREATE (:note {body: toUpper(n.loose)})",
+            "type",
+        ),
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Refused { fix, .. }) => assert!(fix.contains(names), "{query}: {fix}"),
+            Ok(rows) => panic!("{query}: wrote {rows:?}"),
+            Err(e) => assert!(names.is_empty(), "{query}: {e}"),
+        }
+    }
+    // checked while it runs: a column may hold another type than it declares
+    db.execute(
+        "INSERT INTO note(id, body, loose) VALUES (7, 'x', 'text')",
+        &[],
+    )
+    .unwrap();
+    let fix = refused(
+        &db,
+        "MATCH (n:note) CREATE (:person {id: 1, name: n.body, age: n.loose})",
+        &[],
+    );
+    assert!(fix.contains("integer"), "{fix}");
+    db.cypher(
+        "MATCH (n:note) CREATE (:person {id: 1, name: n.loose}) ",
+        &[],
+    )
+    .unwrap();
+    // a value that the column would convert is read back, and refused
+    db.execute("CREATE TABLE odd(id INTEGER PRIMARY KEY, code STRING)", &[])
+        .unwrap();
+    let declared = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["odd".into()],
+            table: "odd".into(),
+            key: vec!["id".into()],
+            properties: vec![Property {
+                name: "code".into(),
+                column: "code".into(),
+                value_type: ValueType::String,
+            }],
+        }],
+        ..Mapping::default()
+    };
+    let odd = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
+    odd.execute("CREATE TABLE odd(id INTEGER PRIMARY KEY, code STRING)", &[])
+        .unwrap();
+    refused(&odd, "CREATE (:odd {code: '007'})", &[]);
+    assert_eq!(count(&odd, "odd"), Value::from(0));
+    odd.cypher("CREATE (:odd {code: 'x007'})", &[]).unwrap();
+}
+
+#[test]
+fn a_write_that_would_make_a_relationship_or_lose_a_node_is_refused() {
+    let (_file, db) = database();
+    // a row that already refers to the key, written while foreign keys were off
+    db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+    db.execute(
+        "INSERT INTO person(id, name, city_id) VALUES (1, 'Ada', 9)",
+        &[],
+    )
+    .unwrap();
+    let fix = refused(&db, "CREATE (:city {id: 9, name: 'Delft'})", &[]);
+    assert!(fix.contains("already refers"), "{fix}");
+    assert_eq!(count(&db, "city"), Value::from(0));
+    db.execute("PRAGMA foreign_keys = ON", &[]).unwrap();
+    // a default of a relationship column
+    db.execute_batch(
+        "CREATE TABLE pet(id INTEGER PRIMARY KEY, city_id INTEGER DEFAULT 1 REFERENCES city(id))",
+    )
+    .unwrap();
+    let fix = refused(&db, "CREATE (:pet {id: 1})", &[]);
+    assert!(fix.contains("relationship"), "{fix}");
+    // a trigger that fills a relationship column
+    db.execute_batch(
+        "CREATE TRIGGER homed AFTER INSERT ON person WHEN new.name = 'Bo' \
+         BEGIN UPDATE person SET city_id = 1 WHERE id = new.id; END;
+         INSERT INTO city(id, name) VALUES (1, 'Leiden')",
+    )
+    .unwrap();
+    refused(&db, "CREATE (:person {id: 2, name: 'Bo'})", &[]);
+    assert_eq!(count(&db, "person"), Value::from(1));
+    // a trigger that removes the row before, whose rowid the next insert takes again
+    db.execute_batch("CREATE TRIGGER last_only BEFORE INSERT ON note BEGIN DELETE FROM note; END")
+        .unwrap();
+    refused(&db, "UNWIND [1, 2] AS i CREATE (:note {body: 'same'})", &[]);
+    assert_eq!(count(&db, "note"), Value::from(0));
+    // a temporary table that would take the reads
+    db.execute(
+        "CREATE TEMP TABLE city(id INTEGER PRIMARY KEY, name TEXT)",
+        &[],
+    )
+    .unwrap();
+    let fix = refused(&db, "CREATE (:city {id: 2, name: 'Gouda'})", &[]);
+    assert!(fix.contains("temporary"), "{fix}");
+}
+
+#[test]
+fn a_float_in_a_list_that_sql_builds_keeps_its_value() {
+    let property = |name: &str, value_type| Property {
+        name: name.into(),
+        column: name.into(),
+        value_type,
+    };
+    let declared = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Doc".into()],
+            table: "doc".into(),
+            key: vec!["id".into()],
+            properties: vec![
+                property("id", ValueType::Integer),
+                property("v", ValueType::Json),
+            ],
+        }],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
+    db.execute("CREATE TABLE doc(id INTEGER PRIMARY KEY, v TEXT)", &[])
+        .unwrap();
+    let values = [("a", 0.1.into()), ("b", 0.2.into())];
+    let rows = db
+        .cypher(
+            "WITH $a + $b AS x CREATE (d:Doc {id: 1, v: [x, 1.0e300, $a]}) RETURN d.v AS v",
+            &values,
+        )
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        vec![vec![Value::List(vec![
+            (0.1 + 0.2).into(),
+            1.0e300.into(),
+            0.1.into()
+        ])]]
+    );
+}
+
+#[test]
+fn a_rolled_back_write_leaves_the_vector_index_as_it_was() {
+    let property = |name: &str, value_type| Property {
+        name: name.into(),
+        column: name.into(),
+        value_type,
+    };
+    let declared = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Doc".into()],
+            table: "doc".into(),
+            key: vec!["id".into()],
+            properties: vec![
+                property("id", ValueType::Integer),
+                property("v", ValueType::Json),
+            ],
+        }],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(Options::with_mapping(declared)).unwrap();
+    db.execute("CREATE TABLE doc(id INTEGER PRIMARY KEY, v TEXT)", &[])
+        .unwrap();
+    db.cypher(
+        "CREATE VECTOR INDEX doc_v IF NOT EXISTS FOR (d:Doc) ON d.v \
+         OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
+        &[],
+    )
+    .unwrap();
+    let vector = [("v", Value::List(vec![1.0.into(), 0.0.into()]))];
+    let found = || {
+        db.cypher(
+            "CALL db.index.vector.queryNodes('doc_v', 5, $v) YIELD node RETURN node.id",
+            &vector,
+        )
+        .unwrap()
+        .rows
+        .len()
+    };
+    assert!(
+        db.cypher("UNWIND [1, 1] AS i CREATE (:Doc {id: i, v: $v})", &vector)
+            .is_err()
+    );
+    assert_eq!(found(), 0);
+    let rows = db
+        .cypher("CREATE (d:Doc {id: 2, v: $v}) RETURN d.v AS v", &vector)
+        .unwrap();
+    assert_eq!(rows.rows, vec![vec![vector[0].1.clone()]]);
+    // HumemDB's own triggers are not named
+    assert!(rows.notices.is_empty(), "{:?}", rows.notices);
+    assert_eq!(found(), 1);
+    refused(&db, "CREATE (:Doc {id: 3, v: [1, 'a']})", &[]);
+}

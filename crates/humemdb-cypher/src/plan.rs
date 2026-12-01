@@ -359,53 +359,170 @@ const TOO_MANY_TABLES_FIX: &str = "use fewer hops in one MATCH, as in an upper b
 /// [`MAX_ALTERNATIVES`] ways.
 const TOO_MANY_BRANCHES_FIX: &str = "lower the upper bound of the variable-length pattern: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables, so a direction, a type, or a label at both ends also leaves fewer";
 
-pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
-    let mut p = Planner {
-        text,
-        m: mapping,
-        b: bound,
-        names: 0,
-        binds: Vec::new(),
-        cols: BTreeMap::new(),
-        tagged: BTreeSet::new(),
-        stand_ins: BTreeMap::new(),
-        origins: BTreeMap::new(),
-        kinds: BTreeMap::new(),
-        compared: BTreeSet::new(),
-    };
-    let mut plan = p.run()?;
-    crate::prune::last(&mut plan);
-    crate::prune::columns(&mut plan);
-    crate::prune::joins(&mut plan, std::mem::take(&mut p.stand_ins));
-    let keys: BTreeSet<(String, String)> = mapping
-        .nodes
-        .iter()
-        .filter(|n| n.key.len() == 1)
-        .map(|n| (n.table.clone(), n.key[0].clone()))
-        .collect();
-    crate::prune::same_row(&mut plan, &keys);
-    crate::prune::passed_collations(&mut plan);
-    if crate::prune::widest_join(&mut plan) > MAX_JOINED_TABLES {
-        return Err(p.refuse("read.match.too_many_tables", TOO_MANY_TABLES_FIX));
+impl<'a> Planner<'a> {
+    fn new(text: &'a str, bound: &'a Bound, mapping: &'a Mapping) -> Self {
+        Planner {
+            text,
+            m: mapping,
+            b: bound,
+            names: 0,
+            binds: Vec::new(),
+            cols: BTreeMap::new(),
+            tagged: BTreeSet::new(),
+            stand_ins: BTreeMap::new(),
+            origins: BTreeMap::new(),
+            kinds: BTreeMap::new(),
+            compared: BTreeSet::new(),
+        }
     }
-    let mut checks = Vec::new();
-    // a comparison reads a temporal column only in its standard form (#211)
-    for (table, column, form) in &p.compared {
-        checks.extend(crate::temporal::checks(table, column, *form));
+
+    /// The rewrites of a finished plan, and the limit of tables in one join.
+    fn prune(&mut self, plan: &mut Plan) -> Result<(), Error> {
+        crate::prune::last(plan);
+        crate::prune::columns(plan);
+        crate::prune::joins(plan, std::mem::take(&mut self.stand_ins));
+        let keys: BTreeSet<(String, String)> = self
+            .m
+            .nodes
+            .iter()
+            .filter(|n| n.key.len() == 1)
+            .map(|n| (n.table.clone(), n.key[0].clone()))
+            .collect();
+        crate::prune::same_row(plan, &keys);
+        crate::prune::passed_collations(plan);
+        if crate::prune::widest_join(plan) > MAX_JOINED_TABLES {
+            return Err(self.refuse("read.match.too_many_tables", TOO_MANY_TABLES_FIX));
+        }
+        Ok(())
     }
-    for c in &bound.clauses {
-        if let Clause::Search(s) = c {
-            for sql in search_checks(&mapping.search[s.index]) {
-                if !checks.contains(&sql) {
-                    checks.push(sql);
+
+    /// The checks to run before the statement.
+    fn checks(&self) -> Vec<String> {
+        let mut checks = Vec::new();
+        // a comparison reads a temporal column only in its standard form (#211)
+        for (table, column, form) in &self.compared {
+            checks.extend(crate::temporal::checks(table, column, *form));
+        }
+        for c in &self.b.clauses {
+            if let Clause::Search(s) = c {
+                for sql in search_checks(&self.m.search[s.index]) {
+                    if !checks.contains(&sql) {
+                        checks.push(sql);
+                    }
                 }
             }
         }
+        checks
     }
+}
+
+pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
+    let mut p = Planner::new(text, bound, mapping);
+    let mut plan = p.run(&bound.clauses)?;
+    p.prune(&mut plan)?;
+    let checks = p.checks();
     Ok(Planned {
         plan,
         binds: p.binds,
         columns: bound.columns(mapping),
+        checks,
+    })
+}
+
+/// A value that the reading part of a write keeps for the writing part.
+pub(crate) enum Keep<'a> {
+    /// The key of a node variable that has one node table with a key of one column.
+    Key(VarId),
+    /// A value variable.
+    Value(VarId),
+    /// A value to write, read before the first write.
+    Written(&'a Expr, bool),
+}
+
+/// The two queries of a write.
+pub(crate) struct PlannedWrite {
+    /// The reading part: one column per [`Keep`], in order, after a column that is always 1.
+    pub reading: Plan,
+    pub reading_binds: Vec<Bind>,
+    /// The `RETURN`, over the held rows, and its binds.
+    pub returning: Option<(Plan, Vec<Bind>)>,
+    /// Checks to run before the statement, without binds.
+    pub checks: Vec<String>,
+}
+
+/// Plan a write: the reading part, whose rows a runner holds in the table `held` with the
+/// columns `names`, and the `RETURN` over those rows once the writes are done. A node that
+/// `RETURN` reads is joined to its table again, by its key, so that it shows what the table
+/// holds then.
+pub(crate) fn plan_write(
+    text: &str,
+    bound: &Bound,
+    mapping: &Mapping,
+    reading: &[Clause],
+    keep: &[(Keep<'_>, String)],
+    held: &str,
+    returning: Option<(&Projection, &[(VarId, String)])>,
+) -> Result<PlannedWrite, Error> {
+    let mut p = Planner::new(text, bound, mapping);
+    let rel = p.run(reading)?;
+    let mut items = vec![(SExpr::Int(1), "one".to_owned())];
+    for (k, name) in keep {
+        let e = match k {
+            Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
+            Keep::Written(e, true) => p.list(e)?,
+            Keep::Written(e, false) => p.value(e)?,
+        };
+        items.push((e, name.clone()));
+    }
+    let mut read = Plan::Project {
+        input: Box::new(rel),
+        items,
+        distinct: false,
+    };
+    p.prune(&mut read)?;
+    let reading_binds = std::mem::take(&mut p.binds);
+    let returning = match returning {
+        None => None,
+        Some((projection, vars)) => {
+            let alias = p.name("h");
+            let mut rel = Plan::Scan {
+                table: held.to_owned(),
+                alias: alias.clone(),
+            };
+            let mut cols = BTreeMap::new();
+            for (v, column) in vars {
+                let kept = col(&alias, column);
+                let lay = match &bound.vars[*v].kind {
+                    VarKind::Node { labels } if labels.len() == 1 => {
+                        let n = &mapping.nodes[labels[0]];
+                        let t = p.name("n");
+                        let lay = p.node_layout(*v, &t, labels[0]);
+                        rel = Plan::Join {
+                            left: Box::new(rel),
+                            right: Box::new(Plan::Scan {
+                                table: n.table.clone(),
+                                alias: t.clone(),
+                            }),
+                            outer: true,
+                            on: eq(p.read(&n.table, &t, &n.key[0]), kept),
+                        };
+                        lay
+                    }
+                    _ => Layout::value(kept),
+                };
+                cols.insert(*v, lay);
+            }
+            p.cols = cols;
+            let mut plan = p.projection(rel, projection)?;
+            p.prune(&mut plan)?;
+            Some((plan, std::mem::take(&mut p.binds)))
+        }
+    };
+    let checks = p.checks();
+    Ok(PlannedWrite {
+        reading: read,
+        reading_binds,
+        returning,
         checks,
     })
 }
@@ -961,9 +1078,9 @@ impl Planner<'_> {
         Ok(())
     }
 
-    fn run(&mut self) -> Result<Plan, Error> {
+    fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
         let mut rel = Plan::Unit;
-        for c in &self.b.clauses {
+        for c in clauses {
             rel = match c {
                 Clause::Match {
                     optional,
@@ -988,6 +1105,13 @@ impl Planner<'_> {
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
+                // a write plans its reading part only (`plan_write`)
+                Clause::Create(_) => {
+                    return Err(self.refuse(
+                        "write.multipart",
+                        "end the statement after its writes and an optional RETURN",
+                    ));
+                }
                 Clause::Project(p) => {
                     for it in &p.items {
                         if self.tagged_inside(&it.expr) {

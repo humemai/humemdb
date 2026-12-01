@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::{Mapping, RelationshipOrigin, SearchKind, ValueType};
+use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::{Error, Semantic};
 
@@ -72,11 +73,15 @@ impl Type {
     }
 
     /// The type of a list value from the types of its elements, nulls aside: their one type,
-    /// `Any` when they differ, and `Json` when booleans, lists, or maps are among types that
-    /// differ (SQL would read those booleans as 0 and 1, and `UNWIND` refuses the list).
+    /// `Any` when they differ, and `Json` when booleans, bytes, lists, or maps are among types
+    /// that differ (SQL would read those booleans as 0 and 1 and those bytes as a list, and
+    /// `UNWIND` refuses the list).
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
         let odd = |t: &Type| {
-            matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json) || t.is_temporal()
+            matches!(
+                t,
+                Type::Boolean | Type::Bytes | Type::List(_) | Type::Map | Type::Json
+            ) || t.is_temporal()
         };
         let mut items = items.into_iter().filter(|t| *t != Type::Null);
         let Some(first) = items.next() else {
@@ -185,6 +190,22 @@ pub enum Clause {
     Project(Projection),
     /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`.
     Search(Search),
+    /// One `CREATE` clause: its nodes, in the order written.
+    Create(Vec<NewNode>),
+}
+
+/// A node that a `CREATE` makes: one row of the table of `source` for each row of the reading
+/// part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewNode {
+    pub var: VarId,
+    /// The node source (an index into `Mapping::nodes`) with exactly the labels written.
+    pub source: usize,
+    /// The properties written, each an index into the source's properties, with its value.
+    /// A property that is written as the literal null, or that the mapping does not have and
+    /// is written as null, is left out: Neo4j sets neither.
+    pub properties: Vec<(usize, Expr)>,
+    pub span: Span,
 }
 
 /// A search procedure: the index of `Mapping::search`, its arguments, and the variables it binds
@@ -301,7 +322,17 @@ pub enum Agg {
 pub enum Notice {
     UnknownLabel(String),
     UnknownRelationshipType(String),
-    UnknownProperty { variable: String, property: String },
+    UnknownProperty {
+        variable: String,
+        property: String,
+    },
+    /// A column that a `CREATE` does not write takes its default, which shows as a property
+    /// that Neo4j would not have.
+    ColumnDefault {
+        table: String,
+        column: String,
+        default: String,
+    },
 }
 
 /// A query with every name resolved.
@@ -523,6 +554,7 @@ pub fn resolve_with(
         unknown: Vec::new(),
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
+        created: BTreeSet::new(),
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
@@ -551,6 +583,7 @@ pub fn resolve_with(
                 Clause::Unwind { list, var }
             }
             ast::Clause::Call(c) => r.call_clause(c)?,
+            ast::Clause::Create(c) => r.create_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
             ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
         });
@@ -562,6 +595,20 @@ pub fn resolve_with(
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
     })
+}
+
+/// The support matrix id of `CREATE` of a node.
+pub(crate) const CREATE_NODE: &str = "write.create.node";
+const CREATE_REL_FIX: &str = "of the writes, only CREATE of nodes is built; insert the relationship's row in SQL, in the same transaction if you like";
+
+/// The labels of a node source.
+fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
+    m.nodes[i].labels.iter().map(String::as_str).collect()
+}
+
+/// Whether an expression matches a pattern, and so reads the graph.
+fn reads_graph(e: &Expr) -> bool {
+    matches!(e, Expr::Exists(..)) || children(e).into_iter().any(reads_graph)
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
@@ -634,6 +681,8 @@ struct Resolver<'a> {
     in_aggregate: bool,
     /// Variables that hold a list whose elements mix types (see `mixed`).
     mixed_vars: BTreeSet<VarId>,
+    /// The nodes that the statement creates.
+    created: BTreeSet<VarId>,
 }
 
 /// Node label sets while a pattern is narrowed: `None` is any label.
@@ -653,6 +702,171 @@ impl Resolver<'_> {
 
     fn refuse(&self, feature: &'static str, span: Span, fix: &'static str) -> Error {
         syntax::refuse(self.text, feature, span, Some(fix)).into()
+    }
+
+    fn refuse_create(&self, span: Span, fix: String) -> Error {
+        syntax::refuse_with(self.text, CREATE_NODE, span, fix).into()
+    }
+
+    /// One `CREATE` of nodes. Each takes the node table with exactly the labels written, and
+    /// its properties are columns of that table. A value is read from what the reading part
+    /// bound: a node that the statement creates cannot be read yet.
+    fn create_clause(&mut self, c: &ast::Create) -> Result<Clause, Error> {
+        let mut nodes = Vec::new();
+        for pattern in &c.patterns {
+            if !pattern.steps.is_empty() {
+                return Err(self.refuse("write.create.rel", pattern.span, CREATE_REL_FIX));
+            }
+            let np = &pattern.start;
+            if let Some(n) = &np.variable
+                && self.scope.contains_key(&n.text)
+            {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("variable `{}` already declared", n.text),
+                    n.span,
+                ));
+            }
+            let source = self.created_source(np)?;
+            let entries = match &np.properties {
+                None => &[][..],
+                Some(ast::Properties::Map(entries)) => entries.as_slice(),
+                Some(ast::Properties::Parameter(p)) => {
+                    return Err(self.refuse(
+                        CREATE_NODE,
+                        p.span,
+                        "write the properties in the pattern, as in {key: $value}",
+                    ));
+                }
+            };
+            let mut properties = Vec::new();
+            let mut seen = BTreeSet::new();
+            for (key, written) in entries {
+                if !seen.insert(key.text.as_str()) {
+                    return Err(self.refuse(CREATE_NODE, key.span, "write each property once"));
+                }
+                let value = self.expr(written, false)?;
+                if self.created.iter().any(|&v| mentions(&value, v))
+                    || nodes.iter().any(|n: &NewNode| mentions(&value, n.var))
+                {
+                    return Err(self.refuse(
+                        CREATE_NODE,
+                        written.span,
+                        "a CREATE cannot read a node that the same statement creates yet: bind the value with WITH before the CREATE, or send separate statements in one transaction block",
+                    ));
+                }
+                if reads_graph(&value) {
+                    return Err(self.refuse(
+                        CREATE_NODE,
+                        written.span,
+                        "match the pattern before the CREATE and write the value that WITH gives it",
+                    ));
+                }
+                let n = &self.m.nodes[source];
+                match n.properties.iter().position(|p| p.name == key.text) {
+                    _ if value == Expr::Null => {
+                        if !n.properties.iter().any(|p| p.name == key.text) {
+                            self.notices.push(Notice::UnknownProperty {
+                                variable: np
+                                    .variable
+                                    .as_ref()
+                                    .map_or_else(String::new, |v| v.text.clone()),
+                                property: key.text.clone(),
+                            });
+                        }
+                    }
+                    Some(i) => properties.push((i, value)),
+                    None => {
+                        let fix = format!(
+                            "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
+                            quote(&n.table),
+                            quote(&key.text),
+                            table = n.table,
+                            name = key.text,
+                        );
+                        return Err(self.refuse_create(key.span, fix));
+                    }
+                }
+            }
+            let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
+            let var = self.push(
+                name,
+                VarKind::Node {
+                    labels: vec![source],
+                },
+                np.variable.is_none(),
+            );
+            if np.variable.is_some() {
+                self.scope.insert(name.to_string(), var);
+            }
+            nodes.push(NewNode {
+                var,
+                source,
+                properties,
+                span: np.span,
+            });
+        }
+        self.created.extend(nodes.iter().map(|n| n.var));
+        Ok(Clause::Create(nodes))
+    }
+
+    /// The one node source whose labels are exactly the labels written.
+    fn created_source(&self, np: &ast::NodePattern) -> Result<usize, Error> {
+        let written: BTreeSet<&str> = np.labels.iter().map(|l| l.text.as_str()).collect();
+        let m: &Mapping = self.m;
+        let set = |i: usize| labels_of(m, i);
+        let pattern =
+            |labels: &BTreeSet<&str>| labels.iter().fold("(".to_string(), |s, l| s + ":" + l) + ")";
+        let listed = |sources: &[usize]| {
+            let all: BTreeSet<String> = sources.iter().map(|&i| pattern(&set(i))).collect();
+            let more = all.len().saturating_sub(8);
+            let mut s = all.into_iter().take(8).collect::<Vec<_>>().join(", ");
+            if more > 0 {
+                s.push_str(&format!(", and {more} more"));
+            }
+            s
+        };
+        let every: Vec<usize> = (0..self.m.nodes.len()).collect();
+        let exact: Vec<usize> = every
+            .iter()
+            .copied()
+            .filter(|&i| set(i) == written)
+            .collect();
+        let fix = match exact.as_slice() {
+            [one] if !written.is_empty() => return Ok(*one),
+            [_, _, ..] => format!(
+                "the tables {} all have the labels {}: insert into the one you mean in SQL",
+                exact
+                    .iter()
+                    .map(|&i| self.m.nodes[i].table.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" and "),
+                pattern(&written)
+            ),
+            _ if written.is_empty() => format!(
+                "the label is the table: write the labels of one node table, as in {}",
+                listed(&every)
+            ),
+            _ => {
+                let wider: Vec<usize> = every
+                    .iter()
+                    .copied()
+                    .filter(|&i| written.is_subset(&set(i)))
+                    .collect();
+                if wider.is_empty() {
+                    let name = written.iter().copied().collect::<Vec<_>>().join("_");
+                    format!(
+                        "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}",
+                        pattern(&written),
+                        quote(&name),
+                        listed(&every)
+                    )
+                } else {
+                    format!("write every label of the node's table: {}", listed(&wider))
+                }
+            }
+        };
+        Err(self.refuse_create(np.span, fix))
     }
 
     fn push(&mut self, name: &str, kind: VarKind, hidden: bool) -> VarId {
@@ -2181,7 +2395,7 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
 }
 
 /// Whether `e` reads the variable `v`.
-fn mentions(e: &Expr, v: VarId) -> bool {
+pub(crate) fn mentions(e: &Expr, v: VarId) -> bool {
     match e {
         Expr::Var(x) | Expr::Prop(x, _) => *x == v,
         Expr::MapProjection(x, _, es) => *x == v || es.iter().any(|(_, y)| mentions(y, v)),
@@ -2365,7 +2579,10 @@ pub(crate) mod tests {
 
     fn refused(q: &str) -> (&'static str, &'static str) {
         match bind(q) {
-            Err(Error::Unsupported(u)) => (u.feature, u.fix.unwrap_or("")),
+            Err(Error::Unsupported(u)) => match u.fix {
+                Some(std::borrow::Cow::Borrowed(fix)) => (u.feature, fix),
+                _ => (u.feature, ""),
+            },
             other => panic!("{q}: expected a refusal, got {other:?}"),
         }
     }

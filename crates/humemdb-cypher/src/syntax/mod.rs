@@ -9,6 +9,7 @@
 pub mod ast;
 mod from_decypher;
 
+use std::borrow::Cow;
 use std::fmt;
 
 /// A half-open range of byte offsets `[start, end)` into the query text.
@@ -88,8 +89,9 @@ pub struct Unsupported {
     pub span: Span,
     pub line: usize,
     pub column: usize,
-    /// What would make the statement work, when it is known.
-    pub fix: Option<&'static str>,
+    /// What would make the statement work, when it is known. A fix that names the tables or
+    /// columns of the mapping is built for the statement.
+    pub fix: Option<Cow<'static, str>>,
 }
 
 impl fmt::Display for Unsupported {
@@ -99,7 +101,7 @@ impl fmt::Display for Unsupported {
             "{}:{}: not supported: {}",
             self.line, self.column, self.feature
         )?;
-        if let Some(fix) = self.fix {
+        if let Some(fix) = &self.fix {
             write!(f, " ({fix})")?;
         }
         Ok(())
@@ -145,7 +147,19 @@ pub(crate) fn refuse(
         span,
         line,
         column,
-        fix,
+        fix: fix.map(Cow::Borrowed),
+    })
+}
+
+/// [`refuse`] with a fix built for the statement.
+pub(crate) fn refuse_with(text: &str, feature: &'static str, span: Span, fix: String) -> Error {
+    let (line, column) = span.line_column(text);
+    Error::Unsupported(Unsupported {
+        feature,
+        span,
+        line,
+        column,
+        fix: Some(Cow::Owned(fix)),
     })
 }
 
@@ -425,7 +439,14 @@ mod tests {
                 "MATCH (a) CALL { WITH a RETURN 1 AS one } RETURN one",
                 "ext.call_subquery",
             ),
-            ("CREATE (n:Person {name: 'Ada'})", "write.create.node"),
+            (
+                "CREATE (n:Person {name: 'Ada'}) WITH n MATCH (m:Person) RETURN m",
+                "write.multipart",
+            ),
+            (
+                "CREATE (n:Person {name: 'Ada'}) SET n.x = 1",
+                "write.set.property",
+            ),
             (
                 "MATCH (a), (b) CREATE (a)-[:KNOWS]->(b)",
                 "write.create.rel",
@@ -605,7 +626,7 @@ mod tests {
             panic!()
         };
         assert_eq!((u.line, u.column), (2, 7), "{u}");
-        assert!(u.fix.unwrap().contains("STARTS WITH"));
+        assert!(u.fix.as_deref().unwrap().contains("STARTS WITH"));
     }
 
     #[test]

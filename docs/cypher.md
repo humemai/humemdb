@@ -1,6 +1,6 @@
 # Cypher support
 
-HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, and schema commands**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
+HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, and `CREATE` of nodes**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
 
 The list of every feature, with its id, is the [support matrix](https://github.com/humemai/humemdb/blob/main/docs/research/cypher-support-matrix.csv). The matrix also lists what is planned, so check a feature here first. How the answers are compared with Neo4j's is described in the [conformance tests](https://github.com/humemai/humemdb/blob/main/crates/humemdb-conformance/README.md).
 
@@ -59,6 +59,43 @@ print(result.data())
 [{'name': 'Ada', 'friends': 1}, {'name': 'Alan', 'friends': 0}, {'name': 'Grace', 'friends': 1}]
 ```
 
+## Creating nodes
+
+`CREATE` of nodes is the one Cypher write that is built. It comes after any reading clauses, may create several nodes, and may end with a `RETURN`, which shows the tables after the writes. Each node is one row of its table, once for every row that the reading part gives. The statement is one transaction, or a part of the open [block](transactions.md): it leaves the graph that Neo4j would, or it fails and changes nothing.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE memory(id INTEGER PRIMARY KEY, body TEXT NOT NULL, kind TEXT DEFAULT 'note')")
+result = memory.cypher(
+    "UNWIND $bodies AS body CREATE (m:memory {body: body}) RETURN m.id AS id, m.kind AS kind",
+    bodies=["Likes tea", "Lives in Delft"],
+)
+print(result.data())
+print(result.notices)
+```
+
+```text
+[{'id': 1, 'kind': 'note'}, {'id': 2, 'kind': 'note'}]
+["the column kind of the table memory takes its default 'note', a property that Neo4j would not set"]
+```
+
+| Rule | What happens otherwise |
+|---|---|
+| The labels are exactly the labels of one node table | refused, with the labels to write or the SQL that creates the table |
+| Each property is a property of that table's mapping | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
+| Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property, and pass each value as its own parameter, since a key of a map (`row.id`) has no fixed type |
+| A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
+| A list goes into a property declared as JSON: one simple type, no null | refused |
+| A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
+| The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
+| A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
+| A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
+| Every written row holds what was written, and no relationship | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
+
+A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
+
+Not built yet: creating relationships (so a node whose table requires one cannot be created), `SET`, `REMOVE`, `DELETE`, `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, reading a node that the same statement creates, and returning a relationship after a write.
+
 ## What is refused
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.
@@ -94,7 +131,7 @@ Each of these statements is refused, with the id shown:
 
 ```python
 for query in [
-    "CREATE (p:person {name: 'Barbara'})",
+    "CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})",
     "MERGE (p:person {id: 9})",
     "MATCH (p:person) SET p.name = 'x'",
     "MATCH (p:person) REMOVE p.name",
@@ -120,7 +157,7 @@ for query in [
 ```
 
 ```text
-write.create.node | CREATE (p:person {name: 'Barbara'})
+write.create.rel | CREATE (p:person {id: 8})-[:knows]->(q:person {id: 9})
 write.merge.node | MERGE (p:person {id: 9})
 write.set.property | MATCH (p:person) SET p.name = 'x'
 write.remove.property | MATCH (p:person) REMOVE p.name
@@ -140,7 +177,7 @@ schema.show | SHOW INDEXES
 
 Not supported today:
 
-- **Writes**: `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` of nodes and relationships. Write with SQL, in the [same transaction](transactions.md) if you like.
+- **Writes other than [`CREATE` of nodes](#creating-nodes)**: `CREATE` of relationships, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`. Write with SQL, in the [same transaction](transactions.md) if you like.
 - Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`

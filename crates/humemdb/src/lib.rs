@@ -64,6 +64,7 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use humemdb_cypher::resolve::Notice;
+use humemdb_cypher::write::{self, HELD};
 use humemdb_cypher::{Access, CheckedValue, Dialect, Program, REFUSAL_PREFIX, Step};
 use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::ValueRef;
@@ -74,7 +75,12 @@ pub use error::Error;
 pub use humemdb_cypher::mapping::Mapping;
 /// The Cypher type of a result column, from the compiled program ([`Rows::types`]).
 pub use humemdb_cypher::resolve::Type;
+/// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
+pub use humemdb_cypher::write::Counters;
 pub use value::Value;
+
+/// The code of a constraint that a write would break, as Neo4j names it.
+const CONSTRAINT_FAILED: &str = "Neo.ClientError.Schema.ConstraintValidationFailed";
 
 /// The Rust blocks of the documentation pages (`docs/`), compiled and run as doctests (#220).
 #[cfg(doctest)]
@@ -140,8 +146,11 @@ pub struct Rows {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
     /// For Cypher: the labels, relationship types, and properties that the mapping does not
-    /// have, which match nothing (as Neo4j notifies them).
+    /// have, which match nothing (as Neo4j notifies them). For a write, also the column
+    /// defaults that show as properties and the triggers of the tables it wrote.
     pub notices: Vec<String>,
+    /// For a Cypher write: what it changed. `None` for every other statement.
+    pub counters: Option<Counters>,
     /// For Cypher: the type of each column, from the compiled program. A date or a datetime
     /// comes as ISO-8601 text in a [`Type::Date`], [`Type::DateTime`], or
     /// [`Type::LocalDateTime`] column, and inside a
@@ -357,12 +366,14 @@ impl Database {
         self.on_writer(|c| c.query(sql, params))
     }
 
-    /// Run one Cypher statement, a read or a schema command, with its parameters by name, as
-    /// its own transaction. A parameter has the Cypher type of its [`Value`]: pass a date or a
+    /// Run one Cypher statement, a read, a write (`CREATE` of nodes), or a schema command,
+    /// with its parameters by name, as its own transaction. A write takes the write lock
+    /// before it reads (`BEGIN IMMEDIATE`), and leaves the graph Neo4j would or changes
+    /// nothing ([`Rows::counters`]). A parameter has the Cypher type of its [`Value`]: pass a date or a
     /// datetime as [`Value::Date`] or [`Value::DateTime`] to compare it with a mapped date or
     /// datetime column, since [`Value::Text`] is a string, which never equals one. It compiles with `humemdb-cypher` against the mapping read from the
-    /// database; a read runs on a reader, a schema command on the writer. A read runs on the
-    /// writer while its connection has temp objects or attached databases, as [`Database::query`].
+    /// database; a read runs on a reader, a write and a schema command on the writer. A read
+    /// runs on the writer while its connection has temp objects or attached databases, as [`Database::query`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         let sh = &*self.shared;
         let mut prior = None;
@@ -572,8 +583,9 @@ impl Transaction<'_> {
     }
 }
 
-/// Marks the SQL a connection prepares as the caller's, inside a block, until dropped, also by
-/// a panic: the block's rollback must not be refused.
+/// Sets a flag of the connection's [`Seen`] until dropped, also by a panic: the SQL it
+/// prepares is the caller's, inside a block (whose own rollback must not be refused), or a
+/// Cypher write's.
 struct CallerSql<'a>(&'a AtomicBool);
 
 impl<'a> CallerSql<'a> {
@@ -1051,6 +1063,9 @@ struct Seen {
     recheck: AtomicBool,
     /// The last statement prepared calls a function that reads the connection's own state.
     state: AtomicBool,
+    /// A Cypher write is running, whose temporary table of held rows is HumemDB's own: it
+    /// does not send reads to the writer.
+    writing: AtomicBool,
     /// A statement set `foreign_keys`.
     foreign_keys: AtomicBool,
     /// The fix for the statement that the authorizer refused.
@@ -1084,6 +1099,8 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
         seen.recheck.store(true, Ordering::Relaxed);
     };
     match ctx.action {
+        A::CreateTempTable { table_name } | A::DropTempTable { table_name }
+            if table_name == HELD && seen.writing.load(Ordering::Relaxed) => {}
         A::CreateTempIndex { .. }
         | A::CreateTempTable { .. }
         | A::CreateTempTrigger { .. }
@@ -1354,6 +1371,61 @@ impl Connection {
         if was_auto {
             self.txn_start.set(None);
         }
+        let ran = self.in_savepoint(sh, query, params, was_auto, reads_only, prior)?;
+        match ran {
+            Ran::NotRead(version, program)
+                if !reads_only && was_auto && program.access == Access::Write =>
+            {
+                self.write_on_its_own(sh, query, params, (version, program))
+            }
+            ran => Ok(ran),
+        }
+    }
+
+    /// Run a write outside a block: its own transaction, which takes the write lock before it
+    /// reads (a deferred transaction that has read cannot always take it later, and fails as
+    /// busy), committed when the program succeeds. A commit that a deferred foreign key stops
+    /// rolls back.
+    fn write_on_its_own(
+        &self,
+        sh: &Shared,
+        query: &str,
+        params: &[(&str, Value)],
+        prior: (MappingVersion, Arc<Program>),
+    ) -> Result<Ran> {
+        self.begin()?;
+        let out = self
+            .in_savepoint(sh, query, params, false, false, Some(prior))
+            .and_then(|ran| {
+                self.commit().map_err(|e| match e {
+                    Error::Sqlite(e) if is_constraint(&e) => Error::Statement {
+                        code: CONSTRAINT_FAILED.into(),
+                        message: format!("at the commit of the statement: {e}"),
+                    },
+                    e => e,
+                })?;
+                Ok(ran)
+            });
+        if self.in_transaction() {
+            let undone = self.rollback();
+            let ran = out?;
+            undone?;
+            return Ok(ran);
+        }
+        self.txn_start.set(None);
+        out
+    }
+
+    /// Compile and run under a savepoint that a failure rolls back.
+    fn in_savepoint(
+        &self,
+        sh: &Shared,
+        query: &str,
+        params: &[(&str, Value)],
+        was_auto: bool,
+        reads_only: bool,
+        prior: Option<(MappingVersion, Arc<Program>)>,
+    ) -> Result<Ran> {
         self.conn.execute_batch("SAVEPOINT humemdb_program")?;
         let out = self.compile_and_run(sh, query, params, was_auto, reads_only, prior);
         let end = match &out {
@@ -1407,7 +1479,10 @@ impl Connection {
                 Arc::new(self.compile(sh, query, &types, version, false)?)
             }
         };
-        if reads_only && program.access != Access::ReadOnly {
+        // a write begins its own transaction first, when no block has one
+        if (reads_only && program.access != Access::ReadOnly)
+            || (was_auto && program.access == Access::Write)
+        {
             return Ok(Ran::NotRead(version, program));
         }
         Ok(Ran::Rows(self.run(&program, params)?))
@@ -1489,6 +1564,10 @@ impl Connection {
                 .collect()
         };
         let mut rows = Vec::new();
+        let mut counters = (program.access == Access::Write).then(Counters::default);
+        let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
+        let _writing =
+            (program.access == Access::Write).then(|| CallerSql::mark(&self.seen.writing));
         for step in &program.steps {
             match step {
                 Step::Check { sql, binds: b } => {
@@ -1529,6 +1608,22 @@ impl Connection {
                         rows.push(row);
                     }
                 }
+                Step::Create(create) => {
+                    let done =
+                        write::create(&mut WriteHost(&self.conn), create).map_err(write_error)?;
+                    if let Some(c) = &mut counters {
+                        c.nodes_created += done.counters.nodes_created;
+                        c.properties_set += done.counters.properties_set;
+                    }
+                    notices.extend(done.notices);
+                }
+                Step::Notice { sql } => {
+                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut found = st.query([])?;
+                    while let Some(r) = found.next()? {
+                        notices.push(r.get(0)?);
+                    }
+                }
                 other => {
                     return Err(Error::Program(format!(
                         "a step this version cannot run: {other:?}"
@@ -1539,10 +1634,83 @@ impl Connection {
         Ok(Rows {
             columns: program.columns.iter().map(|c| c.name.clone()).collect(),
             rows,
-            notices: program.notes.iter().map(notice).collect(),
+            notices,
+            counters,
             types: program.columns.iter().map(|c| c.ty.clone()).collect(),
             ..Rows::default()
         })
+    }
+}
+
+/// The connection that a `CREATE` writes through.
+struct WriteHost<'a>(&'a rusqlite::Connection);
+
+impl write::Host for WriteHost<'_> {
+    type Value = rusqlite::types::Value;
+    type Error = rusqlite::Error;
+
+    fn rows(
+        &mut self,
+        sql: &str,
+        binds: &[Self::Value],
+    ) -> rusqlite::Result<Vec<Vec<Self::Value>>> {
+        let mut st = self.0.prepare_cached(sql)?;
+        let mut found = st.query(rusqlite::params_from_iter(binds.iter()))?;
+        let mut out = Vec::new();
+        while let Some(r) = found.next()? {
+            let width = r.as_ref().column_count();
+            out.push(
+                (0..width)
+                    .map(|i| r.get(i))
+                    .collect::<rusqlite::Result<_>>()?,
+            );
+        }
+        Ok(out)
+    }
+
+    fn changes(&mut self) -> u64 {
+        self.0.changes()
+    }
+
+    fn integer(value: i64) -> Self::Value {
+        rusqlite::types::Value::Integer(value)
+    }
+
+    fn as_integer(value: &Self::Value) -> Option<i64> {
+        match value {
+            rusqlite::types::Value::Integer(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    fn is_null(value: &Self::Value) -> bool {
+        *value == rusqlite::types::Value::Null
+    }
+}
+
+fn is_constraint(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _)
+        if f.code == rusqlite::ErrorCode::ConstraintViolation)
+}
+
+/// The error of a `CREATE` that stopped: a table's constraint is Neo4j's
+/// `ConstraintValidationFailed`, with where the statement wrote.
+fn write_error(e: write::Stopped<rusqlite::Error>) -> Error {
+    match e {
+        write::Stopped::Insert {
+            error,
+            node,
+            line,
+            column,
+        } if is_constraint(&error) => Error::Statement {
+            code: CONSTRAINT_FAILED.into(),
+            message: format!("{line}:{column}: CREATE {node}: {error}"),
+        },
+        write::Stopped::Insert { error, .. } | write::Stopped::Failed(error) => error.into(),
+        write::Stopped::Refused { feature, fix } => Error::Refused {
+            feature: feature.into(),
+            fix,
+        },
     }
 }
 
@@ -1634,5 +1802,10 @@ fn notice(n: &Notice) -> String {
         Notice::UnknownProperty { variable, property } => {
             format!("the property {property} of {variable} is not in the mapping")
         }
+        Notice::ColumnDefault {
+            table,
+            column,
+            default,
+        } => write::default_notice(table, column, default),
     }
 }

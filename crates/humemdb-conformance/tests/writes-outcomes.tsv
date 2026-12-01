@@ -1,90 +1,90 @@
-agent.add_observation	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent.append_message	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-agent.batch_memories	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent.clear_role	refused with a named fix	write.remove.property: writes are not built yet; write to the mapped table in SQL
-agent.forget_memory	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-agent.link_memory_topic	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent.set_properties	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent.store_memory	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent.update_preference	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent.upsert_person	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
+agent.add_observation	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.append_message	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.batch_memories	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.clear_role	refused with a named fix	write.remove.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.forget_memory	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.link_memory_topic	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.set_properties	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.store_memory	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.update_preference	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent.upsert_person	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 agent-memory.adopt_label_to_entity_query.1933	refused with a named fix	ext.label_predicate: put the label in the pattern
-agent-memory.module.1029	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1076	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.109	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1090	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1106	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1212	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1235	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
+agent-memory.module.1029	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1076	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.109	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1090	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1106	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1212	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1235	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 agent-memory.module.1279	wrong	statement 1: raised SyntaxError (9:23: unexpected token `{`, expected clause) where Neo4j answered
-agent-memory.module.1463	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.147	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1612	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1627	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1675	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1684	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1690	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1696	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.197	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1984	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.1995	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.2074	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.2090	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.2103	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.225	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.232	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.307	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.365	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.386	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.415	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.431	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.493	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.541	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.566	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.606	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.645	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.655	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.671	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.677	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.688	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
+agent-memory.module.1463	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.147	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1612	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1627	refused with a named fix	write.create.node: no node table has the labels (:Schema): create it, as in CREATE TABLE "Schema"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person), (:
+agent-memory.module.1675	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1684	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1690	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1696	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.197	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.1984	refused with a named fix	write.create.node: no node table has the labels (:Ontology): create it, as in CREATE TABLE "Ontology"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person)
+agent-memory.module.1995	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.2074	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.2090	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.2103	refused with a named fix	write.create.node: no node table has the labels (:OntologyMigration): create it, as in CREATE TABLE "OntologyMigration"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object)
+agent-memory.module.225	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.232	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.307	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.365	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.386	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent-memory.module.415	refused with a named fix	write.create.node: the table fact has no property valid_from: add the column, as in ALTER TABLE "fact" ADD COLUMN "valid_from" (and to the mapping when you declare one), or leave the property out
+agent-memory.module.431	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.493	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.541	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.566	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.606	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.645	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.655	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.671	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.677	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.688	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 agent-memory.module.7	wrong	statement 1: raised SyntaxError (22:10: unexpected token `{`, expected clause) where Neo4j answered
-agent-memory.module.703	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.71	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.711	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.727	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.797	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.866	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.873	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.880	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.891	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.899	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.910	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-agent-memory.module.935	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-agent-memory.relabel_entities_query.2199	refused with a named fix	write.set.label: writes are not built yet; write to the mapped table in SQL
-cognee._execute_edge_feedback_updates.1660	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-cognee._execute_node_feedback_updates.1637	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-cognee._write_edge_provenance.721	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-cognee._write_node_provenance.682	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-cognee.add_edge.1222	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
+agent-memory.module.703	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.71	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+agent-memory.module.711	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.727	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.797	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.866	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.873	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.880	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.891	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.899	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.910	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.module.935	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+agent-memory.relabel_entities_query.2199	refused with a named fix	write.set.label: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee._execute_edge_feedback_updates.1660	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee._execute_node_feedback_updates.1637	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee._write_edge_provenance.721	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee._write_node_provenance.682	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.add_edge.1222	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 cognee.add_edges.1306	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
-cognee.add_node.330	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-cognee.add_nodes.388	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-cognee.delete_edge_triples.842	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-cognee.delete_graph.1873	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-cognee.delete_node.583	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-cognee.delete_nodes.602	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
+cognee.add_node.330	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.add_nodes.388	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.delete_edge_triples.842	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.delete_graph.1873	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.delete_node.583	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.delete_nodes.602	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 cognee.remove_belongs_to_set_tags.490	refused with a named fix	read.quantifier: UNWIND the list and test the rows with WHERE and count()
-cognee.remove_connection_to_predecessors_of.1817	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-cognee.remove_connection_to_successors_of.1846	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-cognee.set_graph_metadata.1107	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-cognee.update_chunk_index.558	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-graphiti.clear_data.43	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-graphiti.clear_data.47	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-graphiti.delete.72	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
+cognee.remove_connection_to_predecessors_of.1817	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.remove_connection_to_successors_of.1846	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.set_graph_metadata.1107	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+cognee.update_chunk_index.558	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.clear_data.43	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.clear_data.47	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.delete.72	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 graphiti.delete.74	refused with a named fix	ext.label_predicate: put the label in the pattern
-graphiti.delete.77	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-graphiti.delete.80	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-graphiti.delete.80b	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
+graphiti.delete.77	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.delete.80	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.delete.80b	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 graphiti.delete_by_group_id.110	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
 graphiti.delete_by_group_id.118	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
 graphiti.delete_by_group_id.95	wrong	statement 1: raised SyntaxError (2:22: unexpected token `{`, expected clause) where Neo4j answered
@@ -93,79 +93,79 @@ graphiti.delete_by_uuids.113	wrong	statement 1: raised SyntaxError (3:22: unexpe
 graphiti.delete_by_uuids.114	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
 graphiti.delete_by_uuids.128	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
 graphiti.delete_by_uuids.136	wrong	statement 1: raised SyntaxError (3:22: unexpected token `{`, expected clause) where Neo4j answered
-graphiti.delete_by_uuids.89	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-graphiti.delete_by_uuids.97	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-graphiti.delete_by_uuids.97b	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
+graphiti.delete_by_uuids.89	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.delete_by_uuids.97	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.delete_by_uuids.97b	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 graphiti.get_community_edge_save_query.231	refused with a named fix	read.match.multi_label: write the labels a node must all carry as (n:A:B); `|`, `&`, `!`, and `%` are later
-graphiti.get_community_node_save_query.295	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-graphiti.get_entity_edge_save_query.88	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-graphiti.get_entity_node_save_bulk_query.223	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphiti.get_entity_node_save_query.148	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphiti.get_episode_node_save_bulk_query.75	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphiti.get_episode_node_save_query.47	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphiti.get_episodic_edge_save_bulk_query.31	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-graphiti.get_saga_node_save_query.325	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphiti.module.19	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-graphiti.module.249	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-graphiti.module.268	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
+graphiti.get_community_node_save_query.295	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_entity_edge_save_query.88	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_entity_node_save_bulk_query.223	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_entity_node_save_query.148	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_episode_node_save_bulk_query.75	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_episode_node_save_query.47	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_episodic_edge_save_bulk_query.31	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.get_saga_node_save_query.325	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.module.19	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.module.249	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphiti.module.268	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 graphiti.to_update.247	same error	SyntaxError
-graphrag.batched_import.10-12	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphrag.module.18-1	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphrag.module.21-1	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphrag.module.24-1	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-graphrag.module.27-1	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphrag.module.30-2	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-graphrag.module.33-2	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-hostile.cascade_delete	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-hostile.cascade_detach_delete	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-hostile.deferred_create_with	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.deferred_create_without	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.deferred_detach_delete	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-hostile.ignore_create	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.ignore_set	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-hostile.integer_into_float	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-hostile.nocase_key_match	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-hostile.nocase_key_merge	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-hostile.nocase_key_merge_match	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-hostile.null_text_key	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.replace_create	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.replace_key	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.replace_set	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-hostile.trigger_ignore_create	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.trigger_ignore_delete	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-hostile.trigger_ignore_set	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-hostile.trigger_other_work	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-hostile.trigger_rewrites_create	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-hostile.trigger_rewrites_set	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
+graphrag.batched_import.10-12	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.18-1	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.21-1	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.24-1	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.27-1	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.30-2	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+graphrag.module.33-2	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.cascade_delete	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.cascade_detach_delete	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.deferred_create_with	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.deferred_create_without	refused with a named fix	write.create.node: the column owner_id of Task holds the relationship OWNED_BY, and it is NOT NULL, so the node cannot exist without the relationship: insert the row in SQL (CREATE of a relationship is not built yet)
+hostile.deferred_detach_delete	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.ignore_create	same error	ConstraintValidationFailed
+hostile.ignore_set	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.integer_into_float	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.nocase_key_match	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.nocase_key_merge	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.nocase_key_merge_match	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.null_text_key	refused with a named fix	write.create.node: the key column code of Loose is not generated: give it in the pattern, as in {code: $value}
+hostile.replace_create	same error	ConstraintValidationFailed
+hostile.replace_key	same error	ConstraintValidationFailed
+hostile.replace_set	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.trigger_ignore_create	refused with a named fix	write.create.node: 1:8: CREATE (:Muted): the table Muted did not keep the row: a trigger skipped it; change the trigger, or insert the row in SQL
+hostile.trigger_ignore_delete	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.trigger_ignore_set	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.trigger_other_work	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+hostile.trigger_rewrites_create	refused with a named fix	write.create.node: a row that the statement inserted into Shout does not hold what was written: a trigger, a column's type, or another part of the schema changed or removed it; check the table's triggers and declared types
+hostile.trigger_rewrites_set	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 langchain.module.8-7	refused with a named fix	ext.load_csv: read the file in the host and send UNWIND $rows
 langchain-neo4j._build_delete_query.294	wrong	statement 1: raised SyntaxError (1:28: unexpected token `{`, expected clause) where Neo4j answered
 langchain-neo4j._build_import_query.606	same error	SyntaxError
-langchain-neo4j._get_rel_import_query.52	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
+langchain-neo4j._get_rel_import_query.52	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 langchain-neo4j.from_existing_graph.1297	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 langchain-neo4j.module.18	same error	SyntaxError
-llama-index.delete.748	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-llama-index.delete.754	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-llama-index.delete.760	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-llama-index.delete_entity.194	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-llama-index.delete_rel.185	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-llama-index.upsert_nodes.365	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
+llama-index.delete.748	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.delete.754	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.delete.760	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.delete_entity.194	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.delete_rel.185	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.upsert_nodes.365	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 llama-index.upsert_nodes.383	wrong	statement 1: raised SyntaxError (9:35: unexpected token `{`, expected clause) where Neo4j answered
-llama-index.upsert_relations.412	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
+llama-index.upsert_relations.412	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 mcp-neo4j.add_observations.216	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
-mcp-neo4j.create_entities.183	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-mcp-neo4j.create_relations.197	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-mcp-neo4j.delete_entities.236	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-mcp-neo4j.delete_observations.248	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-mcp-neo4j.delete_relations.264	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-mem0._add_entities.478	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-mem0._add_entities.527	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-mem0._add_entities.568	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-mem0._add_entities.613	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-mem0._delete_entities.423	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-mem0.delete_all.163	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-mem0.reset.741	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
+mcp-neo4j.create_entities.183	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mcp-neo4j.create_relations.197	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mcp-neo4j.delete_entities.236	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mcp-neo4j.delete_observations.248	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mcp-neo4j.delete_relations.264	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0._add_entities.478	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0._add_entities.527	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0._add_entities.568	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0._add_entities.613	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0._delete_entities.423	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0.delete_all.163	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+mem0.reset.741	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
 neo4j-graphrag-python.db_cleaning_query.150	same error	SyntaxError
 neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
@@ -173,95 +173,95 @@ neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the se
 neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.upsert_node_query.102	wrong	statement 1: raised SyntaxError (1:137: unexpected token `{`, expected clause) where Neo4j answered
 neo4j-graphrag-python.upsert_relationship_query.129	same error	SyntaxError
-atomic.create_last_row	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-atomic.merge_on_match_fails	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-atomic.second_clause	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-atomic.set_last_row	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.create_foreign_key_occupied	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-form.create_no_rows	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-form.create_node_returns	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-form.create_null_property	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-form.create_path	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-form.create_per_row	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-form.create_rel_returns	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-form.detach_delete_relationships	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-form.merge_foreign_key	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-form.merge_match_many	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-form.merge_node_return	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-form.merge_null	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-form.merge_rel_create	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-form.remove_property	refused with a named fix	write.remove.property: writes are not built yet; write to the mapped table in SQL
-form.remove_unknown	refused with a named fix	write.remove.property: writes are not built yet; write to the mapped table in SQL
-form.set_add_empty_map	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_add_map	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_key	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_label	refused with a named fix	write.set.label: writes are not built yet; write to the mapped table in SQL
-form.set_new_property	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_null_absent	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_other_type	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_relationship	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-form.set_replace_map	refused with a named fix	write.set.replace: writes are not built yet; write to the mapped table in SQL
-form.set_same_value	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.block_constraint_error	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-record.block_delete_across_statements	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.block_delete_never_cleaned	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.block_reads_own_writes	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-record.block_runtime_error	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-record.block_syntax_error	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-record.create_rel_null_end	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-record.create_rel_null_second_row	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-record.create_rel_null_start	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-record.delete_leaves_relationships	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_node_and_some_relationships	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_node_then_relationships	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_null_literal	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_null_node	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_null_relationship	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_rows_repeat	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.delete_twice	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node_count	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node_id_function	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node_is_null	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node_labels	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node_properties	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_node_property	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_relationship	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_relationship_count	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_relationship_end	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_relationship_property	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.deleted_relationship_type	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.detach_delete_null	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-record.merge_rel_null_end	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-record.return_after_rows	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.return_after_sets	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.return_aggregate_after_writes	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.return_limit_after_writes	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.return_old_and_new	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.set_after_delete	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-record.set_null_target	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.two_matches_two_values	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-record.two_rows_two_values	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-report.merge_after_delete	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-report.merge_on_create_again	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-report.merge_repeated_keys	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-report.plain_delete_keeps_relationships	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-report.read_between_writes	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-report.second_set	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-report.write_before_empty_read	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-semantics.create_edge_table	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-semantics.create_fk_edge	refused with a named fix	write.create.rel: writes are not built yet; write to the mapped table in SQL
-semantics.create_node	refused with a named fix	write.create.node: writes are not built yet; write to the mapped table in SQL
-semantics.delete_connected	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-semantics.delete_edge	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-semantics.delete_fk_edge	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-semantics.delete_fk_only	refused with a named fix	write.delete: writes are not built yet; write to the mapped table in SQL
-semantics.delete_target_fk	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-semantics.detach_delete	refused with a named fix	write.detach_delete: writes are not built yet; write to the mapped table in SQL
-semantics.merge_edge	refused with a named fix	write.merge.rel: writes are not built yet; write to the mapped table in SQL
-semantics.merge_node_create	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-semantics.merge_node_match	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-semantics.merge_rows	refused with a named fix	write.merge.node: writes are not built yet; write to the mapped table in SQL
-semantics.set_item_order	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-semantics.set_null	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
-semantics.set_property	refused with a named fix	write.set.property: writes are not built yet; write to the mapped table in SQL
+atomic.create_last_row	same error	ConstraintValidationFailed
+atomic.merge_on_match_fails	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+atomic.second_clause	same error	ConstraintValidationFailed
+atomic.set_last_row	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.create_foreign_key_occupied	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.create_no_rows	same answer	0 rows
+form.create_node_returns	same answer	1 rows
+form.create_null_property	same answer	1 rows
+form.create_path	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.create_per_row	same answer	0 rows
+form.create_rel_returns	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.detach_delete_relationships	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_foreign_key	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_match_many	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_node_return	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_null	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.merge_rel_create	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.remove_property	refused with a named fix	write.remove.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.remove_unknown	refused with a named fix	write.remove.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_add_empty_map	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_add_map	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_key	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_label	refused with a named fix	write.set.label: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_new_property	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_null_absent	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_other_type	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_relationship	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_replace_map	refused with a named fix	write.set.replace: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+form.set_same_value	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.block_constraint_error	same error	ConstraintValidationFailed
+record.block_delete_across_statements	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.block_delete_never_cleaned	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.block_reads_own_writes	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.block_runtime_error	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.block_syntax_error	same error	SyntaxError
+record.create_rel_null_end	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.create_rel_null_second_row	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.create_rel_null_start	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_leaves_relationships	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_node_and_some_relationships	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_node_then_relationships	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_null_literal	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_null_node	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_null_relationship	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_rows_repeat	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.delete_twice	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node_count	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node_id_function	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node_is_null	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node_labels	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node_properties	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_node_property	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_relationship	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_relationship_count	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_relationship_end	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_relationship_property	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.deleted_relationship_type	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.detach_delete_null	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.merge_rel_null_end	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.return_after_rows	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.return_after_sets	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.return_aggregate_after_writes	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.return_limit_after_writes	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.return_old_and_new	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.set_after_delete	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.set_null_target	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.two_matches_two_values	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+record.two_rows_two_values	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+report.merge_after_delete	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+report.merge_on_create_again	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+report.merge_repeated_keys	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+report.plain_delete_keeps_relationships	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+report.read_between_writes	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+report.second_set	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+report.write_before_empty_read	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+semantics.create_edge_table	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.create_fk_edge	refused with a named fix	write.create.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.create_node	same answer	0 rows
+semantics.delete_connected	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.delete_edge	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.delete_fk_edge	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.delete_fk_only	refused with a named fix	write.delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.delete_target_fk	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.detach_delete	refused with a named fix	write.detach_delete: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.merge_edge	refused with a named fix	write.merge.rel: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.merge_node_create	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.merge_node_match	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.merge_rows	refused with a named fix	write.merge.node: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.set_item_order	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.set_null	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like
+semantics.set_property	refused with a named fix	write.set.property: of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like

@@ -184,6 +184,53 @@ pub struct Mapping {
     /// that leaves a column's collation out gets that collation's answers from SQL, which
     /// are not Cypher's.
     pub collations: BTreeMap<(String, String), Collation>,
+    /// What the database says of each node table that a write needs, set by
+    /// [`Mapping::describe`]. A write to a table that is not described is refused.
+    pub tables: BTreeMap<String, TableFacts>,
+}
+
+/// What a write has to know of the table it writes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableFacts {
+    /// A view or a virtual table: not written.
+    pub view: bool,
+    pub columns: Vec<ColumnFacts>,
+    /// The column sets that the primary key and the unique indexes (not partial, on columns
+    /// only) keep unique.
+    pub unique: Vec<Vec<String>>,
+    /// The column that is the rowid (`INTEGER PRIMARY KEY`), which SQLite generates.
+    pub rowid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ColumnFacts {
+    pub name: String,
+    pub not_null: bool,
+    /// The default as the schema writes it, `None` for none and for `DEFAULT NULL`.
+    pub default: Option<String>,
+    /// A generated (or hidden) column, which no statement writes.
+    pub generated: bool,
+}
+
+/// The query that reads the facts of the table `?1`: its rows go to [`Mapping::describe`] as
+/// they come, one [`FactRow`] each.
+pub const FACTS_READ: &str = "SELECT 'table', type, wr, 0, 0, NULL FROM pragma_table_list(?1) \
+WHERE schema = 'main' \
+UNION ALL SELECT 'column', name, \"notnull\", hidden, pk, dflt_value \
+FROM pragma_table_xinfo(?1, 'main') \
+UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
+FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+WHERE il.\"unique\" AND NOT il.partial AND ix.key";
+
+/// One row of [`FACTS_READ`], its columns in order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FactRow {
+    pub what: String,
+    pub name: String,
+    pub first: i64,
+    pub second: i64,
+    pub third: i64,
+    pub text: Option<String>,
 }
 
 /// The table in the caller's database where the schema commands record each index, constraint,
@@ -497,6 +544,66 @@ impl Mapping {
             Collation::Binary => self.collations.remove(&at),
             other => self.collations.insert(at, other),
         };
+    }
+
+    /// Say what the database holds of a node table: the rows that [`FACTS_READ`] gave for it.
+    /// A caller does this for every node table before it compiles a write.
+    pub fn describe(&mut self, table: &str, rows: Vec<FactRow>) {
+        let mut facts = TableFacts::default();
+        let mut found = false;
+        let mut without_rowid = false;
+        let mut primary: Vec<(i64, String)> = Vec::new();
+        // each unique index: its columns, and whether one is an expression
+        let mut indexes: BTreeMap<String, (Vec<String>, bool)> = BTreeMap::new();
+        let mut key_index = false;
+        for r in rows {
+            match r.what.as_str() {
+                "table" => {
+                    found = true;
+                    facts.view = r.name != "table";
+                    without_rowid = r.first != 0;
+                }
+                "column" => {
+                    if r.third > 0 {
+                        primary.push((r.third, r.name.clone()));
+                    }
+                    facts.columns.push(ColumnFacts {
+                        name: r.name,
+                        not_null: r.first != 0,
+                        default: r.text.filter(|d| !d.eq_ignore_ascii_case("null")),
+                        generated: r.second != 0,
+                    });
+                }
+                "index" => {
+                    key_index |= r.second != 0;
+                    let index = indexes.entry(r.name).or_default();
+                    match r.text {
+                        Some(column) if r.third >= 0 => index.0.push(column),
+                        _ => index.1 = true,
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !found {
+            self.tables.remove(table);
+            return;
+        }
+        facts.unique = indexes
+            .into_values()
+            .filter(|(_, expression)| !expression)
+            .map(|(columns, _)| columns)
+            .collect();
+        // a primary key of one column without an index of its own is the rowid
+        if !facts.view
+            && !without_rowid
+            && !key_index
+            && let [(_, column)] = primary.as_slice()
+        {
+            facts.rowid = Some(column.clone());
+            facts.unique.push(vec![column.clone()]);
+        }
+        self.tables.insert(table.to_owned(), facts);
     }
 
     pub(crate) fn collation(&self, table: &str, column: &str) -> Collation {

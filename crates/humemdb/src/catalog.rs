@@ -3,7 +3,8 @@
 //! HumemDB's schema commands created (#112).
 
 use humemdb_cypher::mapping::{
-    Catalog, Column, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded, Table,
+    Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
+    Table,
 };
 use rusqlite::Connection;
 
@@ -165,14 +166,37 @@ fn collation(db: &Connection, table: &str, column: &str) -> Option<String> {
     collation.map(|c| c.to_string_lossy().into_owned())
 }
 
+/// What a write has to know of one table. A table that cannot be read (a view over a table
+/// that is gone) is left undescribed, so a read goes on and a write to it is refused.
+fn facts(db: &Connection, table: &str) -> rusqlite::Result<Vec<FactRow>> {
+    db.prepare_cached(FACTS_READ)?
+        .query_map([table], |r| {
+            Ok(FactRow {
+                what: r.get(0)?,
+                name: r.get(1)?,
+                first: r.get(2)?,
+                second: r.get(3)?,
+                third: r.get(4)?,
+                text: r.get(5)?,
+            })
+        })?
+        .collect()
+}
+
 /// The mapping to compile against: the declared one, or the one inferred from the catalog,
-/// with the record added.
+/// with the record and the facts of its node tables added.
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
     let mut mapping = match declared {
         Some(m) => m.clone(),
         None => Mapping::infer(&read_catalog(db)?)?.mapping,
     };
     mapping.record(read_record(db)?);
+    let tables: Vec<String> = mapping.nodes.iter().map(|n| n.table.clone()).collect();
+    for table in tables {
+        if let Ok(rows) = facts(db, &table) {
+            mapping.describe(&table, rows);
+        }
+    }
     for (table, column) in mapping.compared_columns() {
         let name = collation(db, &table, &column);
         mapping.collate(&table, &column, name.as_deref());

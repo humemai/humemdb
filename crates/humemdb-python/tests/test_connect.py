@@ -64,6 +64,53 @@ def test_a_file_uri_is_refused_and_its_path_opens_one_database(path):
         first.close()
 
 
+def test_a_symlink_to_a_file_not_created_yet_shares_one_database(tmp_path):
+    real = tmp_path / "real.db"
+    link = tmp_path / "link.db"
+    (tmp_path / "dir").mkdir()
+    dirlink = tmp_path / "dirlink"
+    try:
+        link.symlink_to(real)
+        dirlink.symlink_to(tmp_path / "dir", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    first = humemdb.connect(link, cache_entries=7)
+    try:
+        assert real.exists()
+        # one shared database refuses other options; a second database would take them
+        for name in [link, real, tmp_path / "dir" / ".." / "link.db"]:
+            with pytest.raises(humemdb.ProgrammingError, match="other options"):
+                humemdb.connect(name, cache_entries=8).close()
+    finally:
+        first.close()
+    # a symlinked directory, before and after the file is made
+    first = humemdb.connect(dirlink / "a.db", cache_entries=7)
+    try:
+        with pytest.raises(humemdb.ProgrammingError, match="other options"):
+            humemdb.connect(tmp_path / "dir" / "a.db", cache_entries=8).close()
+    finally:
+        first.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="device and inode are read on Unix only")
+def test_two_hard_links_to_one_file_share_one_database(tmp_path):
+    real = tmp_path / "real.db"
+    humemdb.connect(real).close()
+    hard = tmp_path / "hard.db"
+    os.link(real, hard)
+    first = humemdb.connect(real, cache_entries=7)
+    try:
+        with pytest.raises(humemdb.ProgrammingError, match="other options"):
+            humemdb.connect(hard, cache_entries=8).close()
+        second = humemdb.connect(hard)
+        second.execute("CREATE TABLE t(x)")
+        # one database, one WAL: the write is there through either name at once
+        assert first.execute("SELECT count(*) FROM t").fetchone() == (0,)
+        second.close()
+    finally:
+        first.close()
+
+
 def test_memory_databases_are_separate():
     a = humemdb.connect(":memory:")
     b = humemdb.connect(":memory:")

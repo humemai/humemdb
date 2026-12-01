@@ -357,3 +357,114 @@ def test_a_localdatetime_property_takes_naive_datetimes():
     assert [sql.split()[0] for sql in ran] == ["CREATE", "UPDATE"]
     conn.close()
 
+
+
+def test_a_write_has_counters_and_a_read_has_none(people):
+    read = people.cypher("MATCH (p:person) RETURN p.name AS name")
+    assert read.counters is None
+    made = people.cypher("CREATE (p:person {name: 'Cy', age: 29}) RETURN p.id AS id")
+    counters = made.counters
+    assert isinstance(counters, humemdb.Counters)
+    assert (counters.nodes_created, counters.properties_set) == (1, 2)
+    assert (counters.nodes_deleted, counters.relationships_created) == (0, 0)
+    assert counters.relationships_deleted == 0 and counters.contains_updates
+    assert repr(counters) == (
+        "Counters(nodes_created=1, nodes_deleted=0, relationships_created=0, "
+        "relationships_deleted=0, properties_set=2)"
+    )
+    changed = people.cypher("MATCH (p:person {name: 'Cy'}) SET p.age = 30")
+    assert changed.counters.properties_set == 1 and changed.counters != counters
+    same = people.cypher("MATCH (p:person {name: 'Cy'}) SET p.age = 30")
+    assert same.counters == changed.counters
+    gone = people.cypher("MATCH (p:person {name: 'Cy'}) DETACH DELETE p")
+    assert gone.counters.nodes_deleted == 1
+    nothing = people.cypher("MATCH (p:person {name: 'Nobody'}) SET p.age = 1")
+    assert nothing.counters is not None and not nothing.counters.contains_updates
+    with pytest.raises(AttributeError):
+        counters.nodes_created = 5
+
+
+def test_a_write_names_the_defaults_it_takes(mem):
+    mem.execute("CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT, kind TEXT DEFAULT 'plain')")
+    result = mem.cypher("CREATE (n:note {body: 'hi'}) RETURN n.kind AS kind")
+    assert result.data() == [{"kind": "plain"}]
+    assert result.notices and "kind" in result.notices[0] and "default" in result.notices[0]
+
+
+KNOWLEDGE = {
+    "nodes": [
+        {"table": "person", "labels": ["Person"], "key": ["id"],
+         "properties": {"id": "integer", "name": "string", "met": "datetime"}},
+        {"table": "town", "labels": ["Town"], "key": ["id"],
+         "properties": {"id": "integer", "name": "string"}},
+    ],
+    "relationships": [
+        {"type": "KNOWS", "table": "knows", "key": ["src", "dst"],
+         "from": {"table": "person", "columns": ["src"]},
+         "to": {"table": "person", "columns": ["dst"]},
+         "properties": {"since": "integer"}},
+        {"type": "LIVES_IN", "table": "person", "to": {"table": "town", "columns": ["town_id"]}},
+    ],
+}
+
+
+@pytest.fixture
+def knowledge():
+    graph = humemdb.connect(":memory:", mapping=KNOWLEDGE)
+    graph.executescript(
+        """
+        CREATE TABLE town(id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, met TEXT,
+                            town_id INTEGER REFERENCES town(id));
+        CREATE TABLE knows(src INTEGER REFERENCES person(id), dst INTEGER REFERENCES person(id),
+                           since INTEGER, PRIMARY KEY (src, dst));
+        INSERT INTO town VALUES (1, 'Delft');
+        INSERT INTO person VALUES (1, 'Ada', NULL, NULL), (2, 'Grace', NULL, NULL);
+        """
+    )
+    yield graph
+    graph.close()
+
+
+def test_relationships_of_a_declared_mapping_are_written(knowledge):
+    made = knowledge.cypher(
+        "MATCH (a:Person {name: 'Ada'}), (b:Person {name: 'Grace'}), (t:Town {name: 'Delft'}) "
+        "CREATE (a)-[:KNOWS {since: 2020}]->(b) CREATE (b)-[:LIVES_IN]->(t)"
+    )
+    assert made.counters.relationships_created == 2 and made.counters.nodes_created == 0
+    assert knowledge.execute("SELECT src, dst, since FROM knows").fetchall() == [(1, 2, 2020)]
+    assert knowledge.execute("SELECT town_id FROM person WHERE id = 2").fetchall() == [(1,)]
+    back = knowledge.cypher(
+        "MATCH (a:Person)-[k:KNOWS]->(b:Person)-[:LIVES_IN]->(t:Town) "
+        "RETURN a.name AS a, k.since AS since, b.name AS b, t.name AS town"
+    )
+    assert back.data() == [{"a": "Ada", "since": 2020, "b": "Grace", "town": "Delft"}]
+    # a relationship that is there is matched by MERGE, one that is not is created
+    merge = (
+        "MATCH (a:Person {name: $a}), (b:Person {name: $b}) MERGE (a)-[k:KNOWS]->(b) "
+        "ON CREATE SET k.since = 2021 RETURN k.since AS since"
+    )
+    assert knowledge.cypher(merge, a="Ada", b="Grace").counters.relationships_created == 0
+    again = knowledge.cypher(merge, a="Grace", b="Ada")
+    assert again.counters.relationships_created == 1 and again.data() == [{"since": 2021}]
+    assert knowledge.execute("SELECT count(*) FROM knows").fetchall() == [(2,)]
+    # a delete takes the relationship over a foreign key to null and the edge row away
+    gone = knowledge.cypher("MATCH (:Person {name: 'Ada'})-[k:KNOWS]->() DELETE k")
+    assert gone.counters.relationships_deleted == 1
+    assert knowledge.execute("SELECT count(*) FROM knows").fetchall() == [(1,)]
+
+
+def test_datetime_and_timestamp_are_written_as_values(knowledge):
+    result = knowledge.cypher(
+        "MATCH (p:Person) SET p.met = datetime() RETURN p.met AS met, p.id AS id ORDER BY id"
+    )
+    first, second = result.data()
+    assert first["met"] == second["met"]
+    assert first["met"].tzinfo is not None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    assert abs((now - first["met"]).total_seconds()) < 60
+    # the stored text is the standard form, which a datetime parameter finds again
+    stored = knowledge.execute("SELECT met FROM person WHERE id = 1").fetchall()[0][0]
+    assert stored.endswith("+00:00") and "T" in stored
+    with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
+        knowledge.cypher("MATCH (p:Person) RETURN datetime() AS now")

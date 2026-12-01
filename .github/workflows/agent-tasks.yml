@@ -1,5 +1,6 @@
 # The agent memory task set (bench/agent-tasks, #226) checks itself: every reference statement gives
-# the expected result on SQLite and on Neo4j. No model is called and HumemDB is not scored.
+# the expected result on SQLite and on Neo4j. No model is called and HumemDB is not scored. The
+# runner for HumemDB (run_humemdb.py) is exercised in ci.yml, on the wheel built there.
 name: agent-tasks
 
 on:
@@ -37,6 +38,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: uv
         run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+      - name: The documentation commit that the prompts pin
+        run: git fetch --quiet --no-tags --depth=1 origin "$(jq -r .commit bench/agent-tasks/docs_pin.json)"
+      - name: pyflakes
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 --with pyflakes==3.4.0 python -m pyflakes bench/agent-tasks'
       - name: The set is well formed, and the reference SQL gives the expected results on SQLite
         run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 python bench/agent-tasks/validate.py --reference-statements "$RUNNER_TEMP/statements.jsonl"'
       - name: Every prompt renders

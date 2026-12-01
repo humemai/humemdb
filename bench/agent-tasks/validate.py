@@ -3,6 +3,9 @@
 Every reference SQL statement runs on SQLite and must give the hand-written expected rows or end
 state. The other checks guard against tasks that are ambiguous or that a wrong statement could
 pass by accident. The reference Cypher is checked against Neo4j by run_neo4j.py --references.
+
+--reference-statements writes the reference statements as replies, and --check-results checks what
+run_humemdb.py recorded for them. That tests the runner and scores nothing.
 """
 
 import argparse
@@ -14,6 +17,7 @@ import sqlite3
 from pathlib import Path
 
 import common
+import prompt
 import score
 
 EXPECTED_MIX = {
@@ -161,7 +165,11 @@ def check_scorer(tasks, answers, expected):
             got = score.verdict(task, answer, expected[tid], reply, h, n)
             assert got == want, f"{tid}: verdict {got}, expected {want}"
     fenced = '```json\n{"language": "SQL", "statements": [{"text": "SELECT 1"}]}\n```'
-    assert score.parse_response(fenced) == {"language": "sql", "statements": [{"text": "SELECT 1", "params": {}}]}
+    assert score.parse_response(fenced) == {"language": "sql", "statements": [{"text": "SELECT 1", "params": []}]}
+    for language, params, accepted in (("sql", [1], True), ("sql", {"a": 1}, False), ("cypher", {"a": 1}, True),
+                                       ("cypher", [1], False)):
+        text = json.dumps({"language": language, "statements": [{"text": "x", "params": params}]})
+        assert (score.parse_response(text) is not None) == accepted, text
     assert score.parse_response("SELECT 1") is None
     hashes = {p["task_id"]: p["prompt_sha256"] for p in score.prompt.prompts()}
     reply = json.dumps({"language": "sql", "statements": [{"text": "x"}]})
@@ -174,20 +182,70 @@ def check_scorer(tasks, answers, expected):
     assert score.score(statements, results, {})["task_gate"] == "not evaluated"
 
 
-def reference_statements(tasks, answers):
-    """The reference Cypher written as replies, to run the Neo4j runner and the scorer end to end."""
+def check_pin():
+    """The pinned pages are exactly the pages of the documentation site at the pinned commit."""
+    pin = common.load_json("docs_pin.json")
+    assert re.fullmatch(r"[0-9a-f]{40}", pin["commit"]), "pin a full commit id"
+    nav = prompt.git_show(pin["commit"], "mkdocs.yml").partition("\nnav:\n")[2]
+    pages = []
+    for line in nav.splitlines():
+        if line and not line.startswith(" "):
+            break
+        pages += (f"docs/{page}" for page in re.findall(r"(?:- |: )([\w/-]+\.md)\s*$", line))
+    assert pages and pin["pages"] == pages, f"the pin lists {pin['pages']}, the site at that commit has {pages}"
+
+
+def check_results(language, path, tasks, answers, expected):
+    """What run_humemdb.py must record when the reference statements are the replies."""
+    results = score.index(path, "results")
+    assert results.keys() == {(t, r) for t in tasks for r in common.GATE_RUNS}, "a reply has no result"
+    correct = {(tid, run) for (tid, run), got in results.items()
+               if got["status"] == "ok" and score.same_result(tasks[tid], answers[tid], got, expected[tid])}
+    # one right Cypher write shows that writes are built: until then each must be refused
+    writes_built = any(tasks[tid]["op"] == "write" for tid, _ in correct)
+    failures = []
+    for (tid, run), got in sorted(results.items()):
+        task, answer, right = tasks[tid], answers[tid], (tid, run) in correct
+        if got.get("error_type") in ("Crash", "Timeout"):
+            ok = False
+        elif language == "sql":
+            # a vector task's reference calls cosine(), which validate.py adds to SQLite and HumemDB lacks
+            ok = right or ("vector" in answer["search"] and got["status"] == "error")
+        elif task["op"] == "write":
+            # once built, a write over a relationship can still fail, since none is mapped (setup_gaps)
+            ok = writes_built or got.get("error_type") == "NotSupportedError"
+        else:
+            # most Cypher reads need what HumemDB cannot do yet; one node lookup must work
+            ok = right or tid != "K01"
+        if not ok:
+            failures.append(f"{tid} run {run}: {json.dumps(got)[:600]}")
+    if failures:
+        raise SystemExit("\n".join(failures[:40]) + f"\n{len(failures)} unexpected results")
+    print(f"ok: the runner's results for the reference {language} are as expected")
+
+
+def reference_statements(tasks, answers, language="cypher"):
+    """The reference statements written as replies, to run the runners and the scorer end to end."""
     hashes = {p["task_id"]: p["prompt_sha256"] for p in score.prompt.prompts()}
     for run in common.GATE_RUNS:
         for tid in tasks:
-            reply = {"language": "cypher", "statements": [{"text": q} for q in answers[tid]["cypher"]]}
+            reply = {"language": language, "statements": [{"text": q} for q in answers[tid][language]]}
             yield {"task_id": tid, "run": run, "model": "reference", "prompt_sha256": hashes[tid], "response": json.dumps(reply)}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--reference-statements", help="also write the reference Cypher as a statements file")
+    ap.add_argument("--reference-statements", help="also write the reference statements as a statements file")
+    ap.add_argument("--reference-language", choices=("cypher", "sql"), default="cypher")
+    ap.add_argument("--check-results", metavar="RESULTS",
+                    help="only check what run_humemdb.py recorded for the reference statements")
     args = ap.parse_args()
     schema, fixtures, tasks, answers = common.load_set()
+    if args.check_results:
+        _, _, expected = score.expected_results()
+        check_results(args.reference_language, args.check_results, tasks, answers, expected)
+        return
+    check_pin()
     assert len(tasks) == 100 and tasks.keys() == answers.keys()
     assert len({t["task"] for t in tasks.values()}) == len(tasks), "two tasks have the same text"
     for task in tasks.values():
@@ -208,7 +266,7 @@ def main():
     assert got == EXPECTED_MIX, "the mix differs from the one the README states"
     check_scorer(tasks, answers, expected)
     if args.reference_statements:
-        lines = [json.dumps(s) + "\n" for s in reference_statements(tasks, answers)]
+        lines = [json.dumps(s) + "\n" for s in reference_statements(tasks, answers, args.reference_language)]
         Path(args.reference_statements).write_text("".join(lines), encoding="utf-8")
     print(f"ok: {len(tasks)} tasks, SQLite {sqlite3.sqlite_version}, set digest {common.digest()}")
 

@@ -56,6 +56,7 @@ jobs:
         run: |
           HUMEMDB_BLESS=1 cargo test --locked -p humemdb-conformance --test writes 2>&1 | tee "$RUNNER_TEMP/out/test.txt" || true
           cp crates/humemdb-conformance/tests/writes-outcomes.tsv "$RUNNER_TEMP/out/" || true
+          cargo test --locked -p humemdb-conformance --test collate -- --ignored 2>&1 | tee "$RUNNER_TEMP/out/collate.txt" || true
           cargo fmt --all
           git diff -- '*.rs' > "$RUNNER_TEMP/out/fmt.patch"
           cargo clippy --locked -p humemdb-conformance --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/out/clippy.txt" || true

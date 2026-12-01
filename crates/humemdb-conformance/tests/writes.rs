@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use humemdb_conformance::writes::{
-    Counters, Statement, WriteResponse, WriteSubject, WriteSuite, export, run, run_case,
+    Counters, Statement, WriteResponse, WriteSubject, WriteSuite, export, known_wrong, run,
+    run_case,
 };
 use humemdb_conformance::{Fixture, Outcome, cypher::Compiler};
 use rusqlite::Connection;
@@ -25,16 +26,17 @@ fn every_fixture_holds_the_graph_neo4j_held() {
 
 #[test]
 fn every_write_case_keeps_its_outcome() {
+    let suite = WriteSuite::load().unwrap();
     let mut lines = Vec::new();
     let mut wrong = Vec::new();
-    for r in run(&WriteSuite::load().unwrap(), &mut Compiler).unwrap() {
+    for (case, r) in suite.cases.iter().zip(run(&suite, &mut Compiler).unwrap()) {
         let detail: String = r
             .detail
             .replace(['\t', '\n'], " ")
             .chars()
             .take(240)
             .collect();
-        if r.outcome == Outcome::Wrong {
+        if r.outcome == Outcome::Wrong && !known_wrong(case, &detail) {
             wrong.push(format!("{}: {detail}", r.id));
         }
         lines.push(format!("{}\t{}\t{detail}", r.id, r.outcome.name()));

@@ -12,7 +12,8 @@ A case runs in one explicit transaction that is committed, since Neo4j checks so
 goes on after a failed one. A statement with CALL { } IN TRANSACTIONS runs on its own. A fixture
 whose graph a case changed is loaded again before the next case.
 
-A value that changes from run to run is written as {"$now": kind} (a clock reading taken during the
+A statement with collect() and no ORDER BY has its lists sorted, here and by the judge
+(unordered_lists). A value that changes from run to run is written as {"$now": kind} (a clock reading taken during the
 case) or {"$random": "uuid"} (a UUID that neither the fixture nor the parameters hold).
 """
 
@@ -91,6 +92,7 @@ def graph_of(base, driver):
 
 def failure(base, code, message):
     message = INTERNAL_ID.sub("<elementId>", re.sub(r"<\d+>", "<_>", message))
+    message = re.sub(r"\bwith id \d+", "with id _", message)
     return {"ok": False, "code": code, "class": code.rsplit(".", 1)[-1], "message": message}
 
 
@@ -101,6 +103,14 @@ def caught(base, e):
 
 
 ERRORS = (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError, ValueError, TypeError)
+
+
+def sorted_lists(v):
+    if isinstance(v, list):
+        return sorted((sorted_lists(x) for x in v), key=dumps)
+    if isinstance(v, dict):
+        return {k: sorted_lists(x) for k, x in v.items()}
+    return v
 
 
 def run_step(base, tx, step, params, ids, int_ids, label_sets):
@@ -229,12 +239,17 @@ def writes_suite(base, driver, out):
         if changed:
             fixtures.name = None  # load again before the next case
         answers = [stable(a, start, end, known) if a["ok"] else a for a in answers]
+        # collect() with no ORDER BY gives lists in the order of Neo4j's storage
+        unordered = any("collect(" in s["statement"].lower() and not s["ordered"] for s in steps)
         for a, step in zip(answers, steps):
+            if a["ok"] and unordered:
+                a["rows"] = [[sorted_lists(x) for x in row] for row in a["rows"]]
             if a["ok"] and not step["ordered"]:
                 a["rows"].sort(key=dumps)
         expected = {"answers": answers, "commit": commit,
                     "graph": stable(after, start, end, known) if changed else None}
         cases.append({"id": c["id"], "suite": "writes", "group": c["group"], "fixture": name, "block": block,
+                      "unordered_lists": unordered,
                       "statements": [dict(s, params=p) for s, p in zip(steps, encoded)],
                       "expected": expected, "source": c["source"]})
     graphs = {k: fixtures.graphs[k] for k in sorted(fixtures.graphs)}

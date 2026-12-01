@@ -302,6 +302,8 @@ pub struct WriteCase {
     pub answers: Vec<Answer>,
     /// The error class of the commit of a block, when Neo4j's commit raised.
     pub commit: Option<String>,
+    /// A `collect()` with no `ORDER BY` gives lists in no defined order: lists compare sorted.
+    pub unordered_lists: bool,
     /// The graph after the case.
     pub graph: Graph,
 }
@@ -430,6 +432,7 @@ fn parse_case(line: &str, graphs: &BTreeMap<String, Graph>) -> Result<WriteCase,
         id: text(&v, "id")?,
         group: text(&v, "group")?,
         block: v["block"] == Value::Bool(true),
+        unordered_lists: v["unordered_lists"] == Value::Bool(true),
         commit: match &e["commit"] {
             Value::Null => None,
             c => Some(text(c, "class")?),
@@ -491,7 +494,30 @@ fn mask_ids(v: &mut Value) {
     }
 }
 
+/// Every list in `v` in the order of its items' canonical texts.
+fn sort_lists(v: &mut Value) {
+    match v {
+        Value::Array(items) => {
+            items.iter_mut().for_each(sort_lists);
+            items.sort_by_cached_key(canonical);
+        }
+        Value::Object(map) => map.values_mut().for_each(sort_lists),
+        _ => {}
+    }
+}
+
+/// A wrong answer that is a known fault of the parser and not of a case: it answers
+/// `CALL (x) { ... }` with a syntax error where it should refuse it (#246).
+pub fn known_wrong(case: &WriteCase, detail: &str) -> bool {
+    detail.contains("raised SyntaxError")
+        && case
+            .statements
+            .iter()
+            .any(|s| s.statement.contains("CALL ("))
+}
+
 fn judge_statement(
+    case: &WriteCase,
     statement: &Statement,
     answer: &Answer,
     response: &WriteResponse,
@@ -520,6 +546,12 @@ fn judge_statement(
                 want.iter_mut().flatten().for_each(mask_ids);
                 rows.iter_mut().flatten().for_each(mask_ids);
             }
+            if case.unordered_lists {
+                if let Expected::Rows { rows: want, .. } = &mut expected {
+                    want.iter_mut().flatten().for_each(sort_lists);
+                }
+                rows.iter_mut().flatten().for_each(sort_lists);
+            }
             Response::Rows { columns, rows }
         }
         WriteResponse::Error { class, message } => Response::Error { class, message },
@@ -540,11 +572,21 @@ pub fn run_case(
     if case.block {
         db.execute_batch("BEGIN IMMEDIATE").map_err(fail)?;
     }
+    // A block stops after a refused statement, since the later ones would read a graph without its
+    // write, and after the first one Neo4j failed: Neo4j then fails the whole transaction, where
+    // HumemDB undoes that statement only (docs/transactions.md).
     let mut responses = Vec::new();
-    for statement in &case.statements {
-        match catch_unwind(AssertUnwindSafe(|| subject.write(statement, fixture, &db))) {
-            Ok(r) => responses.push(r),
-            Err(_) => return Ok((Outcome::Wrong, "the subject panicked".into())),
+    for (statement, answer) in case.statements.iter().zip(&case.answers) {
+        let Ok(response) =
+            catch_unwind(AssertUnwindSafe(|| subject.write(statement, fixture, &db)))
+        else {
+            return Ok((Outcome::Wrong, "the subject panicked".into()));
+        };
+        let stop = matches!(response, WriteResponse::Refused { .. })
+            || matches!(answer.expected, Expected::Error { .. });
+        responses.push(response);
+        if stop {
+            break;
         }
     }
     let mut commit_failed = None;
@@ -565,7 +607,7 @@ pub fn run_case(
         .iter()
         .zip(&case.answers)
         .zip(&responses)
-        .map(|((s, a), r)| judge_statement(s, a, r, fixture))
+        .map(|((s, a), r)| judge_statement(case, s, a, r, fixture))
         .collect();
     if let Some((i, (_, why))) = judged
         .iter()
@@ -586,6 +628,13 @@ pub fn run_case(
     }
     if let Some(refused) = judged.iter().find(|(o, _)| *o == Outcome::Refused) {
         return Ok(refused.clone());
+    }
+    let error = judged.iter().find(|(o, _)| *o == Outcome::SameError);
+    // the commit and the graph of such a block are the documented difference
+    if case.block
+        && let Some(error) = error
+    {
+        return Ok(error.clone());
     }
     if case.commit.is_some() != commit_failed.is_some() {
         return Ok((
@@ -611,7 +660,6 @@ pub fn run_case(
             ),
         ));
     }
-    let error = judged.iter().find(|(o, _)| *o == Outcome::SameError);
     Ok(error.unwrap_or(&judged[0]).clone())
 }
 

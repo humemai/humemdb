@@ -1,0 +1,118 @@
+# Dates and datetimes
+
+SQLite does not check what a column holds, and it compares text character by character. So a column that is a Cypher date or datetime holds **one standard text form**, and HumemDB checks that before a statement compares it.
+
+## The standard form
+
+| Property type | Stored text | Python value it comes from |
+|---|---|---|
+| `date` | `2026-01-31` | `date.isoformat()` |
+| `datetime` | `2026-01-31T09:30:00+00:00`, with `.ffffff` only when the fraction is not zero | `isoformat()` of an aware datetime in UTC |
+| `localdatetime` | the same without `+00:00` | `isoformat()` of a naive datetime |
+
+Dates are never inferred from the tables: [declare the column's type](mapping.md#a-declared-mapping).
+
+## Parameters
+
+A `datetime.date` or `datetime.datetime` parameter is a Cypher date or datetime. A `str` is a string, which never equals a date, as in Neo4j. Dates and datetimes come back as `datetime.date` and `datetime.datetime`.
+
+```python
+import datetime
+
+import humemdb
+
+conn = humemdb.connect(
+    ":memory:",
+    mapping={
+        "nodes": [
+            {
+                "table": "event",
+                "labels": ["Event"],
+                "key": ["id"],
+                "properties": {"name": "string", "day": "date", "at": "datetime"},
+            }
+        ]
+    },
+)
+conn.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, day TEXT, at TEXT)")
+conn.execute(
+    "INSERT INTO event(name, day, at) VALUES (?, ?, ?)",
+    (
+        "kickoff",
+        datetime.date(2026, 1, 1),
+        datetime.datetime(2026, 1, 1, 9, 30, tzinfo=datetime.timezone.utc),
+    ),
+)
+# a row written in another form: Z instead of +00:00
+conn.execute(
+    "INSERT INTO event(name, day, at) VALUES ('review', '2026-03-01', '2026-03-01T10:00:00Z')"
+)
+
+result = conn.cypher("MATCH (e:Event) WHERE e.name = 'kickoff' RETURN e.day AS day, e.at AS at")
+print(result.data())
+```
+
+```text
+[{'day': datetime.date(2026, 1, 1), 'at': datetime.datetime(2026, 1, 1, 9, 30, tzinfo=datetime.timezone.utc)}]
+```
+
+## The first comparison is refused
+
+The first statement that compares, orders, or groups by such a column is refused with `NotSupportedError`, and the message names the SQL to run. A statement that only returns the column is not checked.
+
+```python
+since = datetime.date(2026, 2, 1)
+query = "MATCH (e:Event) WHERE e.day >= $since RETURN e.name AS name"
+try:
+    conn.cypher(query, since=since)
+except humemdb.NotSupportedError as error:
+    print(error)
+```
+
+```text
+```
+
+HumemDB creates no index and rewrites no value by itself. There are up to two statements to run:
+
+1. `CREATE INDEX "humemdb_form_<table>.<column>" ...`: a partial index that holds only the values in another form, so it is empty when the column is as it should be. You create it once, and every statement that compares the column checks that it is empty.
+2. `UPDATE ... SET ...`, when the column holds another form, such as `Z`, `+01:00`, a space in place of the `T`, or another number of fraction digits. Rewriting a value that has an offset to UTC keeps the instant and drops the offset. A value without an offset in a `datetime` column is rewritten only as UTC, which the message says before it names the statement. Values that no statement can rewrite without guessing are listed for you to correct.
+
+A loop that runs what each refusal names looks like this. Read the SQL before you run it.
+
+```python
+def read(query, **parameters):
+    for _ in range(3):
+        try:
+            return conn.cypher(query, parameters).data()
+        except humemdb.NotSupportedError as error:
+            _, found, sql = str(error).partition("run: ")
+            if not found:  # no statement rewrites such a value: the message says what to correct
+                raise
+            print("running:", sql.split()[0])
+            conn.executescript(sql)
+    raise RuntimeError("still refused")
+
+
+print(read(query, since=since))
+until = datetime.datetime(2026, 12, 31, tzinfo=datetime.timezone.utc)
+print(read("MATCH (e:Event) WHERE e.at <= $until RETURN e.name AS name ORDER BY e.at", until=until))
+print(conn.execute("SELECT at FROM event ORDER BY id").fetchall())
+```
+
+```text
+```
+
+The index uses plain SQL, so other SQLite programs can keep writing the table. Each write checks the new value against the index's condition.
+
+## Comparing datetimes
+
+- As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset. A parameter `2026-01-01T10:30:00+01:00` is not equal to a stored `2026-01-01T09:30:00+00:00`, and it comes after it.
+- A naive datetime is a local datetime. It equals no value of a `datetime` column, and ordering the two is refused.
+- Parameters need no preparation.
+
+## Not supported
+
+- `toString()` of a date or datetime is refused.
+- A fraction of a second finer than a microsecond is refused.
+- An offset is at most 18 hours.
+- Cypher temporal functions are [not built](cypher.md#what-is-refused).

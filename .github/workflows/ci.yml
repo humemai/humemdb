@@ -59,6 +59,9 @@ jobs:
               pytest crates/humemdb-python/tests
             "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" \
               python crates/humemdb-python/examples/quickstart.py
+            # every Python block of the documentation pages, and the output each page shows (#220)
+            "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" \
+              python docs-site/run_snippets.py python
             "$RUNNER_TEMP/uv/uv" run --no-project --no-build --python "$py" --with "$wheel" --with pytest==9.2.0 \
               --with pyarrow==26.0.1 --with polars==2.2.0 pytest crates/humemdb-python/tests/test_arrow.py
           done

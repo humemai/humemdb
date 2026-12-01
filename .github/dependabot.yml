@@ -27,3 +27,13 @@ updates:
     directory: /crates/humemdb-python
     schedule:
       interval: weekly
+  # The pins of the documentation build (MkDocs Material and mike). The build check shows what a
+  # bump breaks.
+  - package-ecosystem: pip
+    directory: /docs-site
+    schedule:
+      interval: weekly
+    groups:
+      docs-build:
+        patterns:
+          - "*"

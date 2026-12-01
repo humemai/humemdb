@@ -76,6 +76,13 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 pub use value::Value;
 
+/// The Rust blocks of the documentation pages (`docs/`), compiled and run as doctests (#220).
+#[cfg(doctest)]
+mod documentation_pages {
+    #[doc = include_str!("../../../docs/quickstart-rust.md")]
+    struct QuickstartRust;
+}
+
 /// The crate name.
 pub const NAME: &str = "humemdb";
 

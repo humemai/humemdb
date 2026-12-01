@@ -211,6 +211,11 @@ pub enum SqlFn {
     Split,
     /// The keys of a JSON object, sorted, as a JSON array.
     Keys,
+    /// `+`, `-`, `*`, and unary minus that raise on integer overflow (`functions::ADD` and on).
+    CheckedAdd,
+    CheckedSub,
+    CheckedMul,
+    CheckedNeg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1621,7 +1626,14 @@ impl Planner<'_> {
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
             }
             Expr::Unary(UnaryOp::Not, x) => SExpr::Not(Box::new(self.value(x)?)),
-            Expr::Unary(UnaryOp::Negate, x) => SExpr::Neg(Box::new(self.value(x)?)),
+            Expr::Unary(UnaryOp::Negate, x) => match &**x {
+                // a literal is positive, so its negation cannot overflow
+                Expr::Int(n) => SExpr::Int(-*n),
+                _ if self.b.type_of(self.m, x) == Type::Float => {
+                    SExpr::Neg(Box::new(self.value(x)?))
+                }
+                _ => SExpr::Call(SqlFn::CheckedNeg, vec![self.value(x)?]),
+            },
             Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
             Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
             Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
@@ -1733,6 +1745,15 @@ impl Planner<'_> {
                     _ => e,
                 };
                 bin(SqlOp::Concat, text(x, &ta), text(y, &tb))
+            }
+            // SQLite turns an integer result that overflows into a float; Neo4j raises
+            B::Add | B::Subtract | B::Multiply if ta != Type::Float && tb != Type::Float => {
+                let f = match op {
+                    B::Add => SqlFn::CheckedAdd,
+                    B::Subtract => SqlFn::CheckedSub,
+                    _ => SqlFn::CheckedMul,
+                };
+                SExpr::Call(f, vec![x, y])
             }
             B::Add => bin(SqlOp::Add, x, y),
             B::Subtract => bin(SqlOp::Sub, x, y),

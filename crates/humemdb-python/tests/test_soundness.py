@@ -97,3 +97,15 @@ def test_a_symlink_to_a_file_not_created_yet_shares_one_database(tmp_path):
             humemdb.connect(link, cache_entries=8).close()
     finally:
         first.close()
+
+
+def test_a_file_uri_and_its_path_share_one_database(path):
+    first = humemdb.connect(f"file:{path}", cache_entries=7)
+    try:
+        # SQLite read the name as a URI and made the file at the path
+        assert path.exists()
+        # one shared database refuses other options; a second database would take them
+        with pytest.raises(humemdb.ProgrammingError, match="other options"):
+            humemdb.connect(path, cache_entries=8).close()
+    finally:
+        first.close()

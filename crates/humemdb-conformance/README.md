@@ -46,7 +46,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 
 ## Write cases
 
-`fixtures/writes` holds 309 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` are built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 102 of them, raises Neo4j's error on 27, refuses 167 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
+`fixtures/writes` holds 329 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE`, `MERGE` of a node, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE` are built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 123 of them, raises Neo4j's error on 30, refuses 163 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
 
 | group | what | cases |
 |---|---|---:|
@@ -59,6 +59,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 | `map` | values read under a key of a parameter's map, with the types a column cannot take | 14 |
 | `form` | forms the write design accepts or refuses | 25 |
 | `hostile` | tables that can change or drop a write: conflict clauses, triggers, `NOCASE` and nullable keys, cascades, deferred foreign keys, a float column | 21 |
+| `merge` | `MERGE` of a node: keys that the table generates, `ON CREATE SET` reading the new node, rows that repeat a key, a `SET` after it, other unique constraints, triggers | 20 |
 
 | path | what |
 |---|---|
@@ -73,6 +74,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 A write path plugs in through `writes::WriteSubject`, one statement at a time. For `humemdb-cypher`, `src/cypher.rs` runs the program on the case's connection as a runner does, and `crates/humemdb/tests/writes.rs` runs the same cases through `humemdb`'s `Database` and holds it to the same outcomes. The outcomes are the four above, with these additions:
 
 - **same answer** needs the same columns, rows, counters, and graph. The graph is exported from the tables through `mapping.json` and compared without ids: each node by its labels, properties, and the relationships around it. A test holds that each fixture exports to the graph Neo4j held.
+- A key that the table generates (`INTEGER PRIMARY KEY` or a default) and that is also a property shows on the node that a write creates without it, where Neo4j's node has no such property. The judge leaves that property out of the graph and of a returned node or relationship, and only there: on an entity that the graph did not hold before, with a key that no entity of Neo4j's answer has (`writes::GeneratedKeys`). A key that Neo4j's node holds is compared as it is, and `RETURN n.id` of such a node still differs. The other known difference of `MERGE` needs no allowance: where a unique constraint takes two values for one that Cypher tells apart (`COLLATE NOCASE`), the statement is refused.
 - A case where nothing ran (refused or failed) must leave every row of every table, mapped or not, as it was. After every case `foreign_key_check` and `integrity_check` must pass, and no transaction stays open outside a block.
 - A block stops after its first refused statement, and after the first statement Neo4j failed. Neo4j then fails the whole transaction, where HumemDB undoes that statement only ([transactions](../../docs/transactions.md)), so the commit and the graph of such a block are not compared.
 - A value that differs from run to run is recorded as `{"$now": kind}` or `{"$random": "uuid"}`, and the lists of a `collect()` without `ORDER BY` compare sorted. The judge does not read the two markers yet, so the change that builds `datetime()` and `timestamp()` has to add that.

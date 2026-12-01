@@ -111,3 +111,79 @@ fn the_judge_passes_a_right_write_and_fails_the_others() {
         "a refusal that wrote"
     );
 }
+
+/// A key that the table generates is a property that Neo4j's node lacks, and the judge leaves
+/// out that property and nothing else.
+#[test]
+fn the_judge_forgives_a_generated_key_and_only_that() {
+    let suite = WriteSuite::load().unwrap();
+    let case = |id: &str| suite.cases.iter().find(|c| c.id == id).unwrap();
+    let counters = |nodes_created, properties_set| Counters {
+        nodes_created,
+        properties_set,
+        ..Counters::default()
+    };
+    let outcome = |id: &str, sql, answer| {
+        let case = case(id);
+        let mut subject = HandSql { sql, answer };
+        run_case(case, &suite.fixtures[&case.fixture], &mut subject)
+            .unwrap()
+            .0
+    };
+    let name = |name: &str, c| WriteResponse::Done {
+        columns: vec!["name".into()],
+        rows: vec![vec![serde_json::json!(name)]],
+        counters: c,
+    };
+    // the node has a key that Neo4j's does not
+    let id = "merge.generated_key";
+    let insert = "INSERT INTO city(name) VALUES ('Leiden')";
+    assert_eq!(
+        outcome(id, insert, name("Leiden", counters(1, 1))),
+        Outcome::SameAnswer
+    );
+    assert_eq!(
+        outcome(
+            id,
+            "INSERT INTO city(name) VALUES ('Leyden')",
+            name("Leiden", counters(1, 1))
+        ),
+        Outcome::Wrong,
+        "another property"
+    );
+    assert_eq!(
+        outcome(
+            id,
+            "INSERT INTO city(name) VALUES ('Leiden'), ('Gouda')",
+            name("Leiden", counters(1, 1))
+        ),
+        Outcome::Wrong,
+        "another node"
+    );
+    // a returned node too
+    let node = |name: &str| WriteResponse::Done {
+        columns: vec!["c".into()],
+        rows: vec![vec![serde_json::json!({"$node": {
+            "labels": ["City"], "properties": {"id": 4, "name": name}}})]],
+        counters: counters(1, 1),
+    };
+    let id = "merge.generated_key_node";
+    assert_eq!(outcome(id, insert, node("Leiden")), Outcome::SameAnswer);
+    assert_eq!(outcome(id, insert, node("Leyden")), Outcome::Wrong);
+    // a key that Neo4j's node holds is not forgiven
+    let id = "merge.on_create_reads_new_node";
+    let nine = WriteResponse::Done {
+        columns: vec!["id".into()],
+        rows: vec![vec![serde_json::json!(9)]],
+        counters: counters(1, 2),
+    };
+    assert_eq!(
+        outcome(id, insert, nine.clone()),
+        Outcome::Wrong,
+        "the table's key where Neo4j set 9"
+    );
+    assert_eq!(
+        outcome(id, "INSERT INTO city(id, name) VALUES (9, 'Leiden')", nine),
+        Outcome::SameAnswer
+    );
+}

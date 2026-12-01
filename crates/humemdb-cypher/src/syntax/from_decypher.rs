@@ -26,7 +26,7 @@ pub(super) enum Refusal {
 type R<T> = Result<T, Refusal>;
 
 const WRITE_FIX: Option<&str> = Some(
-    "of the writes, CREATE, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
+    "of the writes, CREATE, MERGE of a node, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
 );
 const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
 
@@ -758,14 +758,15 @@ fn starts(c: &Clause) -> usize {
 fn writes_at(c: &Clause) -> Option<Span> {
     match c {
         Clause::Create(c) => Some(c.span),
+        Clause::Merge(m) => Some(m.span),
         Clause::Set(s) => Some(s.span),
         Clause::Delete(d) => Some(d.span),
         _ => None,
     }
 }
 
-/// A writing clause that is built: `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`.
-/// Every other one is refused.
+/// A writing clause that is built: `CREATE`, `MERGE` of one node, `SET`, `REMOVE`, `DELETE`,
+/// and `DETACH DELETE`. Every other one is refused.
 fn write(u: &dq::UpdatingClause) -> R<Clause> {
     match u {
         dq::UpdatingClause::Create(c) => Ok(Clause::Create(Create {
@@ -777,6 +778,26 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                 .collect::<R<Vec<_>>>()?,
             span: sp(c.span),
         })),
+        dq::UpdatingClause::Merge(m) if !has_chain(&m.pattern.anonymous.element) => {
+            let mut on_create = Vec::new();
+            let mut on_match = Vec::new();
+            for action in &m.actions {
+                let items = if action.on_match {
+                    &mut on_match
+                } else {
+                    &mut on_create
+                };
+                for item in &action.set_items {
+                    items.push(set_item(item, sp(action.span))?);
+                }
+            }
+            Ok(Clause::Merge(Box::new(Merge {
+                pattern: pattern_part(&m.pattern)?,
+                on_create,
+                on_match,
+                span: sp(m.span),
+            })))
+        }
         dq::UpdatingClause::Set(s) => Ok(Clause::Set(Set {
             items: s
                 .items

@@ -195,6 +195,18 @@ pub enum Clause {
         nodes: Vec<NewNode>,
         relationships: Vec<NewRel>,
     },
+    /// One `MERGE` of a node: the node as it is created where no row has the values of its
+    /// pattern, and the items that change the node where one has.
+    Merge {
+        /// Its properties are the first `pattern` ones, of the pattern, and then those of
+        /// `ON CREATE SET`, in which a read of the new node's own property is replaced by the
+        /// value that the property has by then. A literal null stays in the list.
+        node: NewNode,
+        pattern: usize,
+        /// The items of `ON MATCH SET`, in the order written; each changes `node.var`.
+        on_match: Vec<SetOp>,
+        span: Span,
+    },
     /// One `SET` or `REMOVE` clause: its items, in the order written.
     Set(Vec<SetOp>),
     /// One `DELETE` or `DETACH DELETE` clause: the variables it removes. A target that is the
@@ -605,6 +617,7 @@ pub fn resolve_with(
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
         created: BTreeSet::new(),
+        merged: BTreeSet::new(),
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
@@ -634,6 +647,7 @@ pub fn resolve_with(
             }
             ast::Clause::Call(c) => r.call_clause(c)?,
             ast::Clause::Create(c) => r.create_clause(c)?,
+            ast::Clause::Merge(c) => r.merge_clause(c)?,
             ast::Clause::Set(c) => r.set_clause(c)?,
             ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
@@ -652,6 +666,8 @@ pub fn resolve_with(
 /// The support matrix ids of `CREATE` of a node and of a relationship.
 pub(crate) const CREATE_NODE: &str = "write.create.node";
 pub(crate) const CREATE_REL: &str = "write.create.rel";
+/// The support matrix id of `MERGE` of a node.
+pub(crate) const MERGE_NODE: &str = "write.merge.node";
 /// The support matrix ids of `SET` and `REMOVE` of a property, and of `SET x = map`.
 pub(crate) const SET_PROPERTY: &str = "write.set.property";
 pub(crate) const SET_REPLACE: &str = "write.set.replace";
@@ -669,6 +685,49 @@ fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
 /// Whether an expression matches a pattern, and so reads the graph.
 fn reads_graph(e: &Expr) -> bool {
     matches!(e, Expr::Exists(..)) || children(e).into_iter().any(reads_graph)
+}
+
+const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of the same statement binds yet: bind the value with WITH before the writes, SET it after the MERGE, or send separate statements in one transaction block";
+
+/// The fix of a property that the table has no column for.
+fn no_column(table: &str, name: &str) -> String {
+    format!(
+        "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
+        quote(table),
+        quote(name),
+    )
+}
+
+/// Replace each read of a property of `v` in `e` by what `holds` has for it, or null. `false`
+/// where `e` reads `v` in another way.
+fn substitute(e: &mut Expr, v: VarId, holds: &BTreeMap<String, Expr>) -> bool {
+    match e {
+        Expr::Prop(x, name) if *x == v => {
+            *e = holds.get(name).cloned().unwrap_or(Expr::Null);
+            true
+        }
+        Expr::Var(x) => *x != v,
+        Expr::MapProjection(x, ..) if *x == v => false,
+        Expr::Exists(..) => !mentions(e, v),
+        e => children_mut(e).into_iter().all(|x| substitute(x, v, holds)),
+    }
+}
+
+fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+    match e {
+        Expr::List(xs) | Expr::Call(_, xs) => xs.iter_mut().collect(),
+        Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter_mut().map(|(_, x)| x).collect(),
+        Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => vec![&mut **x],
+        Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref_mut().into_iter().collect(),
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => vec![&mut **a, &mut **b],
+        Expr::Case(s, bs, o) => s
+            .as_deref_mut()
+            .into_iter()
+            .chain(bs.iter_mut().flat_map(|(a, b)| [a, b]))
+            .chain(o.as_deref_mut())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
@@ -743,6 +802,8 @@ struct Resolver<'a> {
     mixed_vars: BTreeSet<VarId>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
+    /// The nodes that a `MERGE` of the statement binds.
+    merged: BTreeSet<VarId>,
 }
 
 /// Node label sets while a pattern is narrowed: `None` is any label.
@@ -764,8 +825,194 @@ impl Resolver<'_> {
         syntax::refuse(self.text, feature, span, Some(fix)).into()
     }
 
-    fn refuse_create(&self, span: Span, fix: String) -> Error {
-        syntax::refuse_with(self.text, CREATE_NODE, span, fix).into()
+    fn refuse_with(&self, feature: &'static str, span: Span, fix: String) -> Error {
+        syntax::refuse_with(self.text, feature, span, fix).into()
+    }
+
+    /// One `MERGE` of a node. Its pattern takes the node table with exactly the labels written,
+    /// and its values and those of `ON CREATE SET` are read from what the reading part bound,
+    /// as the values of a `CREATE` are.
+    fn merge_clause(&mut self, c: &ast::Merge) -> Result<Clause, Error> {
+        let np = &c.pattern.start;
+        if let Some(n) = &np.variable
+            && self.scope.contains_key(&n.text)
+        {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("variable `{}` already declared", n.text),
+                n.span,
+            ));
+        }
+        let source = self.written_source(np, MERGE_NODE)?;
+        let entries = match &np.properties {
+            None => &[][..],
+            Some(ast::Properties::Map(entries)) => entries.as_slice(),
+            Some(ast::Properties::Parameter(p)) => {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    p.span,
+                    "write the properties in the pattern, as in {key: $value}",
+                ));
+            }
+        };
+        let m: &Mapping = self.m;
+        let node = &m.nodes[source];
+        let mut properties: Vec<(usize, Expr)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (key, written) in entries {
+            if !seen.insert(key.text.as_str()) {
+                return Err(self.refuse(MERGE_NODE, key.span, "write each property once"));
+            }
+            let value = self.created_value(MERGE_NODE, written, &[])?;
+            let Some(i) = node.properties.iter().position(|p| p.name == key.text) else {
+                return Err(self.refuse_with(
+                    MERGE_NODE,
+                    key.span,
+                    no_column(&node.table, &key.text),
+                ));
+            };
+            properties.push((i, value));
+        }
+        let pattern = properties.len();
+        let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
+        let var = self.push(
+            name,
+            VarKind::Node {
+                labels: vec![source],
+            },
+            np.variable.is_none(),
+        );
+        if np.variable.is_some() {
+            self.scope.insert(name.to_string(), var);
+        }
+        // what the new node holds, property by property, as `ON CREATE SET` reads it
+        let mut holds: BTreeMap<String, Expr> = properties
+            .iter()
+            .map(|(i, value)| (node.properties[*i].name.clone(), value.clone()))
+            .collect();
+        for item in &c.on_create {
+            let ast::SetItem::Property {
+                variable,
+                key,
+                value: Some(written),
+                span,
+            } = item
+            else {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    c.span,
+                    "write ON CREATE SET property by property, as in ON CREATE SET n.name = $name, or SET the map after the MERGE",
+                ));
+            };
+            if self.lookup(&variable.text, variable.span)? != var {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    *span,
+                    "ON CREATE SET changes the node of its MERGE: write another change as a SET after the MERGE",
+                ));
+            }
+            let mut value = self.expr(written, false)?;
+            if reads_graph(&value) {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    *span,
+                    "match the pattern before the MERGE and write the value that WITH gives it",
+                ));
+            }
+            if !substitute(&mut value, var, &holds) {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    *span,
+                    "ON CREATE SET reads single properties of the new node, as in n.name: write the value without the node itself",
+                ));
+            }
+            if self
+                .created
+                .iter()
+                .chain(&self.merged)
+                .any(|&v| mentions(&value, v))
+            {
+                return Err(self.refuse(MERGE_NODE, *span, MERGE_READS_FIX));
+            }
+            let Some(i) = node.properties.iter().position(|p| p.name == key.text) else {
+                if value != Expr::Null {
+                    return Err(self.refuse_with(
+                        MERGE_NODE,
+                        key.span,
+                        no_column(&node.table, &key.text),
+                    ));
+                }
+                self.notices.push(Notice::UnknownProperty {
+                    variable: variable.text.clone(),
+                    property: key.text.clone(),
+                });
+                continue;
+            };
+            if !seen.insert(key.text.as_str()) {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    key.span,
+                    "ON CREATE SET writes a property that the pattern or an earlier item gives: write each property once",
+                ));
+            }
+            holds.insert(key.text.clone(), value.clone());
+            properties.push((i, value));
+        }
+        let new = NewNode {
+            var,
+            source,
+            properties,
+            span: np.span,
+        };
+        for item in &c.on_match {
+            let (ast::SetItem::Property { variable, span, .. }
+            | ast::SetItem::Map { variable, span, .. }) = item;
+            if self.lookup(&variable.text, variable.span)? != var {
+                return Err(self.refuse(
+                    MERGE_NODE,
+                    *span,
+                    "ON MATCH SET changes the node of its MERGE: write another change as a SET after the MERGE",
+                ));
+            }
+        }
+        let on_match = self.set_items(&c.on_match)?;
+        self.merged.insert(var);
+        Ok(Clause::Merge {
+            node: new,
+            pattern,
+            on_match,
+            span: c.span,
+        })
+    }
+
+    /// A value that a `CREATE` or a `MERGE` writes into a new row: not one that reads what the
+    /// statement itself creates or merges (`new` holds what the clause created before), nor a
+    /// pattern of the graph.
+    fn created_value(
+        &mut self,
+        feature: &'static str,
+        written: &ast::Expr,
+        new: &[VarId],
+    ) -> Result<Expr, Error> {
+        let value = self.expr(written, false)?;
+        if self.created.iter().chain(new).any(|&v| mentions(&value, v)) {
+            return Err(self.refuse(
+                feature,
+                written.span,
+                "a CREATE cannot read what the same statement creates yet: bind the value with WITH before the CREATE, or send separate statements in one transaction block",
+            ));
+        }
+        if self.merged.iter().any(|&v| mentions(&value, v)) {
+            return Err(self.refuse(feature, written.span, MERGE_READS_FIX));
+        }
+        if reads_graph(&value) {
+            return Err(self.refuse(
+                feature,
+                written.span,
+                "match the pattern before the CREATE and write the value that WITH gives it",
+            ));
+        }
+        Ok(value)
     }
 
     /// One `CREATE`. Each new node takes the node table with exactly the labels written, and
@@ -826,7 +1073,7 @@ impl Resolver<'_> {
                 )),
             };
         }
-        let source = self.created_source(np)?;
+        let source = self.written_source(np, CREATE_NODE)?;
         let entries = match &np.properties {
             None => &[][..],
             Some(ast::Properties::Map(entries)) => entries.as_slice(),
@@ -1043,32 +1290,13 @@ impl Resolver<'_> {
             if !seen.insert(key.text.as_str()) {
                 return Err(self.refuse(feature, key.span, "write each property once"));
             }
-            let value = self.expr(written, false)?;
-            let new = clause
+            let new: Vec<VarId> = clause
                 .0
                 .iter()
                 .map(|n| n.var)
-                .chain(clause.1.iter().map(|r| r.var));
-            if self
-                .created
-                .iter()
-                .copied()
-                .chain(new)
-                .any(|v| mentions(&value, v))
-            {
-                return Err(self.refuse(
-                    feature,
-                    written.span,
-                    "a CREATE cannot read what the same statement creates yet: bind the value with WITH before the CREATE, or send separate statements in one transaction block",
-                ));
-            }
-            if reads_graph(&value) {
-                return Err(self.refuse(
-                    feature,
-                    written.span,
-                    "match the pattern before the CREATE and write the value that WITH gives it",
-                ));
-            }
+                .chain(clause.1.iter().map(|r| r.var))
+                .collect();
+            let value = self.created_value(feature, written, &new)?;
             match mapped.iter().position(|p| p.name == key.text) {
                 _ if value == Expr::Null => {
                     if !mapped.iter().any(|p| p.name == key.text) {
@@ -1080,13 +1308,7 @@ impl Resolver<'_> {
                 }
                 Some(i) => properties.push((i, value)),
                 None => {
-                    let fix = format!(
-                        "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
-                        quote(table),
-                        quote(&key.text),
-                        name = key.text,
-                    );
-                    return Err(syntax::refuse_with(self.text, feature, key.span, fix).into());
+                    return Err(self.refuse_with(feature, key.span, no_column(table, &key.text)));
                 }
             }
         }
@@ -1125,8 +1347,13 @@ impl Resolver<'_> {
     }
 
     fn set_clause(&mut self, c: &ast::Set) -> Result<Clause, Error> {
+        Ok(Clause::Set(self.set_items(&c.items)?))
+    }
+
+    /// The items of a `SET`, a `REMOVE`, or an `ON MATCH SET`.
+    fn set_items(&mut self, items: &[ast::SetItem]) -> Result<Vec<SetOp>, Error> {
         let mut ops = Vec::new();
-        for item in &c.items {
+        for item in items {
             let (variable, written, span, feature) = match item {
                 ast::SetItem::Property {
                     variable,
@@ -1210,11 +1437,12 @@ impl Resolver<'_> {
                 span,
             });
         }
-        Ok(Clause::Set(ops))
+        Ok(ops)
     }
 
-    /// The one node source whose labels are exactly the labels written.
-    fn created_source(&self, np: &ast::NodePattern) -> Result<usize, Error> {
+    /// The one node source whose labels are exactly the labels written, for the write
+    /// `feature`.
+    fn written_source(&self, np: &ast::NodePattern, feature: &'static str) -> Result<usize, Error> {
         let written: BTreeSet<&str> = np.labels.iter().map(|l| l.text.as_str()).collect();
         let m: &Mapping = self.m;
         let set = |i: usize| labels_of(m, i);
@@ -1269,7 +1497,7 @@ impl Resolver<'_> {
                 }
             }
         };
-        Err(self.refuse_create(np.span, fix))
+        Err(self.refuse_with(feature, np.span, fix))
     }
 
     fn push(&mut self, name: &str, kind: VarKind, hidden: bool) -> VarId {

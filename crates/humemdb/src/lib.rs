@@ -1629,6 +1629,16 @@ impl Connection {
                     }
                     notices.extend(done.notices);
                 }
+                Step::Merge(merge) => {
+                    let done = write::merge(&mut WriteHost(&self.conn), merge, &binds)
+                        .map_err(write_error)?;
+                    if let Some(c) = &mut counters {
+                        c.nodes_created += done.counters.nodes_created;
+                        c.relationships_created += done.counters.relationships_created;
+                        c.properties_set += done.counters.properties_set;
+                    }
+                    notices.extend(done.notices);
+                }
                 Step::Set(set) => {
                     let done =
                         write::set(&mut WriteHost(&self.conn), set, &binds).map_err(write_error)?;

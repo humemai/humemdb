@@ -244,6 +244,17 @@ impl Uses {
                 }
                 ast::Clause::Unwind(w) => u.expr(&w.expression),
                 ast::Clause::Create(c) => c.patterns.iter().for_each(|p| u.path(p)),
+                ast::Clause::Merge(m) => {
+                    u.path(&m.pattern);
+                    for item in m.on_create.iter().chain(&m.on_match) {
+                        match item {
+                            ast::SetItem::Property { value, .. } => {
+                                value.iter().for_each(|v| u.expr(v));
+                            }
+                            ast::SetItem::Map { value, .. } => u.expr(value),
+                        }
+                    }
+                }
                 ast::Clause::Set(s) => s.items.iter().for_each(|item| match item {
                     ast::SetItem::Property { value, .. } => {
                         value.iter().for_each(|v| u.expr(v));
@@ -1044,6 +1055,13 @@ fn write_steps(
             Step::Create(create) => {
                 let done = humemdb_cypher::write::create(&mut Host(db), create)
                     .map_err(|e| write_stopped(e, "CREATE"))?;
+                counters.nodes_created += done.counters.nodes_created;
+                counters.relationships_created += done.counters.relationships_created;
+                counters.properties_set += done.counters.properties_set;
+            }
+            Step::Merge(merge) => {
+                let done = humemdb_cypher::write::merge(&mut Host(db), merge, &values)
+                    .map_err(|e| write_stopped(e, "MERGE"))?;
                 counters.nodes_created += done.counters.nodes_created;
                 counters.relationships_created += done.counters.relationships_created;
                 counters.properties_set += done.counters.properties_set;

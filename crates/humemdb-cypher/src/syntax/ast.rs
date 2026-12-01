@@ -1,4 +1,5 @@
-//! The syntax tree of the version 0 subset: reads, `CREATE` of nodes, `SET`, and `REMOVE`.
+//! The syntax tree of the version 0 subset: reads, `CREATE`, `MERGE`, `SET`, `REMOVE`, and
+//! `DELETE`.
 //!
 //! This tree belongs to `humemdb-cypher`, not to the parser crate: a [`Frontend`](super::Frontend)
 //! lowers its own tree into this one and refuses, with a matrix id, every construct that has no
@@ -33,6 +34,7 @@ pub enum Clause {
     /// procedures are refused while lowering.
     Call(Call),
     Create(Create),
+    Merge(Box<Merge>),
     /// `SET` or `REMOVE`.
     Set(Set),
     Delete(Delete),
@@ -75,6 +77,16 @@ pub enum SetItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Create {
     pub patterns: Vec<PathPattern>,
+    pub span: Span,
+}
+
+/// `MERGE`: one pattern, and the items of its `ON CREATE SET` and `ON MATCH SET` actions,
+/// each in the order written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Merge {
+    pub pattern: PathPattern,
+    pub on_create: Vec<SetItem>,
+    pub on_match: Vec<SetItem>,
     pub span: Span,
 }
 

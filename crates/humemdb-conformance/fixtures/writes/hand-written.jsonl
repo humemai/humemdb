@@ -153,3 +153,23 @@
 {"id": "set.map_omitted_replace", "fixture": "toy", "title": "SET = that leaves an absent property out", "statement": "MATCH (p:Person {id: 2}) SET p = {id: 2, name: 'bob'}"}
 {"id": "set.property_null_unknown", "fixture": "toy", "title": "SET to null of a property that no node has", "statement": "MATCH (p:Person {id: 2}) SET p.nickname = null"}
 {"id": "set.remove_not_null", "fixture": "toy", "title": "REMOVE of a property whose column takes no null", "statement": "MATCH (c:City {id: 1}) REMOVE c.name"}
+{"id": "merge.generated_key", "fixture": "toy", "title": "MERGE creates a node without its key", "statement": "MERGE (c:City {name: 'Leiden'}) RETURN c.name AS name"}
+{"id": "merge.generated_key_node", "fixture": "toy", "title": "MERGE returns a node whose key the table generates", "statement": "MERGE (c:City {name: 'Leiden'}) RETURN c"}
+{"id": "merge.generated_key_rows", "fixture": "toy", "title": "MERGE over rows, with generated keys", "statement": "UNWIND ['Leiden', 'Gouda', 'Leiden', 'Delft'] AS n MERGE (c:City {name: n}) RETURN n, c.name AS name"}
+{"id": "merge.on_create_reads_new_node", "fixture": "toy", "title": "ON CREATE SET reads a property the new node lacks", "statement": "MERGE (c:City {name: 'Leiden'}) ON CREATE SET c.id = coalesce(c.id, 9) RETURN c.id AS id"}
+{"id": "merge.on_create_reads_pattern", "fixture": "toy", "title": "ON CREATE SET reads a property of the pattern", "statement": "MERGE (c:City {id: 9}) ON CREATE SET c.name = 'city ' + toString(c.id) RETURN c.id AS id, c.name AS name"}
+{"id": "merge.on_match_counts_rows", "fixture": "hostile", "title": "ON MATCH SET adds up over repeated rows", "statement": "UNWIND ['alice', 'alice', 'bob', 'bob', 'bob'] AS n MERGE (w:Word {name: n}) ON CREATE SET w.uses = 1 ON MATCH SET w.uses = w.uses + 1 RETURN n, w.uses AS uses"}
+{"id": "merge.then_set", "fixture": "toy", "title": "SET after MERGE writes matched and created nodes", "params": {"rows": [{"id": 1, "name": "Mokum"}, {"id": 7, "name": "Breda"}]}, "statement": "UNWIND $rows AS row MERGE (c:City {id: row.id}) ON CREATE SET c.name = row.name SET c.name = row.name RETURN c.id AS id, c.name AS name"}
+{"id": "merge.then_set_map", "fixture": "hostile", "title": "SET of a map after MERGE", "params": {"props": {"id": 7, "name": "spam"}}, "statement": "MERGE (f:Folder {id: 7}) SET f = $props RETURN f"}
+{"id": "merge.on_match_map", "fixture": "hostile", "title": "ON MATCH SET of a map", "statement": "MERGE (f:Folder {id: 1}) ON CREATE SET f.name = 'new' ON MATCH SET f += {name: 'in'} RETURN f.name AS name"}
+{"id": "merge.rows_differ_on_create", "fixture": "hostile", "title": "Rows of one new node with different ON CREATE values", "statement": "UNWIND ['a', 'b'] AS v MERGE (f:Folder {id: 7}) ON CREATE SET f.name = v RETURN v, f.name AS name"}
+{"id": "merge.rows_differ_matched", "fixture": "hostile", "title": "Rows of one matched node with different ON CREATE values", "statement": "UNWIND ['a', 'b'] AS v MERGE (f:Folder {id: 1}) ON CREATE SET f.name = v RETURN v, f.name AS name"}
+{"id": "merge.null_row", "fixture": "hostile", "title": "A later row with a null key", "statement": "UNWIND [7, null] AS i MERGE (f:Folder {id: i})"}
+{"id": "merge.no_rows", "fixture": "hostile", "title": "MERGE after a MATCH that finds nothing", "statement": "MATCH (x:Folder {id: 99}) MERGE (f:Folder {id: x.id}) RETURN count(f) AS n"}
+{"id": "merge.other_unique_taken", "fixture": "hostile", "title": "A new node that breaks another unique constraint", "statement": "MERGE (t:Tag {id: 9}) ON CREATE SET t.name = 'alpha'"}
+{"id": "merge.insert_ignored", "fixture": "hostile", "title": "A trigger ignores the insert", "statement": "MERGE (m:Muted {id: 2}) ON CREATE SET m.text = 'two'"}
+{"id": "merge.insert_rewritten", "fixture": "hostile", "title": "A trigger rewrites the inserted value", "statement": "MERGE (s:Shout {id: 2}) ON CREATE SET s.text = 'soft'"}
+{"id": "merge.then_relationship", "fixture": "toy", "title": "CREATE a relationship to the node of a MERGE", "statement": "MATCH (p:Person {id: 3}) MERGE (c:City {name: 'Utrecht'}) CREATE (p)-[:LIVES_IN]->(c) RETURN c.name AS name"}
+{"id": "merge.two_clauses", "fixture": "toy", "title": "A second MERGE finds what the first created", "statement": "MERGE (a:City {name: 'Gouda'}) MERGE (b:City {name: 'Gouda'}) RETURN count(*) AS n"}
+{"id": "merge.after_create", "fixture": "toy", "title": "MERGE finds what an earlier CREATE made", "statement": "CREATE (:City {id: 8, name: 'Gouda'}) MERGE (c:City {name: 'Gouda'}) RETURN c.id AS id"}
+{"id": "merge.after_set", "fixture": "toy", "title": "MERGE sees what an earlier SET wrote", "statement": "MATCH (c:City {id: 3}) SET c.name = 'Gouda' MERGE (d:City {name: 'Gouda'}) RETURN d.id AS id"}

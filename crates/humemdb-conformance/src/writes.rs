@@ -503,6 +503,144 @@ impl WriteSuite {
     }
 }
 
+/// The keys that a table generates and that are also a property, with the graph before a case.
+///
+/// A node or relationship that a write creates without its key gets one from its table, which
+/// shows as a property that Neo4j's does not have: a documented difference
+/// (docs/cypher.md, "MERGE"). The judge leaves such a property out, and only there: on an
+/// entity that was not in the graph before, with a key that no entity of Neo4j's answer with the
+/// same labels or type has. A key that the statement had to write, and wrote otherwise, still
+/// differs, since Neo4j's entity then holds a key that HumemDB's lacks.
+pub struct GeneratedKeys {
+    /// For each node table with such a key: its sorted labels and the property.
+    nodes: Vec<(Value, String)>,
+    /// For each edge table with such a key: its type and the property.
+    relationships: Vec<(Value, String)>,
+    before: Graph,
+}
+
+impl GeneratedKeys {
+    /// Read from `db` as it is before the case runs.
+    pub fn of(db: &Connection, mapping: &Value) -> Result<GeneratedKeys, String> {
+        // the property of the one key column of a mapped table that the table fills
+        let generated = |item: &Value| -> Result<Option<String>, String> {
+            let Ok(key) = strings(&item["key"]) else {
+                return Ok(None);
+            };
+            let [column] = key.as_slice() else {
+                return Ok(None);
+            };
+            let filled: bool = db
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_xinfo(?1) AS c WHERE c.name = ?2 COLLATE NOCASE \
+                     AND (c.dflt_value IS NOT NULL OR (c.pk = 1 AND upper(c.type) = 'INTEGER' \
+                     AND (SELECT count(*) FROM pragma_table_xinfo(?1) WHERE pk > 0) = 1))",
+                    [&text(item, "table")?, column],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !filled {
+                return Ok(None);
+            }
+            Ok(item["properties"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["column"] == Value::String(column.clone()))
+                .and_then(|p| p["name"].as_str())
+                .map(str::to_owned))
+        };
+        let mut nodes = Vec::new();
+        for n in mapping["nodes"].as_array().into_iter().flatten() {
+            if let Some(property) = generated(n)? {
+                let mut labels = strings(&n["labels"])?;
+                labels.sort();
+                nodes.push((json!(labels), property));
+            }
+        }
+        let mut relationships = Vec::new();
+        for r in mapping["relationships"].as_array().into_iter().flatten() {
+            if r["kind"] != "foreign_key"
+                && let Some(property) = generated(r)?
+            {
+                relationships.push((r["type"].clone(), property));
+            }
+        }
+        Ok(GeneratedKeys {
+            nodes,
+            relationships,
+            before: export(db, mapping)?,
+        })
+    }
+
+    /// Leave a generated key out of the entity `v`, where Neo4j's graph `want` lacks it. `kind`
+    /// is `labels` for a node and `type` for a relationship.
+    fn forgive(&self, v: &mut Value, kind: &str, want: &Graph) {
+        let (keys, before, expected) = if kind == "labels" {
+            (&self.nodes, &self.before.nodes, &want.nodes)
+        } else {
+            (
+                &self.relationships,
+                &self.before.relationships,
+                &want.relationships,
+            )
+        };
+        let what = |x: &Value| {
+            let mut what = x[kind].clone();
+            if let Some(labels) = what.as_array_mut() {
+                labels.sort_by_key(canonical);
+            }
+            what
+        };
+        let mine = what(v);
+        for (of, property) in keys {
+            if *of != mine {
+                continue;
+            }
+            let value = v["properties"][property].clone();
+            let held = |graph: &[Value]| {
+                graph
+                    .iter()
+                    .any(|x| what(x) == mine && x["properties"][property] == value)
+            };
+            if !value.is_null()
+                && !held(before)
+                && !held(expected)
+                && let Some(properties) = v["properties"].as_object_mut()
+            {
+                properties.remove(property);
+            }
+        }
+    }
+
+    /// Leave the generated keys out of the graph that a case left.
+    pub fn graph(&self, got: &mut Graph, want: &Graph) {
+        for n in &mut got.nodes {
+            self.forgive(n, "labels", want);
+        }
+        for r in &mut got.relationships {
+            self.forgive(r, "type", want);
+        }
+    }
+
+    /// Leave the generated keys out of the nodes and relationships of a returned value.
+    pub fn value(&self, v: &mut Value, want: &Graph) {
+        match v {
+            Value::Array(items) => items.iter_mut().for_each(|x| self.value(x, want)),
+            Value::Object(map) => {
+                if let Some(n) = map.get_mut("$node") {
+                    self.forgive(n, "labels", want);
+                } else if let Some(r) = map.get_mut("$relationship") {
+                    self.forgive(r, "type", want);
+                } else {
+                    map.values_mut().for_each(|x| self.value(x, want));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `id()` of an entity that the statement created is a number Neo4j chose: where the recorded
 /// rows hold such an id, every id of both sides compares as an id and nothing more.
 fn mask_ids(v: &mut Value) {
@@ -544,6 +682,7 @@ fn judge_statement(
     answer: &Answer,
     response: &WriteResponse,
     fixture: &Fixture,
+    generated: &GeneratedKeys,
 ) -> (Outcome, String) {
     let mut expected = answer.expected.clone();
     let response = match response.clone() {
@@ -558,6 +697,9 @@ fn judge_statement(
                     format!("counted {counters:?}, Neo4j {:?}", answer.counters),
                 );
             }
+            rows.iter_mut()
+                .flatten()
+                .for_each(|v| generated.value(v, &case.graph));
             let sets = label_sets(&fixture.mapping);
             rows.iter_mut()
                 .flatten()
@@ -591,6 +733,7 @@ pub fn run_case(
     let fail = |e: rusqlite::Error| format!("{}: {e}", case.id);
     let db = fixture.open().map_err(fail)?;
     let before = dump(&db).map_err(fail)?;
+    let generated = GeneratedKeys::of(&db, &fixture.mapping)?;
     if case.block {
         db.execute_batch("BEGIN IMMEDIATE").map_err(fail)?;
     }
@@ -629,7 +772,7 @@ pub fn run_case(
         .iter()
         .zip(&case.answers)
         .zip(&responses)
-        .map(|((s, a), r)| judge_statement(case, s, a, r, fixture))
+        .map(|((s, a), r)| judge_statement(case, s, a, r, fixture, &generated))
         .collect();
     if let Some((i, (_, why))) = judged
         .iter()
@@ -664,7 +807,9 @@ pub fn run_case(
             format!("commit: {commit_failed:?}, Neo4j {:?}", case.commit),
         ));
     }
-    let got = export(&db, &fixture.mapping)?.signature()?;
+    let mut graph = export(&db, &fixture.mapping)?;
+    generated.graph(&mut graph, &case.graph);
+    let got = graph.signature()?;
     let want = case.graph.signature()?;
     if got != want {
         let only = |a: &[String], b: &[String]| {

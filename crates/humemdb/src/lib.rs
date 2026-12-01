@@ -52,7 +52,7 @@ mod catalog;
 mod error;
 mod value;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -335,6 +335,11 @@ impl Database {
     /// writes wait for it; reads on the `Database` go on beside it and see the last commit.
     /// Inside `f`, run statements on the [`Transaction`]: a call on the `Database` that needs
     /// the writer fails with [`Error::Misuse`] instead of waiting for itself.
+    ///
+    /// When SQLite rolls the transaction back by itself inside the block (a conflict clause
+    /// such as `INSERT OR ROLLBACK`, or an error such as a full disk), the block is over: every
+    /// later statement in it returns [`Error::Rollback`] without running, and so does this call
+    /// when `f` returns `Ok`. Nothing runs or commits outside the transaction.
     pub fn transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let conn = self.writer()?;
         conn.begin()?;
@@ -344,9 +349,7 @@ impl Database {
             conn: &conn,
             shared: &self.shared,
         })?;
-        if conn.in_transaction() {
-            conn.commit()?;
-        }
+        conn.commit_block()?;
         Ok(value)
     }
 
@@ -429,38 +432,55 @@ impl std::fmt::Debug for Transaction<'_> {
 impl Transaction<'_> {
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        self.still_open(self.conn.execute(sql, params))
+        self.statement(sql, || self.conn.execute(sql, params))
     }
 
     /// Run SQL statements separated by semicolons, without parameters.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.still_open(self.conn.execute_batch(sql))
+        self.statement(sql, || self.conn.execute_batch(sql))
     }
 
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        self.still_open(self.conn.query(sql, params))
+        self.statement(sql, || self.conn.query(sql, params))
     }
 
     /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
-        let ran = self.conn.cypher(self.shared, query, params, false, None);
-        self.still_open(ran.and_then(Ran::rows))
+        self.statement(query, || {
+            self.conn
+                .cypher(self.shared, query, params, false, None)
+                .and_then(Ran::rows)
+        })
     }
 
-    /// A statement that ended the block's transaction (`COMMIT`, `ROLLBACK`) is an error: the
-    /// block ends it.
-    fn still_open<T>(&self, out: Result<T>) -> Result<T> {
-        let value = out?;
-        if !self.conn.in_transaction() {
-            return Err(Error::Misuse(
-                "the statement ended the block's transaction: return Ok from the block to \
-                 commit, or Err to roll back"
-                    .into(),
-            ));
+    /// Whether the block's transaction is still open: `false` once SQLite rolled it back by
+    /// itself or a statement ended it, after which every statement returns
+    /// [`Error::Rollback`] without running.
+    pub fn is_open(&self) -> bool {
+        self.conn.ended.borrow().is_none() && self.conn.in_transaction()
+    }
+
+    /// Run a statement of the block. In a block whose transaction is gone it does not run. After
+    /// it ran, whether it succeeded or failed, the transaction must still be open: when SQLite
+    /// rolled it back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error
+    /// such as a full disk) or the statement ended it (`COMMIT`, `ROLLBACK`), the block is over
+    /// from here on, and nothing after it runs outside the transaction.
+    fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.block_open()?;
+        let out = run();
+        if self.conn.in_transaction() {
+            return out;
         }
-        Ok(value)
+        self.conn.end_block_at(text, out.is_err());
+        // a statement that failed keeps its own error (the conflict, the full disk)
+        out?;
+        Err(Error::Misuse(
+            "the statement ended the block's transaction: return Ok from the block to commit, \
+             or Err to roll back"
+                .into(),
+        ))
     }
 }
 
@@ -515,16 +535,19 @@ impl OwnedTransaction {
         self.tx().cypher(query, params)
     }
 
-    /// Commit, and give the writer back. A failed commit rolls back.
-    pub fn commit(self) -> Result<()> {
-        let conn = self.conn();
-        if conn.in_transaction() {
-            conn.commit()?;
-        }
-        Ok(())
+    /// Whether the transaction is still open, as [`Transaction::is_open`].
+    pub fn is_open(&self) -> bool {
+        self.tx().is_open()
     }
 
-    /// Roll back, and give the writer back.
+    /// Commit, and give the writer back. A failed commit rolls back. When SQLite rolled the
+    /// transaction back by itself (see [`Database::transaction`]), nothing is committed and
+    /// this returns [`Error::Rollback`].
+    pub fn commit(self) -> Result<()> {
+        self.conn().commit_block()
+    }
+
+    /// Roll back, and give the writer back; `Ok` too when SQLite already rolled it back.
     pub fn rollback(self) -> Result<()> {
         let conn = self.conn();
         if conn.in_transaction() {
@@ -764,6 +787,10 @@ struct Connection {
     /// in a transaction that has changed the schema is not cached: a rollback takes the change
     /// back, and the next change would reuse the same schema version.
     txn_start: Cell<Option<MappingVersion>>,
+    /// In a transaction block whose transaction ended inside the block (SQLite rolled it back
+    /// by itself, or a statement ended it): how, with the start of the statement. Cleared when
+    /// the next block begins.
+    ended: RefCell<Option<String>>,
 }
 
 impl Connection {
@@ -777,6 +804,7 @@ impl Connection {
         Ok(Connection {
             conn,
             txn_start: Cell::new(None),
+            ended: RefCell::new(None),
         })
     }
 
@@ -802,9 +830,53 @@ impl Connection {
     /// Start a transaction that SQL and Cypher share, taking the write lock at once
     /// (`BEGIN IMMEDIATE`).
     fn begin(&self) -> Result<()> {
+        self.ended.replace(None);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         self.txn_start.set(Some(self.mapping_version()?));
         Ok(())
+    }
+
+    /// Record that the block's transaction ended at this statement: SQLite rolled it back
+    /// when the statement `failed`, and the statement's SQL ended it otherwise.
+    fn end_block_at(&self, text: &str, failed: bool) {
+        let text = text.trim();
+        let mut at: String = text.chars().take(80).collect();
+        if at.len() < text.len() {
+            at.push_str("...");
+        }
+        let how = if failed {
+            format!(
+                "SQLite rolled the block's transaction back by itself at the statement `{at}` (a \
+                 conflict clause such as INSERT OR ROLLBACK, or an error such as a full disk)"
+            )
+        } else {
+            format!("the statement `{at}` ended the block's transaction in its SQL")
+        };
+        self.txn_start.set(None);
+        self.ended.replace(Some(how));
+    }
+
+    /// `Err(Error::Rollback)` in a block whose transaction ended inside it.
+    fn block_open(&self) -> Result<()> {
+        match &*self.ended.borrow() {
+            Some(how) => Err(Error::Rollback(format!(
+                "{how}, so nothing more runs in this block: end it and run it again"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Commit a block's transaction; [`Error::Rollback`] when it ended inside the block.
+    fn commit_block(&self) -> Result<()> {
+        self.block_open()?;
+        if !self.in_transaction() {
+            return Err(Error::Rollback(
+                "the block's transaction ended inside the block, so it was not committed: run \
+                 the block again"
+                    .into(),
+            ));
+        }
+        self.commit()
     }
 
     fn commit(&self) -> Result<()> {

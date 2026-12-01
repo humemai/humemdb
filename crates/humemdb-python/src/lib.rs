@@ -133,7 +133,8 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
             DataError::new_err(message)
         }
         E::Statement { .. } => ProgrammingError::new_err(message),
-        E::Open(_) | E::SqliteTooOld { .. } => OperationalError::new_err(message),
+        // a block whose transaction SQLite rolled back by itself (#175)
+        E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) => OperationalError::new_err(message),
         E::Program(_) => InternalError::new_err(message),
         _ => DatabaseError::new_err(message),
     };
@@ -714,7 +715,13 @@ impl Connection {
     /// Whether a transaction block is open on this connection.
     #[getter]
     fn in_transaction(&self, py: Python<'_>) -> bool {
-        py.detach(|| self.peek().1)
+        // `False` in a block whose transaction SQLite rolled back by itself (#175)
+        py.detach(|| {
+            lock(&self.state)
+                .tx
+                .as_ref()
+                .is_some_and(OwnedTransaction::is_open)
+        })
     }
 
     /// A context manager that runs its block in one transaction: committed when the block ends,

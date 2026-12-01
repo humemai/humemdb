@@ -46,6 +46,40 @@ def test_an_exception_in_a_block_rolls_back_and_propagates(db):
     assert names(db) == ["Ada"]
 
 
+def test_a_statement_after_sqlite_rolled_the_block_back_is_not_committed(db):
+    db.execute("INSERT INTO person VALUES (1, 'Ada')")
+    with pytest.raises(humemdb.OperationalError, match="rolled back"):
+        with db.transaction():
+            db.execute("INSERT INTO person VALUES (2, 'Bob')")
+            # the conflict makes SQLite roll back the whole transaction, row 2 with it
+            with pytest.raises(humemdb.IntegrityError):
+                db.execute("INSERT OR ROLLBACK INTO person VALUES (1, 'again')")
+            assert not db.in_transaction
+            # the block's transaction is gone: this must not run as a transaction of its own
+            db.execute("INSERT INTO person VALUES (3, 'Cleo')")
+    assert names(db) == ["Ada"] and not db.in_transaction
+
+
+def test_a_block_that_sqlite_rolled_back_does_not_end_as_if_committed(db):
+    db.execute("INSERT INTO person VALUES (1, 'Ada')")
+    with pytest.raises(humemdb.OperationalError, match="rolled back"):
+        with db.transaction():
+            db.execute("INSERT INTO person VALUES (2, 'Bob')")
+            with pytest.raises(humemdb.IntegrityError):
+                db.execute("INSERT OR ROLLBACK INTO person VALUES (1, 'again')")
+    assert names(db) == ["Ada"] and not db.in_transaction
+    # an exception of the caller's own leaves the block as it is
+    with pytest.raises(Undo):
+        with db.transaction():
+            with pytest.raises(humemdb.IntegrityError):
+                db.execute("INSERT OR ROLLBACK INTO person VALUES (1, 'again')")
+            raise Undo
+    # the writer is free, and the next block commits
+    with db.transaction():
+        db.execute("INSERT INTO person VALUES (2, 'Bob')")
+    assert names(db) == ["Ada", "Bob"]
+
+
 def test_with_conn_is_a_transaction_block(db):
     with db as conn:
         assert conn is db and db.in_transaction
@@ -69,11 +103,15 @@ def test_commit_and_rollback(db):
             db.commit()
         with pytest.raises(humemdb.ProgrammingError, match="block commits"):
             db.rollback()
-        with pytest.raises(humemdb.ProgrammingError, match="ended the block"):
-            db.execute("COMMIT")
         with pytest.raises(humemdb.ProgrammingError, match="do not nest"):
             with db.transaction():
                 pass
+    # SQL that ends the block's transaction is refused, and the block is over (#175)
+    with pytest.raises(humemdb.OperationalError, match="ended the block's transaction in its SQL"):
+        with db.transaction():
+            with pytest.raises(humemdb.ProgrammingError, match="ended the block"):
+                db.execute("COMMIT")
+            assert not db.in_transaction
     with pytest.raises(humemdb.ProgrammingError, match="no transaction block"):
         db.transaction().__exit__(None, None, None)
 

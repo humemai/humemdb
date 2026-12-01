@@ -3211,10 +3211,10 @@ pub(crate) fn compile(
             Part::Set(items) => Step::Set(Set {
                 items: updates(items),
             }),
-            Part::Merge(merge) => Step::Merge(Merge {
+            Part::Merge(merge) => Step::Merge(Box::new(Merge {
                 on_match: updates(&merge.items),
                 ..merge.step.clone()
-            }),
+            })),
         });
     }
     steps.extend(removal.steps);
@@ -3320,7 +3320,7 @@ pub(crate) fn compile(
     for merge in parts.iter().filter_map(Part::merge) {
         keys.entry(&merge.step.insert.table)
             .or_default()
-            .push((&merge.step.insert.key, Some(&merge.inserted)));
+            .push((&merge.step.insert.key, Some(merge.inserted.as_str())));
     }
     for (table, inserts) in &keys {
         let columns: Vec<String> = (0..inserts[0].0.len()).map(|i| format!("c{i}")).collect();

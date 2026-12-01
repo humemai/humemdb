@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 
 use super::{
     Compiled, Created, HELD_SQL, Host, Insert, Item, RowCheck, Stopped, Update, Writer, check_step,
-    dangling, default_notice, exact, has, held_key, held_rows, insert_row, quote, refusal,
-    same_key, text, update_row,
+    dangling, default_notice, exact, has, held_key, held_rows, insert_row, quote, refusal, text,
+    update_row,
 };
 use crate::mapping::ValueType;
 use crate::plan::Bind;

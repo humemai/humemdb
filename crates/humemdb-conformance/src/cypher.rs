@@ -244,6 +244,17 @@ impl Uses {
                 }
                 ast::Clause::Unwind(w) => u.expr(&w.expression),
                 ast::Clause::Create(c) => c.patterns.iter().for_each(|p| u.path(p)),
+                ast::Clause::Merge(m) => {
+                    u.path(&m.pattern);
+                    for item in m.on_create.iter().chain(&m.on_match) {
+                        match item {
+                            ast::SetItem::Property { value, .. } => {
+                                value.iter().for_each(|v| u.expr(v));
+                            }
+                            ast::SetItem::Map { value, .. } => u.expr(value),
+                        }
+                    }
+                }
                 ast::Clause::Set(s) => s.items.iter().for_each(|item| match item {
                     ast::SetItem::Property { value, .. } => {
                         value.iter().for_each(|v| u.expr(v));

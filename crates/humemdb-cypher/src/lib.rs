@@ -119,7 +119,7 @@ pub enum Step {
     /// Update the rows of one `SET` or `REMOVE`, row by row, with [`write::set`].
     Set(write::Set),
     /// Bind or create the nodes of one `MERGE`, row by row, with [`write::merge`].
-    Merge(write::Merge),
+    Merge(Box<write::Merge>),
     /// Remove rows, or empty relationship columns, for the `DELETE` clauses, with
     /// [`write::delete`].
     Delete(write::Delete),

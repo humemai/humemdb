@@ -34,7 +34,7 @@ pub enum Clause {
     /// procedures are refused while lowering.
     Call(Call),
     Create(Create),
-    Merge(Merge),
+    Merge(Box<Merge>),
     /// `SET` or `REMOVE`.
     Set(Set),
     Delete(Delete),

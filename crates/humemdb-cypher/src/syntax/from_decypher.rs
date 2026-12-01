@@ -791,12 +791,12 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                     items.push(set_item(item, sp(action.span))?);
                 }
             }
-            Ok(Clause::Merge(Merge {
+            Ok(Clause::Merge(Box::new(Merge {
                 pattern: pattern_part(&m.pattern)?,
                 on_create,
                 on_match,
                 span: sp(m.span),
-            }))
+            })))
         }
         dq::UpdatingClause::Set(s) => Ok(Clause::Set(Set {
             items: s

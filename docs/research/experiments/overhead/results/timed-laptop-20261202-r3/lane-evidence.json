@@ -1,0 +1,40 @@
+{
+ "cpus_allowed": "6-7",
+ "cpuset": "6-7",
+ "foreign_cpu_max": 0.008,
+ "foreign_trees": 0,
+ "freq_khz_end": {
+  "6": 400000,
+  "7": 400000
+ },
+ "freq_khz_start": {
+  "6": 739366,
+  "7": 400000
+ },
+ "gate_max_c": 70.0,
+ "gate_ok": true,
+ "gate_temp_c": 45.0,
+ "gate_wait_s": 0.0,
+ "governor": "powersave",
+ "governor_ok": true,
+ "halted_by": null,
+ "host_co_runners": [],
+ "host_lane": "compare1",
+ "host_lane_class": "compare",
+ "host_lane_mode": "solo",
+ "humemops_worker_cpu_pct": 1.274,
+ "idle": "4-5",
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "698f9ff669cd2b32f4fe28eaa24e8e2cdf4719d8511eaaf88b189a0a8ab43835",
+ "locks": [],
+ "mem_avail_gb_start": 12.85,
+ "no_turbo": 0,
+ "pkg_c_end": 42.0,
+ "pkg_c_start": 45.0,
+ "qualification": "laptop-2026-11-23-3d20e361a6b8",
+ "sampled_s": 2349.606,
+ "throttle_max_ms": 23496,
+ "throttle_ms": 0,
+ "turbo_ok": true
+}

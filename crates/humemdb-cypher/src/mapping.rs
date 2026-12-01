@@ -595,11 +595,13 @@ impl Mapping {
             .map(|(columns, _)| columns)
             .collect();
         // a primary key of one column without an index of its own is the rowid
-        if !facts.view && !without_rowid && !key_index {
-            if let [(_, column)] = primary.as_slice() {
-                facts.rowid = Some(column.clone());
-                facts.unique.push(vec![column.clone()]);
-            }
+        if !facts.view
+            && !without_rowid
+            && !key_index
+            && let [(_, column)] = primary.as_slice()
+        {
+            facts.rowid = Some(column.clone());
+            facts.unique.push(vec![column.clone()]);
         }
         self.tables.insert(table.to_owned(), facts);
     }

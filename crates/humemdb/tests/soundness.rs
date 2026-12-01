@@ -63,7 +63,7 @@ fn a_block_that_sqlite_rolled_back_does_not_return_ok() -> humemdb::Result<()> {
         Ok(())
     });
     assert_eq!(first(&db, "SELECT count(*) FROM t"), Ok(Value::from(1)));
-    assert!(out.is_err(), "Ok says that row 2 was committed, and it was not");
+    assert!(out.is_err(), "row 2 was not committed, so not Ok");
     Ok(())
 }
 

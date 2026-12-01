@@ -95,7 +95,7 @@ print(result.notices)
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. In Rust, `Rows::counters` counts the nodes created and the properties set.
 
-Not built yet: `MERGE`, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing what the same statement creates.
+Not built yet: `MERGE` of a relationship, `datetime()` and `timestamp()`, writing after another write and `WITH`, and reading or changing what the same statement creates.
 
 ## Creating relationships
 
@@ -225,6 +225,46 @@ Neo.ClientError.Schema.ConstraintValidationFailed
 | An `ON DELETE` action on a table outside the graph runs, as do the table's own triggers | notices name them |
 | Each statement of the write changes exactly the rows it should, and none of them comes back; no row is left that refers to a deleted node | refused, with the table to check |
 
+## MERGE of a node
+
+`MERGE` of a node finds the one row that holds the values of its pattern, or inserts it. The pattern names exactly a primary key or a unique constraint of the table, so there is never more than one such row. Rows run in turn: a later one finds what an earlier one inserted.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT, uses INTEGER)")
+memory.cypher("CREATE CONSTRAINT topic_name IF NOT EXISTS FOR (t:topic) REQUIRE t.name IS UNIQUE")
+upsert = (
+    "UNWIND $names AS name MERGE (t:topic {name: name}) "
+    "ON CREATE SET t.uses = 1 ON MATCH SET t.uses = t.uses + 1 "
+    "RETURN name, t.uses AS uses"
+)
+print(memory.cypher(upsert, names=["tea", "travel", "tea"]).data())
+print(memory.cypher(upsert, names=["tea"]).data())
+```
+
+```text
+[{'name': 'tea', 'uses': 2}, {'name': 'travel', 'uses': 1}, {'name': 'tea', 'uses': 2}]
+[{'name': 'tea', 'uses': 3}]
+```
+
+| Rule | What happens otherwise |
+|---|---|
+| The pattern is one node with the labels of one node table, and its properties are exactly a primary key or a unique constraint of that table (not a partial index, nor one on an expression) | refused, with the `CREATE CONSTRAINT` to run, or the key to merge on |
+| The key of the table is one column | refused |
+| No property of the pattern is null | `ProgrammingError` in Python, `SemanticError` in Rust, as in Neo4j, and nothing is written |
+| A property of the pattern is not JSON, and a stored date or datetime is in the [stored form](dates.md) | refused |
+| A value is compared exactly, with its type. Where the constraint takes two values for one that Cypher tells apart (`COLLATE NOCASE` or `RTRIM`, another stored type), the value as stored is found, and another one is refused | refused: Neo4j would create a second node, which the table cannot hold |
+| `ON CREATE SET` writes property by property, goes into the insert with the pattern, and reads a property of the new node as Neo4j does: what the pattern or an earlier item gave it, else null | a map, a property of the pattern, or another variable is refused |
+| `ON MATCH SET` takes what [`SET`](#set-and-remove) takes, on the node of the `MERGE`, with the same rules | refused |
+| An inserted row has a value for every `NOT NULL` column without a default. A later `SET` cannot give it | refused: give the value in `ON CREATE SET` |
+| The rows that merge one node give the same values to `ON MATCH SET`, and, where the node is new, to `ON CREATE SET` | refused, since nothing fixes the order of the rows |
+| `ON MATCH SET` that changes a property of the pattern, or reads another node of the same table | refused for more than one row, and for the read always |
+| A key that the table generates, and a column default, are properties of the new node, which Neo4j would not have | the key shows as a property, and a notice names a default |
+| The inserted row holds what was written and no relationship | refused: a trigger or a column type that skips, changes, or adds to the row |
+| `DELETE` in the same statement, and a later `CREATE` or `MERGE` that reads the merged node | refused: send a statement for each, in one transaction block |
+
+Two writers cannot both create one node. A write takes the write lock of the file before it reads, so the second writer waits for the first and then finds its row (or fails as busy after 5 seconds, with nothing written). The unique constraint keeps plain SQL writers from adding a second row too.
+
 ## What is refused
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.
@@ -260,7 +300,7 @@ Each of these statements is refused, with the id shown:
 
 ```python
 for query in [
-    "MERGE (p:person {id: 9})",
+    "MATCH (a:person), (b:person) MERGE (a)-[:knows]->(b)",
     "MATCH (p:person) SET p:Admin",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
     "RETURN [x IN [1, 2] | x * 2] AS doubled",
@@ -282,7 +322,7 @@ for query in [
 ```
 
 ```text
-write.merge.node | MERGE (p:person {id: 9})
+write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]->(b)
 write.set.label | MATCH (p:person) SET p:Admin
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
 read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
@@ -298,7 +338,7 @@ schema.show | SHOW INDEXES
 
 Not supported today:
 
-- **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE`. Write with SQL, in the [same transaction](transactions.md) if you like.
+- **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE` of a node](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a relationship. Write with SQL, in the [same transaction](transactions.md) if you like.
 - Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`

@@ -1736,7 +1736,10 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             }
             Clause::Search(s) => out.extend([s.node, s.score]),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
-            Clause::Create { .. } | Clause::Set(_) | Clause::Delete { .. } => {}
+            Clause::Create { .. }
+            | Clause::Merge { .. }
+            | Clause::Set(_)
+            | Clause::Delete { .. } => {}
         }
     }
     out

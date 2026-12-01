@@ -266,6 +266,11 @@ graph-ab	hunt.mod_signs	same answer	1 rows
 graph-ab	hunt.mod_null	same answer	1 rows
 graph-ab	hunt.mod_zero_column	same error	ArithmeticError
 graph-ab	hunt.mod_float_zero	same error	ArithmeticError
+graph-ab	hunt.float_text_column	same answer	1 rows
+graph-ab	hunt.float_concat_column	same answer	1 rows
+graph-ab	hunt.float_text_forms	same answer	1 rows
+graph-ab	hunt.float_concat_large	same answer	1 rows
+graph-ab	hunt.float_concat_param	same answer	1 rows
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

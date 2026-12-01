@@ -11,6 +11,9 @@
 //! differ only where that locale is Turkish, Azeri, or Lithuanian (`I` lowers to a dotless `ı`
 //! there), and for letters whose case mapping is newer than one of the two Unicode versions.
 //!
+//! A float becomes text as Java's `Double.toString` writes it ([`float_text`]), in `toString()`
+//! and in a string `+`, where SQLite's own text has up to 17 digits.
+//!
 //! `%` is Neo4j's remainder. A float divisor of zero gives NaN in Java and null here, because
 //! SQLite stores NaN as null.
 
@@ -87,6 +90,8 @@ pub struct Function {
 pub const LOWER: &str = "humemdb_lower";
 /// `toUpper()`.
 pub const UPPER: &str = "humemdb_upper";
+/// `toString()`, and the side of a string `+` that is not known to be a string.
+pub const TEXT: &str = "humemdb_text";
 /// `%`.
 pub const MOD: &str = "humemdb_mod";
 
@@ -101,6 +106,11 @@ pub const FUNCTIONS: &[Function] = &[
         name: UPPER,
         arity: 1,
         call: |a| Ok(text(a[0], str::to_uppercase)),
+    },
+    Function {
+        name: TEXT,
+        arity: 1,
+        call: |a| Ok(to_text(a[0])),
     },
     Function {
         name: MOD,
@@ -139,6 +149,68 @@ fn modulo(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
             }
         },
     })
+}
+
+/// A value as Cypher's text: a float as [`float_text`] writes it, an integer in decimal, and text
+/// and anything else as they are.
+fn to_text(a: Arg<'_>) -> Out {
+    match a {
+        Arg::Integer(i) => Out::Text(i.to_string()),
+        Arg::Real(f) => Out::Text(float_text(f)),
+        other => other.into(),
+    }
+}
+
+/// A float as Java's `Double.toString` writes it (JDK 19 and later), which Neo4j calls: the
+/// shortest decimal that reads back as the same float, plain from 10^-3 up to 10^7 and in
+/// computerized scientific notation outside (`1.0E10`, `1.0E-5`), with at least one digit after
+/// the point. Where one digit is the shortest, Java takes the closer of the decimals of one or
+/// two digits (`4.9E-324`, not `5.0E-324`).
+pub fn float_text(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    let sign = if f.is_sign_negative() { "-" } else { "" };
+    if f.is_infinite() {
+        return format!("{sign}Infinity");
+    }
+    if f == 0.0 {
+        return format!("{sign}0.0");
+    }
+    let x = f.abs();
+    // Rust writes the shortest digits that read back, as d.ddde<exponent>
+    let split = |s: String| -> (String, i32) {
+        let (m, e) = s.split_once('e').expect("Rust writes an exponent");
+        (
+            m.replace('.', ""),
+            e.parse().expect("Rust writes an integer exponent"),
+        )
+    };
+    let (mut digits, mut exp) = split(format!("{x:e}"));
+    if digits.len() == 1 {
+        let two = format!("{x:.1e}");
+        if two.parse::<f64>() == Ok(x) {
+            let (d, e) = split(two);
+            digits = d.trim_end_matches('0').to_owned();
+            exp = e;
+        }
+    }
+    let body = if (-3..7).contains(&exp) {
+        if exp < 0 {
+            format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
+        } else {
+            let whole = (exp + 1) as usize;
+            if digits.len() <= whole {
+                format!("{digits}{}.0", "0".repeat(whole - digits.len()))
+            } else {
+                format!("{}.{}", &digits[..whole], &digits[whole..])
+            }
+        }
+    } else {
+        let rest = if digits.len() > 1 { &digits[1..] } else { "0" };
+        format!("{}.{rest}E{exp}", &digits[..1])
+    };
+    format!("{sign}{body}")
 }
 
 /// Text through `f`. A value of another type comes back as it is: the resolver refuses or raises
@@ -207,6 +279,39 @@ mod tests {
             TYPE_ERROR
         );
         assert_eq!(raised("no such function: x"), None);
+    }
+
+    #[test]
+    fn a_float_as_text_is_what_java_writes() {
+        for (f, s) in [
+            (30.0 / 7.0, "4.285714285714286"),
+            (0.1, "0.1"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (100.0, "100.0"),
+            (1234567.0, "1234567.0"),
+            (1.0e7, "1.0E7"),
+            (1.0e10, "1.0E10"),
+            (3.0e10, "3.0E10"),
+            (0.001, "0.001"),
+            (1.0e-4, "1.0E-4"),
+            (1.0e-5, "1.0E-5"),
+            (-1.5, "-1.5"),
+            (-0.0, "-0.0"),
+            (0.0, "0.0"),
+            (1.0e23, "1.0E23"),
+            (123456789.125, "1.23456789125E8"),
+            (f64::MIN_POSITIVE, "2.2250738585072014E-308"),
+            (5.0e-324, "4.9E-324"),
+            (f64::MAX, "1.7976931348623157E308"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+            (f64::NAN, "NaN"),
+        ] {
+            assert_eq!(float_text(f), s, "{f:e}");
+        }
+        assert_eq!(call(TEXT, &[Arg::Integer(-3)]), t("-3"));
+        assert_eq!(call(TEXT, &[Arg::Text("x")]), t("x"));
+        assert_eq!(call(TEXT, &[Arg::Null]), Out::Null);
     }
 
     #[test]

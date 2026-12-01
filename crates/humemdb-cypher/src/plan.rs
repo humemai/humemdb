@@ -179,6 +179,7 @@ pub enum SqlFn {
     Abs,
     Coalesce,
     Length,
+    /// A value as Cypher's text, a float in Java's form (`functions::TEXT`).
     CastText,
     CastInteger,
     CastReal,
@@ -1725,7 +1726,14 @@ impl Planner<'_> {
             B::StartsWith => SExpr::Call(SqlFn::StartsWith, vec![x, y]),
             B::EndsWith => SExpr::Call(SqlFn::EndsWith, vec![x, y]),
             B::Contains => SExpr::Call(SqlFn::Contains, vec![x, y]),
-            B::Add if ta == Type::String || tb == Type::String => bin(SqlOp::Concat, x, y),
+            B::Add if ta == Type::String || tb == Type::String => {
+                // a float joins as Java's text, as in Neo4j
+                let text = |e: SExpr, t: &Type| match t {
+                    Type::Float | Type::Any => SExpr::Call(SqlFn::CastText, vec![e]),
+                    _ => e,
+                };
+                bin(SqlOp::Concat, text(x, &ta), text(y, &tb))
+            }
             B::Add => bin(SqlOp::Add, x, y),
             B::Subtract => bin(SqlOp::Sub, x, y),
             B::Multiply => bin(SqlOp::Mul, x, y),

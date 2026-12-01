@@ -135,7 +135,7 @@ SELECT "m27"."c3" AS "c28", "m27"."c22" AS "c29", "m27"."c8" AS "c30" FROM (SELE
 
 -- case hunt.float_text (fixture toy)
 -- query
-SELECT CAST((0.1 + 0.2) AS TEXT) AS "c1";
+SELECT humemdb_text((0.1 + 0.2)) AS "c1";
 
 -- case hunt.case_simple_cross_type (fixture toy)
 -- query
@@ -419,4 +419,24 @@ SELECT humemdb_mod("m7"."c5", ("m7"."c5" - 30)) AS "c8" FROM (SELECT "n6"."id" A
 -- case hunt.mod_float_zero (fixture toy)
 -- query
 SELECT humemdb_mod(("m7"."c5" + 0.5), ("m7"."c5" - 30)) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.float_text_column (fixture toy)
+-- query
+SELECT humemdb_text(("m7"."c5" / 7.0)) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.float_concat_column (fixture toy)
+-- query
+SELECT ('v' || humemdb_text(("m7"."c5" / 7.0))) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.float_text_forms (fixture toy)
+-- query
+SELECT humemdb_text(0.1) AS "c1", humemdb_text(10000000000.0) AS "c2", humemdb_text(1e-5) AS "c3", humemdb_text(100.0) AS "c4", humemdb_text(1234567.0) AS "c5", humemdb_text(10000000.0) AS "c6", humemdb_text((- 0.001)) AS "c7";
+
+-- case hunt.float_concat_large (fixture toy)
+-- query
+SELECT ('v' || humemdb_text(("m7"."c5" * 1000000000.0))) AS "c8", ('v' || "m7"."c5") AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
+
+-- case hunt.float_concat_param (fixture toy)
+-- query, binds ?1=$f
+SELECT ('v' || humemdb_text(?1)) AS "c1";
 

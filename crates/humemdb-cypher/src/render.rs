@@ -576,7 +576,7 @@ impl Renderer {
             SqlFn::Abs => named("abs"),
             SqlFn::Coalesce => named("coalesce"),
             SqlFn::Length => named("length"),
-            SqlFn::CastText => format!("CAST({} AS TEXT)", a(0)),
+            SqlFn::CastText => named(functions::TEXT),
             SqlFn::CastInteger => format!("CAST({} AS INTEGER)", a(0)),
             SqlFn::CastReal => format!("CAST({} AS REAL)", a(0)),
             // case-sensitive, and no LIKE wildcards

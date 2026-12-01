@@ -46,7 +46,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 
 ## Write cases
 
-`fixtures/writes` holds 267 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. Today the compiler refuses 249 of them with a named fix, raises Neo4j's error on 5, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
+`fixtures/writes` holds 267 statements that write ([#48](https://github.com/humemai/humemdb/issues/48)), kept apart from the read suites: a case also records the counters and the whole graph after it. `CREATE` of nodes is the one write built ([cypher.md](../../docs/cypher.md#creating-nodes)). Today the compiler gives Neo4j's answer on 5 of them, raises Neo4j's error on 12, refuses 237 with a named fix, and is wrong on 13, which use `CALL (x) { ... }` and get a syntax error instead of a refusal ([#246](https://github.com/humemai/humemdb/issues/246)).
 
 | group | what | cases |
 |---|---|---:|
@@ -68,7 +68,7 @@ The TCK listing uses the four outcomes of the note: passed (same answer or same 
 | `tools/record_writes.py` | records the cases; `record.sh` calls it with the other suites, and the nightly `--check` covers it |
 | `src/writes.rs`, `tests/writes.rs`, `tests/writes-outcomes.tsv` | the judge and runner, the checks, and the outcome each case must keep (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test writes`) |
 
-A write path plugs in through `writes::WriteSubject`, one statement at a time. The outcomes are the four above, with these additions:
+A write path plugs in through `writes::WriteSubject`, one statement at a time. For `humemdb-cypher`, `src/cypher.rs` runs the program on the case's connection as a runner does, and `crates/humemdb/tests/writes.rs` runs the same cases through `humemdb`'s `Database` and holds it to the same outcomes. The outcomes are the four above, with these additions:
 
 - **same answer** needs the same columns, rows, counters, and graph. The graph is exported from the tables through `mapping.json` and compared without ids: each node by its labels, properties, and the relationships around it. A test holds that each fixture exports to the graph Neo4j held.
 - A case where nothing ran (refused or failed) must leave every row of every table, mapped or not, as it was. After every case `foreign_key_check` and `integrity_check` must pass, and no transaction stays open outside a block.
@@ -86,7 +86,7 @@ What Neo4j 2026.10.2 answered to the edge cases of the design (the `record` grou
 | a delete that leaves relationships | `Neo.ClientError.Schema.ConstraintValidationFailed` at commit; deleting the relationships in a later clause, or a later statement of the same transaction, is allowed |
 | a failed statement inside an explicit transaction | the later statements and the commit fail, and nothing is written |
 
-Not in these cases yet: the write scenarios of the openCypher TCK, and each statement with a failure forced on its last row, which needs a write path to force it in.
+Not in these cases yet: the write scenarios of the openCypher TCK, and each corpus statement with a failure forced on its last row (the runner tests in `crates/humemdb/tests/writes.rs` force failures on chosen writes).
 
 ## The TCK runner
 

@@ -448,7 +448,7 @@ fn what_a_table_cannot_hold_as_neo4j_would_is_refused() {
             "type",
         ),
         (
-            "MATCH (n:note) CREATE (:person {age: toInteger(n.body)})",
+            "MATCH (n:note) CREATE (:note {body: toUpper(n.loose)})",
             "type",
         ),
     ] {

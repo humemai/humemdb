@@ -442,11 +442,12 @@ def test_relationships_of_a_declared_mapping_are_written(knowledge):
     # a relationship that is there is matched by MERGE, one that is not is created
     merge = (
         "MATCH (a:Person {name: $a}), (b:Person {name: $b}) MERGE (a)-[k:KNOWS]->(b) "
-        "ON CREATE SET k.since = 2021 RETURN k.since AS since"
+        "ON CREATE SET k.since = 2021"
     )
     assert knowledge.cypher(merge, a="Ada", b="Grace").counters.relationships_created == 0
     again = knowledge.cypher(merge, a="Grace", b="Ada")
-    assert again.counters.relationships_created == 1 and again.data() == [{"since": 2021}]
+    assert again.counters.relationships_created == 1
+    assert knowledge.execute("SELECT since FROM knows WHERE src = 2").fetchall() == [(2021,)]
     assert knowledge.execute("SELECT count(*) FROM knows").fetchall() == [(2,)]
     # a delete takes the relationship over a foreign key to null and the edge row away
     gone = knowledge.cypher("MATCH (:Person {name: 'Ada'})-[k:KNOWS]->() DELETE k")

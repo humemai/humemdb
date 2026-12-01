@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::mapping::{Mapping, RelationshipOrigin, SearchIndex, SearchKind, Similarity, ValueType};
+use crate::mapping::{
+    Collation, End, Mapping, RelationshipOrigin, SearchIndex, SearchKind, Similarity, ValueType,
+};
 use crate::resolve::{
     Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
     UnaryOp, VarId, VarKind,
@@ -121,6 +123,11 @@ pub enum SExpr {
         alias: String,
         name: String,
     },
+    /// A column declared with the collation of the second field, not `BINARY`: compared
+    /// exactly, as Cypher compares it (`COLLATE BINARY`).
+    Exact(Box<SExpr>, Collation),
+    /// The side of a key comparison that takes the collation of the column it references.
+    Collate(Box<SExpr>, Collation),
     /// An output column of the same projection (in a sort key).
     Out(String),
     Null,
@@ -370,6 +377,7 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         .map(|n| (n.table.clone(), n.key[0].clone()))
         .collect();
     crate::prune::same_row(&mut plan, &keys);
+    crate::prune::passed_collations(&mut plan);
     let mut checks = Vec::new();
     // a comparison reads a temporal column only in its standard form (#211)
     for (table, column, form) in &p.compared {
@@ -401,6 +409,23 @@ fn col(alias: &str, name: &str) -> SExpr {
 
 fn eq(a: SExpr, b: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Eq, Box::new(a), Box::new(b))
+}
+
+/// `left = right`, where both are key columns that say whether two rows are joined, under the
+/// collation `target`; `own` is the collation of `left`, which SQL would compare by. The SQL of
+/// columns that share the target's collation stays a plain `=`.
+fn key_eq(left: SExpr, own: Collation, right: SExpr, target: Collation) -> SExpr {
+    let (plain, exact) = (
+        own == target && target != Collation::Unknown,
+        matches!(target, Collation::Binary | Collation::Unknown),
+    );
+    if plain {
+        eq(left, right)
+    } else if exact {
+        eq(SExpr::Exact(Box::new(left), own), right)
+    } else {
+        eq(left, SExpr::Collate(Box::new(right), target))
+    }
 }
 
 fn and(mut es: Vec<SExpr>) -> SExpr {
@@ -1331,10 +1356,23 @@ impl Planner<'_> {
         }
     }
 
+    /// The value of a table's column: as it is, or compared exactly when the column is
+    /// declared with another collation (#235).
+    fn read(&self, table: &str, alias: &str, column: &str) -> SExpr {
+        match self.m.collation(table, column) {
+            Collation::Binary => col(alias, column),
+            own => SExpr::Exact(Box::new(col(alias, column)), own),
+        }
+    }
+
     fn node_layout(&self, v: VarId, alias: &str, label: usize) -> Layout {
         let n = &self.m.nodes[label];
         let multi = self.labels(v).len() > 1;
-        let mut key: Vec<SExpr> = n.key.iter().map(|k| col(alias, k)).collect();
+        let mut key: Vec<SExpr> = n
+            .key
+            .iter()
+            .map(|k| self.read(&n.table, alias, k))
+            .collect();
         let id = if !multi && key.len() == 1 {
             key.remove(0)
         } else {
@@ -1355,7 +1393,7 @@ impl Planner<'_> {
                     .properties
                     .iter()
                     .find(|p| p.name == name)
-                    .map_or(SExpr::Null, |p| col(alias, &p.column));
+                    .map_or(SExpr::Null, |p| self.read(&n.table, alias, &p.column));
                 (name, e)
             })
             .collect();
@@ -1391,7 +1429,7 @@ impl Planner<'_> {
                     .properties
                     .iter()
                     .find(|p| p.name == name)
-                    .map_or(SExpr::Null, |p| col(holder, &p.column));
+                    .map_or(SExpr::Null, |p| self.read(table, holder, &p.column));
                 (name, e)
             })
             .collect();
@@ -1426,21 +1464,30 @@ impl Planner<'_> {
         } else {
             [(&s.from, right), (&s.to, left)]
         };
-        let holder = match &s.origin {
+        let (holder, holder_table) = match &s.origin {
             RelationshipOrigin::Table { table, .. } => {
                 let a = self.name("r");
                 tables.push((table.clone(), a.clone()));
-                a
+                (a, table)
             }
-            RelationshipOrigin::ForeignKey { .. } => fa.clone(),
+            RelationshipOrigin::ForeignKey { table } => (fa.clone(), table),
         };
         if s.enforced {
             // the reference holds the whole key of the node table, so its columns can stand in
             // for the node's key and the join to the node may be dropped (`prune::joins`)
             for (end, (alias, label)) in ends {
                 let key = &m.nodes[*label].key;
+                // a reference joins by the collation of the key, under which the row may
+                // spell it otherwise: only exact columns stand in
+                let exact = |table: &str, columns: &[String]| {
+                    columns
+                        .iter()
+                        .all(|c| m.collation(table, c) == Collation::Binary)
+                };
                 let whole = end.referenced.len() == key.len()
-                    && key.iter().all(|k| end.referenced.contains(k));
+                    && key.iter().all(|k| end.referenced.contains(k))
+                    && exact(holder_table, &end.columns)
+                    && exact(&end.table, &end.referenced);
                 if whole && holder != *alias {
                     let at = self.stand_ins.entry(alias.clone()).or_default();
                     for (c, r) in end.columns.iter().zip(&end.referenced) {
@@ -1449,13 +1496,22 @@ impl Planner<'_> {
                 }
             }
         }
+        // each reference holds as the database's foreign key does: by the referenced column
+        let join = |end: &End, c: &str, r: &str, node: &str| {
+            key_eq(
+                col(&holder, c),
+                m.collation(holder_table, c),
+                col(node, r),
+                m.collation(&end.table, r),
+            )
+        };
         for (c, r) in s.from.columns.iter().zip(&s.from.referenced) {
             if !(holder == *fa && c == r) {
-                preds.push(eq(col(&holder, c), col(fa, r)));
+                preds.push(join(&s.from, c, r, fa));
             }
         }
         for (c, r) in s.to.columns.iter().zip(&s.to.referenced) {
-            preds.push(eq(col(&holder, c), col(ta, r)));
+            preds.push(join(&s.to, c, r, ta));
         }
         if undirected && !c.forward && s.from.table == s.to.table {
             // a relationship from a node to itself matches an undirected pattern once
@@ -1464,15 +1520,29 @@ impl Planner<'_> {
                 .columns
                 .iter()
                 .zip(&s.to.columns)
-                .map(|(a, b)| eq(col(&holder, a), col(&holder, b)))
+                .zip(&s.from.referenced)
+                .map(|((a, b), r)| {
+                    key_eq(
+                        col(&holder, a),
+                        m.collation(holder_table, a),
+                        col(&holder, b),
+                        m.collation(&s.from.table, r),
+                    )
+                })
                 .collect();
             preds.push(SExpr::Not(Box::new(and(same))));
         }
         let key = match &s.origin {
-            RelationshipOrigin::Table { key, .. } => key.iter().map(|k| col(&holder, k)).collect(),
-            RelationshipOrigin::ForeignKey { .. } => {
-                s.from.columns.iter().map(|k| col(&holder, k)).collect()
-            }
+            RelationshipOrigin::Table { key, .. } => key
+                .iter()
+                .map(|k| self.read(holder_table, &holder, k))
+                .collect(),
+            RelationshipOrigin::ForeignKey { .. } => s
+                .from
+                .columns
+                .iter()
+                .map(|k| self.read(holder_table, &holder, k))
+                .collect(),
         };
         (holder, key)
     }
@@ -1514,8 +1584,15 @@ impl Planner<'_> {
                 } else if picks.is_empty() {
                     // zero hops: the same row of the same table, compared by key, since the two
                     // variables may carry their ids in different forms
-                    let key = &self.m.nodes[l.1].key;
-                    let same = key.iter().map(|k| eq(col(&l.0, k), col(&r.0, k))).collect();
+                    let n = &self.m.nodes[l.1];
+                    let same = n
+                        .key
+                        .iter()
+                        .map(|k| {
+                            let own = self.m.collation(&n.table, k);
+                            key_eq(col(&l.0, k), own, col(&r.0, k), Collation::Binary)
+                        })
+                        .collect();
                     preds.push(and(same));
                 } else {
                     let mut prev = l.clone();

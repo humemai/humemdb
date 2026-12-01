@@ -158,6 +158,13 @@ pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
     Ok(rows)
 }
 
+/// The collation a table declares a column with. SQLite gives none for a column of a view (nor
+/// for a table or column that is not there, which the statement itself then reports).
+fn collation(db: &Connection, table: &str, column: &str) -> Option<String> {
+    let (_, collation, ..) = db.column_metadata(None, table, column).ok()?;
+    collation.map(|c| c.to_string_lossy().into_owned())
+}
+
 /// The mapping to compile against: the declared one, or the one inferred from the catalog,
 /// with the record added.
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
@@ -166,5 +173,9 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
         None => Mapping::infer(&read_catalog(db)?)?.mapping,
     };
     mapping.record(read_record(db)?);
+    for (table, column) in mapping.compared_columns() {
+        let name = collation(db, &table, &column);
+        mapping.collate(&table, &column, name.as_deref());
+    }
     Ok(mapping)
 }

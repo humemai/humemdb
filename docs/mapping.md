@@ -84,6 +84,18 @@ The type of a property comes from the declared type of its column, by SQLite's a
 
 The rules apply from the top. Dates and datetimes are never inferred. To compare them, [declare their types](dates.md).
 
+## Collations
+
+Cypher compares strings exactly, as Neo4j does, whatever collation a column declares. A column declared `COLLATE NOCASE`, `RTRIM`, or one of your own is compared with `COLLATE BINARY` in `WHERE`, `IN`, `ORDER BY`, `DISTINCT`, grouping, and `min()` and `max()`. SQL on the same file still follows the column's collation.
+
+| What | How it behaves |
+|---|---|
+| A relationship over a foreign key | joins by the collation of the referenced column, as the foreign key does, so a row that references `'work'` is related to the `NOCASE` key `'Work'`, and reads that key as `'Work'` |
+| An equality or `IN` on a `NOCASE` or `RTRIM` column | still uses an index of the column |
+| `<`, `>`, and `ORDER BY` on such a column | do not use an index under that collation; an index on `column COLLATE BINARY` serves them |
+| `CREATE INDEX` and `CREATE CONSTRAINT` in Cypher on such a column | index `column COLLATE BINARY`, so `'Alice'` and `'alice'` are two values of a unique property |
+| A column of a view, in a declared mapping | is compared exactly, also as the key of a relationship |
+
 ## A declared mapping
 
 In Python, you can pass `mapping=` to `connect()` to declare node tables instead of inferring them. Each property is a column of the same name, with one of the types `integer`, `float`, `string`, `boolean`, `bytes`, `any`, `json`, `date`, `datetime`, or `localdatetime`.

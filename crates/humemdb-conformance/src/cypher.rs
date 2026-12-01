@@ -834,6 +834,14 @@ impl Subject for Compiler {
                 };
             }
         }
+        for (table, column) in ad.mapping.compared_columns() {
+            let name = db
+                .column_metadata(None, table.as_str(), column.as_str())
+                .ok()
+                .and_then(|(_, collation, ..)| collation)
+                .map(|c| c.to_string_lossy().into_owned());
+            ad.mapping.collate(&table, &column, name.as_deref());
+        }
         self.answer(&case.statement, &case.params, &ad, db)
     }
 }

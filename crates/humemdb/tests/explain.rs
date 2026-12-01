@@ -1,0 +1,124 @@
+//! `Database::explain` (#44, #48): what a Cypher statement would do, without running it.
+
+use humemdb::{Database, Error, Value};
+
+fn database() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE town(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE shop(id INTEGER PRIMARY KEY, name TEXT, town_id INTEGER REFERENCES town(id));
+         CREATE TABLE log(town INTEGER REFERENCES town(id) ON DELETE CASCADE);
+         INSERT INTO town VALUES (1, 'Delft'), (2, 'Leiden');
+         INSERT INTO log VALUES (2)",
+    )
+    .unwrap();
+    db
+}
+
+fn count(db: &Database, table: &str) -> Value {
+    db.query(&format!("SELECT count(*) FROM {table}"), &[])
+        .unwrap()
+        .rows[0][0]
+        .clone()
+}
+
+#[test]
+fn a_read_shows_its_sql_columns_and_parameters() {
+    let db = database();
+    let found = db
+        .explain(
+            "MATCH (t:town) WHERE t.id = $id RETURN t.name AS name",
+            &[("id", Value::Integer(1))],
+        )
+        .unwrap();
+    assert_eq!(found.access, "read");
+    assert_eq!(found.parameters, ["id"]);
+    assert_eq!(found.columns.len(), 1);
+    assert_eq!(found.columns[0].0, "name");
+    let query = found.steps.iter().find(|s| s.kind == "query").unwrap();
+    assert!(query.sql.as_deref().unwrap().contains("town"), "{query:?}");
+    assert_eq!(query.parameters, ["id"]);
+    // the value of the parameter did not reach the SQL
+    assert!(!query.sql.as_deref().unwrap().contains("Delft"));
+}
+
+#[test]
+fn a_write_is_described_and_nothing_is_written() {
+    let db = database();
+    let found = db
+        .explain(
+            "CREATE (t:town {name: $name}) RETURN t.id AS id",
+            &[("name", Value::from("Gouda"))],
+        )
+        .unwrap();
+    assert_eq!(found.access, "write");
+    let create = found.steps.iter().find(|s| s.kind == "create").unwrap();
+    assert_eq!(create.tables, ["town"]);
+    assert_eq!(count(&db, "town"), Value::Integer(2));
+}
+
+#[test]
+fn a_delete_names_the_actions_on_tables_outside_the_graph() {
+    let db = database();
+    let found = db
+        .explain(
+            "MATCH (t:town {id: $id}) DELETE t",
+            &[("id", Value::Integer(2))],
+        )
+        .unwrap();
+    assert_eq!(found.access, "write");
+    // one delete step for the relationships (none here) and one for the nodes
+    let deleted: Vec<&str> = found
+        .steps
+        .iter()
+        .filter(|s| s.kind == "delete")
+        .flat_map(|s| s.tables.iter().map(String::as_str))
+        .collect();
+    assert_eq!(deleted, ["town"]);
+    assert!(
+        found
+            .notices
+            .iter()
+            .any(|n| n.contains("log") && n.contains("ON DELETE CASCADE")),
+        "{:?}",
+        found.notices
+    );
+    // nothing ran: the town and the row of the log that the action would take are still there
+    assert_eq!(count(&db, "town"), Value::Integer(2));
+    assert_eq!(count(&db, "log"), Value::Integer(1));
+    // the notices of the result are the ones that explain named
+    let done = db.cypher("MATCH (t:town {id: 2}) DELETE t", &[]).unwrap();
+    assert!(
+        done.notices.iter().any(|n| found.notices.contains(n)),
+        "{:?}",
+        done.notices
+    );
+}
+
+#[test]
+fn a_name_the_mapping_lacks_is_a_notice_and_a_refusal_is_the_error_of_cypher() {
+    let db = database();
+    let found = db.explain("MATCH (x:Nope) RETURN x", &[]).unwrap();
+    assert!(
+        found.notices.iter().any(|n| n.contains("Nope")),
+        "{found:?}"
+    );
+    let refused = db.explain("CALL db.labels() YIELD label RETURN label", &[]);
+    assert!(
+        matches!(refused, Err(Error::Cypher(_) | Error::Refused { .. })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn explain_runs_in_a_block_and_sees_what_the_block_wrote() {
+    let db = database();
+    db.transaction(|tx| {
+        tx.execute_batch("CREATE TABLE sight(id INTEGER PRIMARY KEY, what TEXT)")?;
+        let found = tx.explain("MATCH (s:sight) RETURN s.what AS what", &[])?;
+        assert_eq!(found.access, "read");
+        assert!(found.notices.is_empty(), "{:?}", found.notices);
+        Ok(())
+    })
+    .unwrap();
+}

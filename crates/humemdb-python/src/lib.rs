@@ -974,23 +974,57 @@ impl Connection {
         parameters: Option<&Bound<'_, PyDict>>,
         kwparameters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<CypherResult> {
-        let mut names = Vec::new();
-        let mut values = Vec::new();
-        for d in [parameters, kwparameters].into_iter().flatten() {
-            for (k, v) in d.iter() {
-                let k = k
-                    .cast::<PyString>()
-                    .map_err(|_| ProgrammingError::new_err("parameter names are strings"))?;
-                names.push(k.to_str()?.to_owned());
-                values.push(value(&v)?);
-            }
-        }
+        let (names, values) = named_parameters(parameters, kwparameters)?;
         let params: Vec<(&str, Value)> = names.iter().map(String::as_str).zip(values).collect();
         let rows = self.run(py, |t| match t {
             Target::Db(db) => db.cypher(query, &params),
             Target::Tx(tx) => tx.cypher(query, &params),
         })?;
         Ok(CypherResult::from_rows(rows))
+    }
+
+    /// What a Cypher statement would do, without running it: a dict with `access` (`read`,
+    /// `write`, or `schema`), `parameters`, `columns` (each a dict with `name` and `type`),
+    /// `steps` (each a dict with `kind`, `tables`, `sql`, and `parameters`), and `notices`,
+    /// among them the `ON DELETE` actions of tables outside the graph that a delete may start.
+    /// Nothing is written, and the values of the parameters are used for their types only.
+    #[pyo3(signature = (query, parameters=None, **kwparameters))]
+    fn explain<'py>(
+        &self,
+        py: Python<'py>,
+        query: &str,
+        parameters: Option<&Bound<'py, PyDict>>,
+        kwparameters: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (names, values) = named_parameters(parameters, kwparameters)?;
+        let params: Vec<(&str, Value)> = names.iter().map(String::as_str).zip(values).collect();
+        let found = self.run(py, |t| match t {
+            Target::Db(db) => db.explain(query, &params),
+            Target::Tx(tx) => tx.explain(query, &params),
+        })?;
+        let out = PyDict::new(py);
+        out.set_item("access", &found.access)?;
+        out.set_item("parameters", &found.parameters)?;
+        let columns = PyList::empty(py);
+        for (name, ty) in &found.columns {
+            let column = PyDict::new(py);
+            column.set_item("name", name)?;
+            column.set_item("type", ty)?;
+            columns.append(column)?;
+        }
+        out.set_item("columns", columns)?;
+        let steps = PyList::empty(py);
+        for s in &found.steps {
+            let step = PyDict::new(py);
+            step.set_item("kind", &s.kind)?;
+            step.set_item("tables", &s.tables)?;
+            step.set_item("sql", s.sql.as_deref())?;
+            step.set_item("parameters", &s.parameters)?;
+            steps.append(step)?;
+        }
+        out.set_item("steps", steps)?;
+        out.set_item("notices", &found.notices)?;
+        Ok(out)
     }
 }
 
@@ -1355,6 +1389,25 @@ impl Record {
         out.push('>');
         Ok(out)
     }
+}
+
+/// The parameters of a call, by name: the dict, then the keyword arguments.
+fn named_parameters(
+    parameters: Option<&Bound<'_, PyDict>>,
+    kwparameters: Option<&Bound<'_, PyDict>>,
+) -> PyResult<(Vec<String>, Vec<Value>)> {
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    for d in [parameters, kwparameters].into_iter().flatten() {
+        for (k, v) in d.iter() {
+            let k = k
+                .cast::<PyString>()
+                .map_err(|_| ProgrammingError::new_err("parameter names are strings"))?;
+            names.push(k.to_str()?.to_owned());
+            values.push(value(&v)?);
+        }
+    }
+    Ok((names, values))
 }
 
 /// What a Cypher write changed, as Neo4j counts it: the nodes and relationships created and

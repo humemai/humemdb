@@ -127,6 +127,12 @@ pub struct Step {
     pub amount: i64,
 }
 
+/// Whether commit `seq` writes in Cypher (`CREATE`, `SET`, `DELETE` through the mapped tables)
+/// and not in SQL: the odd ones, so that one run holds both and the checks do not know which.
+pub fn cypher_commit(seq: i64) -> bool {
+    seq % 2 == 1
+}
+
 /// The word that only the text written by commit `seq` has, fixed width so that no token is a
 /// prefix or a substring of another.
 pub fn token(seq: i64) -> String {
@@ -294,21 +300,64 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
             if at("write.begin", seq) {
                 park("write.begin", seq);
             }
-            tx.execute(
-                "INSERT INTO ledger(seq, op, doc) VALUES (?1, ?2, ?3)",
-                &[seq.into(), s.change.name().into(), s.doc.into()],
-            )?;
             let (body, embedding) = (s.body.as_str(), s.embedding.as_str());
-            let changed = match s.change {
-                Change::Insert => tx.execute(
-                    "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, ?3)",
-                    &[s.doc.into(), body.into(), embedding.into()],
-                )?,
-                Change::Update => tx.execute(
-                    "UPDATE doc SET body = ?2, embedding = ?3 WHERE id = ?1",
-                    &[s.doc.into(), body.into(), embedding.into()],
-                )?,
-                Change::Delete => tx.execute("DELETE FROM doc WHERE id = ?1", &[s.doc.into()])?,
+            let changed: u64 = if cypher_commit(seq) {
+                // the same writes in Cypher: CREATE, SET, and DELETE of the mapped tables, with
+                // the full-text and vector indexes that HumemDB's triggers keep
+                let written = |rows: humemdb::Rows| rows.counters.expect("a write has counters");
+                let made = written(tx.cypher(
+                    "CREATE (:ledger {seq: $seq, op: $op, doc: $doc})",
+                    &[
+                        ("seq", seq.into()),
+                        ("op", s.change.name().into()),
+                        ("doc", s.doc.into()),
+                    ],
+                )?);
+                assert_eq!(made.nodes_created, 1, "commit {seq}: the ledger row");
+                let id = [("id", Value::from(s.doc))];
+                let both = [
+                    ("id", Value::from(s.doc)),
+                    ("body", body.into()),
+                    ("embedding", embedding.into()),
+                ];
+                match s.change {
+                    Change::Insert => {
+                        written(tx.cypher(
+                            "CREATE (:doc {id: $id, body: $body, embedding: $embedding})",
+                            &both,
+                        )?)
+                        .nodes_created
+                    }
+                    Change::Update => {
+                        written(tx.cypher(
+                            "MATCH (d:doc {id: $id}) SET d.body = $body, d.embedding = $embedding",
+                            &both,
+                        )?)
+                        .properties_set
+                            / 2
+                    }
+                    Change::Delete => {
+                        written(tx.cypher("MATCH (d:doc {id: $id}) DELETE d", &id)?).nodes_deleted
+                    }
+                }
+            } else {
+                tx.execute(
+                    "INSERT INTO ledger(seq, op, doc) VALUES (?1, ?2, ?3)",
+                    &[seq.into(), s.change.name().into(), s.doc.into()],
+                )?;
+                (match s.change {
+                    Change::Insert => tx.execute(
+                        "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, ?3)",
+                        &[s.doc.into(), body.into(), embedding.into()],
+                    )?,
+                    Change::Update => tx.execute(
+                        "UPDATE doc SET body = ?2, embedding = ?3 WHERE id = ?1",
+                        &[s.doc.into(), body.into(), embedding.into()],
+                    )?,
+                    Change::Delete => {
+                        tx.execute("DELETE FROM doc WHERE id = ?1", &[s.doc.into()])?
+                    }
+                }) as u64
             };
             assert_eq!(
                 changed,
@@ -320,14 +369,30 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
             if at("write.rows", seq) {
                 park("write.rows", seq);
             }
-            tx.execute(
-                "UPDATE acct SET balance = balance - ?2 WHERE id = ?1",
-                &[s.from.into(), s.amount.into()],
-            )?;
-            tx.execute(
-                "UPDATE acct SET balance = balance + ?2 WHERE id = ?1",
-                &[s.to.into(), s.amount.into()],
-            )?;
+            if cypher_commit(seq) {
+                let moved = tx
+                    .cypher(
+                        "MATCH (f:acct {id: $from}), (t:acct {id: $to}) \
+                         SET f.balance = f.balance - $amount, t.balance = t.balance + $amount",
+                        &[
+                            ("from", s.from.into()),
+                            ("to", s.to.into()),
+                            ("amount", s.amount.into()),
+                        ],
+                    )?
+                    .counters
+                    .expect("a write has counters");
+                assert_eq!(moved.properties_set, 2, "commit {seq}: the transfer");
+            } else {
+                tx.execute(
+                    "UPDATE acct SET balance = balance - ?2 WHERE id = ?1",
+                    &[s.from.into(), s.amount.into()],
+                )?;
+                tx.execute(
+                    "UPDATE acct SET balance = balance + ?2 WHERE id = ?1",
+                    &[s.to.into(), s.amount.into()],
+                )?;
+            }
             mark(&format!("C {seq}"));
             if at("write.before_commit", seq) {
                 park("write.before_commit", seq);

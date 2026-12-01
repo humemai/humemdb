@@ -110,6 +110,15 @@ class Connection:
         parameters: Mapping[str, Param] | None = None,
         **kwparameters: Param,
     ) -> Result: ...
+    def explain(
+        self,
+        query: str,
+        parameters: Mapping[str, Param] | None = None,
+        **kwparameters: Param,
+    ) -> dict[str, Any]:
+        """What a Cypher statement would do, without running it: access, parameters, columns,
+        steps (kind, tables, sql, parameters), and notices (among them the ON DELETE actions of
+        tables outside the graph that a delete may start)."""
 
 class Transaction:
     def __enter__(self) -> Connection: ...

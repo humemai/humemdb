@@ -91,3 +91,16 @@ fn a_temp_table_that_shadows_a_table_reads_the_same_on_a_file() -> humemdb::Resu
     }
     Ok(())
 }
+
+#[test]
+fn a_query_of_last_insert_rowid_answers_for_the_writer_on_a_file() -> humemdb::Result<()> {
+    let file = TempFile::new("soundness-rowid");
+    for db in [Database::open_in_memory()?, Database::open(&file.0)?] {
+        db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", &[])?;
+        db.execute("INSERT INTO t VALUES (41, 'a')", &[])?;
+        // the rowid of the insert is state of the writer, which a reader does not have
+        let got = first(&db, "SELECT last_insert_rowid()");
+        assert_eq!(got, Ok(Value::from(41)), "file: {:?}", db.path());
+    }
+    Ok(())
+}

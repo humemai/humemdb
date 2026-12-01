@@ -656,9 +656,14 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
                     // the clause's own refusal where it is not built, else what follows it
                     return Err(match write(u) {
                         Err(refusal) => refusal,
-                        Ok(_) => {
-                            Refusal::Feature("write.multipart", sp(w_span(u)), Some(MULTIPART_FIX))
-                        }
+                        Ok(clause) => Refusal::Feature(
+                            "write.multipart",
+                            match clause {
+                                Clause::Create(c) => c.span,
+                                _ => Span::default(),
+                            },
+                            Some(MULTIPART_FIX),
+                        ),
                     });
                 }
                 let w = &part.with;
@@ -751,14 +756,6 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
             .collect::<R<Vec<_>>>()?,
         span: sp(c.span),
     }))
-}
-
-/// Where a `CREATE` of nodes is.
-fn w_span(u: &dq::UpdatingClause) -> decypher::Span {
-    match u {
-        dq::UpdatingClause::Create(c) => c.span,
-        _ => decypher::Span::default(),
-    }
 }
 
 fn updating(u: &dq::UpdatingClause) -> Refusal {

@@ -325,6 +325,11 @@ impl Connection {
                 Err(e) => return Ok(Err(e)),
             };
             let mut st = lock(&self.state);
+            // close() may have run while this waited: a closed connection gets no block, and
+            // `tx`, dropped on return, rolls back and gives the writer back
+            if st.opened.is_none() {
+                return Err(Refusal::Closed);
+            }
             if st.tx.is_some() {
                 return Err(Refusal::Nested);
             }
@@ -741,7 +746,9 @@ impl Connection {
         self.outside_block(py, "rollback")
     }
 
-    /// Close the handle, rolling back an open block. The database closes with its last handle.
+    /// Close the handle, rolling back an open block. A block that is still waiting for the
+    /// writer does not open: it raises `ProgrammingError`. The database closes with its last
+    /// handle.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         self.check_fork()?;
         py.detach(|| {

@@ -128,8 +128,11 @@ impl Subject for HandSql {
 
 #[test]
 fn hand_written_sql_against_neo4j() {
-    let suite = Suite::load("graph-ab").unwrap();
-    let results = run(&suite, &mut HandSql::load()).unwrap();
+    let mut suite = Suite::load("graph-ab").unwrap();
+    let mut hand = HandSql::load();
+    // the A/B wrote SQL for its own cases only, not for the hand-written ones (groups hunt, hunt2)
+    suite.cases.retain(|c| hand.cases.contains_key(&c.id));
+    let results = run(&suite, &mut hand).unwrap();
     let mut by: BTreeMap<Outcome, Vec<&str>> = BTreeMap::new();
     for r in &results {
         by.entry(r.outcome).or_default().push(r.id.as_str());

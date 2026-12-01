@@ -154,6 +154,15 @@ def snake(text):
 
 # -- Neo4j ----------------------------------------------------------------------------------------
 
+# Neo4j's internal node and relationship numbers in an error message change from run to run.
+ENTITY_NUMBER = re.compile(r"\b(Node|Relationship)\(\d+\)")
+
+
+def error_message(e):
+    """The error's message as a case keeps it: no internal numbers, then cut to 400 characters."""
+    return ENTITY_NUMBER.sub(r"\1(_)", e.message or "")[:400]
+
+
 def run_statement(driver, statement, params):
     """One statement in a transaction that is rolled back: the expected answer of a case."""
     try:
@@ -168,7 +177,7 @@ def run_statement(driver, statement, params):
                 tx.rollback()
         return {"ok": True, "keys": keys, "records": recs}
     except neo4j.exceptions.Neo4jError as e:
-        return {"ok": False, "code": e.code or "", "message": (e.message or "")[:400]}
+        return {"ok": False, "code": e.code or "", "message": error_message(e)}
     except (neo4j.exceptions.DriverError, ValueError, TypeError) as e:
         return {"ok": False, "code": "driver." + type(e).__name__, "message": str(e)[:400]}
 
@@ -567,7 +576,7 @@ def run_schema(driver, setup, statement):
         notes = sorted({n.code for n in (summary.summary_notifications or [])})
         answer = {"ok": True, "keys": keys, "records": recs}
     except neo4j.exceptions.Neo4jError as e:
-        answer, notes = {"ok": False, "code": e.code or "", "message": (e.message or "")[:400]}, []
+        answer, notes = {"ok": False, "code": e.code or "", "message": error_message(e)}, []
     clean_schema(driver)
     return answer, notes
 

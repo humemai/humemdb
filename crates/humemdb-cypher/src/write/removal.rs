@@ -538,10 +538,7 @@ impl<'a> Writer<'a> {
         targets.sort_by_key(|(_, detach, _)| !detach);
         for (t, detach, at) in &targets {
             let held = format!("h.{}", quote(&held_id(t.var)));
-            // for each source of the variable: its table, the columns of the id, those of the
-            // entry, and its number
-            let mut sources: Vec<(String, Vec<String>, Vec<String>, i64, Option<Vec<String>>)> =
-                Vec::new();
+            let mut sources: Vec<Candidate> = Vec::new();
             match &b.vars[t.var].kind {
                 VarKind::Node { labels } => {
                     for &n in labels {
@@ -553,13 +550,13 @@ impl<'a> Writer<'a> {
                         } else {
                             None
                         };
-                        sources.push((
-                            node.table.clone(),
-                            node.key.clone(),
-                            node.key.clone(),
-                            n as i64,
+                        sources.push(Candidate {
+                            table: node.table.clone(),
+                            id: node.key.clone(),
+                            key: node.key.clone(),
+                            code: n as i64,
                             tag,
-                        ));
+                        });
                     }
                 }
                 VarKind::Relationship {
@@ -574,19 +571,26 @@ impl<'a> Writer<'a> {
                         let plain = choices.len() == 1 && edge.holder.is_none() && id.len() == 1;
                         let tag = (!plain)
                             .then(|| vec![edge.source.rel_type.clone(), edge.table.to_owned()]);
-                        sources.push((
-                            edge.table.to_owned(),
+                        sources.push(Candidate {
+                            table: edge.table.to_owned(),
                             id,
-                            edge.key.clone(),
-                            edge.code(),
+                            key: edge.key.clone(),
+                            code: edge.code(),
                             tag,
-                        ));
+                        });
                     }
                 }
                 VarKind::Value(_) => continue,
             }
             let mut missing = vec![format!("{held} IS NOT NULL")];
-            for (table, id, key, code, tag) in &sources {
+            for Candidate {
+                table,
+                id,
+                key,
+                code,
+                tag,
+            } in &sources
+            {
                 let same = match tag {
                     None => format!(
                         "w.{c} = {held} AND w.{c} = {held} COLLATE BINARY",
@@ -1125,6 +1129,20 @@ impl<'a> Writer<'a> {
             ));
         }
     }
+}
+
+/// A table that a target variable of a `DELETE` may be on.
+struct Candidate {
+    table: String,
+    /// The columns that the variable's id names, in its order.
+    id: Vec<String>,
+    /// The columns of its entry in [`GONE`].
+    key: Vec<String>,
+    /// Its number in [`GONE`].
+    code: i64,
+    /// Where the id is a JSON array, the texts before the columns; `None` where the id is the
+    /// value of one column.
+    tag: Option<Vec<String>>,
 }
 
 /// See [`Writer::order`].

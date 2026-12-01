@@ -1,0 +1,27 @@
+writing statements	framework	agent-written
+all	143	10
+MERGE	60	3
+CREATE	34	2
+SET	77	5
+REMOVE	1	1
+DELETE	43	1
+DETACH DELETE	23	1
+ON CREATE SET	19	1
+ON MATCH SET	11	1
+UNWIND	38	1
+RETURN	91	9
+SET x = map	9	0
+SET x += map	17	1
+SET x:Label	7	0
+datetime(), date(), or timestamp()	40	4
+CALL a procedure	24	0
+CALL { } subquery	16	0
+a read or WITH after a write	34	0
+MERGE of a relationship (framework)	36
+
+step	framework	with several writing parts too	agent-written
+A: CREATE, SET property, REMOVE, DELETE, DETACH DELETE	37	38	5
+B: A and MERGE of one node	40	42	5
+C: B and MERGE of one relationship between bound nodes	52	56	6
+D: C and SET x = map	56	60	6
+E: D and datetime() and other temporal functions	79	86	10

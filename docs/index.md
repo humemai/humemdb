@@ -18,7 +18,7 @@ HumemDB is pre-alpha and not released. The only way to get it today is to [build
 | Cypher commands that create and drop indexes and uniqueness constraints | works |
 | Keyword search (FTS5) and vector search (`vec1`), through procedures named as in Neo4j | works |
 | [Transactions](transactions.md) that SQL and Cypher share | works |
-| Cypher writes (`CREATE`, `SET`, `DELETE`, `MERGE`) | not built, write with SQL |
+| Cypher writes (`CREATE`, `SET`, `DELETE`, `MERGE`) | not built yet, planned for the first release; write with SQL |
 | DuckDB for analytics, query routing, and tiervec | not built |
 
 ## One file

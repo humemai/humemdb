@@ -24,7 +24,7 @@ SELECT "m17"."c13" AS "c18", count("m17"."c1") AS "c19" FROM (SELECT "r16"."_fro
 
 -- case agent.search_text (fixture agent)
 -- query, binds ?1=$word
-SELECT "m10"."c5" AS "c11", "m10"."c8" AS "c12" FROM (SELECT "n9"."id" AS "c5", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE (instr(lower("m10"."c8"), lower(?1)) > 0);
+SELECT "m10"."c5" AS "c11", "m10"."c8" AS "c12" FROM (SELECT "n9"."id" AS "c5", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE (instr(humemdb_lower("m10"."c8"), humemdb_lower(?1)) > 0);
 
 -- case agent.last_messages (fixture agent)
 -- query, binds ?1=$session_id
@@ -52,7 +52,7 @@ SELECT "m21"."c17" AS "c22", "m21"."c7" AS "c23" FROM (SELECT "n18"."id" AS "c3"
 
 -- case agent.duplicate_people (fixture agent)
 -- query
-SELECT "m11"."c3" AS "c12", "m11"."c7" AS "c13" FROM (SELECT "n9"."name" AS "c3", "n10"."name" AS "c7" FROM "person" AS "n9" JOIN "person" AS "n10") AS "m11" WHERE (("m11"."c3" < "m11"."c7") AND (lower("m11"."c3") = lower("m11"."c7")));
+SELECT "m11"."c3" AS "c12", "m11"."c7" AS "c13" FROM (SELECT "n9"."name" AS "c3", "n10"."name" AS "c7" FROM "person" AS "n9" JOIN "person" AS "n10") AS "m11" WHERE (("m11"."c3" < "m11"."c7") AND (humemdb_lower("m11"."c3") = humemdb_lower("m11"."c7")));
 
 -- case agent.importance_bucket (fixture agent)
 -- query

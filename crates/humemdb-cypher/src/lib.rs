@@ -6,6 +6,7 @@
 //! The stages: [`syntax`] (text to a tree), [`resolve`] (names bound against the [`mapping`]),
 //! [`plan`] (relational operators), [`render`] (SQL text), joined by [`compile`].
 
+pub mod functions;
 pub mod mapping;
 pub mod plan;
 mod prune;

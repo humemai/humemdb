@@ -372,3 +372,31 @@ SELECT trim(?1, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 5760, 8192, 8193, 81
 -- case hunt.abs_string (fixture toy)
 -- error: TypeError
 
+-- case hunt.lower_unicode (fixture toy)
+-- query
+SELECT humemdb_lower("m7"."c4") AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 3);
+
+-- case hunt.upper_unicode (fixture toy)
+-- query
+SELECT humemdb_upper('émile') AS "c1";
+
+-- case hunt.lower_filter (fixture toy)
+-- query, binds ?1=$q
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" WHERE (humemdb_lower("m7"."c4") = humemdb_lower(?1));
+
+-- case hunt.lower_final_sigma (fixture toy)
+-- query
+SELECT humemdb_lower('ΟΔΟΣ') AS "c1";
+
+-- case hunt.upper_sharp_s (fixture toy)
+-- query
+SELECT humemdb_upper('straße') AS "c1";
+
+-- case hunt.lower_dotted_capital_i (fixture toy)
+-- query
+SELECT humemdb_lower('İ') AS "c1";
+
+-- case hunt.upper_dotless_i (fixture toy)
+-- query
+SELECT humemdb_upper('ı') AS "c1", humemdb_lower('I') AS "c2";
+

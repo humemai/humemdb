@@ -261,6 +261,8 @@ fn memory(reset: bool) -> (i64, i64) {
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
+    // the functions the compiled SQL calls, as HumemDB registers them on its connections
+    humemdb_conformance::register_functions(&db)?;
     db.execute_batch("PRAGMA foreign_keys = ON;")?;
     Ok(db)
 }

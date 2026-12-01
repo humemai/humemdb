@@ -14,7 +14,7 @@ humemdb-cypher = { path = "../humemdb-cypher" }
 # bundled SQLite is the one HumemDB always runs, and build.rs compiles vec1 against its header.
 # The hooks feature gives the authorizer that sends a read that needs the writer's connection
 # to the writer (#176).
-rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype", "hooks"] }
+rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype", "functions", "hooks"] }
 serde_json = "1.0.154"
 
 # The target condition under which rusqlite uses libsqlite3-sys (wasm32-unknown-unknown uses

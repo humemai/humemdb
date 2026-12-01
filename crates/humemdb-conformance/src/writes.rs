@@ -15,7 +15,9 @@ use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
 
-use crate::cypher::{Compiler, adapt};
+use humemdb_cypher::Access;
+
+use crate::cypher::{self, Compiler, adapt, prepare};
 use crate::{
     CaseResult, Expected, Fixture, Outcome, Response, canonical, fixtures_dir, judge, label_sets,
     read, rows, sort_label_lists, strings, text,
@@ -25,14 +27,7 @@ use crate::{
 pub const SUITE: &str = "writes";
 
 /// What a statement changed, as Neo4j counts it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Counters {
-    pub nodes_created: u64,
-    pub nodes_deleted: u64,
-    pub relationships_created: u64,
-    pub relationships_deleted: u64,
-    pub properties_set: u64,
-}
+pub use humemdb_cypher::write::Counters;
 
 /// A graph: nodes, and relationships that name their ends by position in `nodes`. Each node is
 /// `{"labels": [...], "properties": {...}}` and each relationship `{"type": T, "properties":
@@ -333,8 +328,8 @@ pub trait WriteSubject {
     -> WriteResponse;
 }
 
-/// The compiler has no writing program yet, so it answers a write with a refusal or an error.
-/// Rows from it count no change, which is wrong wherever Neo4j changed something.
+/// The program of a write, run on the connection as a runner runs it; a read in a block counts
+/// no change.
 impl WriteSubject for Compiler {
     fn write(
         &mut self,
@@ -342,8 +337,35 @@ impl WriteSubject for Compiler {
         fixture: &Fixture,
         db: &Connection,
     ) -> WriteResponse {
-        let adapted = adapt(&fixture.mapping);
-        match self.answer(&statement.statement, &statement.params, &adapted, db) {
+        let mut ad = adapt(&fixture.mapping);
+        if let Err(response) = prepare(&mut ad, db) {
+            return response.into();
+        }
+        let (program, id_columns) =
+            match self.compiled(&statement.statement, &statement.params, &ad) {
+                Ok(compiled) => compiled,
+                Err(response) => return response.into(),
+            };
+        if program.access != Access::Write {
+            return self
+                .answer(&statement.statement, &statement.params, &ad, db)
+                .into();
+        }
+        match cypher::write(&program, &statement.params, &ad, db, &id_columns) {
+            Ok((columns, rows, counters)) => WriteResponse::Done {
+                columns,
+                rows,
+                counters,
+            },
+            Err(response) => response.into(),
+        }
+    }
+}
+
+/// A response that counted no change.
+impl From<Response> for WriteResponse {
+    fn from(response: Response) -> Self {
+        match response {
             Response::Rows { columns, rows } => WriteResponse::Done {
                 columns,
                 rows,

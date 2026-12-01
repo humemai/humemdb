@@ -253,7 +253,7 @@ fn day_exists(c: &str) -> String {
 }
 
 /// Whether the text of the column `c` is in the standard form.
-fn standard(form: Form, c: &str) -> String {
+pub(crate) fn standard(form: Form, c: &str) -> String {
     // the length in bytes: GLOB stops at a NUL byte, a comparison does not
     let length = |a: usize, b: usize| format!("length(CAST({c} AS BLOB)) IN ({a}, {b})");
     let shape = match form {

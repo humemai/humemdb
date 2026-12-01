@@ -40,7 +40,7 @@ fn main() -> Result<(), humemdb::Error> {
 }
 ```
 
-`execute`, `execute_batch`, and `query` run SQL, and `cypher` runs a Cypher read or schema command. Outside a transaction, each call is its own transaction. The rows of both come back as `Rows`: the column names and a list of values.
+`execute`, `execute_batch`, and `query` run SQL, and `cypher` runs a Cypher read, a `CREATE` of nodes, or a schema command. Outside a transaction, each call is its own transaction. The rows of both come back as `Rows`: the column names and a list of values.
 
 An error is a `humemdb::Error`. Its text names what is wrong, and a refusal names the fix:
 
@@ -51,7 +51,7 @@ fn main() -> Result<(), humemdb::Error> {
     let db = Database::open_in_memory()?;
     db.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)", &[])?;
 
-    let refused = db.cypher("CREATE (p:person {name: 'Alan'})", &[]);
+    let refused = db.cypher("MERGE (p:person {id: 1})", &[]);
     match refused {
         Err(error @ Error::Refused { .. }) => println!("{error}"),
         other => panic!("expected a refusal, got {other:?}"),

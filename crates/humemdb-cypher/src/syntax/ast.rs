@@ -1,4 +1,4 @@
-//! The syntax tree of the version 0 read subset.
+//! The syntax tree of the version 0 subset: reads, and `CREATE` of nodes.
 //!
 //! This tree belongs to `humemdb-cypher`, not to the parser crate: a [`Frontend`](super::Frontend)
 //! lowers its own tree into this one and refuses, with a matrix id, every construct that has no
@@ -15,7 +15,8 @@ pub struct Name {
     pub span: Span,
 }
 
-/// One statement: clauses in the order written, the last one a `RETURN`.
+/// One statement: clauses in the order written. A read ends with a `RETURN`; a write has its
+/// reading clauses, then its writing clauses, then an optional `RETURN`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Query {
     pub clauses: Vec<Clause>,
@@ -31,6 +32,14 @@ pub enum Clause {
     /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`; other
     /// procedures are refused while lowering.
     Call(Call),
+    Create(Create),
+}
+
+/// `CREATE` of nodes: each pattern is one node, with no relationship.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Create {
+    pub patterns: Vec<PathPattern>,
+    pub span: Span,
 }
 
 /// `CALL procedure(arguments) YIELD field [AS variable], .. [WHERE predicate]`. A standalone
@@ -238,7 +247,7 @@ pub enum MapProjectionItem {
     Variable(Name),
 }
 
-/// What one statement is: a read, or a schema command.
+/// What one statement is: a query (a read or a write), or a schema command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     Query(Query),

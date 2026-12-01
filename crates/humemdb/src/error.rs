@@ -107,7 +107,7 @@ impl From<humemdb_cypher::Error> for Error {
         match e {
             humemdb_cypher::Error::Unsupported(u) => Error::Refused {
                 feature: u.feature.to_owned(),
-                fix: u.fix.unwrap_or_default().to_owned(),
+                fix: u.fix.unwrap_or_default().into_owned(),
             },
             e => Error::Cypher(e),
         }

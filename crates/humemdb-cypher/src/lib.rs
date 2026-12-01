@@ -1,10 +1,12 @@
-//! humemdb-cypher: Cypher reads over your own SQLite tables, through a mapping, compiled to SQL.
+//! humemdb-cypher: Cypher reads, and `CREATE` of nodes, over your own SQLite tables, through a
+//! mapping, compiled to SQL.
 //!
 //! Pre-alpha. The crate does no I/O: it takes text and a mapping and returns SQL. The design is in
 //! `docs/research/cypher-architecture.md`, and the decisions are on the state page, `docs/README.md`.
 //!
 //! The stages: [`syntax`] (text to a tree), [`resolve`] (names bound against the [`mapping`]),
-//! [`plan`] (relational operators), [`render`] (SQL text), joined by [`compile`].
+//! [`plan`] (relational operators), [`render`] (SQL text), joined by [`compile`]; a write goes
+//! on through [`write`].
 
 use std::collections::BTreeMap;
 
@@ -17,6 +19,7 @@ pub mod resolve;
 mod schema;
 pub mod syntax;
 pub mod temporal;
+pub mod write;
 
 use std::fmt;
 
@@ -84,8 +87,10 @@ pub struct Options {
 /// every parameter of the program to its value and raises the error of the first that fails,
 /// running nothing ([`ParameterCheck::violation`]); the SQL does not repeat these checks. Then it
 /// runs the steps in order, inside one savepoint that it releases when every step succeeded and
-/// rolls back otherwise. New kinds of step will come (writes, searches), so a runner refuses a
-/// step, or a parameter check, that it does not know.
+/// rolls back otherwise. A program that writes ([`Access::Write`]) also needs the write lock
+/// before its first step: outside a transaction block, the runner begins one with `BEGIN
+/// IMMEDIATE` and commits it. New kinds of step will come, so a runner refuses a step, or a
+/// parameter check, that it does not know.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
@@ -109,6 +114,11 @@ pub enum Step {
     /// has the same keys, a full-text or vector index without its extension, and a `DROP` of
     /// what the record does not hold.
     Check { sql: String, binds: Vec<plan::Bind> },
+    /// Insert the nodes of one `CREATE`, row by row, with [`write::create`].
+    Create(write::Create),
+    /// Run `sql`, which takes no values; the first column of each row is a notice of the
+    /// result.
+    Notice { sql: String },
 }
 
 /// The start of the code of a [`Step::Check`] row that refuses rather than fails:
@@ -124,6 +134,9 @@ pub enum Access {
     /// Creates or drops indexes, search tables, and triggers, and writes the record: `Execute`
     /// steps, after the `Check` steps that may stop them, and no rows come back.
     Schema,
+    /// Writes rows of the mapped tables ([`write`]): `Check`, `Execute`, `Create`, and
+    /// `Notice` steps, and a `Query` when the statement has a `RETURN`.
+    Write,
 }
 
 /// A parameter the query reads, whether it is sent as JSON text (a list or a map), and the check
@@ -230,7 +243,7 @@ pub struct Program {
     pub notes: Vec<resolve::Notice>,
 }
 
-/// Compile one Cypher read, or one schema command (`CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT
+/// Compile one Cypher read, one write (`CREATE` of nodes), or one schema command (`CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT
 /// EXISTS`, `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE`, `DROP INDEX`, `DROP
 /// CONSTRAINT`), against a mapping. A caller that runs schema commands reads the record into
 /// the mapping first ([`mapping::Mapping::record`]), so that a `DROP` and a search find what the
@@ -262,6 +275,13 @@ pub fn compile_with_types(
         syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
     };
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;
+    if tree
+        .clauses
+        .iter()
+        .any(|c| matches!(c, syntax::ast::Clause::Create(_)))
+    {
+        return write::compile(query, &bound, mapping, dialect);
+    }
     let planned = plan::plan(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
     let parameters = bound

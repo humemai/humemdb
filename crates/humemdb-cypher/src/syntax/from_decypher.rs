@@ -25,7 +25,10 @@ pub(super) enum Refusal {
 
 type R<T> = Result<T, Refusal>;
 
-const WRITE_FIX: Option<&str> = Some("writes are not built yet; write to the mapped table in SQL");
+const WRITE_FIX: Option<&str> = Some(
+    "of the writes, only CREATE of nodes is built; write to the mapped table in SQL, in the same transaction if you like",
+);
+const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
 
 fn sp(s: decypher::Span) -> Span {
     Span::new(s.start, s.end)
@@ -650,7 +653,13 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
                     out.push(reading(r)?);
                 }
                 if let Some(u) = part.updating_clauses.first() {
-                    return Err(updating(u));
+                    // the clause's own refusal where it is not built, else what follows it
+                    return Err(match write(u) {
+                        Err(refusal) => refusal,
+                        Ok(_) => {
+                            Refusal::Feature("write.multipart", sp(w_span(u)), Some(MULTIPART_FIX))
+                        }
+                    });
                 }
                 let w = &part.with;
                 out.push(Clause::With(projection(
@@ -687,14 +696,68 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             )?));
             Ok(())
         }
-        dq::SinglePartBody::Updating { updating: u, .. } => Err(match u.first() {
-            Some(u) => updating(u),
-            None => Refusal::NotOpenCypher("a query without RETURN", Span::default()),
-        }),
+        dq::SinglePartBody::Updating {
+            updating: u,
+            return_clause,
+        } => {
+            if u.is_empty() {
+                return Err(Refusal::NotOpenCypher(
+                    "a query without RETURN",
+                    Span::default(),
+                ));
+            }
+            for clause in u {
+                out.push(write(clause)?);
+            }
+            if let Some(r) = return_clause {
+                out.push(Clause::Return(projection(
+                    r.distinct,
+                    r.star,
+                    &r.items,
+                    r.order.as_ref(),
+                    r.skip.as_ref(),
+                    r.limit.as_ref(),
+                    None,
+                    r.span,
+                )?));
+            }
+            Ok(())
+        }
         dq::SinglePartBody::Finish(_) => Err(Refusal::NotOpenCypher(
             "FINISH is not openCypher; end the read with RETURN",
             Span::default(),
         )),
+    }
+}
+
+/// A writing clause that is built: `CREATE` of nodes. Every other one is refused.
+fn write(u: &dq::UpdatingClause) -> R<Clause> {
+    let dq::UpdatingClause::Create(c) = u else {
+        return Err(updating(u));
+    };
+    if c.pattern
+        .parts
+        .iter()
+        .any(|p| has_chain(&p.anonymous.element))
+    {
+        return Err(updating(u));
+    }
+    Ok(Clause::Create(Create {
+        patterns: c
+            .pattern
+            .parts
+            .iter()
+            .map(pattern_part)
+            .collect::<R<Vec<_>>>()?,
+        span: sp(c.span),
+    }))
+}
+
+/// Where a `CREATE` of nodes is.
+fn w_span(u: &dq::UpdatingClause) -> decypher::Span {
+    match u {
+        dq::UpdatingClause::Create(c) => c.span,
+        _ => decypher::Span::default(),
     }
 }
 

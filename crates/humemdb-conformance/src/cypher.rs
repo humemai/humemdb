@@ -12,18 +12,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use humemdb_cypher::mapping::{
-    End, Mapping, NodeSource, Property, RECORD_READ, RECORD_TABLE, Recorded, RelationshipOrigin,
-    RelationshipSource, SearchIndex, SearchKind, Similarity, ValueType,
+    End, FACTS_READ, FactRow, Mapping, NodeSource, Property, RECORD_READ, RECORD_TABLE, Recorded,
+    RelationshipOrigin, RelationshipSource, SearchIndex, SearchKind, Similarity, ValueType,
 };
+use humemdb_cypher::plan::Bind;
 use humemdb_cypher::resolve::Type;
 use humemdb_cypher::syntax::ast;
+use humemdb_cypher::write::Stopped;
 use humemdb_cypher::{
-    Access, CheckedValue, Dialect, Error, Options, REFUSAL_PREFIX, Step, compile_with_types,
+    Access, CheckedValue, Dialect, Error, Options, Program, REFUSAL_PREFIX, Step,
+    compile_with_types,
 };
 use rusqlite::Connection;
 use rusqlite::types::{Value as Sql, ValueRef};
 use serde_json::{Map, Value};
 
+use crate::writes::Counters;
 use crate::{Case, Fixture, Response, Subject};
 
 /// The compiler of `humemdb-cypher`, on SQLite.
@@ -239,6 +243,7 @@ impl Uses {
                     m.where_clause.iter().for_each(|w| u.expr(w));
                 }
                 ast::Clause::Unwind(w) => u.expr(&w.expression),
+                ast::Clause::Create(c) => c.patterns.iter().for_each(|p| u.path(p)),
                 ast::Clause::Call(c) => {
                     c.arguments.iter().for_each(|a| u.expr(a));
                     c.where_clause.iter().for_each(|w| u.expr(w));
@@ -638,6 +643,28 @@ impl Compiler {
         ad: &Adapted,
         db: &Connection,
     ) -> Response {
+        let (program, id_columns) = match self.compiled(statement, params, ad) {
+            Ok(compiled) => compiled,
+            Err(response) => return response,
+        };
+        match program.access {
+            Access::Schema => execute(db, &program.steps),
+            Access::Write => match write(&program, params, ad, db, &id_columns) {
+                Ok((columns, rows, _)) => Response::Rows { columns, rows },
+                Err(response) => response,
+            },
+            _ => self.read(&program, params, ad, db, &id_columns),
+        }
+    }
+
+    /// The program of a statement, with its parameters checked, and which columns of its
+    /// result are ids; else the response that ends it here.
+    pub(crate) fn compiled(
+        &self,
+        statement: &str,
+        params: &Value,
+        ad: &Adapted,
+    ) -> Result<(Program, Vec<usize>), Response> {
         let mut id_columns = Vec::new();
         if let Ok(tree) = humemdb_cypher::syntax::parse(statement) {
             if let Some(ast::Clause::Return(p)) = tree.clauses.last() {
@@ -658,10 +685,10 @@ impl Compiler {
                 .find(|x| ad.left_out_labels.contains(*x) || ad.left_out_types.contains(*x));
             let open = u.untyped && !ad.left_out_types.is_empty();
             if named.is_some() || open {
-                return Response::Refused {
+                return Err(Response::Refused {
                     feature: LEFT_OUT_FEATURE.into(),
                     fix: LEFT_OUT_FIX.into(),
-                };
+                });
             }
         }
         let types = parameter_types(params);
@@ -674,36 +701,36 @@ impl Compiler {
         ) {
             Ok(p) => p,
             Err(Error::Unsupported(u)) => {
-                return Response::Refused {
+                return Err(Response::Refused {
                     feature: u.feature.into(),
                     fix: u.fix.unwrap_or_default().into(),
-                };
+                });
             }
             Err(Error::Syntax(e)) => {
-                return Response::Error {
+                return Err(Response::Error {
                     class: "SyntaxError".into(),
                     message: e.to_string(),
-                };
+                });
             }
             Err(Error::Semantic(e)) => {
-                return Response::Error {
+                return Err(Response::Error {
                     class: e.code.into(),
                     message: e.message,
-                };
+                });
             }
             Err(e) => {
-                return Response::Error {
+                return Err(Response::Error {
                     class: "Mapping".into(),
                     message: e.to_string(),
-                };
+                });
             }
         };
         for p in &program.parameters {
             if params.get(&p.name).is_none() {
-                return Response::Error {
+                return Err(Response::Error {
                     class: "ParameterMissing".into(),
                     message: format!("expected parameter(s): {}", p.name),
-                };
+                });
             }
         }
         // the checks of the parameters come before any step, as the crate docs ask of a runner
@@ -716,15 +743,23 @@ impl Compiler {
                 None => CheckedValue::Other,
             };
             if let Some((code, message)) = check.violation(&p.name, value) {
-                return Response::Error {
+                return Err(Response::Error {
                     class: code.rsplit('.').next().unwrap_or_default().into(),
                     message,
-                };
+                });
             }
         }
-        if program.access == Access::Schema {
-            return execute(db, &program.steps);
-        }
+        Ok((program, id_columns))
+    }
+
+    fn read(
+        &self,
+        program: &Program,
+        params: &Value,
+        ad: &Adapted,
+        db: &Connection,
+        id_columns: &[usize],
+    ) -> Response {
         // a search starts with checks, run inside the savepoint a runner opens (which also makes
         // a vec1 search see the rows its own transaction wrote)
         let _ = db.execute_batch("SAVEPOINT humemdb_program");
@@ -761,7 +796,7 @@ impl Compiler {
                 }
             }
         }
-        let response = self.query(&program, params, ad, db, &id_columns);
+        let response = self.query(program, params, ad, db, id_columns);
         release();
         response
     }
@@ -818,6 +853,224 @@ impl Compiler {
     }
 }
 
+/// Make a mapping ready for the database it is used on, as HumemDB does: the record of the
+/// schema commands, the collation of each compared column, and the facts of each node table.
+pub fn prepare(ad: &mut Adapted, db: &Connection) -> Result<(), Response> {
+    let failed = |e: rusqlite::Error, sql: &str| Response::Error {
+        class: "SQLite".into(),
+        message: format!("{e} in {sql}"),
+    };
+    ad.mapping
+        .record(read_record(db).map_err(|e| failed(e, RECORD_READ))?);
+    for (table, column) in ad.mapping.compared_columns() {
+        let name = db
+            .column_metadata(None, table.as_str(), column.as_str())
+            .ok()
+            .and_then(|(_, collation, ..)| collation)
+            .map(|c| c.to_string_lossy().into_owned());
+        ad.mapping.collate(&table, &column, name.as_deref());
+    }
+    let tables: Vec<String> = ad.mapping.nodes.iter().map(|n| n.table.clone()).collect();
+    for table in tables {
+        let rows = || -> rusqlite::Result<Vec<FactRow>> {
+            db.prepare(FACTS_READ)?
+                .query_map([&table], |r| {
+                    Ok(FactRow {
+                        what: r.get(0)?,
+                        name: r.get(1)?,
+                        first: r.get(2)?,
+                        second: r.get(3)?,
+                        third: r.get(4)?,
+                        text: r.get(5)?,
+                    })
+                })?
+                .collect()
+        };
+        let rows = rows().map_err(|e| failed(e, FACTS_READ))?;
+        ad.mapping.describe(&table, rows);
+    }
+    Ok(())
+}
+
+/// What a write returned: its columns, rows, and counters.
+pub(crate) type Written = (Vec<String>, Vec<Vec<Value>>, Counters);
+
+/// Run the program of a write as a runner does: in a transaction of its own that takes the
+/// write lock first, unless one is open, and in a savepoint that a failure rolls back.
+pub(crate) fn write(
+    program: &Program,
+    params: &Value,
+    ad: &Adapted,
+    db: &Connection,
+    id_columns: &[usize],
+) -> Result<Written, Response> {
+    let failed = |e: rusqlite::Error| write_error(&e, "the transaction");
+    let own = db.is_autocommit();
+    if own {
+        db.execute_batch("BEGIN IMMEDIATE").map_err(failed)?;
+    }
+    db.execute_batch("SAVEPOINT humemdb_program")
+        .map_err(failed)?;
+    let out = write_steps(program, params, ad, db, id_columns).and_then(|written| {
+        db.execute_batch("RELEASE humemdb_program")
+            .map_err(failed)?;
+        if own {
+            db.execute_batch("COMMIT").map_err(failed)?;
+        }
+        Ok(written)
+    });
+    if out.is_err() {
+        // each fails where there is nothing left to undo
+        let _ = db.execute_batch("ROLLBACK TO humemdb_program; RELEASE humemdb_program");
+        if own && !db.is_autocommit() {
+            db.execute_batch("ROLLBACK").map_err(failed)?;
+        }
+    }
+    out
+}
+
+/// A table's constraint is Neo4j's `ConstraintValidationFailed`.
+fn write_error(e: &rusqlite::Error, sql: &str) -> Response {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Response::Error {
+                class: "ConstraintValidationFailed".into(),
+                message: e.to_string(),
+            }
+        }
+        e => sqlite_error(e, sql),
+    }
+}
+
+fn write_steps(
+    program: &Program,
+    params: &Value,
+    ad: &Adapted,
+    db: &Connection,
+    id_columns: &[usize],
+) -> Result<Written, Response> {
+    let values = |binds: &[Bind]| -> Vec<Sql> {
+        binds
+            .iter()
+            .map(|b| bind(&params[&b.parameter], b.json))
+            .collect()
+    };
+    let mut rows = Vec::new();
+    let mut counters = Counters::default();
+    for step in &program.steps {
+        match step {
+            Step::Check { sql, binds } => {
+                let row = db
+                    .prepare(sql)
+                    .and_then(|mut st| {
+                        st.query_map(rusqlite::params_from_iter(values(binds)), |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        })?
+                        .next()
+                        .transpose()
+                    })
+                    .map_err(|e| sqlite_error(&e, sql))?;
+                if let Some((code, message)) = row {
+                    return Err(stopped_by(code, message));
+                }
+            }
+            Step::Execute { sql, binds } => {
+                db.execute(sql, rusqlite::params_from_iter(values(binds)))
+                    .map_err(|e| write_error(&e, sql))?;
+            }
+            Step::Create(create) => {
+                let done =
+                    humemdb_cypher::write::create(&mut Host(db), create).map_err(|e| match e {
+                        Stopped::Insert { error, .. } | Stopped::Failed(error) => {
+                            write_error(&error, "CREATE")
+                        }
+                        Stopped::Refused { feature, fix } => Response::Refused {
+                            feature: feature.into(),
+                            fix,
+                        },
+                    })?;
+                counters.nodes_created += done.counters.nodes_created;
+                counters.properties_set += done.counters.properties_set;
+            }
+            Step::Notice { sql } => {
+                db.prepare(sql)
+                    .and_then(|mut st| st.exists([]))
+                    .map_err(|e| sqlite_error(&e, sql))?;
+            }
+            Step::Query { sql, binds } => {
+                let mut run = || -> rusqlite::Result<()> {
+                    let mut st = db.prepare(sql)?;
+                    let mut found = st.query(rusqlite::params_from_iter(values(binds)))?;
+                    while let Some(row) = found.next()? {
+                        let mut r = Vec::new();
+                        for (i, c) in program.columns.iter().enumerate() {
+                            r.push(ad.decode(row.get_ref(i)?, &c.ty));
+                        }
+                        for &i in id_columns {
+                            r[i] = ad.fixture_id(std::mem::take(&mut r[i]));
+                        }
+                        rows.push(r);
+                    }
+                    Ok(())
+                };
+                run().map_err(|e| sqlite_error(&e, sql))?;
+            }
+            other => {
+                return Err(Response::Error {
+                    class: "Program".into(),
+                    message: format!("a step this runner does not know: {other:?}"),
+                });
+            }
+        }
+    }
+    let columns = program.columns.iter().map(|c| c.name.clone()).collect();
+    Ok((columns, rows, counters))
+}
+
+/// The connection that a `CREATE` writes through.
+struct Host<'a>(&'a Connection);
+
+impl humemdb_cypher::write::Host for Host<'_> {
+    type Value = Sql;
+    type Error = rusqlite::Error;
+
+    fn rows(&mut self, sql: &str, binds: &[Sql]) -> rusqlite::Result<Vec<Vec<Sql>>> {
+        let mut st = self.0.prepare(sql)?;
+        let width = st.column_count();
+        let mut found = st.query(rusqlite::params_from_iter(binds.iter()))?;
+        let mut out = Vec::new();
+        while let Some(r) = found.next()? {
+            out.push(
+                (0..width)
+                    .map(|i| r.get(i))
+                    .collect::<rusqlite::Result<_>>()?,
+            );
+        }
+        Ok(out)
+    }
+
+    fn changes(&mut self) -> u64 {
+        self.0.changes()
+    }
+
+    fn integer(value: i64) -> Sql {
+        Sql::Integer(value)
+    }
+
+    fn as_integer(value: &Sql) -> Option<i64> {
+        match value {
+            Sql::Integer(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    fn is_null(value: &Sql) -> bool {
+        *value == Sql::Null
+    }
+}
+
 impl Subject for Compiler {
     fn name(&self) -> &str {
         "humemdb-cypher"
@@ -825,22 +1078,8 @@ impl Subject for Compiler {
 
     fn run(&mut self, case: &Case, fixture: &Fixture, db: &Connection) -> Response {
         let mut ad = adapt(&fixture.mapping);
-        match read_record(db) {
-            Ok(rows) => ad.mapping.record(rows),
-            Err(e) => {
-                return Response::Error {
-                    class: "SQLite".into(),
-                    message: format!("{e} in {RECORD_READ}"),
-                };
-            }
-        }
-        for (table, column) in ad.mapping.compared_columns() {
-            let name = db
-                .column_metadata(None, table.as_str(), column.as_str())
-                .ok()
-                .and_then(|(_, collation, ..)| collation)
-                .map(|c| c.to_string_lossy().into_owned());
-            ad.mapping.collate(&table, &column, name.as_deref());
+        if let Err(response) = prepare(&mut ad, db) {
+            return response;
         }
         self.answer(&case.statement, &case.params, &ad, db)
     }

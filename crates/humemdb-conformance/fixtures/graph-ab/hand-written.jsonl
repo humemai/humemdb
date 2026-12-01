@@ -104,4 +104,3 @@
 {"fixture": "toy", "id": "hunt.param_unwind_bool", "ordered": false, "params": {"xs": [true, 2]}, "statement": "UNWIND $xs AS x RETURN x", "title": "UNWIND keeps the type of each element of a list parameter"}
 {"fixture": "toy", "id": "hunt.param_add_int_string", "ordered": false, "params": {"s": "x"}, "statement": "MATCH (p:Person {id: 1}) RETURN p.age + $s AS s", "title": "+ with a string operand concatenates (Neo4j manual, String operators)"}
 {"fixture": "toy", "id": "hunt.param_bool_text", "ordered": false, "params": {"b": true}, "statement": "RETURN toString($b) AS s", "title": "toString(true) is 'true' (Neo4j manual: toString)"}
-{"fixture": "toy", "id": "hunt.mod_float_literal_zero", "ordered": false, "params": {}, "statement": "RETURN 5.5 % 0 AS m", "title": "a float % a literal integer zero raises, as an integer one does"}

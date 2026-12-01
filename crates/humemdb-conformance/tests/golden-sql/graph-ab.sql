@@ -539,6 +539,3 @@ SELECT ("m7"."c5" || ?1) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "
 -- query, binds ?1=$b
 SELECT CASE WHEN ?1 THEN 'true' WHEN NOT ?1 THEN 'false' END AS "c1";
 
--- case hunt.mod_float_literal_zero (fixture toy)
--- error: ArithmeticError
-

@@ -1,5 +1,10 @@
+import gc
+import subprocess
+import sys
 import threading
 import time
+
+import pytest
 
 import humemdb
 
@@ -164,3 +169,77 @@ def test_a_write_through_a_second_handle_does_not_wait_for_a_block_without_end(p
     assert isinstance(got[0], humemdb.OperationalError) and "end the block" in str(got[0]), got
     a.close()
     b.close()
+
+
+# Reads a file from another process, in a transaction that lasts until its stdin closes: no
+# checkpoint can move the WAL past what it reads.
+HOLD_READ = """
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("BEGIN")
+c.execute("SELECT count(*) FROM t").fetchone()
+print("reading", flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.mark.parametrize("block", [False, True], ids=["last handle", "last handle with a block"])
+def test_collecting_a_connection_does_not_hold_the_interpreter(path, block):
+    conn = humemdb.connect(path)
+    conn.execute("CREATE TABLE t(x BLOB)")
+    reader = subprocess.Popen(
+        [sys.executable, "-c", HOLD_READ, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert reader.stdout.readline() == "reading\n"
+        # a large WAL that the close of the last connection has to checkpoint
+        for _ in range(10):
+            conn.execute(
+                "INSERT INTO t WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c "
+                "WHERE i < 20) SELECT randomblob(1000000) FROM c"
+            )
+    finally:
+        reader.communicate(timeout=30)
+    if block:
+        conn.transaction().__enter__()
+        conn.execute("INSERT INTO t VALUES (randomblob(1000000))")
+    wal = path.with_name(path.name + "-wal")
+    size = wal.stat().st_size
+
+    gaps = []
+    stop = threading.Event()
+    ticking = threading.Event()
+
+    def tick():
+        last = time.monotonic()
+        while not stop.is_set():
+            ticking.set()
+            # this thread needs the interpreter lock after each sleep
+            time.sleep(0.005)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    thread = threading.Thread(target=tick)
+    thread.start()
+    ticking.wait(5)
+    time.sleep(0.05)
+    start = time.monotonic()
+    del conn
+    gc.collect()
+    took = time.monotonic() - start
+    time.sleep(0.05)
+    stop.set()
+    thread.join()
+    left = wal.stat().st_size if wal.exists() else 0
+    print(f"WAL {size} bytes before, {left} after; the drop took {took:.3f} s; longest stall {max(gaps):.3f} s")
+    # the drop closed the last connection, which checkpoints the WAL and removes it
+    assert size > 100_000_000 and left == 0
+    # held, the interpreter stands still for the whole drop; a short drop proves nothing either way
+    if took < 0.2:
+        pytest.skip(f"the drop took {took:.3f} s, too short to tell")
+    assert max(gaps) < took / 2, f"the interpreter stood still for {max(gaps):.2f} s of a {took:.2f} s drop"
+

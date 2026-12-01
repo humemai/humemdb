@@ -3164,6 +3164,13 @@ pub(crate) fn compile(
             tables.join(", ")
         ),
     });
+    for r in parts.iter().flat_map(Part::relationships) {
+        for notice in &r.notices {
+            if !steps.contains(notice) {
+                steps.push(notice.clone());
+            }
+        }
+    }
     steps.extend(removal.notices);
     steps.extend(removal.end);
     let mut binds: Vec<Bind> = planned.reading_binds.clone();

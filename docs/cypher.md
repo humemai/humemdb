@@ -140,6 +140,7 @@ print(memory.execute("SELECT * FROM remembers").fetchall())
 | A foreign key holds one relationship for each row at its start: its column is empty before | refused, where Neo4j would add a second relationship |
 | An edge table whose key or unique constraint allows one relationship for each pair, or each node, has none there yet | refused, where Neo4j would add a second one |
 | A `NOT NULL` foreign key of a new node: the node at its other end is bound, or created in an earlier pattern or the same `CREATE` | refused |
+| A column that a relationship over a foreign key fills, and that is also a property of the node, shows as that property | a notice names it |
 | Every created relationship is read back as one relationship between its two nodes, and no other row refers to a new node | refused: a trigger or a column that is not unique changed it |
 
 

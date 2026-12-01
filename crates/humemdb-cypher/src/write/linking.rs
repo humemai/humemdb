@@ -70,6 +70,8 @@ pub(super) struct Linked<'a> {
     pub values: Vec<Step>,
     /// The read-back, after the writes.
     pub read_back: Step,
+    /// What the result says of the write.
+    pub notices: Vec<Step>,
 }
 
 /// The columns of the end node `v` that hold its key, each with its held column.
@@ -331,6 +333,22 @@ impl<'a> Writer<'a> {
         columns: &[Written],
         created: &BTreeSet<VarId>,
     ) -> Result<Linked<'a>, Error> {
+        // a column of the foreign key that is also a property of its row
+        let notices = edge
+            .holder
+            .iter()
+            .flat_map(|&n| &self.m.nodes[n].properties)
+            .filter(|p| has(&edge.source.to.columns, &p.column))
+            .map(|p| {
+                let message = format!(
+                    "the column {} of the table {}, which holds the relationship {}, is also the property {} of the node: the relationship sets it",
+                    p.column, edge.table, edge.source.rel_type, p.name
+                );
+                Step::Notice {
+                    sql: format!("SELECT {}", text(&message)),
+                }
+            })
+            .collect();
         Ok(Linked {
             rel,
             table: edge.table.to_owned(),
@@ -339,6 +357,7 @@ impl<'a> Writer<'a> {
             schema: Vec::new(),
             values: Vec::new(),
             read_back: self.column_read_back(rel, edge, created)?,
+            notices,
         })
     }
 
@@ -636,6 +655,7 @@ impl<'a> Writer<'a> {
                 schema: Vec::new(),
                 values,
                 read_back,
+                notices: Vec::new(),
             },
         ))
     }

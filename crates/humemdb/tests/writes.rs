@@ -1390,6 +1390,11 @@ fn a_create_writes_relationships_of_both_kinds() {
         )
         .unwrap();
     assert_eq!(done.rows, vec![vec![Value::from(3)]]);
+    assert!(
+        done.notices.iter().any(|n| n.contains("column owner")),
+        "{:?}",
+        done.notices
+    );
     assert_eq!(created(&done), (1, 1));
     assert_eq!(done.counters.unwrap().properties_set, 1);
     // the node at the end is inserted first, wherever the pattern names it

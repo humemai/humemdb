@@ -142,7 +142,7 @@ map.floats	same answer	3 rows
 map.integer_into_float	refused with a named fix	write.create.node: a value of the property value, read under the key `value`, is not a float: pass a float, as 2.0 and not 2, since Neo4j would keep an integer here
 langchain.module.8-7	refused with a named fix	ext.load_csv: read the file in the host and send UNWIND $rows
 langchain-neo4j._build_delete_query.294	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
-langchain-neo4j._build_import_query.606	same error	SyntaxError
+langchain-neo4j._build_import_query.606	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 langchain-neo4j._get_rel_import_query.52	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 langchain-neo4j.from_existing_graph.1297	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 langchain-neo4j.module.18	same error	SyntaxError
@@ -168,13 +168,13 @@ mem0._add_entities.613	refused with a named fix	write.multipart: end the stateme
 mem0._delete_entities.423	same answer	1 rows
 mem0.delete_all.163	same answer	0 rows
 mem0.reset.741	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-neo4j-graphrag-python.db_cleaning_query.150	same error	SyntaxError
+neo4j-graphrag-python.db_cleaning_query.150	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
-neo4j-graphrag-python.upsert_relationship_query.129	same error	SyntaxError
+neo4j-graphrag-python.upsert_relationship_query.129	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
 atomic.create_last_row	same error	ConstraintValidationFailed
 atomic.merge_on_match_fails	refused with a named fix	write.set.property: the column id of city holds the key, which SET does not change: delete the row and create it again
 atomic.second_clause	same error	ConstraintValidationFailed

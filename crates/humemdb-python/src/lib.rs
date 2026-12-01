@@ -497,7 +497,7 @@ enum Hint {
 fn hint(t: &Type) -> Hint {
     match t {
         Type::Date => Hint::Date,
-        Type::DateTime => Hint::DateTime,
+        Type::DateTime | Type::LocalDateTime => Hint::DateTime,
         _ => Hint::Text,
     }
 }
@@ -517,7 +517,7 @@ fn temporal<'py>(py: Python<'py>, text: &str, h: Hint) -> PyResult<Bound<'py, Py
 }
 
 /// A HumemDB value as a Python value. `h` says how text reads, and `each` how the text items
-/// of a list read; a map `{"$date": text}` or `{"$datetime": text}` is a tagged date.
+/// of a list read; a map `{"$date": text}`, `{"$datetime": text}`, or `{"$localdatetime": text}` is tagged.
 fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound<'py, PyAny>> {
     Ok(match v {
         Value::Null => py.None().into_bound(py),
@@ -540,7 +540,9 @@ fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound
             if m.len() == 1 {
                 let tagged = match m.iter().next() {
                     Some((k, Value::Text(s))) if k == "$date" => Some((s, Hint::Date)),
-                    Some((k, Value::Text(s))) if k == "$datetime" => Some((s, Hint::DateTime)),
+                    Some((k, Value::Text(s))) if k == "$datetime" || k == "$localdatetime" => {
+                        Some((s, Hint::DateTime))
+                    }
                     _ => None,
                 };
                 if let Some((s, h)) = tagged {
@@ -623,6 +625,7 @@ fn declared<'py>(m: &Bound<'py, PyAny>) -> PyResult<Mapping> {
                 "json" => ValueType::Json,
                 "date" => ValueType::Date,
                 "datetime" => ValueType::DateTime,
+                "localdatetime" => ValueType::LocalDateTime,
                 _ => return Err(bad(&format!("unknown type {ty:?} of property {name:?}"))),
             };
             properties.push(Property {

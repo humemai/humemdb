@@ -112,8 +112,22 @@ def sql_literal(v):
     if isinstance(v, str):
         return "'" + v.replace("'", "''") + "'"
     if temporal_tag(v):
-        return sql_literal(v.iso_format())
+        return sql_literal(column_text(v))
     return sql_literal(json.dumps(plain_json(v), ensure_ascii=False))
+
+
+def column_text(v):
+    """A temporal value as a mapped column holds it: a date as YYYY-MM-DD, a datetime in UTC and a
+    local datetime as isoformat() writes them, with six fraction digits or none."""
+    tag = temporal_tag(v)
+    if tag == "datetime":
+        native = v.to_native()
+        assert v.nanosecond % 1000 == 0, v
+        return native.astimezone(dt.timezone.utc).isoformat()
+    if tag == "localdatetime":
+        assert v.nanosecond % 1000 == 0, v
+        return v.to_native().isoformat()
+    return v.iso_format()
 
 
 def plain_json(v):

@@ -69,7 +69,7 @@ Rows are lists of values in the order of `columns`, in JSON with tags for what J
 
 ## Mapping
 
-`mapping.json` describes how the fixture's tables are a graph, in the harness's own form; an adapter turns it into the compiler's mapping.
+`mapping.json` describes how the fixture's tables are a graph, in the harness's own form; an adapter turns it into the compiler's mapping. A `date`, `datetime`, or `localdatetime` column holds the standard form of `humemdb_cypher::temporal` (the recorder writes it), and opening a fixture creates the index that a comparison of the column asks for. Answers compare datetimes by value and offset, whatever the number of zero fraction digits.
 
 ```json
 {"nodes": [{"table": "person", "labels": ["Person"], "key": ["id"],

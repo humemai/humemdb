@@ -30,7 +30,11 @@ pub enum Type {
     String,
     Bytes,
     Date,
+    /// A date and time with an offset.
     DateTime,
+    /// A date and time without one: Cypher never finds it equal to, or orders it against, a
+    /// [`Type::DateTime`].
+    LocalDateTime,
     /// A list or a map whose shape the mapping does not give.
     Json,
     List(Box<Type>),
@@ -53,6 +57,7 @@ impl Type {
             ValueType::Json => Type::Json,
             ValueType::Date => Type::Date,
             ValueType::DateTime => Type::DateTime,
+            ValueType::LocalDateTime => Type::LocalDateTime,
             // read only through a refusal (the planner's `no_point`)
             ValueType::Point => Type::Any,
         }
@@ -97,7 +102,7 @@ impl Type {
     }
 
     pub(crate) fn is_temporal(&self) -> bool {
-        matches!(self, Type::Date | Type::DateTime)
+        matches!(self, Type::Date | Type::DateTime | Type::LocalDateTime)
     }
 
     fn is_number(&self) -> bool {
@@ -1738,7 +1743,7 @@ impl Resolver<'_> {
                 Err(self.refuse(
                     "read.where",
                     span,
-                    "compare a date with a date and a datetime with a datetime: pass a date or datetime parameter value, not text",
+                    "compare a date with a date and a datetime with a datetime: pass a date or datetime parameter value, not text; a datetime property takes a datetime with an offset, a localdatetime property one without",
                 ))
             }
             B::Lt | B::Le | B::Gt | B::Ge if ta.disjoint(&tb) => Err(self.refuse(
@@ -2004,6 +2009,14 @@ impl Resolver<'_> {
                     &t,
                     &format!("convert it, as in {}(toString(x))", name.text),
                     span,
+                ));
+            }
+            if f == Func::ToString && t.is_temporal() {
+                // Cypher writes `Z` for the offset zero, and the column holds `+00:00`
+                return Err(self.refuse(
+                    "read.functions.scalar",
+                    span,
+                    "return the date or datetime itself, and format it in the host",
                 ));
             }
             if f == Func::Abs && not_number(&t) {

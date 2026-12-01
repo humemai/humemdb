@@ -19,6 +19,7 @@ use crate::resolve::{
     UnaryOp, VarId, VarKind,
 };
 use crate::syntax::{self, Span};
+use crate::temporal::Form;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -247,7 +248,8 @@ pub struct Planned {
     pub binds: Vec<Bind>,
     pub columns: Vec<(String, Type)>,
     /// Checks to run before the query, without binds: a row is the Neo4j code and the message
-    /// of the error to raise (a search index whose table or extension is missing).
+    /// of the error to raise (a temporal column that a comparison reads and that may hold
+    /// another form, a search index whose table or extension is missing).
     pub checks: Vec<String>,
 }
 
@@ -342,6 +344,8 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         cols: BTreeMap::new(),
         tagged: BTreeSet::new(),
         stand_ins: BTreeMap::new(),
+        origins: BTreeMap::new(),
+        compared: BTreeSet::new(),
     };
     let mut plan = p.run()?;
     crate::prune::last(&mut plan);
@@ -355,6 +359,10 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         .collect();
     crate::prune::same_row(&mut plan, &keys);
     let mut checks = Vec::new();
+    // a comparison reads a temporal column only in its standard form (#211)
+    for (table, column, form) in &p.compared {
+        checks.extend(crate::temporal::checks(table, column, *form));
+    }
     for c in &bound.clauses {
         if let Clause::Search(s) = c {
             for sql in search_checks(&mapping.search[s.index]) {
@@ -488,6 +496,23 @@ struct Planner<'a> {
     tagged: BTreeSet<VarId>,
     /// Node aliases whose key a relationship row holds under an enforced reference.
     stand_ins: crate::prune::StandIns,
+    /// The temporal columns that a value variable's value may come from.
+    origins: BTreeMap<VarId, Columns>,
+    /// The temporal columns that a comparison, an order, or a grouping reads.
+    compared: Columns,
+}
+
+/// Temporal columns: table, column, and the form it holds.
+type Columns = BTreeSet<(String, String, Form)>;
+
+/// The form that a column of this value type holds.
+fn temporal_form(t: ValueType) -> Option<Form> {
+    match t {
+        ValueType::Date => Some(Form::Date),
+        ValueType::DateTime => Some(Form::DateTime),
+        ValueType::LocalDateTime => Some(Form::LocalDateTime),
+        _ => None,
+    }
 }
 
 impl Planner<'_> {
@@ -598,10 +623,119 @@ impl Planner<'_> {
         }
     }
 
+    /// The temporal columns that hold properties of a node or relationship variable, all of
+    /// them or those named `only`.
+    fn columns_of(&self, v: VarId, only: Option<&str>, out: &mut Columns) {
+        let (nodes, rels): (Vec<usize>, Vec<usize>) = match &self.b.vars[v].kind {
+            VarKind::Node { .. } => (self.sources(v).to_vec(), Vec::new()),
+            VarKind::Relationship { .. } => (Vec::new(), self.sources(v).to_vec()),
+            VarKind::Value(_) => {
+                // a value that may hold a node, as collect(n) does, keeps its columns
+                out.extend(self.origins.get(&v).into_iter().flatten().cloned());
+                return;
+            }
+        };
+        let tables = nodes
+            .iter()
+            .map(|&i| (&self.m.nodes[i].table, &self.m.nodes[i].properties))
+            .chain(rels.iter().map(|&i| {
+                let r = &self.m.relationships[i];
+                let (RelationshipOrigin::Table { table, .. }
+                | RelationshipOrigin::ForeignKey { table }) = &r.origin;
+                (table, &r.properties)
+            }));
+        for (table, properties) in tables {
+            for p in properties {
+                if let Some(form) = temporal_form(p.value_type)
+                    && only.is_none_or(|name| name == p.name)
+                {
+                    out.insert((table.clone(), p.column.clone(), form));
+                }
+            }
+        }
+    }
+
+    /// The temporal columns that the value of `e` may come from. More than needed costs a check
+    /// that passes on a column in its standard form; fewer would compare another form.
+    fn origin(&self, e: &Expr, out: &mut Columns) {
+        match e {
+            Expr::Null
+            | Expr::Bool(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::Param(..) => {}
+            Expr::List(xs) => xs.iter().for_each(|x| self.origin(x, out)),
+            Expr::Map(es) => es.iter().for_each(|(_, x)| self.origin(x, out)),
+            // a node or relationship by itself compares by its id
+            Expr::Var(v) => {
+                out.extend(self.origins.get(v).into_iter().flatten().cloned());
+            }
+            Expr::Prop(v, name) => self.columns_of(*v, Some(name), out),
+            Expr::Field(base, _) => self.origin(base, out),
+            Expr::Index(a, b) | Expr::Binary(_, a, b) => {
+                self.origin(a, out);
+                self.origin(b, out);
+            }
+            Expr::Unary(_, x) | Expr::IsNull(_, x) => self.origin(x, out),
+            Expr::Call(Func::Properties, args) => {
+                for a in args {
+                    if let Expr::Var(v) = a {
+                        self.columns_of(*v, None, out);
+                    }
+                }
+            }
+            Expr::Call(_, args) => args.iter().for_each(|x| self.origin(x, out)),
+            // a count is a number
+            Expr::Agg(Agg::Count, ..) => {}
+            Expr::Agg(_, _, arg) => {
+                if let Some(x) = arg {
+                    self.origin(x, out);
+                }
+            }
+            Expr::Case(subject, branches, otherwise) => {
+                for x in subject.iter().chain(otherwise.iter()) {
+                    self.origin(x, out);
+                }
+                for (w, t) in branches {
+                    self.origin(w, out);
+                    self.origin(t, out);
+                }
+            }
+            // true or false; its own comparisons are noted where they are planned
+            Expr::Exists(..) => {}
+            Expr::MapProjection(v, all, entries) => {
+                if *all {
+                    self.columns_of(*v, None, out);
+                }
+                entries.iter().for_each(|(_, x)| self.origin(x, out));
+            }
+        }
+    }
+
+    /// Note that `e` is compared, ordered, or grouped by. A value that is of one temporal form
+    /// on some rows and of another on others is refused: Cypher does not order the two by their
+    /// text.
+    fn compare(&mut self, e: &Expr) -> Result<(), Error> {
+        let mut out = Columns::new();
+        self.origin(e, &mut out);
+        let forms: BTreeSet<Form> = out.iter().map(|(_, _, f)| *f).collect();
+        if forms.len() > 1
+            && (matches!(e, Expr::Case(..)) || self.b.type_of(self.m, e) == Type::Any)
+        {
+            return Err(self.refuse(
+                "read.temporal",
+                "compare values of one temporal type: this one is a date, a datetime, or a local datetime depending on the row",
+            ));
+        }
+        self.compared.extend(out);
+        Ok(())
+    }
+
     fn has_temporal(&self, v: VarId) -> bool {
         self.source_properties(v)
             .iter()
-            .any(|p| matches!(p.value_type, ValueType::Date | ValueType::DateTime))
+            .any(|p| temporal_form(p.value_type).is_some())
     }
 
     /// Inside a map a date or datetime is tagged with its type (see `tagged`), which needs one
@@ -610,9 +744,9 @@ impl Planner<'_> {
     fn one_temporal_type(&self, v: VarId) -> Result<(), Error> {
         let props = self.source_properties(v);
         for (name, t) in self.b.properties(self.m, v) {
-            let temporal = props.iter().any(|p| {
-                p.name == name && matches!(p.value_type, ValueType::Date | ValueType::DateTime)
-            });
+            let temporal = props
+                .iter()
+                .any(|p| p.name == name && temporal_form(p.value_type).is_some());
             if t == Type::Any && temporal {
                 return Err(self.refuse(
                     "read.functions.graph",
@@ -625,7 +759,7 @@ impl Planner<'_> {
 
     /// Whether a value may be or hold a map with a tagged date or datetime in it.
     fn tagged_inside(&self, e: &Expr) -> bool {
-        let temporal = |x: &Expr| matches!(self.b.type_of(self.m, x), Type::Date | Type::DateTime);
+        let temporal = |x: &Expr| self.b.type_of(self.m, x).is_temporal();
         match e {
             Expr::Map(es) => es.iter().any(|(_, x)| temporal(x) || self.tagged_inside(x)),
             Expr::MapProjection(v, all, es) => {
@@ -656,15 +790,15 @@ impl Planner<'_> {
     /// literal), only a key that is or holds a date or datetime is refused, so
     /// `properties(n).name` reads as usual when `n` has a date property too.
     fn no_tagged_read(&self, base: &Expr, key: &str) -> Result<(), Error> {
-        let temporal = |x: &Expr| matches!(self.b.type_of(self.m, x), Type::Date | Type::DateTime);
+        let temporal = |x: &Expr| self.b.type_of(self.m, x).is_temporal();
         let entry = |es: &[(String, Expr)]| {
             es.iter()
                 .any(|(k, x)| k == key && (temporal(x) || self.tagged_inside(x)))
         };
         let prop = |v: VarId| {
-            self.source_properties(v).iter().any(|p| {
-                p.name == key && matches!(p.value_type, ValueType::Date | ValueType::DateTime)
-            })
+            self.source_properties(v)
+                .iter()
+                .any(|p| p.name == key && temporal_form(p.value_type).is_some())
         };
         let tagged = match base {
             Expr::Call(Func::Properties, args) => match args.as_slice() {
@@ -723,6 +857,9 @@ impl Planner<'_> {
                     if self.tagged_inside(list) {
                         self.tagged.insert(*var);
                     }
+                    let mut from = Columns::new();
+                    self.origin(list, &mut from);
+                    self.origins.insert(*var, from);
                     let list = self.list(list)?;
                     let alias = self.name("u");
                     self.cols.insert(*var, Layout::value(col(&alias, "value")));
@@ -1379,6 +1516,13 @@ impl Planner<'_> {
         let mut group_by = Vec::new();
         let mut outs: Vec<(VarId, Layout)> = Vec::new();
         for it in &p.items {
+            let mut from = Columns::new();
+            self.origin(&it.expr, &mut from);
+            // the rows are told apart by this value
+            if p.distinct || (p.aggregating && !it.aggregate) {
+                self.compare(&it.expr)?;
+            }
+            self.origins.entry(it.var).or_default().extend(from);
             match (&it.expr, &self.b.vars[it.var].kind) {
                 (Expr::Var(old), VarKind::Node { .. } | VarKind::Relationship { .. }) => {
                     let mut pairs = vec![(*old, it.var)];
@@ -1424,6 +1568,7 @@ impl Planner<'_> {
         }
         let mut keys = Vec::new();
         for (e, d) in &p.order_by {
+            self.compare(e)?;
             let v = self.value(e)?;
             if matches!(self.b.type_of(self.m, e), Type::Any | Type::Json) {
                 keys.push((type_rank(v.clone()), *d));
@@ -1565,7 +1710,7 @@ impl Planner<'_> {
     /// A value of a map entry: as inside a list, with a date or datetime tagged with its type.
     fn entry(&mut self, e: &Expr) -> Result<SExpr, Error> {
         let t = self.b.type_of(self.m, e);
-        if matches!(t.element(), Type::Date | Type::DateTime) {
+        if t.element().is_temporal() {
             return Err(self.refuse(
                 "read.map_list",
                 "return the list of dates or datetimes as a column of its own; inside a map only a single date or datetime keeps its type",
@@ -1573,7 +1718,7 @@ impl Planner<'_> {
         }
         let s = self.json(e)?;
         Ok(match t {
-            Type::Date | Type::DateTime => tagged(s, &t),
+            Type::Date | Type::DateTime | Type::LocalDateTime => tagged(s, &t),
             _ => s,
         })
     }
@@ -1648,6 +1793,12 @@ impl Planner<'_> {
             Expr::Call(f, args) => self.call(*f, args)?,
             Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
             Expr::Case(subject, branches, otherwise) => {
+                if let Some(s) = subject {
+                    self.compare(s)?;
+                    for (w, _) in branches {
+                        self.compare(w)?;
+                    }
+                }
                 let subject = subject
                     .as_ref()
                     .map(|s| self.value(s).map(Box::new))
@@ -1695,6 +1846,10 @@ impl Planner<'_> {
     fn binary(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
         use BinaryOp as B;
         let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
+        if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::In) {
+            self.compare(a)?;
+            self.compare(b)?;
+        }
         if op == B::In {
             let x = self.value(a)?;
             return Ok(match b {
@@ -1728,8 +1883,10 @@ impl Planner<'_> {
                     let keep = match ta {
                         // a date or a datetime is JSON text, as a string is: only a list of
                         // the same type can hold an equal element
-                        Type::Date | Type::DateTime if te != ta => Some("'null'"),
-                        Type::String if matches!(te, Type::Date | Type::DateTime) => Some("'null'"),
+                        Type::Date | Type::DateTime | Type::LocalDateTime if te != ta => {
+                            Some("'null'")
+                        }
+                        Type::String if te.is_temporal() => Some("'null'"),
                         Type::Integer | Type::Float
                             if !matches!(te, Type::Integer | Type::Float) =>
                         {
@@ -1935,6 +2092,9 @@ impl Planner<'_> {
         let Some(x) = arg else {
             return Ok(agg(SqlAgg::Count, None, None));
         };
+        if distinct || matches!(a, Agg::Min | Agg::Max) {
+            self.compare(x)?;
+        }
         Ok(match a {
             Agg::Count => agg(SqlAgg::Count, Some(self.value(x)?), None),
             // sum() of no rows is 0 in Cypher and null in SQL
@@ -2016,12 +2176,13 @@ fn type_rank(e: SExpr) -> SExpr {
 }
 
 /// A value as it goes into a JSON list or map: JSON text marked as JSON, booleans as JSON.
-/// A value inside a map: a date as `{"$date": text}` and a datetime as `{"$datetime": text}`,
-/// since a map has no other place for their type, and null as null; anything else as `as_json`.
+/// A value inside a map: a date as `{"$date": text}`, a datetime as `{"$datetime": text}`, and
+/// a local datetime as `{"$localdatetime": text}`, since a map has no other place for their type, and null as null; anything else as `as_json`.
 fn tagged(e: SExpr, t: &Type) -> SExpr {
     let tag = match t {
         Type::Date => "$date",
         Type::DateTime => "$datetime",
+        Type::LocalDateTime => "$localdatetime",
         t => return as_json(e, t),
     };
     SExpr::Call(

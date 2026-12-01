@@ -1,7 +1,9 @@
 //! Values in and out of a [`crate::Connection`].
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use humemdb_cypher::temporal;
 use rusqlite::types::{ToSqlOutput, ValueRef};
 
 /// A value: SQLite's five types, the booleans, lists, and maps that Cypher adds, and dates and
@@ -10,19 +12,24 @@ use rusqlite::types::{ToSqlOutput, ValueRef};
 /// `_labels`, a relationship one with `_type`. Unstable: nodes, relationships, and paths get
 /// their own variants with #42.
 ///
-/// [`Value::Date`] and [`Value::DateTime`] are parameter values: they bind as their ISO-8601
-/// text, and `cypher` types them as a date and a datetime, where [`Value::Text`] is a string.
-/// Results hold dates and datetimes as [`Value::Text`], with the column's type in
-/// [`crate::Rows::types`]. `cypher` takes a date as `2026-01-31` and a datetime as
-/// `2026-01-31T09:30:00`, with an optional fraction of a second and an optional offset (`Z` or
-/// `+01:00`). A fraction finer than a microsecond (a digit other than 0 after the sixth) and
-/// any other text are refused with `Neo.ClientError.Statement.ArgumentError`. A list that mixes
-/// dates or datetimes with values of another type is refused. `cypher` also refuses a float
-/// parameter that is NaN, and a list or a map parameter that holds NaN or an infinite float,
-/// since they would arrive as null. The comparison with a column is a
-/// comparison of the text, as between two columns, so it follows time order and finds equal
-/// times when the parameter is written as the column is: the same offset and the same number of
-/// fraction digits.
+/// [`Value::Date`] and [`Value::DateTime`] are parameter values: `query` and `execute` bind them
+/// as their ISO-8601 text, and `cypher` types them as a date and as a datetime (a local datetime
+/// when the text has no offset), where [`Value::Text`] is a string. Results hold dates and
+/// datetimes as [`Value::Text`], with the column's type in [`crate::Rows::types`]. `cypher` takes
+/// a date as `2026-01-31` and a datetime as `2026-01-31T09:30:00`, with an optional fraction of a
+/// second and an optional offset (`Z` or `+01:00`, at most 18 hours). A fraction finer than a
+/// microsecond (a digit other than 0 after the sixth) and any other text are refused with
+/// `Neo.ClientError.Statement.ArgumentError`. A list that mixes dates, datetimes, local
+/// datetimes, or other values is refused. `cypher` also refuses a float parameter that is NaN,
+/// and a list or a map parameter that holds NaN or an infinite float, since they would arrive as
+/// null.
+///
+/// `cypher` compares datetimes as Cypher does: by instant, then by offset, and equal only when
+/// both match. A datetime with the offset `Z` or `+00:00` and any number of zero fraction digits
+/// is returned as `+00:00` with six fraction digits or none. A mapped column that a statement
+/// compares must hold the standard form of [`humemdb_cypher::temporal`] and have the partial
+/// index that finds other forms; else the statement is refused (`read.temporal`) with the SQL to
+/// run.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -141,10 +148,19 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
                 s,
                 "it is finer than a microsecond, so round it to six fraction digits",
             )),
+            Some(_) if temporal::parameter_text(s).is_none() => Err(bad(
+                "a datetime that HumemDB takes",
+                s,
+                "its offset must be at most 18 hours, and its instant in the years 0000 to 9999",
+            )),
             Some(_) => Ok(()),
         },
         Value::List(items) => {
-            let kind = |v: &Value| std::mem::discriminant(v);
+            // a datetime with an offset and one without are two kinds
+            let kind = |v: &Value| {
+                let zoned = matches!(v, Value::DateTime(s) if temporal::has_offset(s));
+                (std::mem::discriminant(v), zoned)
+            };
             let mut present = items.iter().filter(|v| !matches!(v, Value::Null));
             if let Some(first) = present.next() {
                 let temporal = |v: &Value| matches!(v, Value::Date(_) | Value::DateTime(_));
@@ -163,6 +179,45 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
         }
         Value::Map(m) => m.values().try_for_each(|x| check_value(name, x, true)),
         _ => Ok(()),
+    }
+}
+
+/// A parameter of a Cypher statement as it is bound: each datetime, inside lists and maps too, as
+/// [`temporal::parameter_text`] writes it, so that SQLite's text comparison orders it as Cypher
+/// does. The value has passed [`check_parameter`].
+pub(crate) fn bound(v: &Value) -> Cow<'_, Value> {
+    fn holds_a_datetime(v: &Value) -> bool {
+        match v {
+            Value::DateTime(_) => true,
+            Value::List(items) => items.iter().any(holds_a_datetime),
+            Value::Map(m) => m.values().any(holds_a_datetime),
+            _ => false,
+        }
+    }
+    fn rewrite(v: &Value) -> Value {
+        match v {
+            Value::DateTime(s) => {
+                Value::DateTime(temporal::parameter_text(s).unwrap_or_else(|| s.clone()))
+            }
+            Value::List(items) => Value::List(items.iter().map(rewrite).collect()),
+            Value::Map(m) => Value::Map(m.iter().map(|(k, x)| (k.clone(), rewrite(x))).collect()),
+            v => v.clone(),
+        }
+    }
+    if holds_a_datetime(v) {
+        Cow::Owned(rewrite(v))
+    } else {
+        Cow::Borrowed(v)
+    }
+}
+
+/// A result value with each key of a datetime parameter back as the datetime.
+pub(crate) fn restore(v: Value) -> Value {
+    match v {
+        Value::Text(s) => Value::Text(temporal::restore(&s).unwrap_or(s)),
+        Value::List(items) => Value::List(items.into_iter().map(restore).collect()),
+        Value::Map(m) => Value::Map(m.into_iter().map(|(k, x)| (k, restore(x))).collect()),
+        v => v,
     }
 }
 

@@ -136,7 +136,8 @@ pub struct Rows {
     /// have, which match nothing (as Neo4j notifies them).
     pub notices: Vec<String>,
     /// For Cypher: the type of each column, from the compiled program. A date or a datetime
-    /// comes as ISO-8601 text in a [`Type::Date`] or [`Type::DateTime`] column, and inside a
+    /// comes as ISO-8601 text in a [`Type::Date`], [`Type::DateTime`], or
+    /// [`Type::LocalDateTime`] column, and inside a
     /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
     pub types: Vec<Type>,
     /// For SQL: the declared type of each column in its table (SQLite's
@@ -1441,7 +1442,14 @@ impl Connection {
     /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
     /// then the steps in order; a check that returns a row stops it with that row's error.
     fn run(&self, program: &Program, params: &[(&str, Value)]) -> Result<Rows> {
-        let value = |name: &str| params.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
+        let params: Vec<(&str, std::borrow::Cow<'_, Value>)> =
+            params.iter().map(|(n, v)| (*n, value::bound(v))).collect();
+        let value = |name: &str| {
+            params
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_ref())
+        };
         for p in &program.parameters {
             let Some(v) = value(&p.name) else {
                 return Err(Error::ParameterMissing(p.name.clone()));
@@ -1556,7 +1564,8 @@ fn value_type(v: &Value) -> Type {
         Value::List(items) => Type::list_of(items.iter().map(value_type)),
         Value::Map(_) => Type::Map,
         Value::Date(_) => Type::Date,
-        Value::DateTime(_) => Type::DateTime,
+        Value::DateTime(s) if humemdb_cypher::temporal::has_offset(s) => Type::DateTime,
+        Value::DateTime(_) => Type::LocalDateTime,
     }
 }
 
@@ -1590,13 +1599,23 @@ fn sql_value(v: &Value) -> rusqlite::types::Value {
 /// A value of a Cypher result column, read with the column's type: booleans from 0 and 1, and
 /// lists, maps, nodes, and relationships parsed from their JSON text.
 fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
-    match v {
+    let value = match v {
         ValueRef::Integer(i) if *ty == Type::Boolean => Value::Boolean(i != 0),
         ValueRef::Text(t) if ty.is_json() => match serde_json::from_slice(t) {
             Ok(j) => Value::from_json(j),
             Err(_) => Value::from_sql(v),
         },
         v => Value::from_sql(v),
+    };
+    match v {
+        // a datetime parameter with an offset other than zero is bound as a key; in JSON text
+        // its mark is the escape \u0001
+        ValueRef::Text(t)
+            if t.contains(&1) || (ty.is_json() && t.windows(6).any(|w| w == b"\\u0001")) =>
+        {
+            value::restore(value)
+        }
+        _ => value,
     }
 }
 

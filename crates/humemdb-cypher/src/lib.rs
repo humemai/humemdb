@@ -16,6 +16,7 @@ pub mod render;
 pub mod resolve;
 mod schema;
 pub mod syntax;
+pub mod temporal;
 
 use std::fmt;
 

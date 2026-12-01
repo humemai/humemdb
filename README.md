@@ -42,11 +42,43 @@ print(record["name"], record.data())
 
 - SQL follows PEP 249 (`execute`, `executemany`, cursors with `fetchone`, `fetchmany`, `fetchall`, `description`, `rowcount`, and `lastrowid`, `qmark` parameters, and the PEP 249 exceptions) in SQLite's autocommit. Outside a block each statement commits on its own, so `commit()` and `rollback()` do nothing there, as in `sqlite3` with autocommit; inside a block they raise `ProgrammingError`, since the block ends its own transaction (an exception that leaves the block rolls it back). `with conn:` is `with conn.transaction():`, and `executemany` runs in one transaction. The transaction is the block's: `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, and `RELEASE` in SQL run inside a block (`execute` or `executescript`) raise `ProgrammingError` before they run, and the block goes on. In a script, the statements before the refused one have run in the block, and none after it runs. When SQLite rolls a block's transaction back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error such as a full disk), the statement raises its own error, `in_transaction` turns `False`, every later statement in the block raises `OperationalError` without running, and so does leaving the block without an exception: nothing of the block is committed.
 - Connecting twice to one file in a process gives two handles on one database, with one writer and shared readers, whatever name reaches the file: symlinks are followed (also to a file not created yet), and on Unix a hard link is found by device and inode. On Windows a hard link is a second database, so open a file there by one name only. Threads may share a connection (`threadsafety` 2), but a statement on a connection with an open block runs in that block, whichever thread runs it: give each thread its own `connect()` when it uses blocks. A write through another handle waits for an open block, and raises `OperationalError` when the block holds the writer for more than 5 seconds of its wait.
-- `cypher(query, params)` returns a `Result` of `Record`s with the accessors of the Neo4j driver: `record["k"]`, `record.get`, `record.data()`, `result.data()`, and `result.single()`. A `datetime.date` or `datetime.datetime` parameter is a Cypher date or datetime, and a `str` is a string, which never equals one (as in Neo4j): pass `since=datetime.date(2026, 1, 1)` to compare a date column. The comparison is of the ISO-8601 text, which is what `isoformat()` writes: an aware datetime keeps its offset (`+00:00` for UTC, which is not equal as text to a stored `Z`), a naive one has none, and a fraction finer than a microsecond is refused. A `float('nan')` parameter, and a list or dict parameter that holds NaN or an infinity, raise `NotSupportedError`, since they would arrive as null. Dates and datetimes come back as `datetime.date` and `datetime.datetime`; a node comes back as a dict of its properties with `_labels`.
+- `cypher(query, params)` returns a `Result` of `Record`s with the accessors of the Neo4j driver: `record["k"]`, `record.get`, `record.data()`, `result.data()`, and `result.single()`. A `datetime.date` or `datetime.datetime` parameter is a Cypher date or datetime, and a `str` is a string, which never equals one (as in Neo4j): pass `since=datetime.date(2026, 1, 1)` to compare a date column. A property declared `date`, `datetime`, or `localdatetime` in the mapping holds one standard text form, which is what `isoformat()` writes (see [Dates and datetimes](#dates-and-datetimes)). A fraction finer than a microsecond is refused. A `float('nan')` parameter, and a list or dict parameter that holds NaN or an infinity, raise `NotSupportedError`, since they would arrive as null. Dates and datetimes come back as `datetime.date` and `datetime.datetime`; a node comes back as a dict of its properties with `_labels`.
 - A cursor and a Cypher `Result` are Arrow streams (`__arrow_c_stream__`, the Arrow PyCapsule interface), so `pyarrow.table(conn.execute(sql))`, `polars.DataFrame(cursor)`, or `polars.DataFrame(result)` read them with no Python object per value. pyarrow is not a dependency. A cursor streams the rows it has not fetched yet and is then exhausted; a `Result` can be read again. Cypher columns take their type from the compiled query: dates are `date32`, datetimes `timestamp[us, UTC]` when every value has an offset and `timestamp[us]` when none has, lists are `list`, and maps, nodes, and relationships are JSON text. SQL columns take the values as SQLite stored them, the same as `fetchall()`, and a column that holds only NULL takes its declared type. Integers mixed with reals become `float64`; any other mix becomes text, or binary when a blob is among the values. A value that does not fit a Cypher column's planned type (SQLite does not check what a column holds) puts that column under the SQL rule.
 - A read answers on a file as it does in memory: it runs on a read-only connection beside the writer, and on the writer while the writer has temp tables or attached databases, and for `last_insert_rowid()`, `changes()`, and `total_changes()`. `PRAGMA foreign_keys` reaches every connection; `PRAGMA query_only`, `locking_mode = EXCLUSIVE`, and a `journal_mode` other than WAL raise `ProgrammingError`, since they would break the one writer.
 - `connect()` takes a path, never a SQLite URI: a name that starts with `file:` raises `OperationalError`, so pass the plain path.
 - Every call into the engine releases the interpreter lock. A connection opened before `os.fork()` raises `InterfaceError` in the child: connect again there.
+
+### Dates and datetimes
+
+SQLite does not check what a column holds, and text compares character by character. So a mapped `date`, `datetime`, or `localdatetime` column holds one standard form:
+
+| property type | stored text | Python value it comes from |
+|---|---|---|
+| `date` | `2026-01-31` | `date.isoformat()` |
+| `datetime` | `2026-01-31T09:30:00+00:00`, or with `.ffffff` when the fraction is not zero | `isoformat()` of an aware datetime in UTC |
+| `localdatetime` | the same without `+00:00` | `isoformat()` of a naive datetime |
+
+The first statement that compares, orders, or groups by such a column is refused, and the message names the SQL to run. HumemDB creates no index and rewrites no value by itself.
+
+1. `CREATE INDEX "humemdb_form_<table>.<column>" ...`: a partial index that holds only the values in another form, so it is empty when the column is as it should be. It is created once, and every statement that compares the column checks that it is empty.
+2. `UPDATE ... SET ...`, when the column holds another form such as `Z`, `+01:00`, a space for the `T`, or another number of fraction digits. Rewriting a value with an offset to UTC keeps the instant and drops the offset. A value without an offset in a `datetime` column is rewritten only as UTC, which the message says before it names the statement. Values that no statement can rewrite without guessing are listed for you to correct.
+
+```python
+at = datetime.datetime(2026, 1, 1, 9, 30, tzinfo=datetime.timezone.utc)
+for _ in range(3):
+    try:
+        result = conn.cypher("MATCH (e:Event) WHERE e.at <= $t RETURN e.name AS name", t=at)
+        break
+    except humemdb.NotSupportedError as error:
+        _, found, sql = str(error).partition("run: ")
+        if not found:  # no statement rewrites such a value: the message says what to correct
+            raise
+        conn.executescript(sql)  # read it before you run it
+```
+
+Parameters need no preparation. As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset: `2026-01-01T10:30:00+01:00` is not equal to `2026-01-01T09:30:00+00:00` and comes after it. A naive datetime is a local datetime: it equals no value of a `datetime` column, and ordering the two is refused. `toString()` of a date or datetime is refused.
+
+The index uses plain SQL, so other SQLite programs can keep writing the table; each write checks the new value against the index's condition.
 
 ## Research notes
 

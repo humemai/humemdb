@@ -62,6 +62,7 @@ fn value_type(t: &str) -> Option<ValueType> {
         "list" | "map" => ValueType::Json,
         "date" => ValueType::Date,
         "datetime" => ValueType::DateTime,
+        "localdatetime" => ValueType::LocalDateTime,
         "point" => ValueType::Point,
         _ => return None,
     })
@@ -276,7 +277,8 @@ fn json_type(v: &Value) -> humemdb_cypher::resolve::Type {
         Value::Object(o) => match o.iter().next() {
             Some((k, x)) if o.len() == 1 && k.starts_with('$') => match k.as_str() {
                 "$date" => Type::Date,
-                "$datetime" | "$localdatetime" => Type::DateTime,
+                "$datetime" => Type::DateTime,
+                "$localdatetime" => Type::LocalDateTime,
                 _ => json_type(x),
             },
             _ => Type::Map,
@@ -284,9 +286,45 @@ fn json_type(v: &Value) -> humemdb_cypher::resolve::Type {
     }
 }
 
-/// A parameter without its tags: a temporal value as its ISO text.
+/// The statements that create, for each mapped temporal column, the index that finds values in
+/// another form than the standard one (`humemdb_cypher::temporal`).
+pub fn temporal_indexes(mapping: &Value) -> String {
+    use humemdb_cypher::temporal::{Form, index_ddl};
+    let m = adapt(mapping).mapping;
+    let nodes = m.nodes.iter().map(|n| (&n.table, &n.properties));
+    let relationships = m.relationships.iter().map(|r| {
+        let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
+            &r.origin;
+        (table, &r.properties)
+    });
+    let mut out = std::collections::BTreeSet::new();
+    for (table, properties) in nodes.chain(relationships) {
+        for p in properties {
+            let form = match p.value_type {
+                ValueType::Date => Form::Date,
+                ValueType::DateTime => Form::DateTime,
+                ValueType::LocalDateTime => Form::LocalDateTime,
+                _ => continue,
+            };
+            out.insert(format!("{};\n", index_ddl(table, &p.column, form)));
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// A parameter without its tags: a temporal value as its ISO text, a datetime as HumemDB binds it.
 fn plain(v: &Value) -> Value {
     match v {
+        Value::Object(o)
+            if o.len() == 1 && o.keys().all(|k| k == "$datetime" || k == "$localdatetime") =>
+        {
+            match o.values().next() {
+                Some(Value::String(s)) => Value::String(
+                    humemdb_cypher::temporal::parameter_text(s).unwrap_or_else(|| s.clone()),
+                ),
+                x => x.cloned().unwrap_or(Value::Null),
+            }
+        }
         Value::Object(o) if o.len() == 1 && o.keys().all(|k| k.starts_with('$')) => {
             o.values().next().cloned().unwrap_or(Value::Null)
         }
@@ -397,6 +435,9 @@ impl Adapted {
                             (Some(ValueType::DateTime), Value::String(s)) => {
                                 serde_json::json!({ "$datetime": s })
                             }
+                            (Some(ValueType::LocalDateTime), Value::String(s)) => {
+                                serde_json::json!({ "$localdatetime": s })
+                            }
                             (Some(ValueType::Date), Value::String(s)) => {
                                 serde_json::json!({ "$date": s })
                             }
@@ -416,6 +457,10 @@ impl Adapted {
     }
 
     fn decode(&self, v: ValueRef<'_>, ty: &Type) -> Value {
+        restore(self.decode_stored(v, ty))
+    }
+
+    fn decode_stored(&self, v: ValueRef<'_>, ty: &Type) -> Value {
         match v {
             ValueRef::Null => Value::Null,
             ValueRef::Integer(i) if *ty == Type::Boolean => Value::Bool(i != 0),
@@ -426,11 +471,13 @@ impl Adapted {
                 match ty {
                     Type::Date => serde_json::json!({ "$date": s }),
                     Type::DateTime => serde_json::json!({ "$datetime": s }),
+                    Type::LocalDateTime => serde_json::json!({ "$localdatetime": s }),
                     t if t.is_json() => match serde_json::from_str::<Value>(&s) {
                         Ok(v) => {
                             let v = self.tag(v);
                             match t.element() {
                                 Type::DateTime => tag_list(v, "$datetime"),
+                                Type::LocalDateTime => tag_list(v, "$localdatetime"),
                                 Type::Date => tag_list(v, "$date"),
                                 _ => v,
                             }
@@ -442,6 +489,16 @@ impl Adapted {
             }
             ValueRef::Blob(b) => Value::String(b.iter().map(|x| format!("{x:02x}")).collect()),
         }
+    }
+}
+
+/// Each key of a datetime parameter in a result back as the datetime.
+fn restore(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(humemdb_cypher::temporal::restore(&s).unwrap_or(s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(restore).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, x)| (k, restore(x))).collect()),
+        v => v,
     }
 }
 

@@ -661,7 +661,7 @@ fn measure_warm(
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(k, v)| (k.as_str(), humemdb::Value::from_json(v.clone())))
+        .map(|(k, v)| (k.as_str(), database_value(v)))
         .collect();
     let before = w.db.cache_stats();
     let first = w.db.cypher(&p.cypher, &params);
@@ -961,4 +961,18 @@ fn main() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     cx.out.flush().map_err(|e| e.to_string())
+}
+
+/// A parameter in the conformance cases' tagged JSON as the `Database` API takes it.
+fn database_value(v: &Value) -> humemdb::Value {
+    let tagged = |tag: &str| v.get(tag).and_then(Value::as_str).map(str::to_owned);
+    if let Some(s) = tagged("$date") {
+        humemdb::Value::Date(s)
+    } else if let Some(s) = tagged("$datetime").or_else(|| tagged("$localdatetime")) {
+        humemdb::Value::DateTime(s)
+    } else if let Some(items) = v.as_array() {
+        humemdb::Value::List(items.iter().map(database_value).collect())
+    } else {
+        humemdb::Value::from_json(v.clone())
+    }
 }

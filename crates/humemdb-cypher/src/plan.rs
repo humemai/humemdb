@@ -1726,6 +1726,10 @@ impl Planner<'_> {
                     // the elements of another type than x cannot equal it (#166); nulls stay
                     let te = tb.element();
                     let keep = match ta {
+                        // a date or a datetime is JSON text, as a string is: only a list of
+                        // the same type can hold an equal element
+                        Type::Date | Type::DateTime if te != ta => Some("'null'"),
+                        Type::String if matches!(te, Type::Date | Type::DateTime) => Some("'null'"),
                         Type::Integer | Type::Float
                             if !matches!(te, Type::Integer | Type::Float) =>
                         {

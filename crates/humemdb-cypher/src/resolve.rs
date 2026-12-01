@@ -70,7 +70,9 @@ impl Type {
     /// `Any` when they differ, and `Json` when booleans, lists, or maps are among types that
     /// differ (SQL would read those booleans as 0 and 1, and `UNWIND` refuses the list).
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
-        let odd = |t: &Type| matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json);
+        let odd = |t: &Type| {
+            matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json) || t.is_temporal()
+        };
         let mut items = items.into_iter().filter(|t| *t != Type::Null);
         let Some(first) = items.next() else {
             return Type::List(Box::new(Type::Any));
@@ -92,6 +94,10 @@ impl Type {
             Type::List(t) => (**t).clone(),
             _ => Type::Any,
         }
+    }
+
+    pub(crate) fn is_temporal(&self) -> bool {
+        matches!(self, Type::Date | Type::DateTime)
     }
 
     fn is_number(&self) -> bool {
@@ -482,10 +488,10 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
 }
 
 /// Resolve `query` (parsed from `text`) against `mapping`.
-/// A type that no arithmetic takes (a string or a boolean), as far as the mapping or the query
-/// says.
+/// A type that no arithmetic here takes (a string, a boolean, a date, or a datetime), as far as
+/// the mapping, the query, or a parameter's value says.
 fn not_number(t: &Type) -> bool {
-    matches!(t, Type::String | Type::Boolean)
+    matches!(t, Type::String | Type::Boolean) || t.is_temporal()
 }
 
 pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Bound, Error> {
@@ -554,8 +560,7 @@ pub fn resolve_with(
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
-const TEMPORAL_FIX: &str =
-    "pass the time as a parameter; mapped date and datetime columns compare as ISO-8601 text";
+const TEMPORAL_FIX: &str = "pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text";
 const VECTOR_FIX: &str = "use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "relationship search is not built yet: search the node table with db.index.fulltext.queryNodes or db.index.vector.queryNodes";
@@ -1635,7 +1640,7 @@ impl Resolver<'_> {
     /// number other than 0 as true.
     fn predicate(&self, x: &Expr, span: Span) -> Result<(), Error> {
         let t = type_of(self.m, &self.vars, x);
-        if matches!(t, Type::Integer | Type::Float | Type::String) {
+        if matches!(t, Type::Integer | Type::Float | Type::String) || t.is_temporal() {
             return Err(self.type_error(
                 "WHERE takes a boolean",
                 &t,
@@ -1718,6 +1723,15 @@ impl Resolver<'_> {
                     "guard the divisor, as in CASE WHEN d = 0 THEN null ELSE x / d END: SQLite gives null where Cypher gives NaN or Infinity",
                 ))
             }
+            B::Lt | B::Le | B::Gt | B::Ge
+                if ta.disjoint(&tb) && (ta.is_temporal() || tb.is_temporal()) =>
+            {
+                Err(self.refuse(
+                    "read.where",
+                    span,
+                    "compare a date with a date and a datetime with a datetime: pass a date or datetime parameter value, not text",
+                ))
+            }
             B::Lt | B::Le | B::Gt | B::Ge if ta.disjoint(&tb) => Err(self.refuse(
                 "read.where",
                 span,
@@ -1745,6 +1759,19 @@ impl Resolver<'_> {
                     "-, *, /, % and ^ take numbers",
                     t,
                     "convert the operand with toInteger() or toFloat()",
+                    span,
+                ))
+            }
+            B::Add
+                if (ta.is_temporal() && !matches!(tb, Type::Null | Type::List(_) | Type::Json))
+                    || (tb.is_temporal()
+                        && !matches!(ta, Type::Null | Type::List(_) | Type::Json)) =>
+            {
+                let t = if ta.is_temporal() { &ta } else { &tb };
+                Err(self.type_error(
+                    "+ does not add to a date or a datetime here",
+                    t,
+                    "compute the time in the host and pass it as a parameter",
                     span,
                 ))
             }
@@ -1961,7 +1988,7 @@ impl Resolver<'_> {
             if matches!(
                 f,
                 Func::ToLower | Func::ToUpper | Func::Trim | Func::LTrim | Func::RTrim
-            ) && matches!(t, Type::Integer | Type::Float | Type::Boolean)
+            ) && (matches!(t, Type::Integer | Type::Float | Type::Boolean) || t.is_temporal())
             {
                 return Err(self.type_error(
                     &format!("{}() takes a string", name.text),
@@ -1975,6 +2002,14 @@ impl Resolver<'_> {
                     "abs() takes a number",
                     &t,
                     "convert it, as in abs(toInteger(x))",
+                    span,
+                ));
+            }
+            if matches!(f, Func::ToInteger | Func::ToFloat) && t.is_temporal() {
+                return Err(self.type_error(
+                    &format!("{}() takes a number, a boolean, or a string", name.text),
+                    &t,
+                    "compare dates and datetimes with date and datetime parameter values",
                     span,
                 ));
             }

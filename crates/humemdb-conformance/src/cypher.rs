@@ -253,18 +253,17 @@ impl Uses {
     }
 }
 
-/// A parameter as SQLite takes it: temporal values as their ISO text, lists and maps as JSON.
 /// The types of a case's parameter values, which the statement is compiled for.
 pub fn parameter_types(params: &Value) -> BTreeMap<String, humemdb_cypher::resolve::Type> {
     params
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(k, v)| (k.clone(), json_type(&plain(v))))
+        .map(|(k, v)| (k.clone(), json_type(v)))
         .collect()
 }
 
-/// The Cypher type of a plain JSON value.
+/// The Cypher type of a value in the README's tagged JSON.
 fn json_type(v: &Value) -> humemdb_cypher::resolve::Type {
     use humemdb_cypher::resolve::Type;
     match v {
@@ -274,10 +273,18 @@ fn json_type(v: &Value) -> humemdb_cypher::resolve::Type {
         Value::Number(_) => Type::Float,
         Value::String(_) => Type::String,
         Value::Array(items) => Type::list_of(items.iter().map(json_type)),
-        Value::Object(_) => Type::Map,
+        Value::Object(o) => match o.iter().next() {
+            Some((k, x)) if o.len() == 1 && k.starts_with('$') => match k.as_str() {
+                "$date" => Type::Date,
+                "$datetime" | "$localdatetime" => Type::DateTime,
+                _ => json_type(x),
+            },
+            _ => Type::Map,
+        },
     }
 }
 
+/// A parameter without its tags: a temporal value as its ISO text.
 fn plain(v: &Value) -> Value {
     match v {
         Value::Object(o) if o.len() == 1 && o.keys().all(|k| k.starts_with('$')) => {
@@ -289,6 +296,7 @@ fn plain(v: &Value) -> Value {
     }
 }
 
+/// A parameter as SQLite takes it: temporal values as their ISO text, lists and maps as JSON.
 fn bind(v: &Value, json: bool) -> Sql {
     let v = plain(v);
     if json {

@@ -350,7 +350,9 @@ impl Database {
     }
 
     /// Run one Cypher statement, a read or a schema command, with its parameters by name, as
-    /// its own transaction. It compiles with `humemdb-cypher` against the mapping read from the
+    /// its own transaction. A parameter has the Cypher type of its [`Value`]: pass a date or a
+    /// datetime as [`Value::Date`] or [`Value::DateTime`] to compare it with a mapped date or
+    /// datetime column, since [`Value::Text`] is a string, which never equals one. It compiles with `humemdb-cypher` against the mapping read from the
     /// database; a read runs on a reader, a schema command on the writer. A read runs on the
     /// writer while its connection has temp objects or attached databases, as [`Database::query`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
@@ -1371,6 +1373,9 @@ impl Connection {
         let clean = was_auto || self.txn_start.get() == Some(version);
         // a program is compiled for the types of the values (#166), so the cache keeps one per
         // statement and set of types
+        for (name, v) in params {
+            value::check_parameter(name, v)?;
+        }
         let types: BTreeMap<String, Type> = params
             .iter()
             .map(|(n, v)| ((*n).to_owned(), value_type(v)))
@@ -1550,6 +1555,8 @@ fn value_type(v: &Value) -> Type {
         Value::Blob(_) => Type::Bytes,
         Value::List(items) => Type::list_of(items.iter().map(value_type)),
         Value::Map(_) => Type::Map,
+        Value::Date(_) => Type::Date,
+        Value::DateTime(_) => Type::DateTime,
     }
 }
 
@@ -1574,7 +1581,7 @@ fn sql_value(v: &Value) -> rusqlite::types::Value {
         Value::Boolean(b) => S::Integer(i64::from(*b)),
         Value::Integer(i) => S::Integer(*i),
         Value::Real(f) => S::Real(*f),
-        Value::Text(s) => S::Text(s.clone()),
+        Value::Text(s) | Value::Date(s) | Value::DateTime(s) => S::Text(s.clone()),
         Value::Blob(b) => S::Blob(b.clone()),
         Value::List(_) | Value::Map(_) => S::Text(v.to_json().to_string()),
     }

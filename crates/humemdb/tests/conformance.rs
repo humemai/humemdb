@@ -11,9 +11,19 @@ use humemdb_conformance::cypher::adapt;
 use humemdb_conformance::{Case, Expected, Fixture, Response, Suite, judge};
 use serde_json::{Value as Json, json};
 
-/// A parameter in the README's tagged form as a value: a temporal value as its ISO text.
+/// A parameter in the README's tagged form as a value: a date or a datetime as its own value.
 fn param(v: &Json) -> Value {
     match v {
+        Json::Object(o) if o.len() == 1 && o.contains_key("$date") => {
+            Value::Date(o["$date"].as_str().expect("ISO text").to_owned())
+        }
+        Json::Object(o)
+            if o.len() == 1
+                && (o.contains_key("$datetime") || o.contains_key("$localdatetime")) =>
+        {
+            let text = o.values().next().and_then(Json::as_str);
+            Value::DateTime(text.expect("ISO text").to_owned())
+        }
         Json::Object(o) if o.len() == 1 && o.keys().all(|k| k.starts_with('$')) => {
             param(o.values().next().expect("one entry"))
         }

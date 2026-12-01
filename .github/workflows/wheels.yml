@@ -6,11 +6,18 @@ name: wheels
 #
 # Pull requests that touch the crates, the lock file, the toolchain, or this file run the
 # platforms that ci.yml's python job does not (it builds and tests Linux x86-64 on every pull
-# request), and not Intel macOS. Pushes to main and workflow_dispatch run every platform.
+# request), and not Intel macOS. Pushes to main that touch the same paths, and workflow_dispatch,
+# run every platform; a docs-only push builds no wheel (the organization's runners are shared).
 
 on:
   push:
     branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/wheels.yml"
   pull_request:
     paths:
       - "crates/**"
@@ -23,9 +30,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run. Runs on main are never cancelled: two merges
+# close together cancelled each other's full matrix, so each push to main finishes its own.
 concurrency:
   group: wheels-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:

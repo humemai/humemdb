@@ -161,9 +161,9 @@ fn a_result_that_is_nan_is_refused_and_division_by_zero_is_neo4js() {
     );
     assert_eq!(one("MATCH (n:e {id: 9}) RETURN avg(n.f)"), Value::Null);
     assert_eq!(one("MATCH (n:e) RETURN sum(n.g)"), Value::Real(INF));
-    // a node whose property is infinite is still a map
+    // a node whose property is infinite is still a node
     match one("MATCH (n:e {id: 2}) RETURN n") {
-        Value::Map(m) => assert_eq!(m.get("f"), Some(&Value::Real(INF))),
+        Value::Entity(n) => assert_eq!(n.get("f"), Some(&Value::Real(INF))),
         other => panic!("{other:?}"),
     }
 }

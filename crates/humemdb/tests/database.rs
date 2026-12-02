@@ -500,9 +500,9 @@ fn values_come_back_typed() {
     assert_eq!(r.columns, ["p", "yes", "l", "m"]);
     let row = &r.rows[0];
     match &row[0] {
-        Value::Map(node) => {
-            assert_eq!(node["name"], Value::from("Ada"));
-            assert_eq!(node["_labels"], Value::List(vec!["person".into()]));
+        Value::Entity(node) => {
+            assert_eq!(node.get("name"), Some(&Value::from("Ada")));
+            assert_eq!(node.labels(), ["person".to_owned()]);
         }
         other => panic!("{other:?}"),
     }

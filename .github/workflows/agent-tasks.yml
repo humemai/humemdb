@@ -61,7 +61,7 @@ jobs:
       - name: The reference Cypher of the held-out set gives its expected results on Neo4j
         env:
           AGENT_TASKS_SET: heldout
-        run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 --with neo4j==6.4.1 python bench/agent-tasks/run_neo4j.py --references'
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.13 --with neo4j==6.4.1 python bench/agent-tasks/run_neo4j.py --references --wipe'
       # The reference Cypher stands in for the replies and Neo4j for HumemDB: this tests the two
       # scripts, and is not a score of anything.
       - name: The Neo4j runner and the scorer work end to end

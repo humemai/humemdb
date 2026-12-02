@@ -2124,7 +2124,10 @@ fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
         // a datetime parameter with an offset other than zero is bound as a key; in JSON text
         // its mark is the escape \u0001
         ValueRef::Text(t)
-            if t.contains(&1) || (ty.is_json() && t.windows(6).any(|w| w == b"\\u0001")) =>
+            if t.contains(&1)
+                || (ty.is_json()
+                    && t.contains(&b'\\')
+                    && t.windows(6).any(|w| w == b"\\u0001")) =>
         {
             value::restore(value)
         }

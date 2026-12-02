@@ -497,3 +497,47 @@ def test_explain_describes_a_statement_and_runs_nothing(mem):
         assert mem.explain("MATCH (s:sight) RETURN s.what AS what")["notices"] == []
     with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
         mem.explain("MATCH (t:town) RETURN datetime() AS now")
+
+
+def test_the_keys_of_a_result_are_made_once_and_each_dict_is_its_own(people):
+    """`data()` reuses the key strings of the result (#161); the dicts, the node maps, and their lists are separate."""
+    result = people.cypher("MATCH (p:person) RETURN p AS person_node ORDER BY p.id")
+    first, second = result.data()
+    assert first == {"person_node": {"_labels": ["person"], "id": 1, "name": "Ada", "age": 36, "active": 1}}
+    assert second["person_node"]["name"] == "Bob" and second["person_node"]["_labels"] == ["person"]
+    assert next(iter(first)) is next(iter(second)), "one str for the key of every record"
+    assert first["person_node"]["_labels"] is not second["person_node"]["_labels"], "a node's labels list is its own"
+    # each call of data() makes new dicts around the same values of the records
+    first["extra"] = 1
+    again = result.data()
+    assert "extra" not in again[0] and again[0] is not first
+    assert next(iter(again[0])) is next(iter(first))
+    # a relationship map holds its type
+    people.executescript(
+        "CREATE TABLE knows(a INTEGER REFERENCES person(id), b INTEGER REFERENCES person(id), PRIMARY KEY (a, b));"
+        "INSERT INTO knows VALUES (1, 2);"
+    )
+    rel = people.cypher("MATCH (:person)-[r:knows]->(:person) RETURN r").data()
+    assert rel == [{"r": {"_type": "knows"}}]
+
+
+def test_data_is_the_same_before_and_after_the_records_are_read(people):
+    """`data()` builds its dicts from the rows when no record exists yet, and from the records when they do (#161)."""
+    query = "MATCH (p:person) RETURN p AS node, p.name AS name, p.age + 1 AS next, [p.age, 2] AS pair, 1.5 AS x, null AS nothing ORDER BY p.id"
+    cold = people.cypher(query).data()
+    warm = people.cypher(query)
+    list(warm)  # reads the records first
+    assert warm.data() == cold
+    assert warm.data() == cold == people.cypher(query).data()
+    assert cold[0] == {
+        "node": {"_labels": ["person"], "id": 1, "name": "Ada", "age": 36, "active": 1},
+        "name": "Ada", "next": 37, "pair": [36, 2], "x": 1.5, "nothing": None,
+    }
+    # a call that finds no record makes dicts of its own, and the records stay what they were
+    result = people.cypher(query)
+    first = result.data()
+    first[0]["name"] = "changed"
+    first[0]["node"]["name"] = "changed"
+    assert result.data() == cold
+    assert [r["name"] for r in result] == ["Ada", "Bob"]
+    assert people.cypher("MATCH (p:person) WHERE p.id = 99 RETURN p").data() == []

@@ -597,11 +597,25 @@ struct Keys {
     /// again by the `Arc` that all its entities share.
     names: Option<SharedStrings>,
     tag: Option<SharedStrings>,
+    /// The strings `_labels` and `_type`, made once: a node needs `_labels`, and a lookup of a
+    /// map by `String` hashes the text again for every node.
+    labels_key: Option<Py<PyString>>,
+    type_key: Option<Py<PyString>>,
 }
 
 impl Keys {
-    fn fixed<'py>(&mut self, py: Python<'py>, key: &str) -> Bound<'py, PyString> {
-        self.get(py, key)
+    fn labels_key<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.labels_key
+            .get_or_insert_with(|| PyString::intern(py, "_labels").unbind())
+            .bind(py)
+            .clone()
+    }
+
+    fn type_key<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyString> {
+        self.type_key
+            .get_or_insert_with(|| PyString::intern(py, "_type").unbind())
+            .bind(py)
+            .clone()
     }
 
     fn strings(py: Python<'_>, of: &Arc<[String]>) -> std::rc::Rc<Vec<Py<PyString>>> {
@@ -693,13 +707,13 @@ fn to_py<'py>(
             let out = PyDict::new(py);
             if e.is_relationship() {
                 out.set_item(
-                    keys.fixed(py, "_type"),
+                    keys.type_key(py),
                     PyString::new(py, e.rel_type().unwrap_or_default()),
                 )?;
             } else {
                 let labels = keys.tag(py, e.tag());
                 let list = PyList::new(py, labels.iter().map(|s| s.bind(py).clone()))?;
-                out.set_item(keys.fixed(py, "_labels"), list)?;
+                out.set_item(keys.labels_key(py), list)?;
             }
             let strings = keys.names(py, names);
             for (key, v) in strings.iter().zip(values) {
@@ -1477,6 +1491,9 @@ impl Cursor {
 #[pyclass(frozen, module = "humemdb")]
 struct Record {
     keys: Arc<Vec<String>>,
+    /// The Python strings of `keys`, made once for the result and shared by its records, so that
+    /// `data()` makes no new `str` (and no new hash) for a key of each record (#161).
+    key_objects: Arc<Vec<Py<PyString>>>,
     values: Py<PyTuple>,
 }
 
@@ -1548,8 +1565,8 @@ impl Record {
     /// The record as a dict of key to value.
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
-        for (k, v) in self.keys.iter().zip(self.values.bind(py).iter()) {
-            out.set_item(k, v)?;
+        for (k, v) in self.key_objects.iter().zip(self.values.bind(py).iter()) {
+            out.set_item(k.bind(py), v)?;
         }
         Ok(out)
     }
@@ -1665,14 +1682,30 @@ impl CypherResult {
         self.records.get_or_try_init(py, || self.build(py))
     }
 
-    fn build(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
-        let rows = &self.rows;
-        let hints: Vec<(Hint, Hint)> = rows
+    /// How the text of each column reads, and how the text items of a list in it read.
+    fn hints(&self) -> Vec<(Hint, Hint)> {
+        self.rows
             .types
             .iter()
             .map(|t| (hint(t), hint(&t.element())))
-            .collect();
+            .collect()
+    }
+
+    /// The Python strings of the column names, made once for the result.
+    fn key_objects(&self, py: Python<'_>) -> Arc<Vec<Py<PyString>>> {
+        Arc::new(
+            self.keys
+                .iter()
+                .map(|k| PyString::intern(py, k).unbind())
+                .collect(),
+        )
+    }
+
+    fn build(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
+        let rows = &self.rows;
+        let hints = self.hints();
         let keys = &self.keys;
+        let key_objects = self.key_objects(py);
         let mut records = Vec::with_capacity(rows.rows.len());
         let mut strings = Keys::default();
         for row in &rows.rows {
@@ -1686,6 +1719,7 @@ impl CypherResult {
                 .collect::<PyResult<Vec<_>>>()?;
             let record = Record {
                 keys: keys.clone(),
+                key_objects: key_objects.clone(),
                 values: PyTuple::new(py, items)?.unbind(),
             };
             records.push(Py::new(py, record)?);
@@ -1700,11 +1734,30 @@ impl CypherResult {
         self.keys.as_ref().clone()
     }
 
-    /// Every record as a dict.
+    /// Every record as a dict. When the records were not built yet, the dicts are built from the
+    /// rows directly, with no `Record` and no tuple made on the way (#161); the values are new
+    /// objects each time, and a later read of the records makes its own.
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let out = PyList::empty(py);
-        for r in self.records(py)? {
-            out.append(r.get().data(py)?)?;
+        if let Some(records) = self.records.get(py) {
+            for r in records {
+                out.append(r.get().data(py)?)?;
+            }
+            return Ok(out);
+        }
+        let hints = self.hints();
+        let key_objects = self.key_objects(py);
+        let mut strings = Keys::default();
+        for row in &self.rows.rows {
+            let dict = PyDict::new(py);
+            for (i, v) in row.iter().enumerate() {
+                let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
+                dict.set_item(
+                    key_objects[i].bind(py),
+                    to_py(py, v, h, each, &mut strings)?,
+                )?;
+            }
+            out.append(dict)?;
         }
         Ok(out)
     }

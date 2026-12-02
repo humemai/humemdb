@@ -260,27 +260,23 @@ fn check_floor() -> Result<()> {
 /// `SELECT`, `WITH`, or `VALUES`, and SQLite says the statement does not write
 /// ([`rusqlite::Statement::readonly`]). A `PRAGMA` is not one: it may set the connection.
 fn starts_as_read(sql: &str) -> bool {
-    let word: String = sql
-        .trim_start()
-        .chars()
-        .take_while(char::is_ascii_alphabetic)
-        .collect();
-    ["select", "with", "values"]
+    starts_with_word(sql, &["select", "with", "values"])
+}
+
+/// Whether the first word of the text (ASCII letters, after white space) is one of `words`,
+/// ignoring case. It allocates nothing, since every SQL call asks it.
+fn starts_with_word(sql: &str, words: &[&str]) -> bool {
+    let sql = sql.trim_start().as_bytes();
+    let len = sql.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+    words
         .iter()
-        .any(|w| word.eq_ignore_ascii_case(w))
+        .any(|w| sql[..len].eq_ignore_ascii_case(w.as_bytes()))
 }
 
 /// Whether the text starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`, the statements
 /// whose changed rows [`Rows::changes`] counts (as Python's `sqlite3` counts them).
 fn starts_as_change(sql: &str) -> bool {
-    let word: String = sql
-        .trim_start()
-        .chars()
-        .take_while(char::is_ascii_alphabetic)
-        .collect();
-    ["insert", "update", "delete", "replace"]
-        .iter()
-        .any(|w| word.eq_ignore_ascii_case(w))
+    starts_with_word(sql, &["insert", "update", "delete", "replace"])
 }
 
 impl Database {
@@ -396,11 +392,13 @@ impl Database {
             && let Some(reader) = self.reader()?
         {
             reader.seen.state.store(false, Ordering::Relaxed);
-            let mut st = reader.conn.prepare(sql)?;
+            let mut st = reader.prepare(sql)?;
             // the authorizer saw a function that reads the connection's own state
             if st.readonly() && !reader.seen.state.load(Ordering::Relaxed) {
                 return rows(&mut st, params);
             }
+            // not a read after all: the writer runs it, and this statement is not kept
+            st.keep = false;
         }
         self.on_writer(|c| c.query(sql, params))
     }
@@ -1113,9 +1111,42 @@ struct Connection {
     own_write: Cell<bool>,
 }
 
+/// A statement from [`Connection::prepare`]: back in the statement cache when dropped, unless
+/// `keep` is false.
+struct Prepared<'c> {
+    st: Option<rusqlite::CachedStatement<'c>>,
+    keep: bool,
+}
+
+impl<'c> std::ops::Deref for Prepared<'c> {
+    type Target = rusqlite::Statement<'c>;
+    fn deref(&self) -> &Self::Target {
+        self.st.as_ref().expect("held until dropped")
+    }
+}
+
+impl std::ops::DerefMut for Prepared<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.st.as_mut().expect("held until dropped")
+    }
+}
+
+impl Drop for Prepared<'_> {
+    fn drop(&mut self) {
+        if !self.keep
+            && let Some(st) = self.st.take()
+        {
+            st.discard();
+        }
+    }
+}
+
 /// What a connection's authorizer saw while SQLite prepared statements on it (#176).
 #[derive(Default)]
 struct Seen {
+    /// The authorizer noted something on the statement SQLite is preparing (any field below,
+    /// or a refusal): a cached run of it would not note it again.
+    touched: AtomicBool,
     /// The connection may have temp objects or attached databases: set by a statement that
     /// creates or drops one, until a recheck finds none.
     local: AtomicBool,
@@ -1155,6 +1186,7 @@ const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema) \
 fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Authorization {
     use rusqlite::hooks::AuthAction as A;
     let local = |seen: &Seen| {
+        seen.touched.store(true, Ordering::Relaxed);
         seen.local.store(true, Ordering::Relaxed);
         seen.recheck.store(true, Ordering::Relaxed);
     };
@@ -1189,12 +1221,14 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
                 .iter()
                 .any(|f| function_name.eq_ignore_ascii_case(f)) =>
         {
+            seen.touched.store(true, Ordering::Relaxed);
             seen.state.store(true, Ordering::Relaxed)
         }
         A::Pragma {
             pragma_name,
             pragma_value: Some(value),
         } if writer => {
+            seen.touched.store(true, Ordering::Relaxed);
             if let Some(fix) = refused_pragma(pragma_name, value, file) {
                 *lock(&seen.refused) = Some(fix);
                 return Authorization::Deny;
@@ -1206,6 +1240,7 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
         A::Transaction { .. } | A::Savepoint { .. }
             if seen.caller_in_block.load(Ordering::Relaxed) =>
         {
+            seen.touched.store(true, Ordering::Relaxed);
             *lock(&seen.refused) = Some(TRANSACTION_IN_BLOCK.into());
             return Authorization::Deny;
         }
@@ -1264,6 +1299,9 @@ impl Connection {
         conn.authorizer(Some(move |ctx: AuthContext<'_>| {
             authorize(&hook, writer, file, ctx)
         }))?;
+        // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
+        // caller's SQL, stay prepared (rusqlite's own is 16)
+        conn.set_prepared_statement_cache_capacity(128);
         Ok(Connection {
             conn,
             txn_start: Cell::new(None),
@@ -1331,8 +1369,26 @@ impl Connection {
         self.conn.execute_batch(sql).map_err(|e| self.sql_error(e))
     }
 
+    /// Prepare `sql` through the connection's statement cache, as `sqlite3` and `apsw` do: parsing
+    /// and planning a statement costs more than running a lookup with it (#161). The authorizer
+    /// runs only when SQLite prepares, so only a statement that it did not note anything on may
+    /// stay in the cache: one that a cached run would not note again (a temp object, an
+    /// attached database, a PRAGMA, or `last_insert_rowid()`) is dropped after its run, and so
+    /// is every statement that is not a query or a change (the refusal of `BEGIN`, `COMMIT`,
+    /// and `SAVEPOINT` in a block is the authorizer's too).
+    fn prepare(&self, sql: &str) -> Result<Prepared<'_>> {
+        self.seen.touched.store(false, Ordering::Relaxed);
+        let st = self
+            .conn
+            .prepare_cached(sql)
+            .map_err(|e| self.sql_error(e))?;
+        let keep = !self.seen.touched.load(Ordering::Relaxed)
+            && (starts_as_read(sql) || starts_as_change(sql));
+        Ok(Prepared { st: Some(st), keep })
+    }
+
     fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        let mut st = self.conn.prepare(sql).map_err(|e| self.sql_error(e))?;
+        let mut st = self.prepare(sql)?;
         let mut out = rows(&mut st, params)?;
         drop(st);
         if starts_as_change(sql) {
@@ -1492,10 +1548,15 @@ impl Connection {
         reads_only: bool,
         prior: Option<(MappingVersion, Arc<Program>)>,
     ) -> Result<Ran> {
-        self.conn.execute_batch("SAVEPOINT humemdb_program")?;
+        // run through the statement cache: parsing these two for every statement cost about as
+        // much as a cached lookup (#161)
+        let run = |sql: &str| -> rusqlite::Result<()> {
+            self.conn.prepare_cached(sql)?.execute([]).map(|_| ())
+        };
+        run("SAVEPOINT humemdb_program")?;
         let out = self.compile_and_run(sh, query, params, was_auto, reads_only, prior);
         let end = match &out {
-            Ok(_) => self.conn.execute_batch("RELEASE humemdb_program"),
+            Ok(_) => run("RELEASE humemdb_program"),
             Err(_) => self
                 .conn
                 .execute_batch("ROLLBACK TO humemdb_program; RELEASE humemdb_program"),

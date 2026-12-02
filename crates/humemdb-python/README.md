@@ -20,3 +20,14 @@ table = pyarrow.table(conn.execute("SELECT * FROM person"))
 Once it is published it installs with `uv add humemdb`. CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64 and x86-64), and Windows (x86-64).
 
 See the top-level README for the API and `examples/quickstart.py` for a runnable example.
+
+## Speed
+
+`bench/bench.py` measures what a call and a value cost against `sqlite3` in one process, and what the pieces of one call cost (an interpreter-lock round trip, a cursor, the engine call, a parameter, a fetch). Build the wheel, then run it from this directory (untimed: the ratios are what it is for, the official timed run is [#161](https://github.com/humemai/humemdb/issues/161)):
+
+```bash
+uv build --wheel -o dist
+uv run --no-project --with dist/humemdb-*.whl --with pyarrow python -I bench/bench.py all
+```
+
+SQL statements go through a per-connection cache of 128 prepared statements, as in `sqlite3`: a statement that SQLite's authorizer noted something on (a temp object, an attached database, a `PRAGMA`, `last_insert_rowid()`) is not cached, since a cached run would not note it again.

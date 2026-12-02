@@ -1,5 +1,5 @@
-//! humemdb-cypher: Cypher reads and writes (`CREATE`, `MERGE` of a node, `SET`, `REMOVE`, and
-//! `DELETE`) over your own SQLite tables, through a mapping, compiled to SQL.
+//! humemdb-cypher: Cypher reads and writes (`CREATE`, `MERGE` of a node or a relationship, `SET`,
+//! `REMOVE`, `DELETE`, and `DETACH DELETE`) over your own SQLite tables, through a mapping, compiled to SQL.
 //!
 //! Pre-alpha. The crate does no I/O: it takes text and a mapping and returns SQL. The design is in
 //! `docs/research/cypher-architecture.md`, and the decisions are on the state page, `docs/README.md`.

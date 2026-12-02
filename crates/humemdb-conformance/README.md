@@ -6,8 +6,8 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 |---|---|
 | `fixtures/agent-corpus/` | the 158 statements of the [agent Cypher corpus](../../docs/research/experiments/agent-cypher/README.md) that version 0 runs, over that note's 8 fixtures |
 | `fixtures/graph-ab/` | the 35 read cases of the [graph engines A/B](../../docs/research/graph-engines-ab.md) (awkward and own), over that experiment's application tables, and the cases written by hand in `hand-written.jsonl` (group `hunt`: statements where SQLite's meaning differs from Cypher's), on the same tables |
-| `fixtures/search/` | the 17 search cases (#85) on one fixture with an FTS5 table, a `trigram` FTS5 table, and a `vec1` table; written with Neo4j's answers by `tools/record_search.sh` |
-| `fixtures/schema/` | the 67 schema commands: the 55 that the corpus sends on the fixtures above (`CREATE`, `DROP`, and `SHOW` for indexes and constraints), and 12 written by hand in `tools/record_neo4j.py`; they run on the fixtures of `agent-corpus` |
+| `fixtures/search/` | the 26 search cases (#85), 9 of them on indexes that a Cypher command created, on one fixture with an FTS5 table, a `trigram` FTS5 table, and a `vec1` table; written with Neo4j's answers by `tools/record_search.sh` |
+| `fixtures/schema/` | the 84 schema commands: the 55 that the corpus sends on the fixtures above (`CREATE`, `DROP`, and `SHOW` for indexes and constraints), and 29 written by hand in `tools/record_neo4j.py`; they run on the fixtures of `agent-corpus` |
 | `fixtures/<suite>/cases.jsonl` | one case per line: statement, parameters, fixture, whether order counts, Neo4j's answer; in `schema` also the statements that run first (`setup`) and the notifications Neo4j sent |
 | `fixtures/<suite>/<fixture>/` | `schema.sql`, `data.sql`, and `mapping.json` |
 | `fixtures/neo4j.json` | the Neo4j image (by digest), version, and driver the answers came from |

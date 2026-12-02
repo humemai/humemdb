@@ -124,4 +124,4 @@ The index uses plain SQL, so other SQLite programs can keep writing the table. E
 - `toString()` of a date or datetime is refused.
 - A fraction of a second finer than a microsecond is refused.
 - An offset is at most 18 hours.
-- Cypher temporal functions are [not built](cypher.md#what-is-refused).
+- Cypher temporal functions are [not built](cypher.md#what-is-refused), except `datetime()` and `timestamp()` with no argument as a [written value](cypher.md#creating-nodes).

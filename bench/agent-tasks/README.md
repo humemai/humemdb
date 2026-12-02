@@ -116,7 +116,7 @@ The reference SQL and Cypher of the 100 tasks, run through the wheel of `main` b
 | statements | give a result | right | what the others stop on |
 |---|---:|---:|---|
 | SQL | 100 of 100 | 100 of 100 | nothing |
-| Cypher on main (c74339d) | 65 of 100 | 65 of 100 | `datetime('...')`, `date('...')`, `localdatetime('...')` ([#291](https://github.com/humemai/humemdb/issues/291)) 27; `vector.similarity.cosine()` 6; `write.multipart` 1; `read.quantifier` 1 |
+| Cypher on main (1e1f455) | 98 of 100 | 98 of 100 | temporal functions that are not built, here `duration.inDays()` (the string literals `date('...')`, `datetime('...')`, `localdatetime('...')` are built since [#291](https://github.com/humemai/humemdb/issues/291)) 2 |
 <!-- reference-table:end -->
 
 ## Scoring

@@ -21,7 +21,7 @@ END = "<!-- reference-table:end -->"
 
 # the feature tag that a refusal names, "not supported yet (read.temporal): ..."; a new tag shows as itself
 CAUSES = {
-    "read.temporal": "`datetime('...')`, `date('...')`, `localdatetime('...')` ([#291](https://github.com/humemai/humemdb/issues/291))",
+    "read.temporal": "temporal functions that are not built, here `duration.inDays()` (the string literals `date('...')`, `datetime('...')`, `localdatetime('...')` are built since [#291](https://github.com/humemai/humemdb/issues/291))",
     "read.functions.vector_similarity": "`vector.similarity.cosine()`",
 }
 

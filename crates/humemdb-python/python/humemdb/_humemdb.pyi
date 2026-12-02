@@ -26,7 +26,9 @@ Param: TypeAlias = (
 # What a SQL row holds: the five SQLite types.
 SqlValue: TypeAlias = None | int | float | str | bytes
 # What a Cypher record holds. A node is a dict of its properties with "_labels", a relationship
-# one with "_type".
+# one with "_type". A node that is a whole column of the result (`RETURN n`) has "_labels" or
+# "_type" first and then its properties that are not null in the order of the mapping; a node
+# inside a list or a map has its keys in alphabetical order.
 CypherValue: TypeAlias = (
     None
     | bool

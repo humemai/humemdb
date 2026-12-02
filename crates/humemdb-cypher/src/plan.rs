@@ -258,6 +258,8 @@ pub enum SqlFn {
     VectorEuclidean,
     /// The whole days from the first date to the second.
     DaysBetween,
+    /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
+    NumberOnly,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
     SumNan,
     /// An `avg()` and its `count()`, refused when the mean is not finite (`functions::AVG`).
@@ -2085,7 +2087,9 @@ impl Planner<'_> {
         for (e, d) in &p.order_by {
             self.compare(e)?;
             let v = self.value(e)?;
-            if matches!(self.b.type_of(self.m, e), Type::Any | Type::Json) {
+            if matches!(self.b.type_of(self.m, e), Type::Any | Type::Json)
+                || self.reads_numeric_column(e)
+            {
                 keys.push((type_rank(v.clone()), *d));
             }
             keys.push((v, *d));
@@ -2440,7 +2444,36 @@ impl Planner<'_> {
         })
     }
 
+    /// A comparison that orders: a column of numbers that holds text gives null, as Cypher does
+    /// for a string against a number, where SQLite puts the text after every number (#316).
     fn binary(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
+        let plain = self.binary_plain(op, a, b)?;
+        if !matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) {
+            return Ok(plain);
+        }
+        let mut props = Vec::new();
+        self.numeric_properties(a, &mut props);
+        self.numeric_properties(b, &mut props);
+        let mut guarded = plain;
+        for property in props {
+            let column = self.value(property)?;
+            let number = SExpr::InValues(
+                Box::new(SExpr::Call(SqlFn::TypeOf, vec![column])),
+                vec![SExpr::Str("integer".into()), SExpr::Str("real".into())],
+            );
+            guarded = SExpr::Case {
+                subject: None,
+                branches: vec![(number, guarded)],
+                otherwise: None,
+            };
+        }
+        Ok(guarded)
+    }
+
+    fn binary_plain(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
         use BinaryOp as B;
         let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
         if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::In) {
@@ -2701,6 +2734,29 @@ impl Planner<'_> {
         })
     }
 
+    /// Whether `e` is a number that is read from a column of numbers (#316). SQLite lets such a
+    /// column hold text, which it orders after every number and adds up as 0, where Cypher orders
+    /// it before the numbers, gives null for a comparison with a number, and raises in a sum.
+    fn reads_numeric_column(&self, e: &Expr) -> bool {
+        fn reads_property(e: &Expr) -> bool {
+            matches!(e, Expr::Prop(..))
+                || crate::resolve::children(e).into_iter().any(reads_property)
+        }
+        matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float) && reads_property(e)
+    }
+
+    /// The properties that `e` reads from columns of numbers.
+    fn numeric_properties<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        if matches!(e, Expr::Prop(..))
+            && matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float)
+        {
+            out.push(e);
+        }
+        for x in crate::resolve::children(e) {
+            self.numeric_properties(x, out);
+        }
+    }
+
     fn aggregate(&mut self, a: Agg, distinct: bool, arg: Option<&Expr>) -> Result<SExpr, Error> {
         let agg = |func: SqlAgg, arg: Option<SExpr>, filter: Option<SExpr>| SExpr::Agg {
             func,
@@ -2721,6 +2777,11 @@ impl Planner<'_> {
             // sum() of no rows is 0 in Cypher and null in SQL, and so is a sum that is NaN
             Agg::Sum => {
                 let v = self.value(x)?;
+                let v = if self.reads_numeric_column(x) {
+                    SExpr::Call(SqlFn::NumberOnly, vec![v])
+                } else {
+                    v
+                };
                 let mut terms = vec![agg(SqlAgg::Sum, Some(v.clone()), None)];
                 if !integers {
                     let n = agg(SqlAgg::Count, Some(v), None);
@@ -2731,6 +2792,11 @@ impl Planner<'_> {
             }
             Agg::Avg => {
                 let v = self.value(x)?;
+                let v = if self.reads_numeric_column(x) {
+                    SExpr::Call(SqlFn::NumberOnly, vec![v])
+                } else {
+                    v
+                };
                 let mean = agg(SqlAgg::Avg, Some(v.clone()), None);
                 if integers {
                     mean
@@ -2741,7 +2807,10 @@ impl Planner<'_> {
             }
             // strings are lower than numbers in Cypher and higher in SQLite: min() is the lowest
             // string when there is one, and max() the highest value that is not a string
-            Agg::Min | Agg::Max if matches!(self.b.type_of(self.m, x), Type::Any | Type::Json) => {
+            Agg::Min | Agg::Max
+                if matches!(self.b.type_of(self.m, x), Type::Any | Type::Json)
+                    || self.reads_numeric_column(x) =>
+            {
                 let v = self.value(x)?;
                 let text = SExpr::Binary(
                     SqlOp::Eq,

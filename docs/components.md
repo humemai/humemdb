@@ -111,7 +111,7 @@ Workspace members: `humemdb` 0.0.0, `humemdb-conformance` 0.0.0, `humemdb-crash`
 | `rustc-hash` | 1.1.0 | Apache-2.0/MIT | `08d43f7aa6b0` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher, humemdb-overhead, humemdb-python |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 | `cf54715a573b` | humemdb-python (build, cfg(not(target_arch = "wasm32")) or build, cfg(unix)) |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | `9774ba4a74de` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher, humemdb-overhead, humemdb-python |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 | `4148590afeba` | humemdb (cfg(any()) or dev, cfg(any())), humemdb-conformance (cfg(any())), humemdb-crash (cfg(any())), humemdb-cypher (dev, cfg(any())), humemdb-overhead (cfg(any())), humemdb-python (cfg(any())) |
+| `serde` | 1.0.229 | MIT OR Apache-2.0 | `4148590afeba` | humemdb, humemdb-conformance (cfg(any())), humemdb-crash, humemdb-cypher (dev, cfg(any())), humemdb-overhead, humemdb-python |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 | `67dca2c9c51e` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher (dev or dev, cfg(any())), humemdb-overhead, humemdb-python |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 | `e7a5d71263a5` | humemdb (cfg(any()) or dev, cfg(any())), humemdb-conformance (cfg(any())), humemdb-crash (cfg(any())), humemdb-cypher (dev, cfg(any())), humemdb-overhead (cfg(any())), humemdb-python (cfg(any())) |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | `e7e9cc8b1b85` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher (dev), humemdb-overhead, humemdb-python |

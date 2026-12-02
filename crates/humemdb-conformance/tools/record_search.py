@@ -1,6 +1,9 @@
 """Record the search cases of humemdb#85 once from a throwaway Neo4j.
 
-usage: record_search.py BOLT_URL PASSWORD   (tools/record_search.sh starts and removes the container)
+usage: record_search.py BOLT_URL PASSWORD [--check]   (tools/record_search.sh starts and removes the container)
+
+With --check it records into a temporary folder and exits 1 when an answer or a fixture file differs from
+the committed one; the score columns are compared by the order they sort, as the runner does (#244).
 
 This file holds the fixture: it writes fixtures/search/memory/{schema.sql,data.sql,mapping.json},
 loads the same graph into Neo4j with a full-text index (standard analyzer), a CJK full-text index
@@ -11,6 +14,7 @@ so Neo4j and vec1 hold the same vectors, and texts and vectors are chosen so tha
 case tie.
 """
 import json
+import tempfile
 import math
 import sys
 from pathlib import Path
@@ -206,8 +210,46 @@ def check_no_ties():
         assert min(gaps) > 1e-4, (e, s[:7])
 
 
+def sorted_by_score(case):
+    """The expected rows of a case with each score column replaced by the order it gives."""
+    expected = case["expected"]
+    if not expected.get("ok") or not case.get("scores"):
+        return expected
+    rows = expected["rows"]
+    for i, column in enumerate(expected["columns"]):
+        if column in case["scores"]:
+            order = sorted(range(len(rows)), key=lambda r: rows[r][i])
+            ranks = {r: n for n, r in enumerate(order)}
+            rows = [row[:i] + [ranks[r]] + row[i + 1 :] for r, row in enumerate(rows)]
+    return {**expected, "rows": rows}
+
+
+def compare(committed, recorded):
+    """Print each difference between two recordings; the number of differences."""
+    differ = 0
+    old = {c["id"]: c for c in map(json.loads, (committed / "cases.jsonl").read_text(encoding="utf-8").splitlines())}
+    new = {c["id"]: c for c in map(json.loads, (recorded / "cases.jsonl").read_text(encoding="utf-8").splitlines())}
+    for cid in sorted(old.keys() | new.keys()):
+        if cid not in old or cid not in new:
+            print(f"differs: {cid} is only in the {'recording' if cid in new else 'committed file'}")
+            differ += 1
+        elif sorted_by_score(old[cid]) != sorted_by_score(new[cid]):
+            print(f"differs: {cid}\n recorded: {json.dumps(new[cid]['expected'], ensure_ascii=False)[:300]}")
+            differ += 1
+    for name in ("schema.sql", "data.sql", "mapping.json"):
+        if (committed / "memory" / name).read_text(encoding="utf-8") != (recorded / "memory" / name).read_text(encoding="utf-8"):
+            print(f"differs: fixtures/search/memory/{name}")
+            differ += 1
+    return differ
+
+
 def main():
+    global OUT
     url, password = sys.argv[1], sys.argv[2]
+    check = "--check" in sys.argv
+    committed = OUT
+    if check:
+        OUT = Path(tempfile.mkdtemp(prefix="hdbsearch-"))
     check_no_ties()
     write_fixture()
     drv = GraphDatabase.driver(url, auth=("neo4j", password))
@@ -266,6 +308,10 @@ def main():
         drop_indexes(s)
     drv.close()
     (OUT / "cases.jsonl").write_text("\n".join(out) + "\n")
+    if check:
+        differ = compare(committed, OUT)
+        print(f"checked {len(out)} cases in {OUT}; {differ} differ")
+        sys.exit(1 if differ else 0)
 
 
 if __name__ == "__main__":

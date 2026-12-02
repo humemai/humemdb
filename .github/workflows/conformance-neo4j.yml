@@ -59,6 +59,11 @@ jobs:
         run: >-
           uv run --no-project --with neo4j==6.4.1 --with apsw python -I
           crates/humemdb-conformance/tools/record_neo4j.py bolt://127.0.0.1:7687 "$NEO4J_PASSWORD" "$NEO4J_IMAGE" --check
+      - name: Neo4j still gives the recorded answers of the search cases (#244)
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --no-project --with neo4j==6.4.1 python -I
+          crates/humemdb-conformance/tools/record_search.py bolt://127.0.0.1:7687 "$NEO4J_PASSWORD" --check
       - name: Toolchain, the release pinned in rust-toolchain.toml
         if: ${{ !cancelled() }}
         run: rustup toolchain install && rustc --version

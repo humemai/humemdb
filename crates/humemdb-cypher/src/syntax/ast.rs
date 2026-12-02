@@ -244,6 +244,13 @@ pub enum ExprKind {
         branches: Vec<(Expr, Expr)>,
         otherwise: Option<Box<Expr>>,
     },
+    /// `any(x IN list WHERE predicate)`, and `all`, `none`, `single`.
+    Quantifier {
+        kind: QuantKind,
+        variable: Name,
+        list: Box<Expr>,
+        predicate: Box<Expr>,
+    },
     /// A pattern used as a predicate in `WHERE`.
     Pattern(PathPattern),
     /// `n {.a, .*, b: expr, c}`
@@ -251,6 +258,15 @@ pub enum ExprKind {
         base: Name,
         items: Vec<MapProjectionItem>,
     },
+}
+
+/// The list predicates `any`, `all`, `none`, and `single`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantKind {
+    Any,
+    All,
+    None,
+    Single,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

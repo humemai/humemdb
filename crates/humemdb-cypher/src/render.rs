@@ -643,6 +643,53 @@ impl Renderer {
                 self.member(x, |x| format!("({x} IN ({}))", self.list(items)))
             }
             SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
+            SExpr::Quant {
+                kind,
+                list,
+                alias,
+                pred,
+            } => {
+                use crate::syntax::ast::QuantKind as Q;
+                let l = self.expr(list);
+                let p = self.expr(pred);
+                let some = |cond: String| {
+                    format!("EXISTS (SELECT 1 FROM json_each({l}) AS {alias} WHERE {cond})")
+                };
+                let yes = some(format!("({p})"));
+                let unknown = some(format!("({p}) IS NULL"));
+                let no = some(format!("NOT ({p})"));
+                let (first, second, last) = match kind {
+                    Q::Any => (
+                        format!("WHEN {yes} THEN 1"),
+                        format!("WHEN {unknown} THEN NULL"),
+                        0,
+                    ),
+                    Q::All => (
+                        format!("WHEN {no} THEN 0"),
+                        format!("WHEN {unknown} THEN NULL"),
+                        1,
+                    ),
+                    Q::None => (
+                        format!("WHEN {yes} THEN 0"),
+                        format!("WHEN {unknown} THEN NULL"),
+                        1,
+                    ),
+                    Q::Single => {
+                        let many = format!(
+                            "(SELECT count(*) FROM json_each({l}) AS {alias} WHERE ({p})) > 1"
+                        );
+                        let one = format!(
+                            "(SELECT count(*) FROM json_each({l}) AS {alias} WHERE ({p})) = 1"
+                        );
+                        (
+                            format!("WHEN {many} THEN 0 WHEN {unknown} THEN NULL"),
+                            format!("WHEN {one} THEN 1"),
+                            0,
+                        )
+                    }
+                };
+                format!("CASE WHEN {l} IS NULL THEN NULL {first} {second} ELSE {last} END")
+            }
         }
     }
 

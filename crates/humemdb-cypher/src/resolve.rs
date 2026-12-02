@@ -348,6 +348,9 @@ pub enum Expr {
     Exists(Vec<Path>, Option<Box<Expr>>),
     /// `v {.*, .key, key: expr}`: the variable, whether `.*` is written, and the entries.
     MapProjection(VarId, bool, Vec<(String, Expr)>),
+    /// `any`, `all`, `none`, or `single` of a list: the element variable (a hidden value
+    /// variable), the list, and the predicate that reads the variable.
+    Quant(ast::QuantKind, VarId, Box<Expr>, Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -552,7 +555,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
                 _ => Type::Boolean,
             }
         }
-        Expr::IsNull(..) | Expr::Exists(..) => Type::Boolean,
+        Expr::IsNull(..) | Expr::Exists(..) | Expr::Quant(..) => Type::Boolean,
         Expr::Call(f, args) => match f {
             // arguments of two types give a value of either type
             Func::Coalesce => {
@@ -732,7 +735,9 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter_mut().map(|(_, x)| x).collect(),
         Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => vec![&mut **x],
         Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref_mut().into_iter().collect(),
-        Expr::Index(a, b) | Expr::Binary(_, a, b) => vec![&mut **a, &mut **b],
+        Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Quant(_, _, a, b) => {
+            vec![&mut **a, &mut **b]
+        }
         Expr::Case(s, bs, o) => s
             .as_deref_mut()
             .into_iter()
@@ -2512,6 +2517,46 @@ impl Resolver<'_> {
                 Expr::Param(name.clone(), t)
             }
             K::Variable(name) => Expr::Var(self.lookup(name, e.span)?),
+            K::Quantifier {
+                kind,
+                variable,
+                list,
+                predicate,
+            } => {
+                let list = self.expr(list, false)?;
+                let lt = type_of(self.m, &self.vars, &list);
+                if !matches!(lt, Type::List(_) | Type::Json | Type::Null | Type::Any) {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        format!("Type mismatch: the list of a quantifier cannot be a {lt:?}"),
+                        e.span,
+                    ));
+                }
+                if self.mixed(&list) {
+                    return Err(self.refuse(
+                        "read.quantifier",
+                        e.span,
+                        "test a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
+                    ));
+                }
+                let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
+                let outer = self.scope.insert(variable.text.clone(), var);
+                let predicate = self.expr(predicate, false);
+                match outer {
+                    Some(o) => self.scope.insert(variable.text.clone(), o),
+                    None => self.scope.remove(&variable.text),
+                };
+                let predicate = predicate?;
+                let pt = type_of(self.m, &self.vars, &predicate);
+                if !matches!(pt, Type::Boolean | Type::Null | Type::Any) {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        format!("Type mismatch: the predicate of a quantifier is a {pt:?}, not a Boolean"),
+                        e.span,
+                    ));
+                }
+                Expr::Quant(*kind, var, Box::new(list), Box::new(predicate))
+            }
             K::Property(base, key) => match self.expr(base, agg)? {
                 Expr::Var(v) if !matches!(self.vars[v].kind, VarKind::Value(_)) => {
                     self.property(v, &key.text)
@@ -3168,7 +3213,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter().map(|(_, x)| x).collect(),
         Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => vec![&**x],
         Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref().into_iter().collect(),
-        Expr::Index(a, b) | Expr::Binary(_, a, b) => vec![&**a, &**b],
+        Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Quant(_, _, a, b) => vec![&**a, &**b],
         Expr::Case(s, bs, o) => s
             .as_deref()
             .into_iter()
@@ -3187,6 +3232,11 @@ fn grouped(e: &Expr, keys: &[Expr]) -> bool {
     }
     match e {
         Expr::Agg(..) | Expr::Exists(..) => true,
+        Expr::Quant(_, v, list, predicate) => {
+            let mut inner = keys.to_vec();
+            inner.push(Expr::Var(*v));
+            grouped(list, keys) && grouped(predicate, &inner)
+        }
         Expr::Var(_) => false,
         Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
         Expr::MapProjection(v, _, es) => {
@@ -3211,6 +3261,11 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
             new.contains(v) && es.iter().all(|(_, x)| scoped(x, items, new))
         }
         Expr::Exists(..) => true,
+        Expr::Quant(_, v, list, predicate) => {
+            let mut inner = new.clone();
+            inner.insert(*v);
+            scoped(list, items, new) && scoped(predicate, items, &inner)
+        }
         _ => children(e).into_iter().all(|x| scoped(x, items, new)),
     }
 }

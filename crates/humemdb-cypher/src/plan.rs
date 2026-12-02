@@ -171,6 +171,14 @@ pub enum SExpr {
     InList(Box<SExpr>, Box<SExpr>, Option<&'static str>),
     InValues(Box<SExpr>, Vec<SExpr>),
     Exists(Box<Plan>),
+    /// `any`, `all`, `none`, or `single` over the elements of a JSON list, which `alias.value`
+    /// names in the predicate.
+    Quant {
+        kind: crate::syntax::ast::QuantKind,
+        list: Box<SExpr>,
+        alias: String,
+        pred: Box<SExpr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,6 +409,7 @@ impl<'a> Planner<'a> {
             names: 0,
             binds: Vec::new(),
             cols: BTreeMap::new(),
+            quantifiers: 0,
             tagged: BTreeSet::new(),
             stand_ins: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -814,6 +823,8 @@ struct Planner<'a> {
     names: usize,
     binds: Vec<Bind>,
     cols: BTreeMap<VarId, Layout>,
+    /// The number of quantifiers planned, for their aliases.
+    quantifiers: usize,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
     /// Node aliases whose key a relationship row holds under an enforced reference.
@@ -1050,7 +1061,7 @@ impl Planner<'_> {
                 }
             }
             // true or false; its own comparisons are noted where they are planned
-            Expr::Exists(..) => {}
+            Expr::Exists(..) | Expr::Quant(..) => {}
             Expr::MapProjection(v, all, entries) => {
                 if *all {
                     self.columns_of(*v, None, out);
@@ -2381,6 +2392,27 @@ impl Planner<'_> {
                 }
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
+            Expr::Quant(kind, v, list, predicate) => {
+                let list = self.list(list)?;
+                self.quantifiers += 1;
+                let alias = format!("q{}", self.quantifiers);
+                let col = SExpr::Column {
+                    alias: alias.clone(),
+                    name: "value".into(),
+                };
+                let outer = self.cols.insert(*v, Layout::value(col));
+                let pred = self.value(predicate);
+                match outer {
+                    Some(o) => self.cols.insert(*v, o),
+                    None => self.cols.remove(v),
+                };
+                SExpr::Quant {
+                    kind: *kind,
+                    list: Box::new(list),
+                    alias,
+                    pred: Box::new(pred?),
+                }
+            }
             Expr::MapProjection(v, all, entries) => {
                 let lay = self.layout(*v)?.clone();
                 if *all {

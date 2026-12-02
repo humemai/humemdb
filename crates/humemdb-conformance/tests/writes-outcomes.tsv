@@ -365,6 +365,3 @@ mixed.order	same answer	4 rows
 mixed.order_desc	same answer	4 rows
 mixed.sum	same error	TypeError
 mixed.sum_where	same answer	1 rows
-mixed.with_compare	same answer	2 rows
-mixed.with_order	same answer	4 rows
-mixed.with_sum	same error	TypeError

@@ -65,7 +65,7 @@ SELECT "m7"."c3" AS "c8", ("m7"."c5" IN (30, NULL)) AS "c9" FROM (SELECT "n6"."i
 
 -- case null.order (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("m7"."c5") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "m7"."c5" DESC NULLS FIRST, CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c8" ASC NULLS LAST;
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("m7"."c5") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "m7"."c5" DESC NULLS FIRST, "c8" ASC NULLS LAST;
 
 -- case null.literals (fixture toy)
 -- query
@@ -190,11 +190,11 @@ SELECT json_group_array("m25"."c19") FILTER (WHERE ("m25"."c19" IS NOT NULL)) AS
 
 -- case hunt2.order_nulls_asc (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("c9") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c9" ASC NULLS LAST, CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c8" ASC NULLS LAST;
+SELECT "m7"."c3" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY "c9" ASC NULLS LAST, "c8" ASC NULLS LAST;
 
 -- case hunt2.order_nulls_desc (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("m7"."c5") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "m7"."c5" DESC NULLS FIRST, CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c8" ASC NULLS LAST;
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("m7"."c5") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "m7"."c5" DESC NULLS FIRST, "c8" ASC NULLS LAST;
 
 -- case hunt2.order_nulls_limit (fixture toy)
 -- query
@@ -202,7 +202,7 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM
 
 -- case hunt2.order_alias_nulls (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE typeof("c9") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c9" ASC NULLS LAST, CASE typeof("c8") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c8" ASC NULLS LAST;
+SELECT "m7"."c3" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY "c9" ASC NULLS LAST, "c8" ASC NULLS LAST;
 
 -- case hunt2.with_order_limit_match (fixture toy)
 -- query
@@ -210,7 +210,7 @@ SELECT "w13"."c10" AS "c32", "m31"."c25" AS "c33" FROM (SELECT "m7"."c1" AS "c8"
 
 -- case hunt2.with_agg_where (fixture toy)
 -- query
-SELECT "w25"."c21" AS "c26", "w25"."c24" AS "c27" FROM (SELECT "m18"."c1" AS "c19", "m18"."c2" AS "c20", "m18"."c3" AS "c21", "m18"."c4" AS "c22", "m18"."c5" AS "c23", count("m18"."c10") AS "c24" FROM (SELECT "n15"."id" AS "c1", '["Person"]' AS "c2", "n15"."id" AS "c3", "n15"."name" AS "c4", "n15"."age" AS "c5", "r17"."b" AS "c10" FROM "person" AS "n15" JOIN "knows" AS "r17" WHERE (("r17"."a" = "n15"."id") AND ("r17"."b" IS NOT NULL))) AS "m18" GROUP BY "m18"."c1", "m18"."c2", "m18"."c3", "m18"."c4", "m18"."c5") AS "w25" WHERE CASE WHEN (typeof("w25"."c24") IN ('integer', 'real')) THEN ("w25"."c24" > 1) END;
+SELECT "w25"."c21" AS "c26", "w25"."c24" AS "c27" FROM (SELECT "m18"."c1" AS "c19", "m18"."c2" AS "c20", "m18"."c3" AS "c21", "m18"."c4" AS "c22", "m18"."c5" AS "c23", count("m18"."c10") AS "c24" FROM (SELECT "n15"."id" AS "c1", '["Person"]' AS "c2", "n15"."id" AS "c3", "n15"."name" AS "c4", "n15"."age" AS "c5", "r17"."b" AS "c10" FROM "person" AS "n15" JOIN "knows" AS "r17" WHERE (("r17"."a" = "n15"."id") AND ("r17"."b" IS NOT NULL))) AS "m18" GROUP BY "m18"."c1", "m18"."c2", "m18"."c3", "m18"."c4", "m18"."c5") AS "w25" WHERE ("w25"."c24" > 1);
 
 -- case hunt2.with_distinct (fixture toy)
 -- query
@@ -242,7 +242,7 @@ SELECT "m17"."c8" AS "c18" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FRO
 
 -- case hunt2.distinct_order_limit (fixture toy)
 -- query
-SELECT DISTINCT "m18"."c12" AS "c19" FROM (SELECT "r17"."b" AS "c12" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL))) AS "m18" ORDER BY CASE typeof("c19") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c19" DESC NULLS FIRST LIMIT 2;
+SELECT "m18"."c12" AS "c19" FROM (SELECT "r17"."b" AS "c12" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL))) AS "m18" GROUP BY ("m18"."c12" IS NULL), "m18"."c12" ORDER BY ("m18"."c12" IS NULL) DESC, "m18"."c12" DESC LIMIT 2;
 
 -- case hunt2.agg_skip (fixture toy)
 -- query
@@ -300,7 +300,7 @@ SELECT "m7"."c3" AS "c22", "m21"."c18" AS "c23" FROM (SELECT "n6"."id" AS "c1", 
 
 -- case hunt2.with_agg_order_limit (fixture toy)
 -- query
-SELECT "w25"."c21" AS "c26", "w25"."c24" AS "c27" FROM (SELECT "m18"."c10" AS "c19", "m18"."c11" AS "c20", "m18"."c12" AS "c21", "m18"."c13" AS "c22", "m18"."c14" AS "c23", count(*) AS "c24" FROM (SELECT "n16"."id" AS "c10", '["Person"]' AS "c11", "n16"."id" AS "c12", "n16"."name" AS "c13", "n16"."age" AS "c14" FROM "person" AS "n16" JOIN "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" = "n16"."id"))) AS "m18" GROUP BY "m18"."c10", "m18"."c11", "m18"."c12", "m18"."c13", "m18"."c14" ORDER BY CASE typeof("c24") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c24" DESC NULLS FIRST, CASE typeof("c21") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c21" ASC NULLS LAST LIMIT 1) AS "w25";
+SELECT "w25"."c21" AS "c26", "w25"."c24" AS "c27" FROM (SELECT "m18"."c10" AS "c19", "m18"."c11" AS "c20", "m18"."c12" AS "c21", "m18"."c13" AS "c22", "m18"."c14" AS "c23", count(*) AS "c24" FROM (SELECT "n16"."id" AS "c10", '["Person"]' AS "c11", "n16"."id" AS "c12", "n16"."name" AS "c13", "n16"."age" AS "c14" FROM "person" AS "n16" JOIN "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" = "n16"."id"))) AS "m18" GROUP BY "m18"."c10", "m18"."c11", "m18"."c12", "m18"."c13", "m18"."c14" ORDER BY "c24" DESC NULLS FIRST, CASE typeof("c21") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c21" ASC NULLS LAST LIMIT 1) AS "w25";
 
 -- case hunt2.same_node_directed (fixture toy)
 -- query
@@ -450,7 +450,7 @@ SELECT count(*) AS "c8", 1 AS "c9", -1 AS "c10" FROM (SELECT 1 FROM "person" AS 
 
 -- case hunt.order_by_literal (fixture toy)
 -- query
-SELECT "m7"."c5" AS "c8", "m7"."c3" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c5" IS NOT NULL) ORDER BY CAST(1 AS INTEGER) ASC NULLS LAST, CAST(-1 AS INTEGER) ASC NULLS LAST, CASE typeof("c9") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c9" ASC NULLS LAST;
+SELECT "m7"."c5" AS "c8", "m7"."c3" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c5" IS NOT NULL) ORDER BY CAST(1 AS INTEGER) ASC NULLS LAST, CAST(-1 AS INTEGER) ASC NULLS LAST, "c9" ASC NULLS LAST;
 
 -- case hunt.int_overflow (fixture toy)
 -- query

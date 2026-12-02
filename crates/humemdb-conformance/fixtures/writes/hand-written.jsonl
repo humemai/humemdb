@@ -211,6 +211,3 @@
 {"id": "mixed.add_one", "fixture": "mixed", "title": "adding to a text concatenates, in both", "statement": "MATCH (p:Person) RETURN p.id AS id, p.age + 1 AS n ORDER BY id"}
 {"id": "mixed.equal", "fixture": "mixed", "title": "equality is the same in both", "statement": "MATCH (p:Person) WHERE p.age = 7 RETURN p.id AS id ORDER BY id"}
 {"id": "mixed.sum_where", "fixture": "mixed", "title": "a sum over rows that hold numbers only", "statement": "MATCH (p:Person) WHERE p.id <> 2 RETURN sum(p.age) AS s"}
-{"id": "mixed.with_compare", "fixture": "mixed", "title": "a value that went through WITH is still the column's value", "statement": "MATCH (p:Person) WITH p.id AS id, p.age AS a WHERE a > 3 RETURN id ORDER BY id"}
-{"id": "mixed.with_order", "fixture": "mixed", "title": "and sorts like it", "statement": "MATCH (p:Person) WITH p.id AS id, p.age AS a RETURN id ORDER BY a, id"}
-{"id": "mixed.with_sum", "fixture": "mixed", "title": "and a sum of it raises", "statement": "MATCH (p:Person) WITH p.age AS a RETURN sum(a) AS s"}

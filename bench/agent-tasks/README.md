@@ -13,6 +13,7 @@
 | `prompt.py` | renders the prompt of a task from the pinned pages, `schema.json`, and `tasks.jsonl` only |
 | `validate.py` | checks the set on SQLite (standard library only) |
 | `run_humemdb.py` | runs model-written statements through the installed HumemDB package |
+| `ask_model.py` | asks a model for the statements, one first try per task, and counts the cost; the first run is [pre-registered](preregistration-2026-12-03.md) |
 | `run_neo4j.py` | checks the reference Cypher on Neo4j, and runs model-written Cypher there; it wipes that database |
 | `score.py`, `common.py` | the verdicts and the comparison rules |
 
@@ -93,7 +94,7 @@ The statements are written later, by agents that see only the HumemDB documentat
 
 ### The documentation in the prompt
 
-The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `9f49a20c03995724d1731a536e61719fdc98a1d0`):
+The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `d8713d5fafb61b53eb89258e98d328f88edd6dd3`):
 
 `docs/index.md`, `docs/install.md`, `docs/quickstart-python.md`, `docs/quickstart-rust.md`, `docs/mapping.md`, `docs/cypher.md`, `docs/dates.md`, `docs/transactions.md`, and `docs/limits.md`.
 

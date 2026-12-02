@@ -526,9 +526,32 @@ fn temporal<'py>(py: Python<'py>, text: &str, h: Hint) -> PyResult<Bound<'py, Py
     }
 }
 
+/// The Python strings of the keys of the maps in one result, made once each: every node of a
+/// result has the same keys, and a new `str` per key per node cost more than the rest of the
+/// dict (#268).
+#[derive(Default)]
+struct Keys(std::collections::HashMap<String, Py<PyString>>);
+
+impl Keys {
+    fn get<'py>(&mut self, py: Python<'py>, key: &str) -> Bound<'py, PyString> {
+        if let Some(s) = self.0.get(key) {
+            return s.bind(py).clone();
+        }
+        let s = PyString::new(py, key);
+        self.0.insert(key.to_owned(), s.clone().unbind());
+        s
+    }
+}
+
 /// A HumemDB value as a Python value. `h` says how text reads, and `each` how the text items
 /// of a list read; a map `{"$date": text}`, `{"$datetime": text}`, or `{"$localdatetime": text}` is tagged.
-fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound<'py, PyAny>> {
+fn to_py<'py>(
+    py: Python<'py>,
+    v: &Value,
+    h: Hint,
+    each: Hint,
+    keys: &mut Keys,
+) -> PyResult<Bound<'py, PyAny>> {
     Ok(match v {
         Value::Null => py.None().into_bound(py),
         Value::Boolean(b) => PyBool::new(py, *b).to_owned().into_any(),
@@ -542,7 +565,7 @@ fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound
         Value::List(items) => {
             let out = PyList::empty(py);
             for x in items {
-                out.append(to_py(py, x, each, Hint::Text)?)?;
+                out.append(to_py(py, x, each, Hint::Text, keys)?)?;
             }
             out.into_any()
         }
@@ -561,7 +584,7 @@ fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound
             }
             let out = PyDict::new(py);
             for (k, x) in m {
-                out.set_item(k, to_py(py, x, Hint::Text, Hint::Text)?)?;
+                out.set_item(keys.get(py, k), to_py(py, x, Hint::Text, Hint::Text, keys)?)?;
             }
             out.into_any()
         }
@@ -575,9 +598,10 @@ fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound
 
 /// A row of SQL as a tuple, as SQLite stored the values.
 fn sql_row<'py>(py: Python<'py>, row: &[Value]) -> PyResult<Bound<'py, PyTuple>> {
+    let mut keys = Keys::default();
     let items = row
         .iter()
-        .map(|v| to_py(py, v, Hint::Text, Hint::Text))
+        .map(|v| to_py(py, v, Hint::Text, Hint::Text, &mut keys))
         .collect::<PyResult<Vec<_>>>()?;
     PyTuple::new(py, items)
 }
@@ -1501,13 +1525,14 @@ impl CypherResult {
             .collect();
         let keys = &self.keys;
         let mut records = Vec::with_capacity(rows.rows.len());
+        let mut strings = Keys::default();
         for row in &rows.rows {
             let items = row
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
                     let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
-                    to_py(py, v, h, each)
+                    to_py(py, v, h, each, &mut strings)
                 })
                 .collect::<PyResult<Vec<_>>>()?;
             let record = Record {

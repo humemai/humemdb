@@ -1033,6 +1033,13 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
         OpenFlags::default()
     };
     let conn = rusqlite::Connection::open_with_flags(target, flags)?;
+    if !file {
+        // A database in memory is a `memdb` file to SQLite, whose pages are copied into the
+        // page cache when read. The default cache (2 MB) evicts and copies again on a random
+        // read of a table that is larger; a plain `:memory:` database never evicts. The cache
+        // grows only with what is read (#161).
+        conn.execute_batch("PRAGMA cache_size = -131072")?;
+    }
     register_vec1(&conn)?;
     register_functions(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -1466,10 +1473,11 @@ impl Connection {
             .conn
             .prepare_cached("PRAGMA schema_version")?
             .query_row([], |r| r.get(0))?;
-        let foreign_keys: bool = self
-            .conn
-            .prepare_cached("PRAGMA foreign_keys")?
-            .query_row([], |r| r.get(0))?;
+        // The setting is kept in `foreign_keys`: `after_write` reads it again after every
+        // statement that sets it, so a `PRAGMA foreign_keys` here would answer what the cell
+        // already holds, at 0.6 µs per Cypher call (#161). A SELECT over `pragma_schema_version`
+        // and `pragma_foreign_keys` cost 0.7 µs more still.
+        let foreign_keys = self.foreign_keys.get();
         Ok(MappingVersion {
             schema,
             foreign_keys,

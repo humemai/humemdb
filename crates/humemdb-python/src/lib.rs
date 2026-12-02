@@ -426,6 +426,14 @@ fn sql_params(params: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Value>> {
     let Some(params) = params else {
         return Ok(Vec::new());
     };
+    // a tuple, which is what a call passes: no iterator object and no length hint
+    if let Ok(t) = params.cast::<PyTuple>() {
+        let mut out = Vec::with_capacity(t.len());
+        for p in t.iter() {
+            out.push(value(&p)?);
+        }
+        return Ok(out);
+    }
     if params.is_instance_of::<PyString>() || params.is_instance_of::<PyDict>() {
         return Err(ProgrammingError::new_err(
             "parameters are a sequence such as a tuple, for the ? placeholders (paramstyle \
@@ -1471,9 +1479,10 @@ struct CypherResult {
 }
 
 impl CypherResult {
-    fn from_rows(rows: Rows) -> CypherResult {
+    fn from_rows(mut rows: Rows) -> CypherResult {
         CypherResult {
-            keys: Arc::new(rows.columns.clone()),
+            // the names move into the shared keys: `rows.columns` is empty from here on
+            keys: Arc::new(std::mem::take(&mut rows.columns)),
             rows,
             records: PyOnceLock::new(),
         }
@@ -1586,7 +1595,7 @@ impl CypherResult {
         let _ = requested_schema;
         let rows = &self.rows;
         let table = py
-            .detach(|| arrow::cypher(&rows.columns, &rows.types, &rows.rows))
+            .detach(|| arrow::cypher(&self.keys, &rows.types, &rows.rows))
             .map_err(|e| InternalError::new_err(e.to_string()))?;
         arrow::capsule(py, table)
     }

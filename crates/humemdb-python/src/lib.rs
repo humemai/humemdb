@@ -565,6 +565,8 @@ fn to_py<'py>(py: Python<'py>, v: &Value, h: Hint, each: Hint) -> PyResult<Bound
             }
             out.into_any()
         }
+        // the map it stands for: `_labels` or `_type` and the properties that are not null
+        Value::Entity(e) => return to_py(py, &Value::Map(e.to_map()), h, each),
         other => {
             return Err(InternalError::new_err(format!(
                 "a value this version cannot convert: {other:?}"

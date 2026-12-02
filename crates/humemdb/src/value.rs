@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use humemdb_cypher::{CheckedValue, Unkept, temporal};
 use rusqlite::types::{ToSqlOutput, ValueRef};
@@ -45,6 +46,106 @@ pub enum Value {
     Date(String),
     /// A date and time, as ISO-8601 text, with or without an offset.
     DateTime(String),
+    /// A node or relationship that is a whole column of a read (`RETURN n`), kept as its columns.
+    /// A node inside a list or a map, and what a write returns, is a [`Value::Map`] with `_labels`
+    /// or `_type`; [`Entity::to_map`] is that map. Unstable, with #42.
+    Entity(Box<Entity>),
+}
+
+/// A node or relationship of a result, kept as the columns it was read from: the property names
+/// are one allocation for the whole result, shared by every entity of the column, and a node costs
+/// its values and two counted references. Equal to the map it stands for (`_labels` or `_type` and
+/// the properties that are not null) by [`Entity::to_map`], which is also what [`Value::to_json`]
+/// writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entity {
+    relationship: bool,
+    /// The labels of a node, or its type (one entry) of a relationship.
+    tag: Arc<[String]>,
+    /// The properties the mapping gives the column, in mapping order.
+    names: Arc<[String]>,
+    /// One value for each of `names`; [`Value::Null`] where the entity has no such property.
+    values: Vec<Value>,
+}
+
+impl Entity {
+    pub(crate) fn new(
+        relationship: bool,
+        tag: Arc<[String]>,
+        names: Arc<[String]>,
+        values: Vec<Value>,
+    ) -> Entity {
+        debug_assert_eq!(names.len(), values.len());
+        Entity {
+            relationship,
+            tag,
+            names,
+            values,
+        }
+    }
+
+    /// Whether this is a relationship, else a node.
+    pub fn is_relationship(&self) -> bool {
+        self.relationship
+    }
+
+    /// The labels of a node; empty for a relationship.
+    pub fn labels(&self) -> &[String] {
+        if self.relationship { &[] } else { &self.tag }
+    }
+
+    /// The type of a relationship; `None` for a node.
+    pub fn rel_type(&self) -> Option<&str> {
+        self.relationship
+            .then(|| self.tag.first().map(String::as_str))
+            .flatten()
+    }
+
+    /// A property, or `None` when the entity has none of that name (a null property is none).
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        let i = self.names.iter().position(|n| n == name)?;
+        Some(&self.values[i]).filter(|v| **v != Value::Null)
+    }
+
+    /// The properties that are not null, in the order of the mapping.
+    pub fn properties(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.names
+            .iter()
+            .map(String::as_str)
+            .zip(&self.values)
+            .filter(|(_, v)| **v != Value::Null)
+    }
+
+    /// The names and values as the column holds them, null included: the names are shared by
+    /// every entity of the column.
+    pub fn columns(&self) -> (&Arc<[String]>, &[Value]) {
+        (&self.names, &self.values)
+    }
+
+    /// The tag as the column holds it, shared the same way.
+    pub fn tag(&self) -> &Arc<[String]> {
+        &self.tag
+    }
+
+    /// The map this entity stands for: its properties that are not null, and `_labels` (a list)
+    /// or `_type` (text), which wins over a property of the same name.
+    pub fn to_map(&self) -> BTreeMap<String, Value> {
+        let mut map: BTreeMap<String, Value> = self
+            .properties()
+            .map(|(k, v)| (k.to_owned(), v.clone()))
+            .collect();
+        if self.relationship {
+            if let Some(t) = self.tag.first() {
+                map.insert("_type".to_owned(), Value::Text(t.clone()));
+            }
+        } else {
+            map.insert(
+                "_labels".to_owned(),
+                Value::List(self.tag.iter().map(|l| Value::Text(l.clone())).collect()),
+            );
+        }
+        map
+    }
 }
 
 impl Value {
@@ -60,6 +161,12 @@ impl Value {
             Value::Blob(b) => J::Array(b.iter().map(|x| J::from(*x)).collect()),
             Value::List(l) => J::Array(l.iter().map(Value::to_json).collect()),
             Value::Map(m) => J::Object(m.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
+            Value::Entity(e) => J::Object(
+                e.to_map()
+                    .into_iter()
+                    .map(|(k, v)| (k, v.to_json()))
+                    .collect(),
+            ),
         }
     }
 
@@ -106,7 +213,9 @@ impl rusqlite::ToSql for Value {
                 ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes()))
             }
             Value::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
-            Value::List(_) | Value::Map(_) => ToSqlOutput::Owned(self.to_json().to_string().into()),
+            Value::List(_) | Value::Map(_) | Value::Entity(_) => {
+                ToSqlOutput::Owned(self.to_json().to_string().into())
+            }
         })
     }
 }
@@ -385,7 +494,8 @@ pub(crate) fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedVal
 pub(crate) fn bound(v: &Value) -> Cow<'_, Value> {
     fn holds_a_datetime(v: &Value) -> bool {
         match v {
-            Value::DateTime(_) => true,
+            // a returned node passed back is the map it stands for
+            Value::DateTime(_) | Value::Entity(_) => true,
             Value::List(items) => items.iter().any(holds_a_datetime),
             Value::Map(m) => m.values().any(holds_a_datetime),
             _ => false,
@@ -398,6 +508,7 @@ pub(crate) fn bound(v: &Value) -> Cow<'_, Value> {
             }
             Value::List(items) => Value::List(items.iter().map(rewrite).collect()),
             Value::Map(m) => Value::Map(m.iter().map(|(k, x)| (k.clone(), rewrite(x))).collect()),
+            Value::Entity(e) => rewrite(&Value::Map(e.to_map())),
             v => v.clone(),
         }
     }

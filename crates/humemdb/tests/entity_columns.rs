@@ -68,6 +68,14 @@ fn database() -> Database {
     db
 }
 
+/// The map an entity stands for, after checking that it is one.
+fn entity_map(v: &Value) -> BTreeMap<String, Value> {
+    match v {
+        Value::Entity(e) => e.to_map(),
+        other => panic!("not an entity: {other:?}"),
+    }
+}
+
 fn one(db: &Database, query: &str) -> Vec<Vec<Value>> {
     db.cypher(query, &[])
         .unwrap_or_else(|e| panic!("{query}: {e}"))
@@ -105,9 +113,7 @@ fn same_as_properties(db: &Database, var_match: &str, var: &str, tag: &str) {
     );
     assert_eq!(entity.len(), flat.len());
     for (e, f) in entity.iter().zip(&flat) {
-        let Value::Map(map) = &e[0] else {
-            panic!("not a map: {:?}", e[0]);
-        };
+        let map = &entity_map(&e[0]);
         let Value::Map(props) = &f[1] else {
             panic!("not a map: {:?}", f[1]);
         };
@@ -132,9 +138,7 @@ fn a_node_column_is_the_map_of_its_properties_and_labels() {
     let db = database();
     same_as_properties(&db, "MATCH (n:P)", "n", "labels(n)");
     let rows = one(&db, "MATCH (n:P) RETURN n ORDER BY n.id");
-    let Value::Map(ada) = &rows[0][0] else {
-        panic!()
-    };
+    let ada = &entity_map(&rows[0][0]);
     assert_eq!(ada["_labels"], Value::List(vec![Value::from("P")]));
     assert_eq!(ada["name"], Value::from("Ada"));
     assert_eq!(ada["ok"], Value::Boolean(true));
@@ -149,9 +153,7 @@ fn a_node_column_is_the_map_of_its_properties_and_labels() {
     let Value::List(l) = &tags["l"] else { panic!() };
     assert_eq!(l.len(), 1);
     // the node with nothing but false and its key
-    let Value::Map(bare) = &rows[1][0] else {
-        panic!()
-    };
+    let bare = &entity_map(&rows[1][0]);
     assert_eq!(
         bare.keys().map(String::as_str).collect::<Vec<_>>(),
         ["_labels", "id", "ok"]
@@ -164,7 +166,7 @@ fn a_relationship_column_is_the_map_of_its_properties_and_type() {
     let db = database();
     same_as_properties(&db, "MATCH ()-[r:KNOWS]->()", "r", "type(r)");
     let rows = one(&db, "MATCH ()-[r:KNOWS]->() RETURN r ORDER BY r.since");
-    let Value::Map(r) = &rows[0][0] else { panic!() };
+    let r = &entity_map(&rows[0][0]);
     assert_eq!(r["_type"], Value::from("KNOWS"));
     assert_eq!(r["since"], Value::from(1843));
 }
@@ -180,7 +182,7 @@ fn an_absent_node_is_null_and_columns_around_it_keep_their_places() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0], Value::from(2));
     assert_eq!(rows[0][1], Value::Null);
-    assert!(matches!(rows[0][2], Value::Map(_)));
+    assert!(matches!(rows[0][2], Value::Entity(_)));
     assert_eq!(rows[0][3], Value::from(7));
     assert_eq!(rows[0][4], Value::Null);
     // the same node twice, and between two scalars
@@ -206,5 +208,30 @@ fn a_node_inside_a_list_or_a_map_is_still_a_map() {
     let Value::Map(m) = &rows[0][1] else { panic!() };
     assert_eq!(nodes[0], m["n"]);
     let direct = one(&db, "MATCH (n:P {id: 1}) RETURN n");
-    assert_eq!(nodes[0], direct[0][0]);
+    assert_eq!(nodes[0], Value::Map(entity_map(&direct[0][0])));
+}
+
+#[test]
+fn the_entities_of_a_column_share_their_names_and_labels() {
+    let db = database();
+    let rows = one(&db, "MATCH (n:P) RETURN n ORDER BY n.id");
+    let (Value::Entity(a), Value::Entity(b)) = (&rows[0][0], &rows[1][0]) else {
+        panic!()
+    };
+    assert!(std::sync::Arc::ptr_eq(a.columns().0, b.columns().0));
+    assert!(std::sync::Arc::ptr_eq(a.tag(), b.tag()));
+    assert_eq!(a.labels(), ["P".to_owned()]);
+    assert_eq!(a.rel_type(), None);
+    assert_eq!(a.get("name"), Some(&Value::from("Ada")));
+    // a null property is none, and the properties come in the order of the mapping
+    assert_eq!(b.get("name"), None);
+    assert_eq!(
+        b.properties().map(|(k, _)| k).collect::<Vec<_>>(),
+        ["id", "ok"]
+    );
+    // the JSON of an entity is the map's
+    assert_eq!(
+        Value::Entity(a.clone()).to_json(),
+        Value::Map(a.to_map()).to_json()
+    );
 }

@@ -79,7 +79,7 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
-pub use value::Value;
+pub use value::{Entity, Value};
 
 /// The code of a constraint that a write would break, as Neo4j names it.
 const CONSTRAINT_FAILED: &str = "Neo.ClientError.Schema.ConstraintValidationFailed";
@@ -1895,20 +1895,30 @@ impl Connection {
                     let mut found = st.query(rusqlite::params_from_iter(binds(b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the
                     // same in every row, so it is parsed once
-                    let mut labels: Option<(Vec<u8>, Value)> = None;
+                    let mut labels: Option<(Vec<u8>, Arc<[String]>)> = None;
+                    // the property names of each entity column, shared by every entity of it
+                    let names: Vec<Option<Arc<[String]>>> = program
+                        .columns
+                        .iter()
+                        .map(|c| {
+                            c.entity
+                                .as_ref()
+                                .map(|e| e.properties.iter().map(|(n, _)| n.clone()).collect())
+                        })
+                        .collect();
                     while let Some(r) = found.next()? {
                         let mut row = Vec::with_capacity(program.columns.len());
                         // a node or relationship column takes more than one SQL column
                         let mut at = 0;
-                        for c in &program.columns {
-                            match &c.entity {
-                                None => {
+                        for (c, shared) in program.columns.iter().zip(&names) {
+                            match (&c.entity, shared) {
+                                (Some(entity), Some(shared)) => {
+                                    row.push(read_entity(r, at, entity, shared, &mut labels)?);
+                                    at += 1 + entity.properties.len();
+                                }
+                                _ => {
                                     row.push(decode(r.get_ref(at)?, &c.ty));
                                     at += 1;
-                                }
-                                Some(entity) => {
-                                    row.push(read_entity(r, at, entity, &mut labels)?);
-                                    at += 1 + entity.properties.len();
                                 }
                             }
                         }
@@ -2097,7 +2107,7 @@ fn value_type(v: &Value) -> Type {
         Value::Text(_) => Type::String,
         Value::Blob(_) => Type::Bytes,
         Value::List(items) => Type::list_of(items.iter().map(value_type)),
-        Value::Map(_) => Type::Map,
+        Value::Map(_) | Value::Entity(_) => Type::Map,
         Value::Date(_) => Type::Date,
         Value::DateTime(s) if humemdb_cypher::temporal::has_offset(s) => Type::DateTime,
         Value::DateTime(_) => Type::LocalDateTime,
@@ -2134,54 +2144,62 @@ fn sql_value(v: &Value) -> rusqlite::types::Value {
         Value::Real(f) => S::Real(*f),
         Value::Text(s) | Value::Date(s) | Value::DateTime(s) => S::Text(s.clone()),
         Value::Blob(b) => S::Blob(b.clone()),
-        Value::List(_) | Value::Map(_) => S::Text(v.to_json().to_string()),
+        Value::List(_) | Value::Map(_) | Value::Entity(_) => S::Text(v.to_json().to_string()),
     }
 }
 
 /// A node or relationship of a result, read from the SQL columns that start at `at` (see
-/// [`humemdb_cypher::Column`]): a map of its properties that are not null, with `_labels` or
-/// `_type`, or null when it is absent. A property that is a map has its null entries dropped, as
-/// `json_patch` drops them from the text of a node.
+/// [`humemdb_cypher::Column`]): an [`Entity`] that holds the properties as the columns gave them,
+/// or null when it is absent. A property that is a map has its null entries dropped, as
+/// `json_patch` drops them from the text of a node. `names` are the property names of the column,
+/// shared by every entity read from it; `labels` is the last labels text read and what it parsed
+/// to, since the text of a mapped node's labels is the same in every row.
 fn read_entity(
     r: &rusqlite::Row<'_>,
     at: usize,
     entity: &humemdb_cypher::EntityColumns,
-    labels: &mut Option<(Vec<u8>, Value)>,
+    names: &Arc<[String]>,
+    labels: &mut Option<(Vec<u8>, Arc<[String]>)>,
 ) -> rusqlite::Result<Value> {
     let ValueRef::Text(tag) = r.get_ref(at)? else {
         return Ok(Value::Null);
     };
-    let mut map = BTreeMap::new();
-    for (i, (name, ty)) in entity.properties.iter().enumerate() {
+    let mut values = Vec::with_capacity(entity.properties.len());
+    for (i, (_, ty)) in entity.properties.iter().enumerate() {
         let v = decode(r.get_ref(at + 1 + i)?, ty);
-        if v != Value::Null {
-            map.insert(
-                name.clone(),
-                if ty.is_json() {
-                    value::drop_nulls(v)
-                } else {
-                    v
-                },
-            );
-        }
+        values.push(if ty.is_json() && v != Value::Null {
+            value::drop_nulls(v)
+        } else {
+            v
+        });
     }
-    if entity.relationship {
-        map.insert(
-            "_type".to_owned(),
-            Value::Text(String::from_utf8_lossy(tag).into_owned()),
-        );
+    let tag: Arc<[String]> = if entity.relationship {
+        Arc::from([String::from_utf8_lossy(tag).into_owned()])
     } else {
-        let parsed = match labels {
-            Some((text, v)) if text == tag => v.clone(),
+        match labels {
+            Some((text, parsed)) if text == tag => parsed.clone(),
             _ => {
-                let v = value::from_json_text(tag).unwrap_or(Value::Null);
-                *labels = Some((tag.to_vec(), v.clone()));
-                v
+                let parsed: Arc<[String]> = match value::from_json_text(tag) {
+                    Some(Value::List(items)) => items
+                        .into_iter()
+                        .filter_map(|l| match l {
+                            Value::Text(s) => Some(s),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Arc::from([]),
+                };
+                *labels = Some((tag.to_vec(), parsed.clone()));
+                parsed
             }
-        };
-        map.insert("_labels".to_owned(), parsed);
-    }
-    Ok(Value::Map(map))
+        }
+    };
+    Ok(Value::Entity(Box::new(Entity::new(
+        entity.relationship,
+        tag,
+        names.clone(),
+        values,
+    ))))
 }
 
 /// A value of a Cypher result column, read with the column's type: booleans from 0 and 1, and

@@ -1823,7 +1823,7 @@ impl Connection {
             parameters: program
                 .parameters
                 .iter()
-                .filter(|p| !humemdb_cypher::temporal::is_clock(&p.name))
+                .filter(|p| !humemdb_cypher::temporal::is_runner_filled(&p.name))
                 .map(|p| p.name.clone())
                 .collect(),
             columns: program
@@ -1900,6 +1900,20 @@ impl Connection {
                 humemdb_cypher::temporal::NOW_TIMESTAMP,
                 std::borrow::Cow::Owned(Value::Integer(millis)),
             ));
+        }
+        // `datetime('...')` and the like, written in the statement
+        for p in &program.parameters {
+            if let Some((kind, text)) = humemdb_cypher::temporal::literal(&p.name) {
+                let v = if kind == "date" {
+                    Value::Date(text.to_owned())
+                } else {
+                    Value::DateTime(text.to_owned())
+                };
+                params.push((
+                    p.name.as_str(),
+                    std::borrow::Cow::Owned(value::bound(&v).into_owned()),
+                ));
+            }
         }
         let value = |name: &str| {
             params

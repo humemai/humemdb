@@ -90,7 +90,7 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
-| `datetime()` and `timestamp()` with no argument, as a value of `CREATE`, `MERGE`, and `SET`: the statement reads the clock once, so every row gets the same value. `datetime()` goes into a column declared `datetime` in the stored form, `timestamp()` (milliseconds since 1970) into an integer column | refused (`read.temporal`) anywhere else (in a `WHERE` or a `RETURN`, with an argument, and `date()`, `localdatetime()`, `datetime.realtime()`), and in a column of another type, with the fix: declare the column |
+| `datetime()` and `timestamp()` with no argument, as a value of `CREATE`, `MERGE`, and `SET`: the statement reads the clock once, so every row gets the same value. `datetime()` goes into a column declared `datetime` in the stored form, `timestamp()` (milliseconds since 1970) into an integer column | refused (`read.temporal`) anywhere else (in a `WHERE` or a `RETURN`, with an argument that is not one string literal, and `date()`, `localdatetime()`, `datetime.realtime()`), and in a column of another type, with the fix: declare the column |
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
@@ -385,7 +385,7 @@ for query in [
     "MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name",
     "MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name",
     "MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n",
-    "RETURN date('2026-01-01') AS day",
+    "RETURN date() AS day",
     "CALL db.labels()",
     "SHOW INDEXES",
 ]:
@@ -407,7 +407,7 @@ read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 read.where.exists_subquery | MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name
 read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name
 read.union | MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n
-read.temporal | RETURN date('2026-01-01') AS day
+read.temporal | RETURN date() AS day
 read.call | CALL db.labels()
 schema.show | SHOW INDEXES
 ```
@@ -419,7 +419,7 @@ Not supported today:
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`
 - `UNION` and `UNION ALL`
-- Temporal functions such as `date()`
+- Temporal functions other than `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string [as a value](dates.md#a-date-in-the-statement), such as `date()` and `duration()`
 - Point values
 - `CALL` of any procedure other than the two search procedures below
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`

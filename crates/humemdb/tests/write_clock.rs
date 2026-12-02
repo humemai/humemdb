@@ -135,7 +135,7 @@ fn it_is_refused_anywhere_but_in_a_written_value() {
     }
     // the other forms of the functions stay refused where they are written, too
     for query in [
-        "CREATE (:E {id: 1, at: datetime('2026-01-01T00:00:00Z')})",
+        "CREATE (:E {id: 1, at: datetime({epochMillis: 0})})",
         "CREATE (:E {id: 1, at: datetime.realtime()})",
         "CREATE (:E {id: 1, at: localdatetime()})",
         "CREATE (:E {id: 1, at: date()})",

@@ -529,7 +529,7 @@ print(ranked.data())
 | Cosine of a vector whose elements are all zero | `ArgumentError`, where `vec1_cos_distance` answers 1 |
 | An argument that is not a list (a string, a number) | `SyntaxError`, as in Neo4j |
 
-The numbers are read as 32-bit floats, as `vec1` stores them and as Neo4j does, so a result agrees with Neo4j to about 7 digits. The function reads every row it is asked about: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
+The numbers are read as 32-bit floats, as `vec1` stores them and as Neo4j does, so a result agrees with Neo4j to about 7 digits. A filter in the `MATCH` applies before the ranking, so the function ranks exactly the rows that the filter selects (`MATCH (m:memory {user_id: 'u1'}) RETURN m.id ORDER BY vector.similarity.cosine(m.embedding, $q) DESC LIMIT 2` gives the two best of one user's rows). `db.index.vector.queryNodes` ranks first and filters after, which gives fewer rows when the filter is selective. The function reads every row it is asked about, so its time grows with the rows that the filter selects: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
 
 ### Text keys
 

@@ -72,7 +72,7 @@ def test_errors_and_notices(people):
         people.cypher("MATCH (p:person) WHERE p.id = $id RETURN p")
     assert missing.value.code == "Neo.ClientError.Statement.ParameterMissing"
     with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
-        people.cypher("RETURN date('2026-01-01') AS d")
+        people.cypher("RETURN date() AS d")
     result = people.cypher("MATCH (x:Nope) RETURN x")
     assert len(result) == 0 and "Nope" in result.notices[0]
 

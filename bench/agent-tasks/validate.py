@@ -206,6 +206,10 @@ def check_results(language, path, tasks, answers, expected):
     failures = []
     for (tid, run), got in sorted(results.items()):
         task, answer, right = tasks[tid], answers[tid], (tid, run) in correct
+        if got.get("setup_gaps"):
+            # the 7 search indexes of the four schemas have text keys, which HumemDB indexes (#238)
+            failures.append(f"{tid} run {run}: a search index was refused: {got['setup_gaps']}")
+            continue
         if got.get("error_type") in ("Crash", "Timeout"):
             ok = False
         elif language == "sql":

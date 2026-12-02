@@ -153,13 +153,11 @@ In CI the reference statements stand in for the replies. Every reference SQL sta
 
 ### What HumemDB cannot set up today
 
-The runner records it in `setup_gaps`, and the statements run without it. The verdicts count what follows as failures, so a score today would measure this gap too.
+Nothing. The runner records a refused command in `setup_gaps`, and the statements run without it, so a score would count a refusal as a failure. Until [#238](https://github.com/humemai/humemdb/issues/238) was built, HumemDB refused all 7 search indexes (4 full-text, 3 vector) of the four schemas, since every `id` here is text. It now creates them, with a key table beside each. `validate.py --check-results` fails when any result has a set-up gap, so a regression shows in CI.
 
-| gap | effect |
-|---|---|
-| A search index needs a node table with one integer key, and every `id` here is text ([#238](https://github.com/humemai/humemdb/issues/238)) | all search index commands are refused, so the Cypher search procedures find no index. SQL on the tables is not affected |
+A change to the runner changes the set digest but no prompt, and a report after such a change names both digests.
 
-A change to the runner changes the set digest but no prompt, and a report after such a change names both digests. Before the set is frozen, decide whether this gap is closed first or counts against HumemDB.
+`compare_results.py BEFORE.jsonl AFTER.jsonl` lists the cases that went from wrong or refused to right (or back) between two runs of the runner on the same statements, as JSON.
 
 ## Checks against ambiguity
 

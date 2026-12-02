@@ -460,7 +460,7 @@ mod tests {
                 "ext.call_subquery",
             ),
             (
-                "CREATE (n:Person {name: 'Ada'}) WITH n MATCH (m:Person) RETURN m",
+                "CREATE (n:Person {name: 'Ada'}) WITH n SET n.x = 1 WITH n RETURN n",
                 "write.multipart",
             ),
             ("MERGE (n:Person) ON CREATE SET n:Admin", "write.set.label"),

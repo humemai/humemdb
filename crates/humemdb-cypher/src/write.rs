@@ -2651,6 +2651,124 @@ impl<'a> Part<'a> {
     }
 }
 
+/// `CREATE (n ...) WITH n MATCH ... CREATE ...` as two statements of one transaction: the
+/// `CREATE`, which runs once, and then a `MATCH` that finds each node it made by its key, the
+/// `WITH`, and the rest. Neo4j runs the second part after the first has written, and it sees the
+/// new nodes, so the order is the same. Only when the `CREATE` is the first clause, every node
+/// that the `WITH` passes on is a node it made whose key columns are written by values that read
+/// no variable, and the `WITH` only passes those nodes on.
+fn split_after_create(bound: &Bound, mapping: &Mapping) -> Option<(Bound, Bound)> {
+    let [Clause::Create { nodes, .. }, Clause::Project(with), ..] = bound.clauses.as_slice() else {
+        return None;
+    };
+    // a `WITH` that no `RETURN` follows is the last projection of the statement; it is a pipe
+    // here when a write comes after it
+    if !bound.clauses[2..].iter().any(|c| {
+        matches!(
+            c,
+            Clause::Create { .. }
+                | Clause::Merge { .. }
+                | Clause::MergeRelationship { .. }
+                | Clause::Set(_)
+                | Clause::Delete { .. }
+        )
+    }) || with.distinct
+        || with.aggregating
+        || !with.order_by.is_empty()
+        || with.skip.is_some()
+        || with.limit.is_some()
+        || with.filter.is_some()
+        || with.items.iter().any(|i| i.aggregate)
+    {
+        return None;
+    }
+    fn pure(e: &Expr) -> bool {
+        match e {
+            Expr::Var(_)
+            | Expr::Prop(..)
+            | Expr::Exists(..)
+            | Expr::Agg(..)
+            | Expr::MapProjection(..)
+            | Expr::Quant(..) => false,
+            e => resolve::children(e).into_iter().all(pure),
+        }
+    }
+    let mut finds = Vec::new();
+    let mut found = Vec::new();
+    for item in &with.items {
+        let Expr::Var(v) = &item.expr else {
+            return None;
+        };
+        let node = nodes.iter().find(|n| n.var == *v)?;
+        let source = mapping.nodes.get(node.source)?;
+        let mut keys = Vec::new();
+        for column in &source.key {
+            let (i, property) = source
+                .properties
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.column.eq_ignore_ascii_case(column))?;
+            let (_, value) = node.properties.iter().find(|(j, _)| *j == i)?;
+            if !pure(value) || matches!(value, Expr::Null) {
+                return None;
+            }
+            keys.push(Expr::Binary(
+                BinaryOp::Eq,
+                Box::new(Expr::Prop(*v, property.name.clone())),
+                Box::new(value.clone()),
+            ));
+        }
+        found.push(crate::resolve::Path {
+            start: *v,
+            steps: Vec::new(),
+        });
+        finds.extend(keys);
+    }
+    let filter = finds
+        .into_iter()
+        .reduce(|a, b| Expr::Binary(BinaryOp::And, Box::new(a), Box::new(b)));
+    let mut before = bound.clone();
+    before.clauses.truncate(1);
+    let mut after = bound.clone();
+    after.notices.clear();
+    after.clauses.remove(0);
+    if let Clause::Project(p) = &mut after.clauses[1] {
+        p.last = false;
+    }
+    after.clauses.insert(
+        0,
+        Clause::Match {
+            optional: false,
+            paths: found,
+            filter,
+        },
+    );
+    Some((before, after))
+}
+
+/// Two programs run one after the other in one transaction: the steps in order, the parameters
+/// of both, and the columns and access of the second.
+fn join(first: Program, second: Program) -> Program {
+    let mut parameters = first.parameters;
+    for p in second.parameters {
+        match parameters.iter_mut().find(|q| q.name == p.name) {
+            Some(q) => q.json |= p.json,
+            None => parameters.push(p),
+        }
+    }
+    let mut steps = first.steps;
+    steps.extend(second.steps);
+    let mut notes = first.notes;
+    notes.extend(second.notes);
+    Program {
+        steps,
+        parameters,
+        columns: second.columns,
+        access: second.access,
+        notes,
+    }
+}
+
 /// The program of a write: the bound statement has one writing clause or more after its reading
 /// clauses, then at most a `RETURN`.
 pub(crate) fn compile(
@@ -2659,6 +2777,11 @@ pub(crate) fn compile(
     mapping: &Mapping,
     dialect: Dialect,
 ) -> Result<Program, Error> {
+    if let Some((before, after)) = split_after_create(bound, mapping) {
+        let first = compile(text_, &before, mapping, dialect)?;
+        let second = compile(text_, &after, mapping, dialect)?;
+        return Ok(join(first, second));
+    }
     let first = bound
         .clauses
         .iter()

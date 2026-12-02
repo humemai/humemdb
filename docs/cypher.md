@@ -188,6 +188,14 @@ A map is written out (`{p: $value}`), a parameter (`$map`), a row of `UNWIND $ro
 
 `SET n:Label` and `REMOVE n:Label` are refused, since the label is the table.
 
+### CREATE, then WITH, MATCH, and more writes
+
+A `CREATE` that opens the statement may be followed by `WITH` of the nodes it made, a `MATCH`, and more writes. The `CREATE` runs once, and the `MATCH` that follows sees the new nodes, as in Neo4j. A common form adds a node and links it to nodes that exist:
+
+    CREATE (p:Episode {id: $id, content: $content}) WITH p MATCH (e:Entity) WHERE e.name IN $names CREATE (p)-[:MENTIONS]->(e)
+
+HumemDB runs it as two steps of one transaction, and finds each node again by its key. So each key column of a node that the `WITH` passes on must be written in the `CREATE` by a literal or a parameter (not generated, not read from a variable), and the `WITH` may pass on only those nodes, with no `WHERE`, `ORDER BY`, `DISTINCT`, or `LIMIT`. Anything else is refused with that fix: send the statements one after the other in a [block](transactions.md).
+
 ## DELETE and DETACH DELETE
 
 `DELETE` removes the nodes and relationships that the reading clauses bind, and `DETACH DELETE` also removes every relationship of a node it deletes. A relationship of an edge table is a row, which is deleted. A relationship over a foreign key is a column, which becomes null. The `DELETE` clauses end the writes of a statement.

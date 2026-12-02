@@ -700,20 +700,31 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
     match &s.kind {
         dq::SingleQueryKind::SinglePart(p) => single_part(p, out),
         dq::SingleQueryKind::MultiPart(m) => {
-            for part in &m.parts {
+            for (i, part) in m.parts.iter().enumerate() {
                 for r in &part.reading_clauses {
                     out.push(reading(r)?);
                 }
                 if let Some(u) = part.updating_clauses.first() {
-                    // the clause's own refusal where it is not built, else what follows it
-                    return Err(match write(u) {
-                        Err(refusal) => refusal,
-                        Ok(clause) => Refusal::Feature(
-                            "write.multipart",
-                            writes_at(&clause).unwrap_or_default(),
-                            Some(MULTIPART_FIX),
-                        ),
-                    });
+                    // the clause's own refusal where it is not built, else what follows it;
+                    // only a CREATE that opens the statement goes on to its `WITH`, and the
+                    // writer says what it cannot do with the rest
+                    match write(u) {
+                        Err(refusal) => return Err(refusal),
+                        Ok(clause @ Clause::Create(_))
+                            if i == 0
+                                && part.reading_clauses.is_empty()
+                                && part.updating_clauses.len() == 1 =>
+                        {
+                            out.push(clause)
+                        }
+                        Ok(clause) => {
+                            return Err(Refusal::Feature(
+                                "write.multipart",
+                                writes_at(&clause).unwrap_or_default(),
+                                Some(MULTIPART_FIX),
+                            ));
+                        }
+                    }
                 }
                 let w = &part.with;
                 out.push(Clause::With(projection(

@@ -21,13 +21,16 @@ import sys
 import threading
 from pathlib import Path
 
-# USD per million tokens, for a prompt of up to 100,000 tokens: Anthropic's price list as the
-# claude-api skill cached it on 2026-11-03 (the response's usage block gives tokens, not prices)
+# USD per million tokens, for a prompt of up to 100,000 tokens: input, output, writing the prompt
+# cache (1.25 times the input price), reading it. Anthropic's price list as the claude-api skill
+# cached it on 2026-11-03 (the response's usage block gives tokens, not prices)
 PRICES = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
+    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
 }
 MAX_TOKENS = 16000
+# the line that ends the documentation in a prompt (prompt.py)
+DOCS_END = "===== end of the documentation =====\n"
 
 
 def main():
@@ -40,6 +43,8 @@ def main():
     p.add_argument("--usage", required=True)
     p.add_argument("--max-cost", type=float, required=True, help="stop asking above this many USD")
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--cache", action="store_true",
+                   help="send the prompt as two blocks of the same text and cache the first, the 29,000 tokens of documentation that every prompt shares: the model reads the same text, and the input costs less")
     p.add_argument("--tasks", help="comma-separated task ids (default: all of the prompts file)")
     args = p.parse_args()
 
@@ -50,7 +55,7 @@ def main():
     if args.tasks:
         keep = set(args.tasks.split(","))
         rows = [r for r in rows if r["task_id"] in keep]
-    price_in, price_out = PRICES[args.model]
+    price_in, price_out, price_write, price_read = PRICES[args.model]
     lock = threading.Lock()
     spent = [0.0]
     out_file = open(args.out, "a", encoding="utf-8")
@@ -63,19 +68,30 @@ def main():
         params = {"model": args.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": row["prompt"]}]}
         if args.effort:
             params["output_config"] = {"effort": args.effort}
+        if args.cache:
+            # the same text in two blocks, cut after the documentation that every prompt shares,
+            # with the cache breakpoint on the first block
+            end = row["prompt"].index(DOCS_END) + len(DOCS_END)
+            params["messages"] = [{"role": "user", "content": [
+                {"type": "text", "text": row["prompt"][:end], "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": row["prompt"][end:]},
+            ]}]
         try:
             message = client.messages.create(**params)
         except anthropic.APIError as error:
             return row["task_id"], f"no reply: {type(error).__name__} {getattr(error, 'status_code', '')}"
         text = "".join(block.text for block in message.content if block.type == "text")
         u = message.usage
-        cost = (u.input_tokens * price_in + u.output_tokens * price_out) / 1e6
+        written = getattr(u, "cache_creation_input_tokens", 0) or 0
+        read = getattr(u, "cache_read_input_tokens", 0) or 0
+        cost = (u.input_tokens * price_in + u.output_tokens * price_out + written * price_write + read * price_read) / 1e6
         with lock:
             spent[0] += cost
             out_file.write(json.dumps({"task_id": row["task_id"], "run": args.run, "model": args.model,
                                        "prompt_sha256": row["prompt_sha256"], "response": text}, ensure_ascii=False) + "\n")
             usage_file.write(json.dumps({"task_id": row["task_id"], "run": args.run, "model": args.model,
                                          "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+                                         "cache_write_tokens": written, "cache_read_tokens": read,
                                          "stop_reason": message.stop_reason, "cost_usd": round(cost, 6)}) + "\n")
             out_file.flush()
             usage_file.flush()
@@ -83,7 +99,9 @@ def main():
 
     problems = []
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-        for task_id, problem in pool.map(ask, rows):
+        # with the cache on, the first task goes alone so that the others find the prefix written
+        first = [ask(rows[0])] if args.cache and rows else []
+        for task_id, problem in first + list(pool.map(ask, rows[len(first):])):
             if problem:
                 problems.append((task_id, problem))
     print(f"asked {len(rows) - len(problems)} of {len(rows)} tasks; cost {spent[0]:.4f} USD", file=sys.stderr)

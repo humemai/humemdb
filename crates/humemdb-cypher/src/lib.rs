@@ -81,6 +81,11 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
     pub limits: syntax::Limits,
+    /// Return a node or relationship that is a whole column of a read (`RETURN n`) as typed
+    /// columns (see [`Column::entity`]) instead of one JSON text. Off by default, which keeps
+    /// the column contract of [`Column`] as it was; a runner that reads the entity columns turns
+    /// it on (#268).
+    pub node_columns: bool,
 }
 
 /// One statement to run. Before the first step, a runner applies the [`Parameter::check`] of
@@ -290,10 +295,32 @@ impl ParameterCheck {
 /// as 0 and 1; dates and datetimes as ISO-8601 text. Inside a map (a map literal, a map
 /// projection, `properties()`), a date comes as `{"$date": text}` and a datetime as
 /// `{"$datetime": text}`, since the column type cannot say which entries they are.
+///
+/// With [`Options::node_columns`], a column of type node or relationship of a read has `entity`
+/// set, and it is not one SQL column but `1 + entity.properties.len()` consecutive ones, so the
+/// SQL column of a later result column is its index in `columns` plus the extra columns of the
+/// entity columns before it. The first holds the tag: for a node the JSON list of its labels, for
+/// a relationship its type as text, and NULL when the node or relationship is absent (an
+/// `OPTIONAL MATCH` that found nothing), in which case the value is null and the rest are
+/// ignored. Then one SQL column for each of `entity.properties`, in order, holding the property
+/// as the mapping stores it (a boolean as 0 and 1, a list or map as JSON text, a date as text),
+/// read with the property's type as a column of that type is; NULL means the entity has no such
+/// property.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub name: String,
     pub ty: resolve::Type,
+    pub entity: Option<EntityColumns>,
+}
+
+/// The SQL columns of a node or relationship column, after its tag (see [`Column`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityColumns {
+    /// A relationship, whose tag is its type and whose value has `_type`; else a node, whose tag
+    /// is its labels and whose value has `_labels`.
+    pub relationship: bool,
+    /// The properties it can have, in mapping order, with their types.
+    pub properties: Vec<(String, resolve::Type)>,
 }
 
 /// What [`compile`] returns: the steps to run, in order, and how to read their rows.
@@ -351,7 +378,7 @@ pub fn compile_with_types(
     }) {
         return write::compile(query, &bound, mapping, dialect);
     }
-    let planned = plan::plan(query, &bound, mapping)?;
+    let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
     let sql = render::render(&planned.plan, dialect);
     let parameters = bound
         .parameters
@@ -380,11 +407,18 @@ pub fn compile_with_types(
     Ok(Program {
         steps,
         parameters,
-        columns: planned
-            .columns
-            .into_iter()
-            .map(|(name, ty)| Column { name, ty })
-            .collect(),
+        columns: {
+            let mut entities = planned.entities.into_iter();
+            planned
+                .columns
+                .into_iter()
+                .map(|(name, ty)| Column {
+                    name,
+                    ty,
+                    entity: entities.next().flatten(),
+                })
+                .collect()
+        },
         access: Access::ReadOnly,
         notes: bound.notices,
     })

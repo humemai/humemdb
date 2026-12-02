@@ -192,7 +192,7 @@ A map is written out (`{p: $value}`), a parameter (`$map`), a row of `UNWIND $ro
 
 A `CREATE` that opens the statement may be followed by `WITH` of the nodes it made, a `MATCH`, and more writes. The `CREATE` runs once, and the `MATCH` that follows sees the new nodes, as in Neo4j. A common form adds a node and links it to nodes that exist:
 
-```cypher
+```text
 CREATE (p:Episode {id: $id, content: $content}) WITH p MATCH (e:Entity) WHERE e.name IN $names CREATE (p)-[:MENTIONS]->(e)
 ```
 

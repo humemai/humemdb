@@ -1594,19 +1594,22 @@ impl Connection {
         for (name, v) in params {
             value::check_parameter(name, v)?;
         }
-        let types: BTreeMap<String, Type> = params
-            .iter()
-            .map(|(n, v)| ((*n).to_owned(), value_type(v)))
-            .collect();
+        // built only to compile: a call that finds its program in the cache needs the key
+        let types = || -> BTreeMap<String, Type> {
+            params
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), value_type(v)))
+                .collect()
+        };
         let program = match prior {
             Some((v, p)) if clean && v == version => p,
             _ if clean => {
-                let key = cache_key(query, &types);
+                let key = cache_key(query, params);
                 let cached = lock(&sh.programs).get(&key, version);
                 match cached {
                     Some(p) => p,
                     None => {
-                        let p = Arc::new(self.compile(sh, query, &types, version, true)?);
+                        let p = Arc::new(self.compile(sh, query, &types(), version, true)?);
                         lock(&sh.programs).insert(&key, version, p.clone());
                         p
                     }
@@ -1614,7 +1617,7 @@ impl Connection {
             }
             _ => {
                 lock(&sh.programs).bypass();
-                Arc::new(self.compile(sh, query, &types, version, false)?)
+                Arc::new(self.compile(sh, query, &types(), version, false)?)
             }
         };
         // a write begins its own transaction first, when no block has one
@@ -2084,15 +2087,22 @@ fn value_type(v: &Value) -> Type {
 }
 
 /// The key of a compiled program in the cache: the statement, and the types of its values.
-fn cache_key<'a>(query: &'a str, types: &BTreeMap<String, Type>) -> std::borrow::Cow<'a, str> {
-    if types.is_empty() {
+fn cache_key<'a>(query: &'a str, params: &[(&str, Value)]) -> std::borrow::Cow<'a, str> {
+    use std::fmt::Write;
+    if params.is_empty() {
         return std::borrow::Cow::Borrowed(query);
     }
-    let mut key = String::from(query);
-    for (name, t) in types {
-        key.push('\0');
-        key.push_str(name);
-        key.push_str(&format!(":{t:?}"));
+    // by name, as the map of types the program is compiled for: a name given twice counts once,
+    // with its last value
+    let mut by_name: Vec<(&str, &Value)> = params.iter().map(|(n, v)| (*n, v)).collect();
+    by_name.sort_by_key(|(n, _)| *n);
+    let mut key = String::with_capacity(query.len() + 16 * by_name.len());
+    key.push_str(query);
+    for (i, (name, v)) in by_name.iter().enumerate() {
+        if by_name.get(i + 1).is_some_and(|(next, _)| next == name) {
+            continue;
+        }
+        let _ = write!(key, "\0{name}:{:?}", value_type(v));
     }
     std::borrow::Cow::Owned(key)
 }

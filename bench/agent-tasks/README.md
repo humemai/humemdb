@@ -99,7 +99,7 @@ The sources of every page of the documentation site (the `nav` of `mkdocs.yml`),
 
 Nothing that a page links to goes in: no research note, support matrix, or source file. `validate.py` fails if the list differs from the site's pages at that commit. A new pin changes every prompt and the set digest.
 
-The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index: no page describes searching from SQL, the reference SQL needs no index, and HumemDB creates none on these schemas today (below). For vectors, no page names an SQL function either.
+The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index: no page describes searching from SQL, the reference SQL needs no index, and HumemDB creates none on these schemas today (below). For vectors, the pinned pages name no SQL function yet, since the pin predates [#240](https://github.com/humemai/humemdb/pull/240). It moves when the set is frozen, and `docs/cypher.md` then names `vec1_cos_distance` and `vec1_from_json`.
 
 A command that should give this isolation, run from an empty directory. **It has not been run.** Before the first gate run, check that the context holds nothing but these two prompts.
 
@@ -107,6 +107,17 @@ A command that should give this isolation, run from an empty directory. **It has
 env -u ANTHROPIC_API_KEY claude -p --safe-mode --tools "" --strict-mcp-config --no-session-persistence \
   --model claude-sonnet-5-5 --effort high --system-prompt "You write database statements." < prompt.txt
 ```
+
+## What the reference statements give today
+
+The reference SQL and Cypher of the 100 tasks, run through the wheel of `main` by `run_humemdb.py` (run 1 of the reference replies). "Gives a result" means HumemDB did not refuse. This is a ceiling: a model's first try can only be worse. `reference_table.py` writes the table, so no number here is typed ([#226](https://github.com/humemai/humemdb/issues/226)).
+
+<!-- reference-table:begin -->
+| statements | give a result | right | what the others stop on |
+|---|---:|---:|---|
+| SQL | 100 of 100 | 100 of 100 | nothing |
+| Cypher on main (c74339d) | 65 of 100 | 65 of 100 | `datetime('...')`, `date('...')`, `localdatetime('...')` ([#291](https://github.com/humemai/humemdb/issues/291)) 27; `vector.similarity.cosine()` 6; `write.multipart` 1; `read.quantifier` 1 |
+<!-- reference-table:end -->
 
 ## Scoring
 
@@ -145,11 +156,11 @@ Comparison: columns by position (names are ignored), rows in order only where th
 | part | how |
 |---|---|
 | tables and data | as the prompt lists them: `id TEXT PRIMARY KEY`, vectors as JSON text, no foreign keys |
-| mapping | declared at `connect()`: every node table with its label and property types (`datetime`, and `json` for a vector), and every relationship table with its type, its ends, and its property types. A relationship table is keyed by its `id`, or else by all its columns |
+| mapping | declared at `connect()`: every node table with its label and property types (`datetime`, and `json` for a vector), and every relationship table with its type, its ends, and its property types. A relationship table has a unique key, as a schema written by hand would: `PRIMARY KEY (src, dst)`, with `relation` added for `relates_to`, and `PRIMARY KEY (id)` for `fact`. The mapping names the same key (`common.relationship_key`), so `MERGE`, `DELETE`, and `DETACH DELETE` work on these tables ([#293](https://github.com/humemai/humemdb/issues/293)). The schema text of the prompt shows the key |
 | datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such property |
 | search indexes | HumemDB's `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` |
 
-In CI the reference statements stand in for the replies. Every reference SQL statement without a vector search must give the expected result. Those with one call `cosine()`, which `validate.py` adds to SQLite and HumemDB does not have, so they may be refused. While no reference Cypher write gives the expected state, which is so until writes are built, every one must be refused with `NotSupportedError`. These checks test the runner. They are not a score.
+In CI the reference statements stand in for the replies. Every reference SQL statement must give the expected result. The 14 vector searches order by HumemDB's own `vec1_cos_distance(vec1_from_json(column), vec1_from_json('[...]'))`, which `validate.py` also defines for SQLite. While no reference Cypher write gives the expected state, which is so until writes are built, every one must be refused with `NotSupportedError`. These checks test the runner. They are not a score.
 
 ### What HumemDB cannot set up today
 

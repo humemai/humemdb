@@ -49,9 +49,9 @@ def declared_mapping(spec):
     return {
         "nodes": [{"table": n["table"], "labels": [label], "key": ["id"], "properties": properties(n["columns"])}
                   for label, n in spec["nodes"].items()],
-        # a relationship table is keyed by its id, or else by every column it has
+        # a relationship table is keyed by its unique key, the same as its PRIMARY KEY
         "relationships": [{"type": kind, "table": r["table"],
-                           "key": ["id"] if "id" in r["columns"] else ["src", "dst", *r["columns"]],
+                           "key": common.relationship_key(r),
                            "from": end(r["from"], "src"), "to": end(r["to"], "dst"),
                            "properties": properties(r["columns"])}
                           for kind, r in spec["relationships"].items()],
@@ -65,7 +65,8 @@ def create_tables(conn, spec, fixture):
         conn.execute(f"CREATE TABLE `{n['table']}` ({columns})")
     for r in spec["relationships"].values():
         columns = ", ".join(["`src` TEXT", "`dst` TEXT",
-                             *(f"`{c}` {COLUMN_TYPES[t]}" for c, t in r["columns"].items())])
+                             *(f"`{c}` {COLUMN_TYPES[t]}" for c, t in r["columns"].items()),
+                             "PRIMARY KEY (" + ", ".join(f"`{c}`" for c in common.relationship_key(r)) + ")"])
         conn.execute(f"CREATE TABLE `{r['table']}` ({columns})")
     vectors = vector_columns(spec)
     for table, columns in common.tables(spec).items():

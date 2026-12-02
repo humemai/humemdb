@@ -50,6 +50,11 @@ def tables(spec):
     return out
 
 
+def relationship_key(r):
+    """The unique key of a relationship table: its `id`, or else `src`, `dst`, and every property."""
+    return ["id"] if "id" in r["columns"] else ["src", "dst", *r["columns"]]
+
+
 def apply_delta(spec, fixture, delta):
     """The expected end state of a write task: the fixture with the delta applied."""
     state = {t: copy.deepcopy(fixture[t]) for t in tables(spec)}

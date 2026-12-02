@@ -95,7 +95,7 @@ The statements are written later, by agents that see only the HumemDB documentat
 
 ### The documentation in the prompt
 
-The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `a384f9b340ca9201f9d797863c2c4bd6ed1e4cdc`):
+The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `9f9f2b923378e047736620702a718e953e67c7a8`):
 
 `docs/index.md`, `docs/install.md`, `docs/quickstart-python.md`, `docs/quickstart-rust.md`, `docs/mapping.md`, `docs/cypher.md`, `docs/dates.md`, `docs/transactions.md`, and `docs/limits.md`.
 

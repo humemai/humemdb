@@ -1,0 +1,579 @@
+{
+ "set_digest": "b4bc84050163977f600ab98209f0d08704763de3259177425331eab1e18c344f",
+ "models": [
+  "claude-haiku-5-5"
+ ],
+ "gate_run": false,
+ "median_share": 0.9693877551020408,
+ "humemdb_versions": [
+  "0.0.0 (SQLite 3.54.1)"
+ ],
+ "setup_gaps": [],
+ "task_gate": "not evaluated",
+ "divergences": [],
+ "runs": {
+  "1": {
+   "passed": 96,
+   "total": 98,
+   "share": 0.9795918367346939,
+   "counts": {
+    "pass": 96,
+    "wrong": 2
+   },
+   "groups": {
+    "ability=abstention": {
+     "total": 1,
+     "passed": true
+    },
+    "ability=add": {
+     "total": 12,
+     "passed": 10
+    },
+    "ability=delete": {
+     "total": 12,
+     "passed": 12
+    },
+    "ability=extraction": {
+     "total": 19,
+     "passed": 19
+    },
+    "ability=multi-session": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=temporal": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=update": {
+     "total": 20,
+     "passed": 20
+    },
+    "language=cypher": {
+     "total": 76,
+     "passed": 75
+    },
+    "language=sql": {
+     "total": 22,
+     "passed": 21
+    },
+    "op=read": {
+     "total": 62,
+     "passed": 62
+    },
+    "op=write": {
+     "total": 36,
+     "passed": 34
+    },
+    "schema=chat": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=facts": {
+     "total": 24,
+     "passed": 22
+    },
+    "schema=knowledge": {
+     "total": 24,
+     "passed": 24
+    },
+    "schema=store": {
+     "total": 25,
+     "passed": 25
+    },
+    "search=none": {
+     "total": 84,
+     "passed": 82
+    },
+    "search=text": {
+     "total": 8,
+     "passed": 8
+    },
+    "search=text+vector": {
+     "total": 2,
+     "passed": 2
+    },
+    "search=vector": {
+     "total": 4,
+     "passed": 4
+    }
+   },
+   "verdicts": {
+    "HK01": "pass",
+    "HK02": "pass",
+    "HK03": "pass",
+    "HK04": "pass",
+    "HK05": "pass",
+    "HK06": "pass",
+    "HK07": "pass",
+    "HK08": "pass",
+    "HK09": "pass",
+    "HK10": "pass",
+    "HK11": "pass",
+    "HK12": "pass",
+    "HK13": "pass",
+    "HK14": "pass",
+    "HK15": "pass",
+    "HK16": "pass",
+    "HK17": "pass",
+    "HK18": "pass",
+    "HK19": "pass",
+    "HK20": "pass",
+    "HK21": "pass",
+    "HK22": "pass",
+    "HK23": "pass",
+    "HK24": "pass",
+    "HF01": "pass",
+    "HF02": "pass",
+    "HF03": "pass",
+    "HF04": "pass",
+    "HF05": "pass",
+    "HF06": "pass",
+    "HF07": "pass",
+    "HF08": "pass",
+    "HF09": "pass",
+    "HF10": "pass",
+    "HF11": "pass",
+    "HF12": "pass",
+    "HF13": "pass",
+    "HF14": "pass",
+    "HF15": "pass",
+    "HF16": "wrong",
+    "HF17": "wrong",
+    "HF18": "pass",
+    "HF19": "pass",
+    "HF20": "pass",
+    "HF21": "pass",
+    "HF22": "pass",
+    "HF23": "pass",
+    "HF24": "pass",
+    "HC01": "pass",
+    "HC02": "pass",
+    "HC03": "pass",
+    "HC04": "pass",
+    "HC05": "pass",
+    "HC06": "pass",
+    "HC07": "pass",
+    "HC08": "pass",
+    "HC09": "pass",
+    "HC10": "pass",
+    "HC11": "pass",
+    "HC12": "pass",
+    "HC13": "pass",
+    "HC14": "pass",
+    "HC15": "pass",
+    "HC16": "pass",
+    "HC17": "pass",
+    "HC18": "pass",
+    "HC19": "pass",
+    "HC20": "pass",
+    "HC21": "pass",
+    "HC22": "pass",
+    "HC23": "pass",
+    "HC24": "pass",
+    "HC25": "pass",
+    "HM01": "pass",
+    "HM02": "pass",
+    "HM03": "pass",
+    "HM04": "pass",
+    "HM05": "pass",
+    "HM06": "pass",
+    "HM07": "pass",
+    "HM08": "pass",
+    "HM09": "pass",
+    "HM10": "pass",
+    "HM11": "pass",
+    "HM12": "pass",
+    "HM13": "pass",
+    "HM14": "pass",
+    "HM15": "pass",
+    "HM16": "pass",
+    "HM17": "pass",
+    "HM18": "pass",
+    "HM19": "pass",
+    "HM20": "pass",
+    "HM21": "pass",
+    "HM22": "pass",
+    "HM23": "pass",
+    "HM24": "pass",
+    "HM25": "pass"
+   }
+  },
+  "2": {
+   "passed": 91,
+   "total": 98,
+   "share": 0.9285714285714286,
+   "counts": {
+    "pass": 91,
+    "wrong": 3,
+    "refused": 4
+   },
+   "groups": {
+    "ability=abstention": {
+     "total": 1,
+     "passed": true
+    },
+    "ability=add": {
+     "total": 12,
+     "passed": 7
+    },
+    "ability=delete": {
+     "total": 12,
+     "passed": 12
+    },
+    "ability=extraction": {
+     "total": 19,
+     "passed": 19
+    },
+    "ability=multi-session": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=temporal": {
+     "total": 17,
+     "passed": 16
+    },
+    "ability=update": {
+     "total": 20,
+     "passed": 19
+    },
+    "language=cypher": {
+     "total": 86,
+     "passed": 79
+    },
+    "language=sql": {
+     "total": 12,
+     "passed": 12
+    },
+    "op=read": {
+     "total": 62,
+     "passed": 60
+    },
+    "op=write": {
+     "total": 36,
+     "passed": 31
+    },
+    "schema=chat": {
+     "total": 25,
+     "passed": 23
+    },
+    "schema=facts": {
+     "total": 24,
+     "passed": 22
+    },
+    "schema=knowledge": {
+     "total": 24,
+     "passed": 23
+    },
+    "schema=store": {
+     "total": 25,
+     "passed": 23
+    },
+    "search=none": {
+     "total": 84,
+     "passed": 77
+    },
+    "search=text": {
+     "total": 8,
+     "passed": 8
+    },
+    "search=text+vector": {
+     "total": 2,
+     "passed": 2
+    },
+    "search=vector": {
+     "total": 4,
+     "passed": 4
+    }
+   },
+   "verdicts": {
+    "HK01": "pass",
+    "HK02": "pass",
+    "HK03": "wrong",
+    "HK04": "pass",
+    "HK05": "pass",
+    "HK06": "pass",
+    "HK07": "pass",
+    "HK08": "pass",
+    "HK09": "pass",
+    "HK10": "pass",
+    "HK11": "pass",
+    "HK12": "pass",
+    "HK13": "pass",
+    "HK14": "pass",
+    "HK15": "pass",
+    "HK16": "pass",
+    "HK17": "pass",
+    "HK18": "pass",
+    "HK19": "pass",
+    "HK20": "pass",
+    "HK21": "pass",
+    "HK22": "pass",
+    "HK23": "pass",
+    "HK24": "pass",
+    "HF01": "pass",
+    "HF02": "pass",
+    "HF03": "pass",
+    "HF04": "pass",
+    "HF05": "pass",
+    "HF06": "pass",
+    "HF07": "pass",
+    "HF08": "pass",
+    "HF09": "pass",
+    "HF10": "pass",
+    "HF11": "pass",
+    "HF12": "pass",
+    "HF13": "pass",
+    "HF14": "pass",
+    "HF15": "pass",
+    "HF16": "wrong",
+    "HF17": "wrong",
+    "HF18": "pass",
+    "HF19": "pass",
+    "HF20": "pass",
+    "HF21": "pass",
+    "HF22": "pass",
+    "HF23": "pass",
+    "HF24": "pass",
+    "HC01": "pass",
+    "HC02": "pass",
+    "HC03": "pass",
+    "HC04": "pass",
+    "HC05": "pass",
+    "HC06": "pass",
+    "HC07": "pass",
+    "HC08": "pass",
+    "HC09": "pass",
+    "HC10": "pass",
+    "HC11": "pass",
+    "HC12": "pass",
+    "HC13": "pass",
+    "HC14": "pass",
+    "HC15": "refused",
+    "HC16": "pass",
+    "HC17": "pass",
+    "HC18": "pass",
+    "HC19": "pass",
+    "HC20": "refused",
+    "HC21": "pass",
+    "HC22": "pass",
+    "HC23": "pass",
+    "HC24": "pass",
+    "HC25": "pass",
+    "HM01": "pass",
+    "HM02": "pass",
+    "HM03": "pass",
+    "HM04": "pass",
+    "HM05": "pass",
+    "HM06": "pass",
+    "HM07": "pass",
+    "HM08": "pass",
+    "HM09": "pass",
+    "HM10": "pass",
+    "HM11": "pass",
+    "HM12": "pass",
+    "HM13": "pass",
+    "HM14": "pass",
+    "HM15": "pass",
+    "HM16": "pass",
+    "HM17": "refused",
+    "HM18": "refused",
+    "HM19": "pass",
+    "HM20": "pass",
+    "HM21": "pass",
+    "HM22": "pass",
+    "HM23": "pass",
+    "HM24": "pass",
+    "HM25": "pass"
+   }
+  },
+  "3": {
+   "passed": 95,
+   "total": 98,
+   "share": 0.9693877551020408,
+   "counts": {
+    "pass": 95,
+    "wrong": 2,
+    "refused": 1
+   },
+   "groups": {
+    "ability=abstention": {
+     "total": 1,
+     "passed": true
+    },
+    "ability=add": {
+     "total": 12,
+     "passed": 9
+    },
+    "ability=delete": {
+     "total": 12,
+     "passed": 12
+    },
+    "ability=extraction": {
+     "total": 19,
+     "passed": 19
+    },
+    "ability=multi-session": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=temporal": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=update": {
+     "total": 20,
+     "passed": 20
+    },
+    "language=cypher": {
+     "total": 81,
+     "passed": 79
+    },
+    "language=sql": {
+     "total": 17,
+     "passed": 16
+    },
+    "op=read": {
+     "total": 62,
+     "passed": 62
+    },
+    "op=write": {
+     "total": 36,
+     "passed": 33
+    },
+    "schema=chat": {
+     "total": 25,
+     "passed": 24
+    },
+    "schema=facts": {
+     "total": 24,
+     "passed": 22
+    },
+    "schema=knowledge": {
+     "total": 24,
+     "passed": 24
+    },
+    "schema=store": {
+     "total": 25,
+     "passed": 25
+    },
+    "search=none": {
+     "total": 84,
+     "passed": 81
+    },
+    "search=text": {
+     "total": 8,
+     "passed": 8
+    },
+    "search=text+vector": {
+     "total": 2,
+     "passed": 2
+    },
+    "search=vector": {
+     "total": 4,
+     "passed": 4
+    }
+   },
+   "verdicts": {
+    "HK01": "pass",
+    "HK02": "pass",
+    "HK03": "pass",
+    "HK04": "pass",
+    "HK05": "pass",
+    "HK06": "pass",
+    "HK07": "pass",
+    "HK08": "pass",
+    "HK09": "pass",
+    "HK10": "pass",
+    "HK11": "pass",
+    "HK12": "pass",
+    "HK13": "pass",
+    "HK14": "pass",
+    "HK15": "pass",
+    "HK16": "pass",
+    "HK17": "pass",
+    "HK18": "pass",
+    "HK19": "pass",
+    "HK20": "pass",
+    "HK21": "pass",
+    "HK22": "pass",
+    "HK23": "pass",
+    "HK24": "pass",
+    "HF01": "pass",
+    "HF02": "pass",
+    "HF03": "pass",
+    "HF04": "pass",
+    "HF05": "pass",
+    "HF06": "pass",
+    "HF07": "pass",
+    "HF08": "pass",
+    "HF09": "pass",
+    "HF10": "pass",
+    "HF11": "pass",
+    "HF12": "pass",
+    "HF13": "pass",
+    "HF14": "pass",
+    "HF15": "pass",
+    "HF16": "wrong",
+    "HF17": "wrong",
+    "HF18": "pass",
+    "HF19": "pass",
+    "HF20": "pass",
+    "HF21": "pass",
+    "HF22": "pass",
+    "HF23": "pass",
+    "HF24": "pass",
+    "HC01": "pass",
+    "HC02": "pass",
+    "HC03": "pass",
+    "HC04": "pass",
+    "HC05": "pass",
+    "HC06": "pass",
+    "HC07": "pass",
+    "HC08": "pass",
+    "HC09": "pass",
+    "HC10": "pass",
+    "HC11": "pass",
+    "HC12": "pass",
+    "HC13": "pass",
+    "HC14": "pass",
+    "HC15": "pass",
+    "HC16": "pass",
+    "HC17": "pass",
+    "HC18": "pass",
+    "HC19": "pass",
+    "HC20": "pass",
+    "HC21": "refused",
+    "HC22": "pass",
+    "HC23": "pass",
+    "HC24": "pass",
+    "HC25": "pass",
+    "HM01": "pass",
+    "HM02": "pass",
+    "HM03": "pass",
+    "HM04": "pass",
+    "HM05": "pass",
+    "HM06": "pass",
+    "HM07": "pass",
+    "HM08": "pass",
+    "HM09": "pass",
+    "HM10": "pass",
+    "HM11": "pass",
+    "HM12": "pass",
+    "HM13": "pass",
+    "HM14": "pass",
+    "HM15": "pass",
+    "HM16": "pass",
+    "HM17": "pass",
+    "HM18": "pass",
+    "HM19": "pass",
+    "HM20": "pass",
+    "HM21": "pass",
+    "HM22": "pass",
+    "HM23": "pass",
+    "HM24": "pass",
+    "HM25": "pass"
+   }
+  }
+ }
+}

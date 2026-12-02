@@ -2086,6 +2086,47 @@
    }
   ]
  },
+ "mixed": {
+  "nodes": [
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": "abc",
+     "id": 2
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 2,
+     "id": 3
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 5,
+     "id": 1
+    }
+   },
+   {
+    "labels": [
+     "Person"
+    ],
+    "properties": {
+     "age": 7,
+     "id": 4
+    }
+   }
+  ],
+  "relationships": []
+ },
  "neo4j-graphrag-python": {
   "nodes": [
    {

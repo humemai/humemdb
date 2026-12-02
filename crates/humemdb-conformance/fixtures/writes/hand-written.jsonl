@@ -199,3 +199,15 @@
 {"id": "multipart.duplicate_key", "fixture": "toy", "title": "the new key exists: the statement fails", "statement": "CREATE (c:City {id: 1, name: 'Dup'}) WITH c MATCH (p:Person {id: 1}) CREATE (p)-[:LIVES_IN]->(c)"}
 {"id": "multipart.reads_created_property", "fixture": "toy", "title": "the MATCH reads a property of the created node", "statement": "CREATE (c:City {id: 4, name: 'Leiden'}) WITH c MATCH (p:Person) WHERE p.name <> c.name AND p.id = 1 CREATE (p)-[:LIVES_IN]->(c)"}
 {"id": "multipart.then_set", "fixture": "toy", "title": "a SET after the second CREATE", "statement": "CREATE (p:Person {id: 7, name: 'Gus'}) WITH p MATCH (q:Person {id: 1}) CREATE (p)-[r:KNOWS {id: 80}]->(q) SET r.since = 2000 RETURN r.since AS since"}
+{"id": "mixed.compare", "fixture": "mixed", "title": "a column of numbers that holds text: the text is not greater than 3", "statement": "MATCH (p:Person) WHERE p.age > 3 RETURN p.id AS id ORDER BY id"}
+{"id": "mixed.compare_less", "fixture": "mixed", "title": "and not less than 3 either", "statement": "MATCH (p:Person) WHERE p.age < 3 RETURN p.id AS id ORDER BY id"}
+{"id": "mixed.compare_not", "fixture": "mixed", "title": "NOT of an ordering that is null", "statement": "MATCH (p:Person) WHERE NOT (p.age < 3) RETURN p.id AS id ORDER BY id"}
+{"id": "mixed.compare_parameter", "fixture": "mixed", "title": "a parameter on the other side", "statement": "MATCH (p:Person) WHERE $limit <= p.age RETURN p.id AS id ORDER BY id", "params": {"limit": 3}}
+{"id": "mixed.sum", "fixture": "mixed", "title": "sum of a column that holds text raises", "statement": "MATCH (p:Person) RETURN sum(p.age) AS s"}
+{"id": "mixed.avg", "fixture": "mixed", "title": "avg of a column that holds text raises", "statement": "MATCH (p:Person) RETURN avg(p.age) AS a"}
+{"id": "mixed.order", "fixture": "mixed", "title": "text sorts before the numbers", "statement": "MATCH (p:Person) RETURN p.id AS id ORDER BY p.age, id"}
+{"id": "mixed.order_desc", "fixture": "mixed", "title": "and last when descending", "statement": "MATCH (p:Person) RETURN p.id AS id ORDER BY p.age DESC, id"}
+{"id": "mixed.min_max", "fixture": "mixed", "title": "min is the text and max the largest number", "statement": "MATCH (p:Person) RETURN min(p.age) AS lowest, max(p.age) AS highest"}
+{"id": "mixed.add_one", "fixture": "mixed", "title": "adding to a text concatenates, in both", "statement": "MATCH (p:Person) RETURN p.id AS id, p.age + 1 AS n ORDER BY id"}
+{"id": "mixed.equal", "fixture": "mixed", "title": "equality is the same in both", "statement": "MATCH (p:Person) WHERE p.age = 7 RETURN p.id AS id ORDER BY id"}
+{"id": "mixed.sum_where", "fixture": "mixed", "title": "a sum over rows that hold numbers only", "statement": "MATCH (p:Person) WHERE p.id <> 2 RETURN sum(p.age) AS s"}

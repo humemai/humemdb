@@ -800,6 +800,7 @@ impl Renderer {
             SqlFn::CheckedSub => named(functions::SUB),
             SqlFn::CheckedMul => named(functions::MUL),
             SqlFn::CheckedDiv => named(functions::DIV),
+            SqlFn::NumberOnly => named(functions::NUMBER_ONLY),
             SqlFn::DaysBetween => format!(
                 "CAST(round(julianday({}) - julianday({})) AS INTEGER)",
                 a(1),

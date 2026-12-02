@@ -1111,3 +1111,51 @@ fn pragmas_that_break_the_one_writer_are_refused() {
     assert_eq!(first(&db, "PRAGMA journal_mode"), Ok(Value::from("wal")));
     assert_eq!(count(&db, "t"), Value::from(1));
 }
+
+// #161: the statements of `query` stay prepared, and the authorizer, which SQLite runs only when it
+// prepares, decides what #176 needs. A text that ran before must still follow the rules.
+#[test]
+fn a_statement_run_again_follows_the_rules_of_its_first_run() {
+    let file = TempFile::new("cached-again");
+    for db in [
+        Database::open_in_memory().unwrap(),
+        Database::open(&file.0).unwrap(),
+    ] {
+        db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", &[])
+            .unwrap();
+        // the same text, run three times between writes: the rowid is the writer's each time
+        for id in [10, 20, 30] {
+            db.execute("INSERT INTO t VALUES (?1, 'x')", &[Value::from(id)])
+                .unwrap();
+            let got = first(&db, "SELECT last_insert_rowid()");
+            assert_eq!(got, Ok(Value::from(id)), "file: {:?}", db.path());
+        }
+        // a read that ran on a reader before a temp table shadows its table must see the temp table
+        db.execute("INSERT INTO t VALUES (1, 'main')", &[]).unwrap();
+        let sql = "SELECT v FROM t WHERE id = 1";
+        assert_eq!(first(&db, sql), Ok(Value::from("main")));
+        assert_eq!(first(&db, sql), Ok(Value::from("main")));
+        db.execute_batch("CREATE TEMP TABLE t(id INTEGER PRIMARY KEY, v TEXT); INSERT INTO temp.t VALUES (1, 'temp')")
+            .unwrap();
+        assert_eq!(
+            first(&db, sql),
+            Ok(Value::from("temp")),
+            "file: {:?}",
+            db.path()
+        );
+        db.execute("DROP TABLE temp.t", &[]).unwrap();
+        assert_eq!(
+            first(&db, sql),
+            Ok(Value::from("main")),
+            "file: {:?}",
+            db.path()
+        );
+        // a change run again reports its own count
+        for _ in 0..3 {
+            let r = db
+                .query("UPDATE t SET v = 'y' WHERE id < 100", &[])
+                .unwrap();
+            assert_eq!(r.changes, Some(4), "file: {:?}", db.path());
+        }
+    }
+}

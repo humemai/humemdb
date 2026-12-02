@@ -256,39 +256,43 @@ The harness here is the start: its arms and checks can take a `humemdb` arm once
 
 ## Where the binding stands against the targets
 
-**Untimed screening, not the study.** Laptop, the low-power cores 12 to 15 (so the microseconds are larger than on a quiet lane and the ratios are what to read), CPython 3.14.5, 200,000 in-memory rows of four columns, `sqlite3` in the same process, median of nine repetitions. Two clean builds of the abi3 wheel, each with its own target directory and a `cargo clean` first: before is `main` at 72579f0 (the first measurement of #161), after is `main` at a452a12. Both run [`crates/humemdb-python/bench/bench.py`](../../crates/humemdb-python/bench/bench.py). The timed run on a quiet lane is the owner's and replaces these figures.
+**Untimed screening, not the study.** Laptop, the low-power cores 12 to 15 (so the microseconds are larger than on a quiet lane and the ratios are what to read), CPython 3.14.5, 200,000 in-memory rows of four columns, `sqlite3` in the same process, the mean of two runs of each build. Two clean builds of the abi3 wheel, each with its own target directory and a `cargo clean` of the three crates first: before is `main` at 72579f0 (the first measurement of #161), after is `main` at e7c28a1. Both run [`crates/humemdb-python/bench/bench.py`](../../crates/humemdb-python/bench/bench.py). The timed run on a quiet lane is the owner's and replaces these figures; it read the fixed cost of a query at 1.9 times `sqlite3` on `main` at a452a12, where an earlier version of this section said it passed (see below).
 
 | target | limit | before | after | status |
 |---|---:|---:|---:|---|
-| SQL key lookup, `execute().fetchone()`, against `sqlite3` | 1.2 | 4.33 | 1.87 | not met |
-| Cypher key lookup against `sqlite3`'s SQL lookup | 2.0 | 4.96 | 2.76 | not met |
-| fixed cost of a query against `sqlite3` | 1.0 | 2.10 | 0.88 | met |
-| rows as tuples against `sqlite3` (whole fetch) | 1.0 | 0.88 | 0.91 | met |
-| node values, `.data()`, against a tuple row | 2.5 | 7.50 | 3.09 | not met |
-| Arrow table against the tuple time | 0.5 | 0.79 | 0.71 | not met |
+| SQL key lookup, `execute().fetchone()`, against `sqlite3` | 1.2 | 4.28 | 1.50 | not met |
+| Cypher key lookup against `sqlite3`'s SQL lookup | 2.0 | 4.90 | 2.34 | not met |
+| fixed cost of a query against `sqlite3` | 1.0 | 4.35 | 1.52 | not met |
+| rows as tuples against `sqlite3` (whole fetch) | 1.0 | 0.89 | 0.87 | met |
+| node values, `.data()`, against a tuple row | 2.5 | 7.34 | 3.11 | not met |
+| Arrow table against the tuple time | 0.5 | 0.78 | 0.75 | not met |
 
 | per call, µs | before | after | `sqlite3`, same run |
 |---|---:|---:|---:|
-| `select ?`, `fetchone()` | 2.47 | 1.05 | 1.19 |
-| key lookup, three columns, `fetchone()` | 6.15 | 2.60 | 1.39 |
-| Cypher `RETURN $x`, `single()` | 4.69 | 2.56 |  |
-| Cypher key lookup, `single()` | 7.05 | 3.83 |  |
+| `select ?`, `fetchone()` | 2.49 | 0.85 | 0.56 |
+| key lookup, three columns, `fetchone()` | 6.03 | 2.14 | 1.43 |
+| Cypher `RETURN $x`, `single()` | 4.70 | 2.19 |  |
+| Cypher key lookup, `single()` | 6.91 | 3.34 |  |
 
 | bulk, 200,000 rows, ms | before | after |
 |---|---:|---:|
-| tuples, 4 columns | 83.5 | 85.8 |
-| nodes, `.data()` | 626.3 | 265.0 |
-| Arrow table | 65.7 | 61.2 |
-| `sqlite3` tuples (reference) | 95.1 | 94.3 |
+| tuples, 4 columns | 84.1 | 82.1 |
+| nodes, `.data()` | 617.6 | 255.5 |
+| Arrow table | 65.5 | 61.9 |
+| `sqlite3` tuples (reference) | 94.1 | 94.1 |
 
-Status of the rest of the plan: another Python thread keeps running during a one-second query (met, 1.00 in the first run of #161, not measured again); the wheel is 2.86 MB (met, same run); Ctrl-C during a long query and the free-threaded build are not built.
+Status of the rest of the plan: another Python thread keeps running during a one-second query (met, 1.00 in the first timed run of #161, not measured again here); the wheel is 3.4 MB in the timed runs (met); Ctrl-C during a long query and the free-threaded build are not built.
+
+**Why the first screening disagreed with the timed run on the fixed cost.** The bench held a `sqlite3` cursor on `select ?` before it timed `sqlite3.execute("select ?", ...)` on the same connection. A cursor keeps its statement in use until it runs another, and a statement in use is not taken from the connection's statement cache, so `sqlite3` prepared `select ?` again on every call and read 1.19 µs where the call takes 0.52 to 0.57 µs. That made the fixed cost look under `sqlite3`'s. The held cursors now run on a connection of their own ([#277](https://github.com/humemai/humemdb/pull/277)). The lookups use other SQL text and were not affected.
+
+**What moved the plain calls after the first screening.** A bisect of seven commits found one cause in code, one in the build. #274 sent every value of a SQL row through the conversion that builds maps and entities, with a table of key strings made for each row; a SQL row now takes a path of its own for the five SQLite types ([#278](https://github.com/humemai/humemdb/pull/278)). The rest was the layout of a cdylib built with 16 codegen units and no link-time optimisation, so the release profile now has one codegen unit and fat LTO ([#279](https://github.com/humemai/humemdb/pull/279)), which took 6 to 15 percent off the calls and the nodes and left the rows as tuples alone (SQLite stepping).
 
 What the four misses are (measured, unless marked):
 
-- **SQL key lookup, 1.9 against 1.2.** The engine call is 0.35 to 0.55 µs above a prepared `rusqlite` statement in a Rust probe, and a database in memory is a `memdb` file to SQLite: a random read copies a page into the page cache, which `sqlite3` on `:memory:` does not. `sqlite3` itself is 1.4 times slower on `memdb` than on `:memory:` in the same run. On a file `humemdb` is faster than `sqlite3`: 4.4 against 6.4 µs per lookup on tmpfs, in the first screening. So the 1.2 limit is out of reach for a database in memory (inferred); in memory databases now take a page cache of up to 128 MiB, which took 0.5 µs off.
-- **Cypher key lookup, 2.8 against 2.0.** A call is a SQL call plus two cached `SAVEPOINT` statements (252 ns), `PRAGMA schema_version` (271 ns), the program cache, and the `Result` and `Record` objects (about 0.6 µs). The savepoint is what gives the mapping version, the compile and the run one snapshot on a reader, so it stays.
+- **SQL key lookup, 1.5 against 1.2, and the fixed cost, 1.5 against 1.0.** The engine call is 0.35 to 0.55 µs above a prepared `rusqlite` statement in a Rust probe, and `sqlite3` has less to do in a call: a statement cache and a cursor, no pool, no authorizer, no result vector. For the lookup a database in memory is also a `memdb` file to SQLite, where a random read copies a page into the page cache that `sqlite3` on `:memory:` does not (`sqlite3` is 1.4 times slower on `memdb` than on `:memory:` in the same run; in-memory databases take a page cache of up to 128 MiB, which took 0.5 µs off). On a file `humemdb` is faster than `sqlite3`: 4.4 against 6.4 µs per lookup on tmpfs, in the first screening.
+- **Cypher key lookup, 2.3 against 2.0.** A call is a SQL call plus two cached `SAVEPOINT` statements (252 ns), `PRAGMA schema_version` (271 ns), the program cache, and the `Result` and `Record` objects (about 0.6 µs). The savepoint is what gives the mapping version, the compile and the run one snapshot on a reader, so it stays.
 - **Node values, 3.1 against 2.5.** A node is kept as its columns (`Value::Entity`, [#268](https://github.com/humemai/humemdb/issues/268)) and Python builds its dict from them. About a fifth of what is left is Python's garbage collector, since each node dict holds a `_labels` list; the rest is the objects themselves. A shared `_labels` list is ruled out (it is mutable). Records built when read instead of all at once would not change a full read ([#275](https://github.com/humemai/humemdb/issues/275)).
-- **Arrow, 0.71 against 0.5.** The conversion is almost free: the rows read into `Vec<Vec<Value>>` before it cost about as much as half the tuple time on their own. A columnar path from the engine would be needed ([#269](https://github.com/humemai/humemdb/issues/269), kept open as later).
+- **Arrow, 0.75 against 0.5.** The conversion is almost free: the rows read into `Vec<Vec<Value>>` before it cost about as much as half the tuple time on their own. A columnar path from the engine would be needed ([#269](https://github.com/humemai/humemdb/issues/269), kept open as later).
 
 ## What this changes
 

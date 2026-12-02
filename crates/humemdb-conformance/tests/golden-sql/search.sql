@@ -67,11 +67,11 @@ SELECT "m8"."c3" AS "c9", CAST(CASE WHEN abs((humemdb_vector_cosine("m8"."c6", ?
 
 -- case fn.cos_order (fixture memory)
 -- query, binds ?1=$e (json)
-SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."kind" AS "c5", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c5" = 'fact') ORDER BY CASE typeof(humemdb_vector_cosine("m8"."c6", ?1)) WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, humemdb_vector_cosine("m8"."c6", ?1) DESC NULLS FIRST LIMIT 3;
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."kind" AS "c5", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c5" = 'fact') ORDER BY humemdb_vector_cosine("m8"."c6", ?1) DESC NULLS FIRST LIMIT 3;
 
 -- case fn.cos_literal_order (fixture memory)
 -- query
-SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY CASE typeof(humemdb_vector_cosine("m8"."c6", json_array(0.0, 1.0, 0.0, 0.0))) WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, humemdb_vector_cosine("m8"."c6", json_array(0.0, 1.0, 0.0, 0.0)) DESC NULLS FIRST LIMIT 2;
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY humemdb_vector_cosine("m8"."c6", json_array(0.0, 1.0, 0.0, 0.0)) DESC NULLS FIRST LIMIT 2;
 
 -- case fn.cos_where (fixture memory)
 -- query, binds ?1=$e (json)
@@ -149,7 +149,7 @@ SELECT "m8"."c3" AS "c9", CAST(CASE WHEN abs((humemdb_vector_euclidean("m8"."c6"
 
 -- case fn.euc_order (fixture memory)
 -- query, binds ?1=$e (json)
-SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY CASE typeof(humemdb_vector_euclidean("m8"."c6", ?1)) WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, humemdb_vector_euclidean("m8"."c6", ?1) DESC NULLS FIRST LIMIT 3;
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY humemdb_vector_euclidean("m8"."c6", ?1) DESC NULLS FIRST LIMIT 3;
 
 -- case fn.euc_literals (fixture memory)
 -- query
@@ -232,7 +232,7 @@ SELECT CASE WHEN json_array(1, 2) IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM j
 
 -- case q.in_return_rows (fixture memory)
 -- query
-SELECT "m8"."c3" AS "c9", CASE WHEN "m8"."c6" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("m8"."c6") AS q1 WHERE (("q1"."value" > 0.9))) THEN 0 WHEN EXISTS (SELECT 1 FROM json_each("m8"."c6") AS q1 WHERE (("q1"."value" > 0.9)) IS NULL) THEN NULL ELSE 1 END AS "c10" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE CASE WHEN (typeof("m8"."c3") IN ('integer', 'real')) THEN ("m8"."c3" <= 3) END ORDER BY "c9" ASC NULLS LAST;
+SELECT "m8"."c3" AS "c9", CASE WHEN "m8"."c6" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("m8"."c6") AS q1 WHERE (("q1"."value" > 0.9))) THEN 0 WHEN EXISTS (SELECT 1 FROM json_each("m8"."c6") AS q1 WHERE (("q1"."value" > 0.9)) IS NULL) THEN NULL ELSE 1 END AS "c10" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c3" <= 3) ORDER BY "c9" ASC NULLS LAST;
 
 -- case q.shadow (fixture memory)
 -- query
@@ -272,7 +272,7 @@ SELECT CAST(round(julianday(?1) - julianday(NULL)) AS INTEGER) AS "c1", CAST(rou
 
 -- case d.where_order (fixture memory)
 -- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-01-10, ?3=$humemdb.literal.date:2026-01-01, ?4=$humemdb.literal.date:2026-01-10
-SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE CASE WHEN (typeof("m8"."c3") IN ('integer', 'real')) THEN (CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) > "m8"."c3") END ORDER BY CASE typeof(humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3")) WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE (CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) > "m8"."c3") ORDER BY humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
 
 -- case d.not_dates (fixture memory)
 -- refused: read.temporal

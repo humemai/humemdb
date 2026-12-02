@@ -353,15 +353,3 @@ multipart.reads_created_property	refused with a named fix	write.create.rel: 1:11
 multipart.reads_new_node	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 multipart.then_set	refused with a named fix	write.set.property: SET does not change or read a node that the same statement creates yet: write the value in the CREATE, or send separate statements in one transaction block
 multipart.two_nodes	refused with a named fix	write.create.rel: 1:110: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
-mixed.add_one	same answer	4 rows
-mixed.avg	same error	TypeError
-mixed.compare	same answer	2 rows
-mixed.compare_less	same answer	1 rows
-mixed.compare_not	same answer	2 rows
-mixed.compare_parameter	same answer	2 rows
-mixed.equal	same answer	1 rows
-mixed.min_max	same answer	1 rows
-mixed.order	same answer	4 rows
-mixed.order_desc	same answer	4 rows
-mixed.sum	same error	TypeError
-mixed.sum_where	same answer	1 rows

@@ -130,10 +130,6 @@ pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
 /// `vector.similarity.euclidean()`.
 pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
 
-/// A value that a sum or an average reads from a column of numbers: it passes when it is a number
-/// or null, and raises Neo4j's `TypeError` when SQLite holds text or bytes there (#316).
-pub const NUMBER_ONLY: &str = "humemdb_number_only";
-
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
     Function {
@@ -165,16 +161,6 @@ pub const FUNCTIONS: &[Function] = &[
         name: VECTOR_EUCLIDEAN,
         arity: 2,
         call: |a| similarity("euclidean", a[0], a[1]),
-    },
-    Function {
-        name: NUMBER_ONLY,
-        arity: 1,
-        call: |a| match a[0] {
-            Arg::Null | Arg::Integer(_) | Arg::Real(_) => Ok(a[0].into()),
-            _ => Err(type_error(
-                "sum() and avg() take numbers, and this column of numbers holds a value that is not one: correct the value in the table",
-            )),
-        },
     },
     Function {
         name: DIV,

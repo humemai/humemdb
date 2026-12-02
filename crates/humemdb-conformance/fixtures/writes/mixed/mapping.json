@@ -1,1 +1,0 @@
-{"nodes": [{"table": "Person", "labels": ["Person"], "key": ["id"], "properties": [{"name": "id", "column": "id", "type": "integer"}, {"name": "age", "column": "age", "type": "integer"}]}], "relationships": [], "needs": []}

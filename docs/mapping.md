@@ -86,40 +86,6 @@ The type of a property comes from the declared type of its column, by SQLite's a
 
 The rules apply from the top. Dates and datetimes are never inferred. To compare them, [declare their types](dates.md).
 
-### A column of numbers that holds text
-
-SQLite lets a column declared `INTEGER` or `REAL` hold text (`'abc'` stays text), where Neo4j would hold that value as a string. HumemDB gives the answer that Neo4j gives for such a value:
-
-| Statement over the column | Result |
-|---|---|
-| `<`, `<=`, `>`, `>=` against a number | null for the text, so `WHERE` leaves the row out |
-| `ORDER BY`, `min()`, and `max()` | the text sorts before every number (Cypher's order between types) |
-| `sum()` and `avg()` | `TypeError` that names the fix: correct the value |
-| `=` and `+` | as SQLite does, which is Neo4j's answer |
-
-```python
-conn.executescript(
-    """
-    CREATE TABLE reading(id INTEGER PRIMARY KEY, level INTEGER);
-    INSERT INTO reading VALUES (1, 5), (2, 'abc'), (3, 2);
-    """
-)
-print(conn.cypher("MATCH (r:reading) WHERE r.level > 3 RETURN r.id AS id").data())
-print(conn.cypher("MATCH (r:reading) RETURN r.id AS id ORDER BY r.level").data())
-try:
-    conn.cypher("MATCH (r:reading) RETURN sum(r.level) AS total")
-except humemdb.Error as error:
-    print(type(error).__name__)
-```
-
-```text
-[{'id': 1}]
-[{'id': 2}, {'id': 3}, {'id': 1}]
-DataError
-```
-
-The price is the index: an ordering comparison on a column of numbers is wrapped in a test of the stored type, and `ORDER BY` has a sort key that tells text from numbers first, so SQLite no longer uses an index of that column for them (it sorts, or scans). Equality, `IN`, and `+` are not changed. This is not timed yet.
-
 ## Collations
 
 Cypher compares strings exactly, as Neo4j does, whatever collation a column declares. A column declared `COLLATE NOCASE`, `RTRIM`, or one of your own is compared with `COLLATE BINARY` in `WHERE`, `IN`, `ORDER BY`, `DISTINCT`, grouping, and `min()` and `max()`. SQL on the same file still follows the column's collation.

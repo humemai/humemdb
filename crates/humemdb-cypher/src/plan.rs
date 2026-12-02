@@ -95,6 +95,16 @@ pub enum Plan {
     },
 }
 
+/// The key table of a search index over a node table whose key is not an integer: its `rid` is
+/// the `rowid` of the FTS5 or `vec1` table, and its `key` the node key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyTable {
+    pub table: String,
+    /// The node table, and its key column: an entry whose node row is gone is not a hit.
+    pub node: String,
+    pub column: String,
+}
+
 /// One search over an FTS5 or `vec1` table.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SearchPlan {
@@ -105,6 +115,7 @@ pub enum SearchPlan {
         columns: Vec<String>,
         query: SExpr,
         limit: Option<SExpr>,
+        keys: Option<KeyTable>,
     },
     /// The `k` nearest rows by the `vec1` table's own index, the score computed from `column`
     /// as Neo4j computes it for `similarity`. `query` is JSON text.
@@ -114,6 +125,7 @@ pub enum SearchPlan {
         similarity: Similarity,
         query: SExpr,
         k: SExpr,
+        keys: Option<KeyTable>,
     },
 }
 
@@ -300,7 +312,7 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
             sql_text(m)
         )
     };
-    match s.kind {
+    let mut checks = match s.kind {
         SearchKind::FullText => vec![
             check(
                 &module("fts5"),
@@ -344,7 +356,20 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
                 ),
             ),
         ],
+    };
+    if let Some(keys) = &s.key_table {
+        checks.push(check(
+            &format!(
+                "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {})",
+                sql_text(keys)
+            ),
+            &format!(
+                "the index `{}` maps its text keys through the key table `{keys}`, which this database does not have: drop the index and create it again",
+                s.name
+            ),
+        ));
     }
+    checks
 }
 
 /// The most ways one `MATCH` may be matched before it is refused.
@@ -1234,6 +1259,15 @@ impl Planner<'_> {
         Ok(rel)
     }
 
+    fn key_table(&self, idx: &SearchIndex, label: usize) -> Option<KeyTable> {
+        let n = self.m.nodes.get(label)?;
+        idx.key_table.as_ref().map(|table| KeyTable {
+            table: table.clone(),
+            node: n.table.clone(),
+            column: n.key[0].clone(),
+        })
+    }
+
     /// The hits of a search joined to its node table, then to what came before (the arguments
     /// read no variable, so the search runs once).
     fn search_clause(&mut self, rel: Plan, s: &Search) -> Result<Plan, Error> {
@@ -1245,6 +1279,7 @@ impl Planner<'_> {
                 columns: idx.columns.clone(),
                 query: self.value(&s.query)?,
                 limit: s.limit.as_ref().map(|e| self.value(e)).transpose()?,
+                keys: self.key_table(idx, label),
             },
             SearchKind::Vector(similarity) => SearchPlan::Vector {
                 table: idx.search_table.clone(),
@@ -1255,6 +1290,7 @@ impl Planner<'_> {
                     Some(k) => self.value(k)?,
                     None => SExpr::Null,
                 },
+                keys: self.key_table(idx, label),
             },
         };
         let (q, t) = (self.name("q"), self.name("t"));

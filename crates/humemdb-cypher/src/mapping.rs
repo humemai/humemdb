@@ -374,16 +374,22 @@ pub enum Similarity {
 }
 
 /// A search index over one node table: the FTS5 or `vec1` table that holds it, whose `rowid`
-/// is the node table's single key column.
+/// is the node table's single integer key column, or, for another key, the `rid` of a key
+/// table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchIndex {
     /// The index name in the statements (`db.index.vector.queryNodes('name', ...)`).
     pub name: String,
     pub kind: SearchKind,
-    /// The node table whose rows the index ranks; its key is one integer column.
+    /// The node table whose rows the index ranks; its key is one column.
     pub table: String,
     /// The FTS5 or `vec1` virtual table.
     pub search_table: String,
+    /// The key table of an index over a table whose key is not an integer: `rid INTEGER PRIMARY
+    /// KEY AUTOINCREMENT` and the node key, unique. `search_table` then holds `rid` as its
+    /// `rowid`, and a search maps it back to the key. `None` for an integer key, which is the
+    /// `rowid` of `search_table` itself.
+    pub key_table: Option<String>,
     /// The columns of `search_table`: for FTS5 the indexed text columns (the `LIKE` fallback
     /// for queries shorter than three characters on a `trigram` table reads them), for `vec1`
     /// the one vector column.
@@ -678,6 +684,7 @@ impl Mapping {
             if t.name == RECORD_TABLE
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
                 || t.name.starts_with(crate::schema::VEC_PREFIX)
+                || t.name.starts_with(crate::schema::KEY_PREFIX)
             {
                 continue;
             }
@@ -1029,10 +1036,15 @@ impl Mapping {
     /// vector index they hold becomes a search index of the mapping, unless the mapping declares
     /// one of that name already.
     pub fn record(&mut self, rows: Vec<Recorded>) {
+        let is_key_table = |r: &Recorded| r.object.starts_with(crate::schema::KEY_PREFIX);
         for r in &rows {
-            if r.object_type != "table" || self.search_index(&r.name).is_some() {
+            if r.object_type != "table" || is_key_table(r) || self.search_index(&r.name).is_some() {
                 continue;
             }
+            let key_table = rows
+                .iter()
+                .find(|k| k.name == r.name && k.object_type == "table" && is_key_table(k))
+                .map(|k| k.object.clone());
             let kind = match (r.kind.as_str(), r.similarity.as_deref()) {
                 ("FULLTEXT", _) => SearchKind::FullText,
                 ("VECTOR", Some("euclidean")) => SearchKind::Vector(Similarity::Euclidean),
@@ -1048,6 +1060,7 @@ impl Mapping {
                 kind,
                 table: r.table.clone(),
                 search_table: r.object.clone(),
+                key_table,
                 columns,
             });
         }

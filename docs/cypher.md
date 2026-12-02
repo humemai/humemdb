@@ -449,7 +449,7 @@ not supported yet (schema.drop.user): HumemDB drops only the indexes and constra
 
 ## Keyword and vector search
 
-A full-text index is an FTS5 table, and a vector index is a `vec1` table. Both cover one node table with a single integer key, and triggers keep them in step with the table. The vectors are JSON text in a column. You search with the procedures named as in Neo4j.
+A full-text index is an FTS5 table, and a vector index is a `vec1` table. Both cover one node table with a key of one column, of any type, and triggers keep them in step with the table. The vectors are JSON text in a column. You search with the procedures named as in Neo4j.
 
 ```python
 conn.executescript(
@@ -494,6 +494,53 @@ How search differs from Neo4j:
 - Vector scores use Neo4j's formulas for `cosine` and `euclidean`.
 - The index name is a literal in the statement, and the relationship forms of the procedures are not supported.
 - Once a table has a vector index, only a connection with `vec1` can write to it, since the triggers write the `vec1` table. HumemDB has it built in.
+
+### Text keys
+
+An FTS5 table and a `vec1` table find a row by an integer. When the key of the node table is an integer, that integer is used. For any other key, such as a text id, the command makes one more table in your file, the key table `humemdb_key_<index name>`, with a `rid INTEGER PRIMARY KEY AUTOINCREMENT` and the node key, unique. The search table holds `rid`, and a search maps it back to the key. The FTS5 table of a text key keeps its own copy of the text. Each index has its own key table. HumemDB makes a key table only when you run `CREATE FULLTEXT INDEX` or `CREATE VECTOR INDEX`, writes it to `humemdb_objects`, and `DROP INDEX` removes it.
+
+```python
+conn.executescript(
+    """
+    CREATE TABLE note(id TEXT PRIMARY KEY, body TEXT);
+    INSERT INTO note VALUES ('n1', 'red apple'), ('n2', 'green pear');
+    """
+)
+conn.cypher("CREATE FULLTEXT INDEX note_body IF NOT EXISTS FOR (n:note) ON EACH [n.body]")
+conn.execute("INSERT OR REPLACE INTO note VALUES ('n1', 'ripe plum')")
+for word in ("apple", "plum"):
+    found = conn.cypher(
+        "CALL db.index.fulltext.queryNodes('note_body', $word) YIELD node RETURN node.id AS id",
+        word=word,
+    )
+    print(word, found.data())
+```
+
+```text
+apple []
+plum [{'id': 'n1'}]
+```
+
+- A row whose key is `NULL` (SQLite allows it in a text key) is not searched.
+- The key table compares keys as your table does, so keys that differ only in case are one key when the column is `COLLATE NOCASE`.
+- A composite key is refused, since a row has no single value to give the search table.
+- A text key costs a little space and time. At 20,000 rows of 30 words and a 384-number vector, a text key against an integer key takes a file 7% larger, 26% more time to insert 1,000 rows, and 0.24 ms against 0.14 ms for a full-text search; a vector search takes the same time (13.9 ms against 13.9 ms). The figures are medians of 3 runs on one laptop, so read the ratios.
+
+### Recursive triggers
+
+HumemDB sets `PRAGMA recursive_triggers = ON` on every connection it opens. SQLite fires the delete triggers of a row that `INSERT OR REPLACE` removes only with this on, and the triggers of a search index need them to take the old row out of the index. Without it, a full-text search returns a row for text that the row no longer holds, and `INSERT OR REPLACE` on a table with a vector index fails ([#243](https://github.com/humemai/humemdb/issues/243)).
+
+The setting changes what your own triggers do, on every table of the file:
+
+- A `DELETE` trigger of yours fires for a row that `INSERT OR REPLACE` or `REPLACE` removes. SQLite does not fire it by default.
+- A trigger that writes to its own table can fire itself, up to SQLite's limit of 1,000 levels.
+
+If you need the old behaviour, `PRAGMA recursive_triggers = OFF` works on the writer, and then `INSERT OR REPLACE` is not safe on a table with a search index.
+
+Another program that writes the file with the setting off, as the `sqlite3` shell does, gets the old results:
+
+- For an integer key, a full-text search can return a row for old text after `INSERT OR REPLACE`, and `INSERT OR REPLACE` on a table with a vector index fails.
+- For a text key, full-text search stays right. A vector search can return fewer rows than you ask for after `INSERT OR REPLACE` removes a row through a second unique column. `DROP INDEX` and the same `CREATE` again rebuild the index.
 
 ## Vector distance in SQL
 

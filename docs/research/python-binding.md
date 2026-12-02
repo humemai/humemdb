@@ -22,7 +22,7 @@ In `crates/humemdb-python` ([#156](https://github.com/humemai/humemdb/pull/156) 
 - Recommendation 5 except musllinux on arm64: CI builds the abi3 wheel for manylinux_2_28 on x86-64 and arm64, musllinux_1_2 on x86-64, macOS arm64 and x86-64, and Windows x86-64, and tests each on CPython 3.11 and 3.15 ([`wheels.yml`](../../.github/workflows/wheels.yml)), with the Arrow tests on pyarrow wherever pyarrow has a wheel (all but musllinux).
 - Speed work of [#161](https://github.com/humemai/humemdb/issues/161): the SQL path went through `sqlite3_prepare` on every call (the parse and the plan cost more than the lookup), so a call cost about twice what `sqlite3` costs. SQL now runs through a cache of 128 prepared statements per connection, and the two `SAVEPOINT` statements around every Cypher statement through it too. Then: a tuple of parameters is read without an iterator, a Cypher statement no longer asks SQLite for `PRAGMA foreign_keys` (the connection already holds it), and a database in memory takes a page cache of up to 128 MiB, since its `memdb` pages are copied into the 2 MB default cache and evicted on a random read. A node or relationship that is a whole column of a read is a `Value::Entity` in the Rust API: its columns with the property names shared by the whole result (`Entity::to_map` is the map it stands for, `labels()`, `rel_type()`, `get()`, `properties()` read it), where a node in a list or a map and a write's `RETURN` stay a `Value::Map`; Python and Arrow see the same dict and the same JSON text as before ([#268](https://github.com/humemai/humemdb/issues/268)). It is no longer one JSON text: with `Options::node_columns` (which the `humemdb` engine sets) `humemdb-cypher` compiles it to its tag (labels or type) and one SQL column per property, `Column::entity` says so, and the engine reads the columns straight into the same map as before ([#268](https://github.com/humemai/humemdb/issues/268)). Nodes inside a list or a map, a write's `RETURN`, and the default of `compile` keep the JSON object, which is built by SQLite as one JSON object (the tag `_labels` is a member of the object, no `json_set` after it) and read from the text straight into values, with no `serde_json::Value` between. The program cache of Cypher is looked up by the borrowed text of the statement, and its key is built from the parameters without a map of types, so a call that hits the cache copies the text once, not twice. In a Rust probe (`RETURN $x`, in memory) a Cypher call took 1416 ns, of which the two `SAVEPOINT` statements are 250 ns and `PRAGMA schema_version` 270 ns, both through the statement cache and both kept: the savepoint is what gives the mapping version, the compile, and the run one snapshot on a reader. The per-call bench is [`crates/humemdb-python/bench/bench.py`](../../crates/humemdb-python/bench/bench.py).
 
-Not built yet: musllinux on arm64, Ctrl-C during long statements, the free-threaded build, publishing, and the measurement plan.
+Not built yet: musllinux on arm64, Ctrl-C during long statements, the free-threaded build, and publishing. The measurement plan has a timed run to do on a quiet lane ([#161](https://github.com/humemai/humemdb/issues/161)); the figures below are an untimed screening of the binding against it.
 
 ## Comparison
 
@@ -253,6 +253,42 @@ For the end-to-end study ([#20](https://github.com/humemai/humemdb/issues/20), [
 | wheel, Linux x86-64 | under 15 MB |
 
 The harness here is the start: its arms and checks can take a `humemdb` arm once the binding exists.
+
+## Where the binding stands against the targets
+
+**Untimed screening, not the study.** Laptop, the low-power cores 12 to 15 (so the microseconds are larger than on a quiet lane and the ratios are what to read), CPython 3.14.5, 200,000 in-memory rows of four columns, `sqlite3` in the same process, median of nine repetitions. Two clean builds of the abi3 wheel, each with its own target directory and a `cargo clean` first: before is `main` at 72579f0 (the first measurement of #161), after is `main` at a452a12. Both run [`crates/humemdb-python/bench/bench.py`](../../crates/humemdb-python/bench/bench.py). The timed run on a quiet lane is the owner's and replaces these figures.
+
+| target | limit | before | after | status |
+|---|---:|---:|---:|---|
+| SQL key lookup, `execute().fetchone()`, against `sqlite3` | 1.2 | 4.33 | 1.87 | not met |
+| Cypher key lookup against `sqlite3`'s SQL lookup | 2.0 | 4.96 | 2.76 | not met |
+| fixed cost of a query against `sqlite3` | 1.0 | 2.10 | 0.88 | met |
+| rows as tuples against `sqlite3` (whole fetch) | 1.0 | 0.88 | 0.91 | met |
+| node values, `.data()`, against a tuple row | 2.5 | 7.50 | 3.09 | not met |
+| Arrow table against the tuple time | 0.5 | 0.79 | 0.71 | not met |
+
+| per call, µs | before | after | `sqlite3`, same run |
+|---|---:|---:|---:|
+| `select ?`, `fetchone()` | 2.47 | 1.05 | 1.19 |
+| key lookup, three columns, `fetchone()` | 6.15 | 2.60 | 1.39 |
+| Cypher `RETURN $x`, `single()` | 4.69 | 2.56 |  |
+| Cypher key lookup, `single()` | 7.05 | 3.83 |  |
+
+| bulk, 200,000 rows, ms | before | after |
+|---|---:|---:|
+| tuples, 4 columns | 83.5 | 85.8 |
+| nodes, `.data()` | 626.3 | 265.0 |
+| Arrow table | 65.7 | 61.2 |
+| `sqlite3` tuples (reference) | 95.1 | 94.3 |
+
+Status of the rest of the plan: another Python thread keeps running during a one-second query (met, 1.00 in the first run of #161, not measured again); the wheel is 2.86 MB (met, same run); Ctrl-C during a long query and the free-threaded build are not built.
+
+What the four misses are (measured, unless marked):
+
+- **SQL key lookup, 1.9 against 1.2.** The engine call is 0.35 to 0.55 µs above a prepared `rusqlite` statement in a Rust probe, and a database in memory is a `memdb` file to SQLite: a random read copies a page into the page cache, which `sqlite3` on `:memory:` does not. `sqlite3` itself is 1.4 times slower on `memdb` than on `:memory:` in the same run. On a file `humemdb` is faster than `sqlite3`: 4.4 against 6.4 µs per lookup on tmpfs, in the first screening. So the 1.2 limit is out of reach for a database in memory (inferred); in memory databases now take a page cache of up to 128 MiB, which took 0.5 µs off.
+- **Cypher key lookup, 2.8 against 2.0.** A call is a SQL call plus two cached `SAVEPOINT` statements (252 ns), `PRAGMA schema_version` (271 ns), the program cache, and the `Result` and `Record` objects (about 0.6 µs). The savepoint is what gives the mapping version, the compile and the run one snapshot on a reader, so it stays.
+- **Node values, 3.1 against 2.5.** A node is kept as its columns (`Value::Entity`, [#268](https://github.com/humemai/humemdb/issues/268)) and Python builds its dict from them. About a fifth of what is left is Python's garbage collector, since each node dict holds a `_labels` list; the rest is the objects themselves. A shared `_labels` list is ruled out (it is mutable). Records built when read instead of all at once would not change a full read ([#275](https://github.com/humemai/humemdb/issues/275)).
+- **Arrow, 0.71 against 0.5.** The conversion is almost free: the rows read into `Vec<Vec<Value>>` before it cost about as much as half the tuple time on their own. A columnar path from the engine would be needed ([#269](https://github.com/humemai/humemdb/issues/269), kept open as later).
 
 ## What this changes
 

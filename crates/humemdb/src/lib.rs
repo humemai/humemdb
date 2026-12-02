@@ -829,6 +829,9 @@ struct Pool {
 struct Idle {
     conns: Vec<Connection>,
     open: usize,
+    /// Callers waiting on [`Pool::freed`]: a wake-up costs a `futex` system call whether or not
+    /// anyone waits, so [`Pool::put`] makes it only when this is not 0 (#161).
+    waiting: usize,
 }
 
 impl Pool {
@@ -837,6 +840,7 @@ impl Pool {
             idle: Mutex::new(Idle {
                 conns: Vec::new(),
                 open: 0,
+                waiting: 0,
             }),
             freed: Condvar::new(),
             max,
@@ -882,17 +886,24 @@ impl Pool {
                         slot: Some(conn),
                     }),
                     Err(e) => {
-                        lock(&self.idle).open -= 1;
-                        self.freed.notify_one();
+                        let mut idle = lock(&self.idle);
+                        idle.open -= 1;
+                        let waiting = idle.waiting > 0;
+                        drop(idle);
+                        if waiting {
+                            self.freed.notify_one();
+                        }
                         Err(e)
                     }
                 };
             }
             let Some(held) = held else {
+                idle.waiting += 1;
                 idle = self
                     .freed
                     .wait(idle)
                     .unwrap_or_else(PoisonError::into_inner);
+                idle.waiting -= 1;
                 continue;
             };
             let now = Instant::now();
@@ -915,11 +926,13 @@ impl Pool {
             let left = waited.map_or(BUSY_TIMEOUT, |(_, since)| {
                 BUSY_TIMEOUT.saturating_sub(now.duration_since(since))
             });
+            idle.waiting += 1;
             idle = self
                 .freed
                 .wait_timeout(idle, left.max(Duration::from_millis(1)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            idle.waiting -= 1;
         }
     }
 
@@ -933,8 +946,11 @@ impl Pool {
             Some(c) => idle.conns.push(c),
             None => idle.open -= 1,
         }
+        let waiting = idle.waiting > 0;
         drop(idle);
-        self.freed.notify_one();
+        if waiting {
+            self.freed.notify_one();
+        }
     }
 }
 

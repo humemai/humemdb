@@ -53,6 +53,7 @@ def test_ctrl_c_stops_a_long_query_in_a_transaction_block_and_rolls_it_back(mem)
 
 
 def test_another_thread_keeps_running_while_a_query_waits_for_ctrl_c(mem):
+    """The plan's measure: the rate of another thread during the query, against its rate idle."""
     ticks = []
     stop = threading.Event()
 
@@ -63,16 +64,20 @@ def test_another_thread_keeps_running_while_a_query_waits_for_ctrl_c(mem):
 
     thread = threading.Thread(target=tick)
     thread.start()
+    time.sleep(0.5)
+    idle = len(ticks) / 0.5
+    ticks.clear()
+    started = time.perf_counter()
     fired, timer = interrupt_after(1.0)
     try:
         with pytest.raises(KeyboardInterrupt):
             mem.execute(FOREVER).fetchone()
     finally:
+        busy = len(ticks) / (time.perf_counter() - started)
         stop.set()
         thread.join()
         timer.join()
-    # 10 ms sleeps for about a second: the thread ran, not one tick in a hundred was lost
-    assert len(ticks) > 60, len(ticks)
+    assert busy > 0.5 * idle, (busy, idle)
 
 
 def test_a_short_query_is_not_stopped_by_a_signal_that_comes_after_it(mem):

@@ -1099,6 +1099,7 @@ impl<'a> Typer<'a> {
         match e {
             Expr::Null => is(Type::Null),
             Expr::Bool(_) | Expr::IsNull(..) | Expr::Exists(..) => is(Type::Boolean),
+            Expr::Quant(..) => None,
             Expr::Int(_) => is(Type::Integer),
             Expr::Float(_) => is(Type::Float),
             Expr::Str(_) => is(Type::String),

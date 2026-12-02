@@ -433,7 +433,7 @@ mod tests {
                 "MATCH (a) RETURN [(a)-->(b) | b.name]",
                 "read.pattern_comprehension",
             ),
-            ("RETURN all(x IN [1] WHERE x > 0)", "read.quantifier"),
+            ("RETURN all(x IN [1])", "read.quantifier"),
             ("RETURN reduce(s = 0, x IN [1] | s + x)", "read.reduce"),
             (
                 "MATCH (a) WHERE EXISTS { MATCH (a)-->() } RETURN a",

@@ -37,7 +37,8 @@ def tally(path, language):
     by_task = collections.defaultdict(list)
     for (tid, _run), row in sorted(score.index(path, "results").items()):
         by_task[tid].append(row)
-    assert by_task.keys() == tasks.keys(), "the file does not hold all 100 tasks"
+    assert by_task.keys() == tasks.keys(), "the file does not hold every task of the set"
+    total = len(tasks)
     ok = right = 0
     causes = collections.Counter()
     for tid, rows in by_task.items():
@@ -49,16 +50,16 @@ def tally(path, language):
         right += is_right
         if status != "ok":
             causes[cause(rows[0])] += 1
-    return ok, right, causes, rows[0].get("humemdb_version")
+    return ok, right, causes, total
 
 
 def table(pairs):
     lines = ["| statements | give a result | right | what the others stop on |", "|---|---:|---:|---|"]
     for label, path in pairs:
         language = "sql" if label.lower().startswith("sql") else "cypher"
-        ok, right, causes, _ = tally(path, language)
+        ok, right, causes, total = tally(path, language)
         stops = "; ".join(f"{name} {n}" for name, n in causes.most_common()) or "nothing"
-        lines.append(f"| {label} | {ok} of 100 | {right} of 100 | {stops} |")
+        lines.append(f"| {label} | {ok} of {total} | {right} of {total} | {stops} |")
     return "\n".join(lines)
 
 

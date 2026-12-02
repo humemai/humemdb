@@ -430,7 +430,7 @@ fn errors_name_the_fix() {
         Err(Error::Refused { feature, .. }) => assert!(!feature.is_empty()),
         other => panic!("{other:?}"),
     }
-    match db.cypher("RETURN vector.similarity.cosine([1.0], [1.0]) AS s", &[]) {
+    match db.cypher("RETURN vector.similarity.dot([1.0], [1.0]) AS s", &[]) {
         Err(Error::Refused { fix, .. }) => {
             assert!(fix.contains("db.index.vector.queryNodes"), "{fix}")
         }

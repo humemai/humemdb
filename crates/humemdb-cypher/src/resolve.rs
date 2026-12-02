@@ -3467,7 +3467,7 @@ pub(crate) mod tests {
             "read.temporal"
         );
         assert_eq!(
-            refused("MATCH (n:Person) RETURN vector.similarity.cosine([1], [1])").1,
+            refused("MATCH (n:Person) RETURN vector.similarity.dot([1], [1])").1,
             VECTOR_FIX
         );
         assert_eq!(

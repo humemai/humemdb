@@ -502,7 +502,7 @@ How search differs from Neo4j:
 ```python
 ranked = conn.cypher(
     "MATCH (d:doc) RETURN d.title AS title, "
-    "round(vector.similarity.cosine(d.embedding, $vector), 3) AS score "
+    "round(vector.similarity.cosine(d.embedding, $vector) * 1000) AS score "
     "ORDER BY vector.similarity.cosine(d.embedding, $vector) DESC",
     vector=[0.1, 0.9, 0.0],
 )
@@ -510,7 +510,7 @@ print(ranked.data())
 ```
 
 ```text
-[{'title': 'green pear', 'score': 0.997}, {'title': 'red apple', 'score': 0.555}]
+[{'title': 'green pear', 'score': 997.0}, {'title': 'red apple', 'score': 555.0}]
 ```
 
 | Case | Result |

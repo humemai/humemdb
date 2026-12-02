@@ -103,7 +103,11 @@ def check(lite, hdb):
 
 def steps(lite, hdb, out):
     cur = hdb.cursor()
-    lcur = lite.cursor()
+    # a sqlite3 cursor keeps its statement in use until it runs another, and a statement in use
+    # is not taken from the connection's cache: the cursors that are held run on a connection of
+    # their own, so that the calls that make a new cursor each time find their statements (#161)
+    lite_held = sqlite3.connect(":memory:")
+    lcur = lite_held.cursor()
     s = out["steps"] = {}
     s["call_ro"] = per_call_us(lambda i: hdb.in_transaction)
     s["cursor"] = per_call_us(lambda i: hdb.cursor())

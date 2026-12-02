@@ -419,6 +419,27 @@ search	fn.euc_literals	same answer	1 rows
 search	fn.euc_null	same answer	1 rows
 search	fn.euc_dim	same error	ArgumentError
 search	fn.dot_literals	refused with a named fix	read.functions.vector_similarity: only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure
+search	q.any_literal	same answer	1 rows
+search	q.all_literal	same answer	1 rows
+search	q.none_literal	same answer	1 rows
+search	q.single_literal	same answer	1 rows
+search	q.any_nulls	same answer	1 rows
+search	q.all_nulls	same answer	1 rows
+search	q.none_nulls	same answer	1 rows
+search	q.single_nulls	same answer	1 rows
+search	q.null_list	same answer	1 rows
+search	q.param	same answer	1 rows
+search	q.strings	same answer	1 rows
+search	q.outer_variable	same answer	1 rows
+search	q.property_list	same answer	7 rows
+search	q.collect_where	same answer	2 rows
+search	q.collect_all	same answer	0 rows
+search	q.nested	same answer	1 rows
+search	q.in_return_rows	same answer	3 rows
+search	q.shadow	same answer	1 rows
+search	q.not_a_list	same error	SyntaxError
+search	q.predicate_not_bool	same error	SyntaxError
+search	q.no_where	refused with a named fix	read.quantifier: write the predicate: any(x IN list WHERE x > 0)
 search	vec.alone	same answer	3 rows
 search	vec.threshold_filter	same answer	4 rows
 search	vec.match_after	same answer	4 rows

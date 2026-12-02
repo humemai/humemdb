@@ -35,7 +35,7 @@ read.all_shortest,allShortestPaths,later,,1,,
 read.named_path,"named paths and length, nodes, relationships",later,243,3,,
 read.list_comprehension,list comprehensions,later,137,2,yes,
 read.pattern_comprehension,pattern comprehensions,later,10,,,
-read.quantifier,"all, any, none, single",later,647,,,
+read.quantifier,"all, any, none, single",v0,647,,,"over a list, with a WHERE predicate, in any expression; null and the empty list as in Neo4j (any([]) is false, all([]) is true, a null predicate makes the result null unless another element decides it); the predicate must be a Boolean (#296)"
 read.reduce,reduce,later,0,1,yes,
 read.temporal,temporal values and functions,later,1025,1,,"no common type across the three databases was designed yet; datetime() and timestamp() are accepted only as the value of a write (write.value.clock)"
 read.union,"UNION, UNION ALL",later,12,,,cheap to add

@@ -1499,12 +1499,26 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 Some("OPTIONAL MATCH the pattern and collect() in a WITH"),
             ));
         }
-        E::All(_) | E::Any(_) | E::None(_) | E::Single(_) => {
-            return Err(Refusal::Feature(
-                "read.quantifier",
-                span,
-                Some("UNWIND the list and test the rows with WHERE and count()"),
-            ));
+        E::All(f) | E::Any(f) | E::None(f) | E::Single(f) => {
+            let kind = match e {
+                E::All(_) => QuantKind::All,
+                E::Any(_) => QuantKind::Any,
+                E::None(_) => QuantKind::None,
+                _ => QuantKind::Single,
+            };
+            let Some(predicate) = f.predicate.as_deref() else {
+                return Err(Refusal::Feature(
+                    "read.quantifier",
+                    span,
+                    Some("write the predicate: any(x IN list WHERE x > 0)"),
+                ));
+            };
+            ExprKind::Quantifier {
+                kind,
+                variable: var(&f.variable),
+                list: Box::new(expr(&f.collection)?),
+                predicate: Box::new(expr(predicate)?),
+            }
         }
         E::Reduce(_) => {
             return Err(Refusal::Feature(

@@ -101,7 +101,7 @@ Until 2026-12-03 a reply had to be the JSON object and nothing else, with at mos
 
 ### The documentation in the prompt
 
-The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `9f9f2b923378e047736620702a718e953e67c7a8`):
+The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `b499ec95f747b0f13c7c40f3db3249a51d4017c3`):
 
 `docs/index.md`, `docs/install.md`, `docs/quickstart-python.md`, `docs/quickstart-rust.md`, `docs/mapping.md`, `docs/cypher.md`, `docs/dates.md`, `docs/transactions.md`, and `docs/limits.md`.
 

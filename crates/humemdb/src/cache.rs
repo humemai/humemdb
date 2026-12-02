@@ -35,8 +35,18 @@ pub struct CacheStats {
     pub capacity: usize,
 }
 
+/// A program compiled for one mapping version, and when it was last used.
+struct Entry {
+    version: MappingVersion,
+    program: Arc<Program>,
+    used: u64,
+}
+
 pub(crate) struct Cache {
-    entries: HashMap<(String, MappingVersion), (Arc<Program>, u64)>,
+    /// By statement text, then one entry per mapping version (usually one): a lookup borrows
+    /// the text, where a key of the pair would copy it on every call (#161).
+    entries: HashMap<String, Vec<Entry>>,
+    count: usize,
     tick: u64,
     stats: CacheStats,
 }
@@ -45,6 +55,7 @@ impl Cache {
     pub fn new(capacity: usize) -> Cache {
         Cache {
             entries: HashMap::new(),
+            count: 0,
             tick: 0,
             stats: CacheStats {
                 capacity,
@@ -56,16 +67,14 @@ impl Cache {
     pub fn get(&mut self, text: &str, version: MappingVersion) -> Option<Arc<Program>> {
         self.tick += 1;
         let tick = self.tick;
-        // the key owns its text; a lookup by a borrowed pair needs no allocation only with a
-        // custom key type, which a cache of at most a few hundred entries does not need
-        match self.entries.get_mut(&(text.to_owned(), version)) {
-            Some((program, used)) => {
-                *used = tick;
-                self.stats.hits += 1;
-                Some(program.clone())
-            }
-            None => None,
-        }
+        let entry = self
+            .entries
+            .get_mut(text)?
+            .iter_mut()
+            .find(|e| e.version == version)?;
+        entry.used = tick;
+        self.stats.hits += 1;
+        Some(entry.program.clone())
     }
 
     pub fn insert(&mut self, text: &str, version: MappingVersion, program: Arc<Program>) {
@@ -73,20 +82,40 @@ impl Cache {
         if self.stats.capacity == 0 {
             return;
         }
-        if self.entries.len() >= self.stats.capacity {
+        // a text compiled again for the same version replaces its entry
+        if let Some(list) = self.entries.get_mut(text) {
+            let before = list.len();
+            list.retain(|e| e.version != version);
+            self.count -= before - list.len();
+        }
+        if self.count >= self.stats.capacity {
             let oldest = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(k, _)| k.clone());
-            if let Some(k) = oldest {
-                self.entries.remove(&k);
+                .flat_map(|(k, list)| list.iter().map(move |e| (k, e.version, e.used)))
+                .min_by_key(|(_, _, used)| *used)
+                .map(|(k, v, _)| (k.clone(), v));
+            if let Some((k, v)) = oldest {
+                if let Some(list) = self.entries.get_mut(&k) {
+                    list.retain(|e| e.version != v);
+                    if list.is_empty() {
+                        self.entries.remove(&k);
+                    }
+                }
+                self.count -= 1;
                 self.stats.evictions += 1;
             }
         }
         self.tick += 1;
+        self.count += 1;
         self.entries
-            .insert((text.to_owned(), version), (program, self.tick));
+            .entry(text.to_owned())
+            .or_default()
+            .push(Entry {
+                version,
+                program,
+                used: self.tick,
+            });
     }
 
     pub fn bypass(&mut self) {
@@ -95,7 +124,7 @@ impl Cache {
 
     pub fn stats(&self) -> CacheStats {
         CacheStats {
-            entries: self.entries.len(),
+            entries: self.count,
             ..self.stats
         }
     }

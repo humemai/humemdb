@@ -54,7 +54,7 @@ write.detach_delete,DETACH DELETE,v0,9,,,refused where a referencing column is N
 write.merge.node,"MERGE of one node on a unique key, ON CREATE, ON MATCH",v0,81,,yes,last write step; refused without a unique constraint
 write.merge.rel,MERGE of one relationship between two bound nodes,v0,,,yes,longer and undirected patterns refused
 write.value.clock,datetime() and timestamp() as the value of CREATE and SET and MERGE,v0,,,,"one clock reading per statement; a datetime column in the stored form or an integer column; refused elsewhere and in a column of another type"
-write.multipart,several writing parts joined by WITH,later,,,,
+write.multipart,several writing parts joined by WITH,later,,,,"CREATE of nodes, WITH of those nodes only, then MATCH and more writes is built (#297): the key columns of each node are written by values that read no variable, so the later part finds the node by its key; every other shape is refused"
 write.duckdb_postgres,writes on DuckDB or PostgreSQL,refused,,,,version 0 writes on SQLite only
 schema.index.create,CREATE INDEX ... IF NOT EXISTS on a property of a mapped label,v0,,,,"compiles to CREATE INDEX IF NOT EXISTS (#113); SQLite's IF NOT EXISTS is silent, so no notice says that the index was there"
 schema.constraint.unique,CREATE CONSTRAINT for uniqueness on a property of a mapped label,v0,,,,compiles to a check and CREATE UNIQUE INDEX IF NOT EXISTS (#113); fails as Neo4j does on duplicate values

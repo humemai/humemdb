@@ -2658,12 +2658,21 @@ impl<'a> Part<'a> {
 /// that the `WITH` passes on is a node it made whose key columns are written by values that read
 /// no variable, and the `WITH` only passes those nodes on.
 fn split_after_create(bound: &Bound, mapping: &Mapping) -> Option<(Bound, Bound)> {
-    let [Clause::Create { nodes, .. }, Clause::Project(with), ..] = bound.clauses.as_slice()
-    else {
+    let [Clause::Create { nodes, .. }, Clause::Project(with), ..] = bound.clauses.as_slice() else {
         return None;
     };
-    if with.last
-        || with.distinct
+    // a `WITH` that no `RETURN` follows is the last projection of the statement; it is a pipe
+    // here when a write comes after it
+    if !bound.clauses[2..].iter().any(|c| {
+        matches!(
+            c,
+            Clause::Create { .. }
+                | Clause::Merge { .. }
+                | Clause::MergeRelationship { .. }
+                | Clause::Set(_)
+                | Clause::Delete { .. }
+        )
+    }) || with.distinct
         || with.aggregating
         || !with.order_by.is_empty()
         || with.skip.is_some()
@@ -2723,6 +2732,9 @@ fn split_after_create(bound: &Bound, mapping: &Mapping) -> Option<(Bound, Bound)
     let mut after = bound.clone();
     after.notices.clear();
     after.clauses.remove(0);
+    if let Clause::Project(p) = &mut after.clauses[1] {
+        p.last = false;
+    }
     after.clauses.insert(
         0,
         Clause::Match {

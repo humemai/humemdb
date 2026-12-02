@@ -40,12 +40,15 @@ def vector_columns(spec):
 
 def sqlite_db(spec, fixture):
     db = sqlite3.connect(":memory:")
-    db.create_function("cosine", 2, cosine, deterministic=True)
+    # the two functions of HumemDB's bundled vec1 that the reference SQL calls (docs/cypher.md), for SQLite
+    db.create_function("vec1_from_json", 1, lambda text: None if text is None else json.dumps(json.loads(text)), deterministic=True)
+    db.create_function("vec1_cos_distance", 2, lambda a, b: 1 - cosine(a, b), deterministic=True)
     for n in spec["nodes"].values():
         cols = ", ".join(f'"{c}" {SQL_AFFINITY[t]}' + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items())
         db.execute(f'CREATE TABLE "{n["table"]}" ({cols})')
     for r in spec["relationships"].values():
-        cols = ", ".join(["src TEXT NOT NULL", "dst TEXT NOT NULL", *(f'"{c}" {SQL_AFFINITY[t]}' for c, t in r["columns"].items())])
+        cols = ", ".join(["src TEXT NOT NULL", "dst TEXT NOT NULL", *(f'"{c}" {SQL_AFFINITY[t]}' for c, t in r["columns"].items()),
+                          "PRIMARY KEY (" + ", ".join(f'"{c}"' for c in common.relationship_key(r)) + ")"])
         db.execute(f'CREATE TABLE "{r["table"]}" ({cols})')
     for table, columns in common.tables(spec).items():
         for row in fixture[table]:
@@ -205,7 +208,7 @@ def check_results(language, path, tasks, answers, expected):
     writes_built = any(tasks[tid]["op"] == "write" for tid, _ in correct)
     failures = []
     for (tid, run), got in sorted(results.items()):
-        task, answer, right = tasks[tid], answers[tid], (tid, run) in correct
+        task, right = tasks[tid], (tid, run) in correct
         if got.get("setup_gaps"):
             # the 7 search indexes of the four schemas have text keys, which HumemDB indexes (#238)
             failures.append(f"{tid} run {run}: a search index was refused: {got['setup_gaps']}")
@@ -213,8 +216,7 @@ def check_results(language, path, tasks, answers, expected):
         if got.get("error_type") in ("Crash", "Timeout"):
             ok = False
         elif language == "sql":
-            # a vector task's reference calls cosine(), which validate.py adds to SQLite and HumemDB lacks
-            ok = right or ("vector" in answer["search"] and got["status"] == "error")
+            ok = right
         elif task["op"] == "write":
             # once one write is built, others can still be refused
             ok = writes_built or got.get("error_type") == "NotSupportedError"

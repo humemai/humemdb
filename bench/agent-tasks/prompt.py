@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import common
+
 HERE = Path(__file__).resolve().parent
 SQL_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT (datetime)", "vector4": "TEXT (vector)"}
 
@@ -58,7 +60,8 @@ def render_schema(spec):
         cols = ", ".join(f"{c} {SQL_TYPES[t]}" + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items())
         out.append(f"- {n['table']}({cols})")
     for r in spec["relationships"].values():
-        cols = ", ".join(["src TEXT", "dst TEXT", *(f"{c} {SQL_TYPES[t]}" for c, t in r["columns"].items())])
+        cols = ", ".join(["src TEXT", "dst TEXT", *(f"{c} {SQL_TYPES[t]}" for c, t in r["columns"].items()),
+                          f"PRIMARY KEY ({', '.join(common.relationship_key(r))})"])
         out.append(f"- {r['table']}({cols})")
     out += ["", "Property graph over the same rows:"]
     for label, n in spec["nodes"].items():

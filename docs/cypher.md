@@ -1,6 +1,6 @@
 # Cypher support
 
-HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
+HumemDB compiles Cypher to SQL and runs it on SQLite, over the tables of the [mapping](mapping.md). Today that is **reads, search, schema commands, `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `DETACH DELETE`**. It follows openCypher and Neo4j's meaning: where SQLite would answer differently, a statement either follows Cypher or is refused.
 
 The list of every feature, with its id, is the [support matrix](https://github.com/humemai/humemdb/blob/main/docs/research/cypher-support-matrix.csv). The matrix also lists what is planned, so check a feature here first. How the answers are compared with Neo4j's is described in the [conformance tests](https://github.com/humemai/humemdb/blob/main/crates/humemdb-conformance/README.md).
 

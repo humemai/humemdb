@@ -45,6 +45,36 @@ fn undo<T>() -> humemdb::Result<T> {
 }
 
 #[test]
+fn the_writer_connection_comes_back_to_the_pool_after_every_call_it_ends_in() {
+    // the pool lends its connections boxed (#161): the same connection must come back each time,
+    // after a call that works, one that fails, and a transaction that ends either way. A temp
+    // table lives and dies with one connection, so it shows whether the same one answers.
+    let db = Database::open_in_memory().unwrap();
+    db.query("CREATE TEMP TABLE held(x INTEGER)", &[]).unwrap();
+    db.query("INSERT INTO held VALUES (1)", &[]).unwrap();
+    assert!(db.query("SELECT nope FROM nothing", &[]).is_err());
+    assert_eq!(count(&db, "held"), Value::Integer(1));
+    let tx = db.begin().unwrap();
+    tx.query("INSERT INTO held VALUES (2)", &[]).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(count(&db, "held"), Value::Integer(1));
+    let tx = db.begin().unwrap();
+    tx.query("INSERT INTO held VALUES (3)", &[]).unwrap();
+    drop(tx); // dropped without an end: rolled back, and the connection goes back
+    assert_eq!(count(&db, "held"), Value::Integer(1));
+    let tx = db.begin().unwrap();
+    tx.query("INSERT INTO held VALUES (4)", &[]).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(count(&db, "held"), Value::Integer(2));
+    // many calls in a row use the one connection
+    for i in 0..1000 {
+        db.query("INSERT INTO held VALUES (?)", &[Value::Integer(i)])
+            .unwrap();
+    }
+    assert_eq!(count(&db, "held"), Value::Integer(1002));
+}
+
+#[test]
 fn the_handle_is_shared_between_threads() {
     fn shared<T: Send + Sync + Clone + 'static>() {}
     shared::<Database>();

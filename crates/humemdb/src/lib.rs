@@ -696,7 +696,7 @@ impl Drop for CallerSql<'_> {
 pub struct OwnedTransaction {
     shared: Arc<Shared>,
     /// The writer, taken out of its pool; `None` only inside `drop`.
-    conn: Option<Connection>,
+    conn: Option<Box<Connection>>,
     /// Its number in [`Shared::holder`].
     block: u64,
 }
@@ -848,7 +848,10 @@ struct Pool {
 }
 
 struct Idle {
-    conns: Vec<Connection>,
+    /// Boxed: a connection is lent and given back on every call, and a move of the connection itself (a few hundred bytes) was 8 percent of a trivial call (#161).
+    #[allow(clippy::vec_box)]
+    // the box is the point: the connection is moved in and out on every call
+    conns: Vec<Box<Connection>>,
     open: usize,
     /// Callers waiting on [`Pool::freed`]: a wake-up costs a `futex` system call whether or not
     /// anyone waits, so [`Pool::put`] makes it only when this is not 0 (#161).
@@ -904,7 +907,7 @@ impl Pool {
                 ) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
-                        slot: Some(conn),
+                        slot: Some(Box::new(conn)),
                     }),
                     Err(e) => {
                         let mut idle = lock(&self.idle);
@@ -960,7 +963,7 @@ impl Pool {
     /// Take back a lent connection: it rolls back a transaction left open (an error or a
     /// panic) and goes back to the pool, or is closed when the rollback fails. `None` is a
     /// connection that was lost.
-    fn put(&self, conn: Option<Connection>) {
+    fn put(&self, conn: Option<Box<Connection>>) {
         let conn = conn.filter(|c| !c.in_transaction() || c.rollback().is_ok());
         let mut idle = lock(&self.idle);
         match conn {
@@ -979,7 +982,7 @@ impl Pool {
 /// or a panic) and goes back to the pool, or is closed when the rollback fails.
 struct Lease<'a> {
     pool: &'a Pool,
-    slot: Option<Connection>,
+    slot: Option<Box<Connection>>,
 }
 
 impl std::ops::Deref for Lease<'_> {
@@ -993,7 +996,7 @@ impl std::ops::Deref for Lease<'_> {
 impl Lease<'_> {
     /// The connection, still counted as lent: whoever takes it gives it back with
     /// [`Pool::put`].
-    fn into_inner(self) -> Connection {
+    fn into_inner(self) -> Box<Connection> {
         let mut lease = std::mem::ManuallyDrop::new(self);
         lease.slot.take().expect("held until the lease is dropped")
     }

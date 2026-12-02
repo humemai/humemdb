@@ -661,12 +661,26 @@ fn to_py<'py>(
 
 /// A row of SQL as a tuple, as SQLite stored the values.
 fn sql_row<'py>(py: Python<'py>, row: &[Value]) -> PyResult<Bound<'py, PyTuple>> {
-    let mut keys = Keys::default();
     let items = row
         .iter()
-        .map(|v| to_py(py, v, Hint::Text, Hint::Text, &mut keys))
+        .map(|v| sql_value(py, v))
         .collect::<PyResult<Vec<_>>>()?;
     PyTuple::new(py, items)
+}
+
+/// A value of a SQL row. SQLite stores five types, which need no strings of keys and no hints:
+/// they take a path of their own, so that a row costs what it did before maps and entities came
+/// through `to_py` (#161).
+#[inline]
+fn sql_value<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match v {
+        Value::Null => py.None().into_bound(py),
+        Value::Integer(i) => i.into_pyobject(py)?.into_any(),
+        Value::Real(f) => PyFloat::new(py, *f).into_any(),
+        Value::Text(s) => PyString::new(py, s).into_any(),
+        Value::Blob(b) => PyBytes::new(py, b).into_any(),
+        other => to_py(py, other, Hint::Text, Hint::Text, &mut Keys::default())?,
+    })
 }
 
 /// The shape of a declared mapping, as the refusal of a wrong one says it.

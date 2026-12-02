@@ -2738,16 +2738,19 @@ impl Planner<'_> {
     /// column hold text, which it orders after every number and adds up as 0, where Cypher orders
     /// it before the numbers, gives null for a comparison with a number, and raises in a sum.
     fn reads_numeric_column(&self, e: &Expr) -> bool {
-        fn reads_property(e: &Expr) -> bool {
-            matches!(e, Expr::Prop(..))
-                || crate::resolve::children(e).into_iter().any(reads_property)
+        // a value that went through WITH may come from such a column, so its stored type is
+        // tested too; that changes nothing for a number that SQLite computed
+        fn reads_column(e: &Expr) -> bool {
+            matches!(e, Expr::Prop(..) | Expr::Var(_))
+                || crate::resolve::children(e).into_iter().any(reads_column)
         }
-        matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float) && reads_property(e)
+        matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float) && reads_column(e)
     }
 
     /// The properties that `e` reads from columns of numbers.
     fn numeric_properties<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
-        if matches!(e, Expr::Prop(..))
+        let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
+        if (matches!(e, Expr::Prop(..)) || value)
             && matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float)
         {
             out.push(e);

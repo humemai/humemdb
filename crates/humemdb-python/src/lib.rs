@@ -529,13 +529,16 @@ fn temporal<'py>(py: Python<'py>, text: &str, h: Hint) -> PyResult<Bound<'py, Py
 /// The Python strings of the keys of the maps in one result, made once each: every node of a
 /// result has the same keys, and a new `str` per key per node cost more than the rest of the
 /// dict (#268).
+/// The strings of a list of names, with the `Arc` of names that they were made for.
+type SharedStrings = (Arc<[String]>, std::rc::Rc<Vec<Py<PyString>>>);
+
 #[derive(Default)]
 struct Keys {
     map: std::collections::HashMap<String, Py<PyString>>,
     /// The strings of the property names and of the tag of the last entity column read, found
     /// again by the `Arc` that all its entities share.
-    names: Option<(Arc<[String]>, std::rc::Rc<Vec<Py<PyString>>>)>,
-    tag: Option<(Arc<[String]>, std::rc::Rc<Vec<Py<PyString>>>)>,
+    names: Option<SharedStrings>,
+    tag: Option<SharedStrings>,
 }
 
 impl Keys {

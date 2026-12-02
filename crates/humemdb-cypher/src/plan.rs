@@ -245,6 +245,9 @@ pub enum SqlFn {
     CheckedNeg,
     /// `/` as Neo4j computes it (`functions::DIV`).
     CheckedDiv,
+    /// `vector.similarity.cosine()` and `.euclidean()` (`functions::VECTOR_COSINE`).
+    VectorCosine,
+    VectorEuclidean,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
     SumNan,
     /// An `avg()` and its `count()`, refused when the mean is not finite (`functions::AVG`).
@@ -2601,6 +2604,14 @@ impl Planner<'_> {
             Func::Id => {
                 let (v, lay) = var(self)?;
                 self.canonical_id(v, &lay)
+            }
+            Func::VectorCosine | Func::VectorEuclidean => {
+                let f = if f == Func::VectorCosine {
+                    SqlFn::VectorCosine
+                } else {
+                    SqlFn::VectorEuclidean
+                };
+                SExpr::Call(f, vec![self.list(&args[0])?, self.list(&args[1])?])
             }
             Func::Floor => one(SqlFn::Floor, self)?,
             Func::Round => one(SqlFn::Round, self)?,

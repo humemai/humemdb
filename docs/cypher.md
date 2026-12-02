@@ -495,6 +495,34 @@ How search differs from Neo4j:
 - The index name is a literal in the statement, and the relationship forms of the procedures are not supported.
 - Once a table has a vector index, only a connection with `vec1` can write to it, since the triggers write the `vec1` table. HumemDB has it built in.
 
+### Similarity of two vectors in a query
+
+`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a JSON array and that a vector index covers or the mapping declares as `json`. The example is the table of [the search above](#keyword-and-vector-search):
+
+```python
+ranked = conn.cypher(
+    "MATCH (d:doc) RETURN d.title AS title, "
+    "round(vector.similarity.cosine(d.embedding, $vector), 3) AS score "
+    "ORDER BY vector.similarity.cosine(d.embedding, $vector) DESC",
+    vector=[0.1, 0.9, 0.0],
+)
+print(ranked.data())
+```
+
+```text
+[{'title': 'green pear', 'score': 0.997}, {'title': 'red apple', 'score': 0.555}]
+```
+
+| Case | Result |
+|---|---|
+| Either argument is null | null |
+| The two lists have different lengths | `ArgumentError`, as in Neo4j |
+| A list is empty or holds a value that is not a number | `ArgumentError` |
+| Cosine of a vector whose elements are all zero | `ArgumentError`, where `vec1_cos_distance` answers 1 |
+| An argument that is not a list (a string, a number) | `SyntaxError`, as in Neo4j |
+
+The numbers are read as 32-bit floats, as `vec1` stores them and as Neo4j does, so a result agrees with Neo4j to about 7 digits. The function reads every row it is asked about: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
+
 ### Text keys
 
 An FTS5 table and a `vec1` table find a row by an integer. When the key of the node table is an integer, that integer is used. For any other key, such as a text id, the command makes one more table in your file, the key table `humemdb_key_<index name>`, with a `rid INTEGER PRIMARY KEY AUTOINCREMENT` and the node key, unique. The search table holds `rid`, and a search maps it back to the key. The FTS5 table of a text key keeps its own copy of the text. Each index has its own key table. HumemDB makes a key table only when you run `CREATE FULLTEXT INDEX` or `CREATE VECTOR INDEX`, writes it to `humemdb_objects`, and `DROP INDEX` removes it.

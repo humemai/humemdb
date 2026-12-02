@@ -392,6 +392,33 @@ search	ft.cjk_zh2	same answer	2 rows
 search	ft.cjk_zh3	same answer	2 rows
 search	ft.cjk_ja	same answer	1 rows
 search	ft.cjk_ko2	same answer	2 rows
+search	fn.cos_round	same answer	13 rows
+search	fn.cos_order	same answer	3 rows
+search	fn.cos_literal_order	same answer	2 rows
+search	fn.cos_where	same answer	5 rows
+search	fn.cos_with	same answer	2 rows
+search	fn.cos_literals	same answer	1 rows
+search	fn.cos_params	same answer	1 rows
+search	fn.cos_null_left	same answer	1 rows
+search	fn.cos_null_right	same answer	1 rows
+search	fn.cos_null_property	same answer	1 rows
+search	fn.cos_dim	same error	ArgumentError
+search	fn.cos_dim_property	same error	ArgumentError
+search	fn.cos_zero	same error	ArgumentError
+search	fn.cos_empty	same error	ArgumentError
+search	fn.cos_zero_dim	same error	ArgumentError
+search	fn.cos_empty_dim	same error	ArgumentError
+search	fn.euc_zero	same answer	1 rows
+search	fn.euc_empty	same error	ArgumentError
+search	fn.cos_text	same error	SyntaxError
+search	fn.cos_text_element	same error	ArgumentError
+search	fn.cos_one_arg	same error	SyntaxError
+search	fn.euc_round	same answer	13 rows
+search	fn.euc_order	same answer	3 rows
+search	fn.euc_literals	same answer	1 rows
+search	fn.euc_null	same answer	1 rows
+search	fn.euc_dim	same error	ArgumentError
+search	fn.dot_literals	refused with a named fix	read.functions.vector_similarity: only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure
 search	vec.alone	same answer	3 rows
 search	vec.threshold_filter	same answer	4 rows
 search	vec.match_after	same answer	4 rows

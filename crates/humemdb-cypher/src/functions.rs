@@ -54,6 +54,8 @@ impl From<Arg<'_>> for Out {
 
 /// Neo4j's code for an arithmetic error, such as an integer divided by zero.
 pub const ARITHMETIC_ERROR: &str = "Neo.ClientError.Statement.ArithmeticError";
+/// Neo4j's code for an argument of the right type that the function cannot take.
+pub const ARGUMENT_ERROR: &str = "Neo.ClientError.Statement.ArgumentError";
 /// Neo4j's code for an operand of the wrong type.
 pub const TYPE_ERROR: &str = "Neo.ClientError.Statement.TypeError";
 
@@ -123,6 +125,11 @@ pub const AVG: &str = "humemdb_avg";
 /// Unary minus of a value that is not known to be a float.
 pub const NEG: &str = "humemdb_neg";
 
+/// `vector.similarity.cosine()`.
+pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
+/// `vector.similarity.euclidean()`.
+pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
+
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
     Function {
@@ -144,6 +151,16 @@ pub const FUNCTIONS: &[Function] = &[
         name: MOD,
         arity: 2,
         call: |a| modulo(a[0], a[1]),
+    },
+    Function {
+        name: VECTOR_COSINE,
+        arity: 2,
+        call: |a| similarity("cosine", a[0], a[1]),
+    },
+    Function {
+        name: VECTOR_EUCLIDEAN,
+        arity: 2,
+        call: |a| similarity("euclidean", a[0], a[1]),
     },
     Function {
         name: DIV,
@@ -244,6 +261,66 @@ fn refused(fix: &str) -> Raised {
 /// `/` as Neo4j computes it: an integer divisor of zero raises, whatever the dividend, two
 /// integers give an integer, and a float divisor of zero gives an infinity, or NaN for a dividend
 /// of zero.
+/// `vector.similarity.cosine()` and `.euclidean()`: the score that a Neo4j vector index gives
+/// (`(1 + cos) / 2`, and `1 / (1 + d^2)`), from two lists of numbers given as JSON text. The
+/// elements are read as 32-bit floats, as vec1 stores them and as Neo4j's vectors are, and the
+/// result is a 32-bit float widened to a double. Null in either argument gives null; a list that
+/// is empty, holds a value that is not a number, or (for cosine) has no length is not a valid
+/// vector; two vectors of different dimensions are an error, as in Neo4j.
+fn similarity(kind: &str, a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
+    let (a, b) = match (a, b) {
+        (Arg::Null, _) | (_, Arg::Null) => return Ok(Out::Null),
+        (Arg::Text(a), Arg::Text(b)) => (a, b),
+        _ => {
+            return Err(type_error(&format!(
+                "vector.similarity.{kind}() takes two lists of numbers"
+            )));
+        }
+    };
+    let invalid = |which: &str| Raised {
+        code: ARGUMENT_ERROR,
+        message: format!(
+            "Invalid input for 'vector.similarity.{kind}()': Argument {which} is not a valid vector for this similarity function."
+        ),
+    };
+    let cosine = kind == "cosine";
+    let x = vector(a, cosine).ok_or_else(|| invalid("a"))?;
+    let y = vector(b, cosine).ok_or_else(|| invalid("b"))?;
+    if x.len() != y.len() {
+        return Err(Raised {
+            code: ARGUMENT_ERROR,
+            message: format!(
+                "Invalid input for 'vector.similarity.{kind}()': The supplied vectors do not have the same number of dimensions."
+            ),
+        });
+    }
+    let score = if cosine {
+        let dot: f64 = x.iter().zip(&y).map(|(p, q)| p * q).sum();
+        let (nx, ny): (f64, f64) = (x.iter().map(|p| p * p).sum(), y.iter().map(|q| q * q).sum());
+        (1.0 + dot / (nx * ny).sqrt()) / 2.0
+    } else {
+        let d: f64 = x.iter().zip(&y).map(|(p, q)| (p - q) * (p - q)).sum();
+        1.0 / (1.0 + d)
+    };
+    Ok(Out::Real(f64::from(score as f32)))
+}
+
+/// The elements of a JSON list of numbers as 32-bit floats, widened. `None` for anything else:
+/// no list, no element, a value that is not a finite number, or (`not_zero`) all zeros.
+fn vector(text: &str, not_zero: bool) -> Option<Vec<f64>> {
+    let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = Vec::new();
+    for part in inner.split(',') {
+        let n: f64 = part.trim().parse().ok()?;
+        let n = f64::from(n as f32);
+        if !n.is_finite() {
+            return None;
+        }
+        out.push(n);
+    }
+    (!out.is_empty() && !(not_zero && out.iter().all(|n| *n == 0.0))).then_some(out)
+}
+
 fn divide(a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
     let num = |x: Arg<'_>| match x {
         Arg::Integer(i) => Some(i as f64),

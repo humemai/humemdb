@@ -365,6 +365,8 @@ pub enum Func {
     ToInteger,
     ToFloat,
     Abs,
+    VectorCosine,
+    VectorEuclidean,
     Floor,
     Round,
     Substring,
@@ -572,7 +574,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::ToFloat => Type::Float,
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
-            Func::Floor | Func::Round => Type::Float,
+            Func::Floor | Func::Round | Func::VectorCosine | Func::VectorEuclidean => Type::Float,
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
@@ -743,7 +745,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
 const TEMPORAL_FIX: &str = "pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text";
-const VECTOR_FIX: &str = "use CALL db.index.vector.queryNodes, the search procedure";
+const VECTOR_FIX: &str = "only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "relationship search is not built yet: search the node table with db.index.fulltext.queryNodes or db.index.vector.queryNodes";
 const INDEX_NAME_FIX: &str = "write the index name as a string literal, as in db.index.vector.queryNodes('memory_embedding', $k, $vector); the mapping's search list names the indexes";
@@ -2969,6 +2971,29 @@ impl Resolver<'_> {
             .any(|t| lower == *t || lower.starts_with(&format!("{t}.")))
         {
             return Err(self.refuse("read.temporal", name.span, TEMPORAL_FIX));
+        }
+        if lower == "vector.similarity.cosine" || lower == "vector.similarity.euclidean" {
+            self.arity(name, args, 2, span)?;
+            let args = self.exprs(args, agg)?;
+            for a in &args {
+                let t = type_of(self.m, &self.vars, a);
+                if !matches!(t, Type::List(_) | Type::Json | Type::Null | Type::Any) {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        format!(
+                            "Type mismatch: {} takes two lists of numbers, not a {t:?}",
+                            name.text
+                        ),
+                        span,
+                    ));
+                }
+            }
+            let f = if lower.ends_with("cosine") {
+                Func::VectorCosine
+            } else {
+                Func::VectorEuclidean
+            };
+            return Ok(Expr::Call(f, args));
         }
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));

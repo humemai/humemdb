@@ -61,6 +61,111 @@ SELECT "t2"."id" AS "c3" FROM (SELECT "key", "score" FROM (SELECT "memory_cjk".r
 -- query, binds ?1=$q
 SELECT "t2"."id" AS "c3" FROM (SELECT "key", "score" FROM (SELECT "memory_cjk".rowid AS "key", -bm25("memory_cjk") AS "score" FROM "memory_cjk" WHERE "memory_cjk" MATCH CASE WHEN length(?1) < 3 AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_cjk' AND sql LIKE '%trigram%') THEN '"' || replace(?1, '"', '""') || '"' ELSE ?1 END ORDER BY bm25("memory_cjk"), "memory_cjk".rowid LIMIT -1) UNION ALL SELECT "key", "score" FROM (SELECT "memory_cjk".rowid AS "key", 0.0 AS "score" FROM "memory_cjk" WHERE length(?1) < 3 AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_cjk' AND sql LIKE '%trigram%') AND ("memory_cjk"."text" LIKE '%' || replace(replace(replace(?1, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\' OR "memory_cjk"."kind" LIKE '%' || replace(replace(replace(?1, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\') ORDER BY "memory_cjk".rowid LIMIT -1)) AS "q1" JOIN "memory" AS "t2" ON ("t2"."id" = "q1"."key");
 
+-- case fn.cos_round (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT "m8"."c3" AS "c9", CAST(CASE WHEN abs((humemdb_vector_cosine("m8"."c6", ?1) * 10000)) >= 4503599627370496 OR (humemdb_vector_cosine("m8"."c6", ?1) * 10000) = CAST((humemdb_vector_cosine("m8"."c6", ?1) * 10000) AS INTEGER) THEN (humemdb_vector_cosine("m8"."c6", ?1) * 10000) ELSE CAST((humemdb_vector_cosine("m8"."c6", ?1) * 10000) AS INTEGER) - ((humemdb_vector_cosine("m8"."c6", ?1) * 10000) < 0) + ((humemdb_vector_cosine("m8"."c6", ?1) * 10000) - (CAST((humemdb_vector_cosine("m8"."c6", ?1) * 10000) AS INTEGER) - ((humemdb_vector_cosine("m8"."c6", ?1) * 10000) < 0)) >= 0.5) END AS REAL) AS "c10" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY "c9" ASC NULLS LAST;
+
+-- case fn.cos_order (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."kind" AS "c5", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c5" = 'fact') ORDER BY humemdb_vector_cosine("m8"."c6", ?1) DESC NULLS FIRST LIMIT 3;
+
+-- case fn.cos_literal_order (fixture memory)
+-- query
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY humemdb_vector_cosine("m8"."c6", json_array(0.0, 1.0, 0.0, 0.0)) DESC NULLS FIRST LIMIT 2;
+
+-- case fn.cos_where (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE (humemdb_vector_cosine("m8"."c6", ?1) > 0.8) ORDER BY "c9" ASC NULLS LAST;
+
+-- case fn.cos_with (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT "w16"."c11" AS "c17", ("w16"."c15" > 0.5) AS "c18" FROM (SELECT "m8"."c3" AS "c11", humemdb_vector_cosine("m8"."c6", ?1) AS "c15" FROM (SELECT "n7"."id" AS "c3", "n7"."kind" AS "c5", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c5" = 'task')) AS "w16" ORDER BY "c17" ASC NULLS LAST;
+
+-- case fn.cos_literals (fixture memory)
+-- query
+SELECT CAST(CASE WHEN abs((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000)) >= 4503599627370496 OR (humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) = CAST((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) AS INTEGER) THEN (humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) ELSE CAST((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) AS INTEGER) - ((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) < 0) + ((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) - (CAST((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) AS INTEGER) - ((humemdb_vector_cosine(json_array(1.0, 0.0), json_array(0.0, 1.0)) * 1000000) < 0)) >= 0.5) END AS REAL) AS "c1", CAST(CASE WHEN abs((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000)) >= 4503599627370496 OR (humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) = CAST((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) AS INTEGER) THEN (humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) ELSE CAST((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) AS INTEGER) - ((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) < 0) + ((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) - (CAST((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) AS INTEGER) - ((humemdb_vector_cosine(json_array(1, 2, 3), json_array(2, 4, 6)) * 1000000) < 0)) >= 0.5) END AS REAL) AS "c2", CAST(CASE WHEN abs((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000)) >= 4503599627370496 OR (humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) = CAST((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) AS INTEGER) THEN (humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) ELSE CAST((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) AS INTEGER) - ((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) < 0) + ((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) - (CAST((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) AS INTEGER) - ((humemdb_vector_cosine(json_array(1.0, 0.0), json_array((- 1.0), 0.0)) * 1000000) < 0)) >= 0.5) END AS REAL) AS "c3";
+
+-- case fn.cos_params (fixture memory)
+-- query, binds ?1=$a (json), ?2=$b (json)
+SELECT CAST(CASE WHEN abs((humemdb_vector_cosine(?1, ?2) * 100000)) >= 4503599627370496 OR (humemdb_vector_cosine(?1, ?2) * 100000) = CAST((humemdb_vector_cosine(?1, ?2) * 100000) AS INTEGER) THEN (humemdb_vector_cosine(?1, ?2) * 100000) ELSE CAST((humemdb_vector_cosine(?1, ?2) * 100000) AS INTEGER) - ((humemdb_vector_cosine(?1, ?2) * 100000) < 0) + ((humemdb_vector_cosine(?1, ?2) * 100000) - (CAST((humemdb_vector_cosine(?1, ?2) * 100000) AS INTEGER) - ((humemdb_vector_cosine(?1, ?2) * 100000) < 0)) >= 0.5) END AS REAL) AS "c1";
+
+-- case fn.cos_null_left (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(NULL, json_array(1.0, 0.0)) AS "c1";
+
+-- case fn.cos_null_right (fixture memory)
+-- query
+SELECT humemdb_vector_cosine("m8"."c6", NULL) AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c3" = 1);
+
+-- case fn.cos_null_property (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(NULL, json_array(1.0, 0.0)) AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c3" = 1);
+
+-- case fn.cos_dim (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(json_array(1.0, 0.0, 0.0), json_array(1.0, 0.0)) AS "c1";
+
+-- case fn.cos_dim_property (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT humemdb_vector_cosine("m8"."c6", ?1) AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" WHERE ("m8"."c3" = 1);
+
+-- case fn.cos_zero (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(json_array(0.0, 0.0), json_array(1.0, 0.0)) AS "c1";
+
+-- case fn.cos_empty (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(json_array(), json_array()) AS "c1";
+
+-- case fn.cos_zero_dim (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(json_array(0.0, 0.0), json_array(1.0)) AS "c1";
+
+-- case fn.cos_empty_dim (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(json_array(), json_array(1.0)) AS "c1";
+
+-- case fn.euc_zero (fixture memory)
+-- query
+SELECT humemdb_vector_euclidean(json_array(0.0, 0.0), json_array(0.0, 0.0)) AS "c1";
+
+-- case fn.euc_empty (fixture memory)
+-- query
+SELECT humemdb_vector_euclidean(json_array(), json_array()) AS "c1";
+
+-- case fn.cos_text (fixture memory)
+-- error: SyntaxError
+
+-- case fn.cos_text_element (fixture memory)
+-- query
+SELECT humemdb_vector_cosine(json_array(1.0, 'a'), json_array(1.0, 2.0)) AS "c1";
+
+-- case fn.cos_one_arg (fixture memory)
+-- error: SyntaxError
+
+-- case fn.euc_round (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT "m8"."c3" AS "c9", CAST(CASE WHEN abs((humemdb_vector_euclidean("m8"."c6", ?1) * 10000)) >= 4503599627370496 OR (humemdb_vector_euclidean("m8"."c6", ?1) * 10000) = CAST((humemdb_vector_euclidean("m8"."c6", ?1) * 10000) AS INTEGER) THEN (humemdb_vector_euclidean("m8"."c6", ?1) * 10000) ELSE CAST((humemdb_vector_euclidean("m8"."c6", ?1) * 10000) AS INTEGER) - ((humemdb_vector_euclidean("m8"."c6", ?1) * 10000) < 0) + ((humemdb_vector_euclidean("m8"."c6", ?1) * 10000) - (CAST((humemdb_vector_euclidean("m8"."c6", ?1) * 10000) AS INTEGER) - ((humemdb_vector_euclidean("m8"."c6", ?1) * 10000) < 0)) >= 0.5) END AS REAL) AS "c10" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY "c9" ASC NULLS LAST;
+
+-- case fn.euc_order (fixture memory)
+-- query, binds ?1=$e (json)
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3", "n7"."embedding" AS "c6" FROM "memory" AS "n7") AS "m8" ORDER BY humemdb_vector_euclidean("m8"."c6", ?1) DESC NULLS FIRST LIMIT 3;
+
+-- case fn.euc_literals (fixture memory)
+-- query
+SELECT humemdb_vector_euclidean(json_array(1.0, 0.0), json_array(1.0, 0.0)) AS "c1", CAST(CASE WHEN abs((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000)) >= 4503599627370496 OR (humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) = CAST((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) AS INTEGER) THEN (humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) ELSE CAST((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) AS INTEGER) - ((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) < 0) + ((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) - (CAST((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) AS INTEGER) - ((humemdb_vector_euclidean(json_array(0, 0), json_array(3, 4)) * 1000000) < 0)) >= 0.5) END AS REAL) AS "c2";
+
+-- case fn.euc_null (fixture memory)
+-- query
+SELECT humemdb_vector_euclidean(json_array(1.0), NULL) AS "c1";
+
+-- case fn.euc_dim (fixture memory)
+-- query
+SELECT humemdb_vector_euclidean(json_array(1.0, 0.0, 0.0), json_array(1.0, 0.0)) AS "c1";
+
+-- case fn.dot_literals (fixture memory)
+-- refused: read.functions.vector_similarity
+
 -- case vec.alone (fixture memory)
 -- step Check { sql: "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', 'the vector index `memory_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
 -- step Check { sql: "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', 'the vector index `memory_embedding` reads the vec1 table `memory_vec`, which this database does not have: create it with CREATE VIRTUAL TABLE memory_vec USING vec1(vector), insert each vector with the node key as its rowid, and build it with INSERT INTO memory_vec(cmd, arg) VALUES(''rebuild'', ''{index:\"flat\", distance:\"cos\"}'')' WHERE NOT (EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_vec' AND sql LIKE '%vec1%'))", binds: [] }

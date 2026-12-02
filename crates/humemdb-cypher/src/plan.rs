@@ -256,6 +256,8 @@ pub enum SqlFn {
     /// `vector.similarity.cosine()` and `.euclidean()` (`functions::VECTOR_COSINE`).
     VectorCosine,
     VectorEuclidean,
+    /// The whole days from the first date to the second.
+    DaysBetween,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
     SumNan,
     /// An `avg()` and its `count()`, refused when the mean is not finite (`functions::AVG`).
@@ -2645,6 +2647,14 @@ impl Planner<'_> {
                 };
                 SExpr::Call(f, vec![self.list(&args[0])?, self.list(&args[1])?])
             }
+            Func::DateOf => SExpr::Call(
+                SqlFn::Substr,
+                vec![self.value(&args[0])?, SExpr::Int(1), SExpr::Int(10)],
+            ),
+            Func::DaysBetween => SExpr::Call(
+                SqlFn::DaysBetween,
+                vec![self.value(&args[0])?, self.value(&args[1])?],
+            ),
             Func::Floor => one(SqlFn::Floor, self)?,
             Func::Round => one(SqlFn::Round, self)?,
             Func::Substring => {

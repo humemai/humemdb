@@ -370,6 +370,10 @@ pub enum Func {
     Abs,
     VectorCosine,
     VectorEuclidean,
+    /// The date of a date, datetime, or local datetime: the first ten characters of its text.
+    DateOf,
+    /// `duration.inDays(a, b).days` of two dates: the whole days from `a` to `b`.
+    DaysBetween,
     Floor,
     Round,
     Substring,
@@ -578,6 +582,8 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
             Func::Floor | Func::Round | Func::VectorCosine | Func::VectorEuclidean => Type::Float,
+            Func::DateOf => Type::Date,
+            Func::DaysBetween => Type::Integer,
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
@@ -2517,6 +2523,19 @@ impl Resolver<'_> {
                 Expr::Param(name.clone(), t)
             }
             K::Variable(name) => Expr::Var(self.lookup(name, e.span)?),
+            // `duration.inDays(date(a), date(b)).days`: the one use of a duration that is built
+            K::Property(base, key)
+                if key.text == "days"
+                    && matches!(&base.kind, K::Function { name, arguments, .. }
+                        if name.text.eq_ignore_ascii_case("duration.indays") && arguments.len() == 2) =>
+            {
+                let K::Function { arguments, .. } = &base.kind else {
+                    unreachable!("matched above")
+                };
+                let a = self.day_argument(&arguments[0])?;
+                let b = self.day_argument(&arguments[1])?;
+                Expr::Call(Func::DaysBetween, vec![a, b])
+            }
             K::Quantifier {
                 kind,
                 variable,
@@ -2931,6 +2950,46 @@ impl Resolver<'_> {
                 format!("{} takes {n} argument(s), not {}", name.text, args.len()),
                 span,
             ))
+        }
+    }
+
+    /// An argument of `duration.inDays(a, b).days`: `date('...')`, `date(x)` of a date, datetime,
+    /// or local datetime, or a value that is a date.
+    fn day_argument(&mut self, e: &ast::Expr) -> Result<Expr, Error> {
+        use ast::ExprKind as K;
+        let fix = "write both arguments as date(x) of a date, datetime, or local datetime, or as date('2026-01-31'): the other forms of a duration are not built";
+        let inner = match &e.kind {
+            K::Function {
+                name,
+                arguments,
+                distinct,
+                ..
+            } if !distinct && name.text.eq_ignore_ascii_case("date") && arguments.len() == 1 => {
+                &arguments[0]
+            }
+            _ => e,
+        };
+        let value = self.expr(inner, false)?;
+        if let Expr::Str(text) = &value {
+            return self.temporal_literal("date", text, e.span);
+        }
+        match type_of(self.m, &self.vars, &value) {
+            Type::Date | Type::Null => Ok(value),
+            // a datetime parameter or literal with an offset is bound as a sort key, not as the
+            // text of its local date
+            Type::DateTime
+                if matches!(&value, Expr::Param(n, _)
+                    if !n.starts_with(crate::temporal::LITERAL)
+                        || !(n.ends_with('Z') || n.ends_with("+00:00"))) =>
+            {
+                Err(self.refuse_with(
+                    "read.temporal",
+                    e.span,
+                    "pass the date to compare as a date, or write the datetime in UTC (ending in Z): a datetime parameter or an offset other than zero is not built here".to_owned(),
+                ))
+            }
+            Type::DateTime | Type::LocalDateTime => Ok(Expr::Call(Func::DateOf, vec![value])),
+            _ => Err(self.refuse_with("read.temporal", e.span, fix.to_owned())),
         }
     }
 

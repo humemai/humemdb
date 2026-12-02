@@ -247,6 +247,39 @@ SELECT CASE WHEN json_array(1, 2) IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM j
 -- case q.no_where (fixture memory)
 -- refused: read.quantifier
 
+-- case d.dates (fixture memory)
+-- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-03-01, ?3=$humemdb.literal.date:2026-03-01, ?4=$humemdb.literal.date:2026-01-01, ?5=$humemdb.literal.date:2026-03-01, ?6=$humemdb.literal.date:2026-03-01
+SELECT CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) AS "c1", CAST(round(julianday(?4) - julianday(?3)) AS INTEGER) AS "c2", CAST(round(julianday(?6) - julianday(?5)) AS INTEGER) AS "c3";
+
+-- case d.leap (fixture memory)
+-- query, binds ?1=$humemdb.literal.date:2024-02-28, ?2=$humemdb.literal.date:2024-03-01, ?3=$humemdb.literal.date:2023-02-28, ?4=$humemdb.literal.date:2023-03-01
+SELECT CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) AS "c1", CAST(round(julianday(?4) - julianday(?3)) AS INTEGER) AS "c2";
+
+-- case d.datetimes (fixture memory)
+-- query, binds ?1=$humemdb.literal.datetime:2026-01-31T23:00:00Z, ?2=$humemdb.literal.datetime:2026-02-02T01:00:00Z
+SELECT CAST(round(julianday(substr(?2, 1, 10)) - julianday(substr(?1, 1, 10))) AS INTEGER) AS "c1";
+
+-- case d.local (fixture memory)
+-- query, binds ?1=$humemdb.literal.localdatetime:2026-01-31T23:00:00, ?2=$humemdb.literal.localdatetime:2026-02-02T01:00:00
+SELECT CAST(round(julianday(substr(?2, 1, 10)) - julianday(substr(?1, 1, 10))) AS INTEGER) AS "c1";
+
+-- case d.offset (fixture memory)
+-- refused: read.temporal
+
+-- case d.null (fixture memory)
+-- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-01-01
+SELECT CAST(round(julianday(?1) - julianday(NULL)) AS INTEGER) AS "c1", CAST(round(julianday(NULL) - julianday(?2)) AS INTEGER) AS "c2";
+
+-- case d.where_order (fixture memory)
+-- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-01-10, ?3=$humemdb.literal.date:2026-01-01, ?4=$humemdb.literal.date:2026-01-10
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE (CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) > "m8"."c3") ORDER BY humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
+
+-- case d.not_dates (fixture memory)
+-- refused: read.temporal
+
+-- case d.months (fixture memory)
+-- refused: read.temporal
+
 -- case vec.alone (fixture memory)
 -- step Check { sql: "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', 'the vector index `memory_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
 -- step Check { sql: "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', 'the vector index `memory_embedding` reads the vec1 table `memory_vec`, which this database does not have: create it with CREATE VIRTUAL TABLE memory_vec USING vec1(vector), insert each vector with the node key as its rowid, and build it with INSERT INTO memory_vec(cmd, arg) VALUES(''rebuild'', ''{index:\"flat\", distance:\"cos\"}'')' WHERE NOT (EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_vec' AND sql LIKE '%vec1%'))", binds: [] }

@@ -74,8 +74,18 @@ fn one(db: &Database, query: &str) -> Vec<Vec<Value>> {
         .rows
 }
 
+/// `v` as a node holds it: no null in a map, and a date or datetime that `properties()` tags as
+/// `{"$date": text}` as the text.
 fn strip(v: Value) -> Value {
     match v {
+        Value::Map(mut m)
+            if m.len() == 1
+                && ["$date", "$datetime", "$localdatetime"]
+                    .iter()
+                    .any(|k| m.contains_key(*k)) =>
+        {
+            m.pop_first().map(|(_, t)| t).unwrap()
+        }
         Value::Map(m) => Value::Map(
             m.into_iter()
                 .filter(|(_, x)| *x != Value::Null)

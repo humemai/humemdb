@@ -12,7 +12,10 @@
 //!
 //! A full-text index becomes an FTS5 table over the mapped table (`content=`, so the text is not
 //! copied), a vector index a `vec1` table filled from the mapped column, each kept in sync by an
-//! insert, a delete, and an update trigger on the mapped table. Every object a command creates
+//! insert, a delete, and an update trigger on the mapped table. Both address a row by an integer
+//! `rowid`: an integer key is that `rowid`. Any other key (text, say) goes through a key table
+//! beside them (`rid INTEGER PRIMARY KEY AUTOINCREMENT`, `key` unique), the FTS5 table then keeps
+//! its own copy of the text, and a search maps the `rid` back to the key (humemdb#238). Every object a command creates
 //! is written to the record ([`RECORD_TABLE`]) in the same program, and a `DROP` reads the
 //! record, through [`Mapping::record`], to drop exactly those objects.
 
@@ -31,6 +34,9 @@ pub(crate) const FTS_PREFIX: &str = "humemdb_fts_";
 pub(crate) const VEC_PREFIX: &str = "humemdb_vec_";
 /// The one column of the `vec1` table of a vector index.
 pub(crate) const VECTOR_COLUMN: &str = "vector";
+/// The prefix of the key table of a search index over a table with a key that is not an integer:
+/// `humemdb_key_<index name>`.
+pub(crate) const KEY_PREFIX: &str = "humemdb_key_";
 
 const SEARCH_ROW: &str = "schema.index.vector_fulltext";
 
@@ -408,20 +414,24 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             ));
         }
     };
-    let key_ok = n.key.len() == 1
-        && n.properties
-            .iter()
-            .find(|p| p.column == n.key[0])
-            .is_none_or(|p| matches!(p.value_type, ValueType::Integer | ValueType::Any));
-    if !key_ok {
+    if n.key.len() != 1 {
         return Err(refuse(
             query,
             SEARCH_ROW,
             label.span,
-            "a search index needs a node table whose key is one integer column, the rowid of its \
-             FTS5 or vec1 table; map such a key (an INTEGER PRIMARY KEY)",
+            "a search index needs a node table whose key is one column, not several; a table with \
+             a composite key has no single value to give the FTS5 or vec1 table as its row",
         ));
     }
+    // an integer key is the rowid of the FTS5 or vec1 table; any other key goes through a key
+    // table, which gives each key an integer of its own (rid)
+    // (a key that the mapping does not expose as a property has no type to read: it is taken as
+    // an integer, and a text value fails the write with SQLite's `datatype mismatch`)
+    let direct = n
+        .properties
+        .iter()
+        .find(|p| p.column == n.key[0])
+        .is_none_or(|p| matches!(p.value_type, ValueType::Integer));
     let mut columns: Vec<String> = Vec::new();
     for k in &s.properties {
         let Some(p) = n.properties.iter().find(|p| p.name == k.text) else {
@@ -453,6 +463,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     let kind = if fulltext { "FULLTEXT" } else { "VECTOR" };
     let name = index_name(s.name.as_ref(), s.kind, &n.table, &columns, false);
     let search_table = format!("{}{name}", if fulltext { FTS_PREFIX } else { VEC_PREFIX });
+    let key_table = format!("{KEY_PREFIX}{name}");
     let index = SearchIndex {
         name: name.clone(),
         kind: if fulltext {
@@ -462,6 +473,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         },
         table: n.table.clone(),
         search_table: search_table.clone(),
+        key_table: (!direct).then(|| key_table.clone()),
         columns: if fulltext {
             columns.clone()
         } else {
@@ -469,6 +481,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         },
     };
     let (t, key, st) = (quote(&n.table), quote(&n.key[0]), quote(&search_table));
+    let kt = quote(&key_table);
     let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
     let mut watched = vec![key.clone()];
     watched.extend(cols.iter().filter(|c| **c != key).cloned());
@@ -479,67 +492,168 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         literal(&search_table)
     );
     let trigger = |suffix: &str| format!("{search_table}_{suffix}");
-    let (create, fill, insert, delete) = if fulltext {
-        let list = cols.join(", ");
-        let vals = |row: &str| {
-            cols.iter()
-                .map(|c| format!("{row}.{c}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+    let list = cols.join(", ");
+    // the vector of a row is valid when it is a JSON array of the declared length
+    let valid = |v: &str| {
+        let len = dimensions.map_or(String::new(), |d| {
+            format!(" AND json_array_length({v}) = {d}")
+        });
+        format!("CASE WHEN json_valid({v}) THEN json_type({v}) = 'array'{len} ELSE 0 END")
+    };
+    let distance = match similarity {
+        Similarity::Cosine => "cos",
+        Similarity::Euclidean => "l2",
+    };
+    // what a search table is made with, and what it holds from the start
+    let mut create: Vec<String> = Vec::new();
+    let mut fill: Vec<String> = Vec::new();
+    let mut rebuild: Vec<String> = Vec::new();
+    if !direct {
+        // the key column has the collation of the node key, so that two keys the table takes as
+        // one are one here too (a NULL key is not searchable: it has no value to map)
+        let collate = match mapping.collation(&n.table, &n.key[0]) {
+            Collation::Binary | Collation::Unknown => String::new(),
+            Collation::NoCase => " COLLATE NOCASE".to_owned(),
+            Collation::RTrim => " COLLATE RTRIM".to_owned(),
+            Collation::Other(c) => format!(" COLLATE {}", quote(&c)),
         };
-        (
-            vec![format!(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS {st} USING fts5({list}, content={}, \
-                     content_rowid={}, tokenize={})",
+        create.push(format!(
+            "CREATE TABLE IF NOT EXISTS {kt} (rid INTEGER PRIMARY KEY AUTOINCREMENT, key{collate} \
+             NOT NULL UNIQUE)"
+        ));
+        fill.push(format!(
+            "INSERT INTO {kt}(key) SELECT {t}.{key} FROM {t} WHERE {t}.{key} IS NOT NULL AND \
+             {not_recorded}"
+        ));
+    }
+    if fulltext {
+        // with a key table, the FTS5 table keeps its own copy of the text: its rows are the rids
+        let content = if direct {
+            format!(
+                ", content={}, content_rowid={}",
                 literal(&n.table),
-                literal(&n.key[0]),
-                literal(tokenizer)
-            )],
-            vec![format!(
+                literal(&n.key[0])
+            )
+        } else {
+            String::new()
+        };
+        create.push(format!(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS {st} USING fts5({list}{content}, tokenize={})",
+            literal(tokenizer)
+        ));
+        if direct {
+            fill.push(format!(
                 "INSERT INTO {st}({st}) SELECT 'rebuild' WHERE {not_recorded}"
-            )],
-            format!(
-                "INSERT INTO {st}(rowid, {list}) VALUES (new.{key}, {});",
-                vals("new")
-            ),
-            format!(
-                "INSERT INTO {st}({st}, rowid, {list}) VALUES ('delete', old.{key}, {});",
-                vals("old")
-            ),
-        )
+            ));
+        } else {
+            let from_t = cols
+                .iter()
+                .map(|c| format!("{t}.{c}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            fill.push(format!(
+                "INSERT INTO {st}(rowid, {list}) SELECT {kt}.rid, {from_t} FROM {kt} JOIN {t} ON \
+                 {t}.{key} = {kt}.key WHERE {not_recorded}"
+            ));
+        }
     } else {
+        create.push(format!(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS {st} USING vec1({VECTOR_COLUMN})"
+        ));
         let c = &cols[0];
-        let valid = |v: &str| {
-            let len = dimensions.map_or(String::new(), |d| {
-                format!(" AND json_array_length({v}) = {d}")
-            });
-            format!("CASE WHEN json_valid({v}) THEN json_type({v}) = 'array'{len} ELSE 0 END")
-        };
-        let distance = match similarity {
-            Similarity::Cosine => "cos",
-            Similarity::Euclidean => "l2",
-        };
-        (
-            vec![format!(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS {st} USING vec1({VECTOR_COLUMN})"
-            )],
-            vec![
+        if direct {
+            fill.push(format!(
+                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {key}, vec1_from_json({c}) \
+                 FROM {t} WHERE {} AND {not_recorded}",
+                valid(c)
+            ));
+        } else {
+            fill.push(format!(
+                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {kt}.rid, vec1_from_json({t}.{c}) \
+                 FROM {kt} JOIN {t} ON {t}.{key} = {kt}.key WHERE {} AND {not_recorded}",
+                valid(&format!("{t}.{c}"))
+            ));
+        }
+        rebuild.push(format!(
+            "INSERT INTO {st}(cmd, arg) SELECT 'rebuild', '{{index:\"flat\", \
+             distance:\"{distance}\"}}' WHERE {not_recorded}"
+        ));
+    }
+    // the triggers: what one row adds to the search table, and what it takes away
+    let (insert, delete, update) = if direct {
+        let (insert, delete) = if fulltext {
+            let vals = |row: &str| {
+                cols.iter()
+                    .map(|c| format!("{row}.{c}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            (
                 format!(
-                    "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {key}, vec1_from_json({c}) \
-                     FROM {t} WHERE {} AND {not_recorded}",
-                    valid(c)
+                    "INSERT INTO {st}(rowid, {list}) VALUES (new.{key}, {});",
+                    vals("new")
                 ),
                 format!(
-                    "INSERT INTO {st}(cmd, arg) SELECT 'rebuild', '{{index:\"flat\", \
-                     distance:\"{distance}\"}}' WHERE {not_recorded}"
+                    "INSERT INTO {st}({st}, rowid, {list}) VALUES ('delete', old.{key}, {});",
+                    vals("old")
                 ),
-            ],
+            )
+        } else {
+            let c = &cols[0];
+            (
+                format!(
+                    "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT new.{key}, \
+                     vec1_from_json(new.{c}) WHERE {};",
+                    valid(&format!("new.{c}"))
+                ),
+                format!("DELETE FROM {st} WHERE rowid = old.{key};"),
+            )
+        };
+        let update = format!("{delete} {insert}");
+        (insert, delete, update)
+    } else {
+        // `retire` takes a key out of the search table and the key table, `add` puts the row
+        // that the node table holds under that key back, with a new rid. `add` reads the row
+        // from the table, so a trigger of the user's that ran first is seen. The insert trigger
+        // retires first: with recursive triggers off, a row that `REPLACE` removed fired no
+        // delete trigger, and its key would still be in the key table.
+        let retire = |k: &str| {
             format!(
-                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT new.{key}, \
-                 vec1_from_json(new.{c}) WHERE {};",
-                valid(&format!("new.{c}"))
-            ),
-            format!("DELETE FROM {st} WHERE rowid = old.{key};"),
+                "DELETE FROM {st} WHERE rowid = (SELECT rid FROM {kt} WHERE key = {k}); \
+                 DELETE FROM {kt} WHERE key = {k};"
+            )
+        };
+        let add = |k: &str| {
+            let (what, values) = if fulltext {
+                (
+                    list.clone(),
+                    cols.iter()
+                        .map(|c| format!("{t}.{c}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            } else {
+                (
+                    VECTOR_COLUMN.to_owned(),
+                    format!("vec1_from_json({t}.{})", cols[0]),
+                )
+            };
+            let when = if fulltext {
+                String::new()
+            } else {
+                format!(" AND {}", valid(&format!("{t}.{}", cols[0])))
+            };
+            format!(
+                "INSERT INTO {kt}(key) SELECT {t}.{key} FROM {t} WHERE {t}.{key} = {k}; \
+                 INSERT INTO {st}(rowid, {what}) SELECT {kt}.rid, {values} FROM {kt} JOIN {t} ON \
+                 {t}.{key} = {kt}.key WHERE {kt}.key = {k}{when};"
+            )
+        };
+        let (new, old) = (format!("new.{key}"), format!("old.{key}"));
+        (
+            format!("{} {}", retire(&new), add(&new)),
+            retire(&old),
+            format!("{} {} {}", retire(&old), retire(&new), add(&new)),
         )
     };
     let triggers = [
@@ -560,8 +674,8 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         (
             trigger("update"),
             format!(
-                "CREATE TRIGGER IF NOT EXISTS {} AFTER UPDATE OF {watched} ON {t} BEGIN {delete} \
-                 {insert} END",
+                "CREATE TRIGGER IF NOT EXISTS {} AFTER UPDATE OF {watched} ON {t} BEGIN {update} \
+                 END",
                 quote(&trigger("update"))
             ),
         ),
@@ -584,8 +698,14 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     steps.push(exec(RECORD_DDL.to_owned()));
     steps.extend(create.iter().cloned().map(exec));
     steps.extend(fill.into_iter().map(exec));
+    steps.extend(rebuild.into_iter().map(exec));
     steps.extend(triggers.iter().map(|(_, sql)| exec(sql.clone())));
-    steps.push(entry.insert("table", &search_table, &create[0], false));
+    // the search table is the last of `create`; its record row comes first, since `DROP`
+    // reads the extension it needs from it
+    steps.push(entry.insert("table", &search_table, &create[create.len() - 1], false));
+    if !direct {
+        steps.push(entry.insert("table", &key_table, &create[0], false));
+    }
     for (object, sql) in &triggers {
         steps.push(entry.insert("trigger", object, sql, false));
     }
@@ -661,6 +781,7 @@ fn drop(s: &Schema, mapping: &Mapping, constraint: bool, if_exists: bool) -> Vec
             kind: SearchKind::Vector(Similarity::Cosine),
             table: v.table.clone(),
             search_table: v.object.clone(),
+            key_table: None,
             columns: vec![VECTOR_COLUMN.to_owned()],
         };
         steps.push(extension_check(&index));

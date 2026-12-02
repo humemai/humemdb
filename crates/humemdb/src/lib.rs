@@ -1037,6 +1037,9 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
     register_functions(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
+    // SQLite fires the delete triggers of a row that `INSERT OR REPLACE` removes only with this
+    // on, and the triggers of a search index need them to take the old row out (#243)
+    conn.execute_batch("PRAGMA recursive_triggers = ON")?;
     if file {
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {

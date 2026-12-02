@@ -162,6 +162,7 @@ pub fn adapt(m: &Value) -> Adapted {
             kind,
             table: text("table"),
             search_table: text("search_table"),
+            key_table: s["key_table"].as_str().map(str::to_owned),
             columns: strings(&s["columns"]),
         });
     }

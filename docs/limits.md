@@ -19,7 +19,7 @@
 - A table without a primary key or a unique constraint is not mapped.
 - A declared mapping replaces the inferred one. It is not checked against the database, and neither is the uniqueness of a [declared relationship key](mapping.md#declared-relationships).
 - The mapping is not stored in the file.
-- A search index covers one node table with a single integer key.
+- A search index covers one node table with a key of one column. A table with a text key gets a [key table](cypher.md#keyword-and-vector-search) beside the index. A composite key is refused, and so is a node label on several tables.
 
 ## Values
 

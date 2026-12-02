@@ -420,6 +420,7 @@ impl Renderer {
                 columns,
                 query,
                 limit,
+                keys,
             } => {
                 let t = quote(table);
                 let q = self.expr(query);
@@ -441,8 +442,25 @@ impl Renderer {
                     .map(|c| format!("{t}.{} LIKE {pattern} ESCAPE '\\'", quote(c)))
                     .collect::<Vec<_>>()
                     .join(" OR ");
+                // a text key goes through its key table, and an entry whose row is gone is no
+                // hit, so it takes no place of the limit
+                let (key, from, live) = match keys {
+                    None => (format!("{t}.rowid"), t.clone(), String::new()),
+                    Some(k) => {
+                        let kt = quote(&k.table);
+                        (
+                            format!("{kt}.\"key\""),
+                            format!("{t} JOIN {kt} ON {kt}.\"rid\" = {t}.rowid"),
+                            format!(
+                                " AND EXISTS (SELECT 1 FROM {n} WHERE {n}.{c} = {kt}.\"key\")",
+                                n = quote(&k.node),
+                                c = quote(&k.column)
+                            ),
+                        )
+                    }
+                };
                 format!(
-                    "SELECT \"key\", \"score\" FROM (SELECT {t}.rowid AS \"key\", -bm25({t}) AS \"score\" FROM {t} WHERE {t} MATCH {matched} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {t}.rowid AS \"key\", 0.0 AS \"score\" FROM {t} WHERE length({q}) < 3 AND {trigram} AND ({like}) ORDER BY {t}.rowid LIMIT {lim})"
+                    "SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", -bm25({t}) AS \"score\" FROM {from} WHERE {t} MATCH {matched}{live} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", 0.0 AS \"score\" FROM {from} WHERE length({q}) < 3 AND {trigram} AND ({like}){live} ORDER BY {t}.rowid LIMIT {lim})"
                 )
             }
             SearchPlan::Vector {
@@ -451,6 +469,7 @@ impl Renderer {
                 similarity,
                 query,
                 k,
+                keys,
             } => {
                 let v = quote("v");
                 let qv = format!("vec1_from_json({})", self.expr(query));
@@ -461,11 +480,22 @@ impl Renderer {
                         format!("1.0 / (1.0 + vec1_l2_distance({c}, {qv}))")
                     }
                 };
-                format!(
-                    "SELECT {v}.rowid AS \"key\", {score} AS \"score\" FROM {}({qv}, '{{K:' || CAST({} AS INTEGER) || '}}') AS {v}",
+                let hits = format!(
+                    "{}({qv}, '{{K:' || CAST({} AS INTEGER) || '}}') AS {v}",
                     quote(table),
                     self.expr(k)
-                )
+                );
+                match keys {
+                    None => {
+                        format!("SELECT {v}.rowid AS \"key\", {score} AS \"score\" FROM {hits}")
+                    }
+                    Some(k) => {
+                        let kt = quote(&k.table);
+                        format!(
+                            "SELECT {kt}.\"key\" AS \"key\", \"h\".\"score\" AS \"score\" FROM (SELECT {v}.rowid AS \"rid\", {score} AS \"score\" FROM {hits}) AS \"h\" JOIN {kt} ON {kt}.\"rid\" = \"h\".\"rid\""
+                        )
+                    }
+                }
             }
         }
     }

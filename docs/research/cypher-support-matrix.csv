@@ -37,7 +37,7 @@ read.list_comprehension,list comprehensions,later,137,2,yes,
 read.pattern_comprehension,pattern comprehensions,later,10,,,
 read.quantifier,"all, any, none, single",v0,647,,,"over a list, with a WHERE predicate, in any expression; null and the empty list as in Neo4j (any([]) is false, all([]) is true, a null predicate makes the result null unless another element decides it); the predicate must be a Boolean (#296)"
 read.reduce,reduce,later,0,1,yes,
-read.temporal,temporal values and functions,later,1025,1,,"no common type across the three databases was designed yet; datetime() and timestamp() are accepted only as the value of a write (write.value.clock)"
+read.temporal,temporal values and functions,later,1025,1,,"no common type across the three databases was designed yet; datetime() and timestamp() are accepted only as the value of a write (write.value.clock); date(), datetime(), and localdatetime() with a string literal are built (#291), and so is duration.inDays(date(a), date(b)).days (#304), nothing else of a duration"
 read.union,"UNION, UNION ALL",later,12,,,cheap to add
 read.call,CALL procedures,refused,52,,,
 read.call.search,search procedures named as in Neo4j,v0,,,,"db.index.fulltext.queryNodes over FTS5 (bm25; on a trigram table a LIKE fallback below three characters) and db.index.vector.queryNodes over vec1, on indexes declared in the mapping (#85); the index name is a literal and the arguments read no variable of an earlier clause; the relationship forms are refused"

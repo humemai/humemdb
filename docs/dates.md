@@ -125,6 +125,22 @@ for row in conn.cypher("MATCH (e:Event) WHERE e.at >= datetime('2026-02-01T00:00
 review
 ```
 
+## Days between two dates
+
+`duration.inDays(date(a), date(b)).days` is the number of whole days from `a` to `b`, negative when `b` is earlier. Each argument is `date(x)` of a date, a datetime, or a local datetime (a mapped column, or a literal), or `date('2026-01-31')`. The date of a datetime is the date in its own offset, and mapped datetime columns hold UTC. A datetime parameter, or a literal with an offset other than zero, is refused with the fix. No other form of a duration is built: `.months`, `duration.between()`, and `duration({days: 3})` are refused.
+
+```python
+for row in conn.cypher(
+    "MATCH (e:Event) RETURN e.name AS name, duration.inDays(date(e.at), date('2026-03-31')).days AS days ORDER BY e.at"
+):
+    print(row["name"], row["days"])
+```
+
+```text
+kickoff 89
+review 30
+```
+
 ## Comparing datetimes
 
 - As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset. A parameter `2026-01-01T10:30:00+01:00` is not equal to a stored `2026-01-01T09:30:00+00:00`, and it comes after it.
@@ -137,4 +153,4 @@ review
 - `toString()` of a date or datetime is refused.
 - A fraction of a second finer than a microsecond is refused.
 - An offset is at most 18 hours.
-- Cypher temporal functions are [not built](cypher.md#what-is-refused), except `date('...')`, `datetime('...')`, and `localdatetime('...')` with one string literal [as in a statement](#a-date-in-the-statement), and `datetime()` and `timestamp()` with no argument as a [written value](cypher.md#creating-nodes).
+- Cypher temporal functions are [not built](cypher.md#what-is-refused), except `date('...')`, `datetime('...')`, and `localdatetime('...')` with one string literal [as in a statement](#a-date-in-the-statement), `datetime()` and `timestamp()` with no argument as a [written value](cypher.md#creating-nodes), and [`duration.inDays(date(a), date(b)).days`](#days-between-two-dates).

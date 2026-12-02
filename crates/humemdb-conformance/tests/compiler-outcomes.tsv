@@ -440,6 +440,15 @@ search	q.shadow	same answer	1 rows
 search	q.not_a_list	same error	SyntaxError
 search	q.predicate_not_bool	same error	SyntaxError
 search	q.no_where	refused with a named fix	read.quantifier: write the predicate: any(x IN list WHERE x > 0)
+search	d.dates	same answer	1 rows
+search	d.leap	same answer	1 rows
+search	d.datetimes	same answer	1 rows
+search	d.local	same answer	1 rows
+search	d.offset	refused with a named fix	read.temporal: pass the date to compare as a date, or write the datetime in UTC (ending in Z): a datetime parameter or an offset other than zero is not built here
+search	d.null	same answer	1 rows
+search	d.where_order	same answer	3 rows
+search	d.not_dates	refused with a named fix	read.temporal: write both arguments as date(x) of a date, datetime, or local datetime, or as date('2026-01-31'): the other forms of a duration are not built
+search	d.months	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
 search	vec.alone	same answer	3 rows
 search	vec.threshold_filter	same answer	4 rows
 search	vec.match_after	same answer	4 rows

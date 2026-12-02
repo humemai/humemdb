@@ -10,7 +10,7 @@ const CASES: [(&str, usize); 4] = [
     ("agent-corpus", 158),
     ("graph-ab", 35),
     ("schema", 84),
-    ("search", 74),
+    ("search", 83),
 ];
 
 #[test]

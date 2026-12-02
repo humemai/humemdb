@@ -120,6 +120,10 @@ DataError
 
 The price is the index: an ordering comparison on a column of numbers is wrapped in a test of the stored type, and `ORDER BY` has a sort key that tells text from numbers first, so SQLite no longer uses an index of that column for them (it sorts, or scans). Equality, `IN`, and `+` are not changed. This is not timed yet.
 
+### A list column
+
+A column declared `list` or `json` holds a list of numbers, strings, or booleans as JSON text, and a Cypher property of it is the list itself. Write or pass the list (`embedding: [0.0, 0.6, 0.8, 0.0]`, or a parameter whose value is that list, in JSON too), not the text of one: the text is a string in Cypher, and a write of it is refused with this fix.
+
 ## Collations
 
 Cypher compares strings exactly, as Neo4j does, whatever collation a column declares. A column declared `COLLATE NOCASE`, `RTRIM`, or one of your own is compared with `COLLATE BINARY` in `WHERE`, `IN`, `ORDER BY`, `DISTINCT`, grouping, and `min()` and `max()`. SQL on the same file still follows the column's collation.

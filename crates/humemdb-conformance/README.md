@@ -23,7 +23,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `tests/golden-sql/<suite>.sql` | the SQL compiled for every case, so that a change of the planner or the renderer shows as a diff to review (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test golden_sql` writes them again) |
 | `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
 | `tools/vec1.sh` | build SQLite's `vec1` extension from the pinned 3.54.1 release, checked by hash, into `target/vec1/vec1.so` (CI runs it; `HUMEMDB_VEC1` names another path) |
-| `tools/record_search.sh`, `tools/record_search.py` | write the search fixture and record its answers once from a throwaway Neo4j |
+| `tools/record_search.sh`, `tools/record_search.py` | write the search fixture and record its answers once from a throwaway Neo4j; `--check` records into a temporary folder and exits 1 on a difference (scores by the order they sort), and the nightly job runs it (#244) |
 | `tests/search.rs` | Chinese, Japanese, and Korean text, a search inside an open transaction, the errors that name the fix, and the recall of `vec1` after data drift |
 | `tools/tck_scope.py` | write the TCK listing from an openCypher checkout |
 | `tools/tck_record.sh`, `tools/tck_cases.py` | build the TCK cases from an openCypher checkout, with a throwaway Neo4j that only builds each scenario's graph |

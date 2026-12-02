@@ -192,9 +192,7 @@ A map is written out (`{p: $value}`), a parameter (`$map`), a row of `UNWIND $ro
 
 A `CREATE` that opens the statement may be followed by `WITH` of the nodes it made, a `MATCH`, and more writes. The `CREATE` runs once, and the `MATCH` that follows sees the new nodes, as in Neo4j. A common form adds a node and links it to nodes that exist:
 
-```text
-CREATE (p:Episode {id: $id, content: $content}) WITH p MATCH (e:Entity) WHERE e.name IN $names CREATE (p)-[:MENTIONS]->(e)
-```
+    CREATE (p:Episode {id: $id, content: $content}) WITH p MATCH (e:Entity) WHERE e.name IN $names CREATE (p)-[:MENTIONS]->(e)
 
 HumemDB runs it as two steps of one transaction, and finds each node again by its key. So each key column of a node that the `WITH` passes on must be written in the `CREATE` by a literal or a parameter (not generated, not read from a variable), and the `WITH` may pass on only those nodes, with no `WHERE`, `ORDER BY`, `DISTINCT`, or `LIMIT`. Anything else is refused with that fix: send the statements one after the other in a [block](transactions.md).
 

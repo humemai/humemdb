@@ -140,6 +140,14 @@ jobs:
                 --with pyarrow==26.0.1 pytest crates/humemdb-python/tests/test_arrow.py
             fi
           done
+      # Gate 3 of #226 on every target: the pages of the documentation run on this wheel, in a clean
+      # environment that holds nothing but the wheel (`--no-build`: uv could not compile anything),
+      # the quickstart page and every other page with a Python block, output compared.
+      - name: The docs snippets on this wheel, Python 3.12
+        if: matrix.manylinux != 'musllinux_1_2'
+        run: |
+          wheel=$(ls dist/humemdb-*.whl)
+          uv run --no-project --no-build --python 3.12 --with "$wheel" python docs-site/run_snippets.py python
       - name: Tests and the example on Python 3.11 and 3.15, in Alpine (musl)
         if: matrix.manylinux == 'musllinux_1_2'
         run: |
@@ -152,7 +160,8 @@ jobs:
                 pytest -p no:cacheprovider crates/humemdb-python/tests
               /opt/uv/uv run --no-project --python "$py" --with "$wheel" \
                 python crates/humemdb-python/examples/quickstart.py
-            done'
+            done
+            /opt/uv/uv run --no-project --no-build --python 3.12 --with "$wheel" python docs-site/run_snippets.py python'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.name }}

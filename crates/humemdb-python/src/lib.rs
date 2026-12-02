@@ -303,6 +303,13 @@ impl Target<'_> {
             Target::Tx(tx) => tx.query(sql, params),
         }
     }
+
+    fn declared_types(&self, sql: &str) -> humemdb::Result<Vec<Option<String>>> {
+        match self {
+            Target::Db(db) => db.declared_types(sql),
+            Target::Tx(tx) => tx.declared_types(sql),
+        }
+    }
 }
 
 /// What failed before the engine ran.
@@ -1037,7 +1044,7 @@ impl Connection {
     fn execute(
         slf: Py<Self>,
         py: Python<'_>,
-        sql: &str,
+        sql: &Bound<'_, PyString>,
         parameters: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Cursor> {
         let mut cur = Cursor::new(slf);
@@ -1228,8 +1235,10 @@ struct Cursor {
     #[pyo3(get, set)]
     arraysize: usize,
     columns: Vec<String>,
-    /// Each column's declared type, for Arrow.
-    declared: Vec<Option<String>>,
+    /// The text of the statement that made `columns`: Arrow asks the engine for the declared
+    /// types of its columns when it needs them, which is rare and costs more than a lookup
+    /// (#161). A `str` held, not copied.
+    sql: Option<Py<PyString>>,
     rows: Vec<Vec<Value>>,
     next: usize,
     rowcount: i64,
@@ -1243,7 +1252,7 @@ impl Cursor {
             conn,
             arraysize: 1,
             columns: Vec::new(),
-            declared: Vec::new(),
+            sql: None,
             rows: Vec::new(),
             next: 0,
             rowcount: -1,
@@ -1264,18 +1273,19 @@ impl Cursor {
     fn run(
         &mut self,
         py: Python<'_>,
-        sql: &str,
+        sql: &Bound<'_, PyString>,
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         self.open()?;
         let params = sql_params(params)?;
-        let rows = self.conn.get().run(py, |t| t.query(sql, &params))?;
+        let text = sql.to_str()?;
+        let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
         self.rowcount = rows.changes.map_or(-1, |n| n as i64);
         if rows.last_insert_rowid.is_some() {
             self.lastrowid = rows.last_insert_rowid;
         }
+        self.sql = (!rows.columns.is_empty()).then(|| sql.clone().unbind());
         self.columns = rows.columns;
-        self.declared = rows.declared;
         self.rows = rows.rows;
         self.next = 0;
         Ok(())
@@ -1312,7 +1322,7 @@ impl Cursor {
             self.lastrowid = last;
         }
         self.columns.clear();
-        self.declared.clear();
+        self.sql = None;
         self.rows.clear();
         self.next = 0;
         Ok(())
@@ -1335,7 +1345,7 @@ impl Cursor {
     #[pyo3(signature = (sql, parameters=None))]
     fn execute<'py>(
         mut slf: PyRefMut<'py, Self>,
-        sql: &str,
+        sql: &Bound<'py, PyString>,
         parameters: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<PyRefMut<'py, Self>> {
         let py = slf.py();
@@ -1448,9 +1458,16 @@ impl Cursor {
         let rows = std::mem::take(&mut self.rows);
         let rest = &rows[self.next.min(rows.len())..];
         self.next = 0;
-        let (columns, declared) = (&self.columns, &self.declared);
+        let columns = &self.columns;
+        let declared = match &self.sql {
+            Some(sql) if !columns.is_empty() => {
+                let sql = sql.to_str(py)?;
+                self.conn.get().run(py, |t| t.declared_types(sql))?
+            }
+            _ => Vec::new(),
+        };
         let table = py
-            .detach(|| arrow::sql(columns, declared, rest))
+            .detach(|| arrow::sql(columns, &declared, rest))
             .map_err(|e| InternalError::new_err(e.to_string()))?;
         arrow::capsule(py, table)
     }

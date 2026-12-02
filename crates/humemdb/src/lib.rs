@@ -180,9 +180,6 @@ pub struct Rows {
     /// [`Type::LocalDateTime`] column, and inside a
     /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
     pub types: Vec<Type>,
-    /// For SQL: the declared type of each column in its table (SQLite's
-    /// `sqlite3_column_decltype`), `None` for an expression. Empty for Cypher.
-    pub declared: Vec<Option<String>>,
     /// For SQL that starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`: the rows it
     /// changed (SQLite's `sqlite3_changes`). `None` for other statements.
     pub changes: Option<u64>,
@@ -425,6 +422,20 @@ impl Database {
         self.on_writer(|c| c.query(sql, params))
     }
 
+    /// The declared type of each column of a SQL statement in its table (SQLite's
+    /// `sqlite3_column_decltype`), `None` for an expression: the statement is prepared and not
+    /// run. [`Rows`] does not carry them, since reading them took more than the rest of a
+    /// lookup (#161).
+    pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        if starts_as_read(sql)
+            && !self.writer_has_local()
+            && let Some(reader) = self.reader()?
+        {
+            return reader.declared_types(sql);
+        }
+        self.on_writer(|c| c.declared_types(sql))
+    }
+
     /// Run one Cypher statement, a read, a write (`CREATE` of nodes), or a schema command,
     /// with its parameters by name, as its own transaction. A write takes the write lock
     /// before it reads (`BEGIN IMMEDIATE`), and leaves the graph Neo4j would or changes
@@ -603,6 +614,11 @@ impl Transaction<'_> {
         self.sql(sql, || self.conn.query(sql, params))
     }
 
+    /// The declared types of a statement's columns, as [`Database::declared_types`].
+    pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        self.sql(sql, || self.conn.declared_types(sql))
+    }
+
     /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
@@ -733,6 +749,11 @@ impl OwnedTransaction {
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         self.held().query(sql, params)
+    }
+
+    /// The declared types of a statement's columns, as [`Database::declared_types`].
+    pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        self.held().declared_types(sql)
     }
 
     /// Run one Cypher statement in the transaction, as [`Transaction::cypher`].
@@ -1104,13 +1125,17 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
     Ok(conn)
 }
 
+/// The declared type of each column of a prepared statement. Reading them costs about 70 ns a
+/// column, more than the rest of a one-row lookup, so [`Rows`] does not carry them (#161).
+fn declared(st: &rusqlite::Statement<'_>) -> Vec<Option<String>> {
+    st.columns()
+        .map(|c| c.decl_type().map(str::to_owned))
+        .collect()
+}
+
 /// The rows of a prepared query, as SQLite stored them.
 fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
     let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
-    let declared = st
-        .columns()
-        .map(|c| c.decl_type().map(str::to_owned))
-        .collect();
     let n = columns.len();
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Vec::new();
@@ -1124,7 +1149,6 @@ fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
     Ok(Rows {
         columns,
         rows: out,
-        declared,
         ..Rows::default()
     })
 }
@@ -1457,6 +1481,14 @@ impl Connection {
             out.last_insert_rowid = Some(self.conn.last_insert_rowid());
         }
         Ok(out)
+    }
+
+    /// The declared type of each column of a statement in its table (SQLite's
+    /// `sqlite3_column_decltype`), `None` for an expression. It prepares the statement and
+    /// does not run it.
+    fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        let st = self.prepare(sql)?;
+        Ok(declared(&st))
     }
 
     /// Start a transaction that SQL and Cypher share, taking the write lock at once

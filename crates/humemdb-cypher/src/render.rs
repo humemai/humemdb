@@ -753,6 +753,8 @@ impl Renderer {
             SqlFn::CheckedSub => named(functions::SUB),
             SqlFn::CheckedMul => named(functions::MUL),
             SqlFn::CheckedDiv => named(functions::DIV),
+            SqlFn::VectorCosine => named(functions::VECTOR_COSINE),
+            SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
             SqlFn::SumNan => named(functions::SUM_NAN),
             SqlFn::CheckedAvg => named(functions::AVG),
             SqlFn::CheckedNeg => named(functions::NEG),

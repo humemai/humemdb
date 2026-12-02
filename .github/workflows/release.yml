@@ -1,0 +1,151 @@
+name: release
+
+# The files of the first release (#25, #285). Nothing here publishes on its own.
+#
+# `sdist` runs on every pull request that touches the binding and builds the source distribution, checks
+# what it holds, builds a wheel from it, and installs that wheel in a clean environment that cannot compile
+# anything (`--no-build`) to import the package. It publishes nothing.
+#
+# `publish` is for the owner. It runs only when someone starts it by hand (workflow_dispatch) from a TAG,
+# and then it still needs, in this order:
+#   1. the input `dry_run` set to false (the default is a dry run: everything is checked, `uv publish --dry-run`
+#      uploads nothing) and the input `confirm` equal to the tag;
+#   2. the tag equal to the version of crates/humemdb-python/pyproject.toml;
+#   3. a successful run of the `wheels` workflow on that very commit (its run id is an input), with the six wheels;
+#   4. the environment `pypi`, which the owner configures with required reviewers (a reference to an
+#      environment that does not exist creates an unprotected one, so steps 1 to 3 do not depend on it);
+#   5. a trusted publisher registered on PyPI for this repository, this workflow, and that environment.
+# A merge to main, a pushed tag, and a pull request can never reach the upload step.
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+    inputs:
+      wheels_run_id:
+        description: "Id of the successful run of the wheels workflow on this tag's commit"
+        required: true
+      dry_run:
+        description: "Check everything and upload nothing (set to false to upload)"
+        type: boolean
+        default: true
+      confirm:
+        description: "The tag again, to confirm"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: The source distribution, built by maturin
+        run: uvx maturin==1.16.0 sdist -m crates/humemdb-python/Cargo.toml --out dist
+      - name: What the source distribution holds
+        run: |
+          sdist=$(ls dist/humemdb-*.tar.gz)
+          ls -l "$sdist"
+          python3 - "$sdist" <<'PY'
+          import sys, tarfile
+          t = tarfile.open(sys.argv[1])
+          names = t.getnames()
+          root = names[0].split("/")[0]
+          need = ["Cargo.lock", "Cargo.toml", "pyproject.toml", "LICENSE", "PKG-INFO", "crates/humemdb/vec1/vec1.c",
+                  "crates/humemdb/build.rs", "python/humemdb/__init__.py"]
+          missing = [n for n in need if f"{root}/{n}" not in names]
+          assert not missing, f"the source distribution lacks {missing}"
+          info = t.extractfile(f"{root}/PKG-INFO").read().decode()
+          for line in ("Name: humemdb", "License-Expression: Apache-2.0", "License-File: LICENSE", "Requires-Python: >=3.11"):
+              assert line in info, f"PKG-INFO lacks {line!r}"
+          print(f"ok: {len(names)} files, {root}")
+          PY
+      - name: A wheel built from the source distribution, in a clean build environment
+        run: uv build --wheel --out-dir from-sdist dist/humemdb-*.tar.gz
+      - name: That wheel in an environment that cannot compile, and the package imported
+        run: |
+          wheel=$(ls from-sdist/humemdb-*.whl)
+          uv run --no-project --no-build --python 3.12 --with "$wheel" python -c "
+          import humemdb
+          c = humemdb.connect(':memory:')
+          c.execute('CREATE TABLE t(id INTEGER PRIMARY KEY)')
+          c.execute('INSERT INTO t VALUES (1)')
+          print(c.cypher('MATCH (n:t) RETURN n.id AS id').data())
+          "
+
+  publish:
+    name: publish (by hand, from a tag)
+    needs: sdist
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.repository == 'humemai/humemdb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: pypi
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      TAG: ${{ github.ref_name }}
+      CONFIRM: ${{ inputs.confirm }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      WHEELS_RUN: ${{ inputs.wheels_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The confirmation and the tag
+        run: |
+          [ "$CONFIRM" = "$TAG" ] || { echo "::error::confirm is '$CONFIRM', the tag is '$TAG'"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version of the package
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('crates/humemdb-python/pyproject.toml','rb'))['project']['version'])")
+          [ "$version" = "$TAG" ] || { echo "::error::the tag is '$TAG', the version is '$version'"; exit 1; }
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: The wheels run succeeded on this commit
+        run: |
+          read -r name sha conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WHEELS_RUN" --jq '[.name, .head_sha, .conclusion] | @tsv')
+          [ "$name" = wheels ] && [ "$sha" = "$GITHUB_SHA" ] && [ "$conclusion" = success ] \
+            || { echo "::error::run $WHEELS_RUN is '$name' on $sha with '$conclusion', not wheels on $GITHUB_SHA with success"; exit 1; }
+      - name: The six wheels of that run
+        run: |
+          gh run download "$WHEELS_RUN" --repo "$GITHUB_REPOSITORY" --dir wheels --pattern 'wheel-*'
+          mkdir dist
+          find wheels -name 'humemdb-*.whl' -exec mv {} dist/ \;
+          ls -l dist
+          [ "$(ls dist/humemdb-*.whl | wc -l)" = 6 ] || { echo "::error::expected 6 wheels"; exit 1; }
+      - name: The source distribution
+        run: uvx maturin==1.16.0 sdist -m crates/humemdb-python/Cargo.toml --out dist
+      - name: Upload to PyPI (trusted publishing; nothing is uploaded in a dry run)
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            uv publish --dry-run --trusted-publishing always dist/*
+          else
+            uv publish --trusted-publishing always dist/*
+          fi

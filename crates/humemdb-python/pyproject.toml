@@ -12,6 +12,7 @@ description = "An embedded database for agent memory: one SQLite file, SQL and C
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Programming Language :: Python :: 3",

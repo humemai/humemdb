@@ -15,6 +15,7 @@ Outputs: --out (JSON) and, with --md, a Markdown summary. The README defines the
 import argparse
 import collections
 import json
+import os
 import statistics
 import sys
 from pathlib import Path
@@ -23,13 +24,36 @@ import common
 import prompt
 
 
-def parse_response(text):
-    """The reply as {"language", "statements"}, or None. One Markdown code fence is allowed."""
+# A rule for the runs pre-registered after 2026-12-03 (README, "Replies"): the reply may carry prose
+# around one JSON object, and the first top-level object is the reply. It is off unless the run's
+# pre-registration says so, which is AGENT_TASKS_PROSE=1 for run_humemdb.py, run_neo4j.py, and score.py.
+PROSE_ALLOWED = os.environ.get("AGENT_TASKS_PROSE") == "1"
+
+
+def first_object(text):
+    """The first top-level JSON object in `text`, wherever it stands, or None."""
+    decoder = json.JSONDecoder()
+    at = text.find("{")
+    while at != -1:
+        try:
+            found, _ = decoder.raw_decode(text, at)
+        except ValueError:
+            at = text.find("{", at + 1)
+            continue
+        if isinstance(found, dict):
+            return found
+        at = text.find("{", at + 1)
+    return None
+
+
+def parse_response(text, prose_allowed=None):
+    """The reply as {"language", "statements"}, or None. One Markdown code fence is allowed, and
+    prose around the object only when the run allows it (PROSE_ALLOWED)."""
     text = text.strip()
     if text.startswith("```") and text.endswith("```") and "\n" in text:
         text = text[text.index("\n") + 1 : -3]
     try:
-        reply = json.loads(text)
+        reply = first_object(text) if (PROSE_ALLOWED if prose_allowed is None else prose_allowed) else json.loads(text)
         language = reply["language"].lower()
         # Cypher takes parameters by name, HumemDB's SQL takes them in order (? placeholders)
         none = [] if language == "sql" else {}

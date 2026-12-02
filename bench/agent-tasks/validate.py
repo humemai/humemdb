@@ -174,6 +174,12 @@ def check_scorer(tasks, answers, expected):
         text = json.dumps({"language": language, "statements": [{"text": "x", "params": params}]})
         assert (score.parse_response(text) is not None) == accepted, text
     assert score.parse_response("SELECT 1") is None
+    # prose around the object is a reply only where the run allows it (README, "Replies")
+    prose = 'I use SQL.\n\n```json\n{"language": "sql", "statements": [{"text": "SELECT 1"}]}\n```\nDone.'
+    assert score.parse_response(prose, prose_allowed=False) is None
+    assert score.parse_response(prose, prose_allowed=True) == {"language": "sql", "statements": [{"text": "SELECT 1", "params": []}]}
+    assert score.parse_response("a {b} then {\"language\": \"cypher\", \"statements\": [{\"text\": \"RETURN 1\"}]}", prose_allowed=True)["language"] == "cypher"
+    assert score.parse_response("no object here", prose_allowed=True) is None
     hashes = {p["task_id"]: p["prompt_sha256"] for p in score.prompt.prompts()}
     reply = json.dumps({"language": "sql", "statements": [{"text": "x"}]})
     keys = [(t, r) for t in tasks for r in common.GATE_RUNS]

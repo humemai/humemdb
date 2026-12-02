@@ -18,3 +18,10 @@ license = "Apache-2.0"
 rust-version = "1.94"
 repository = "https://github.com/humemai/humemdb"
 publish = false
+
+# The binding is a cdylib built without link-time optimisation: the cost of a call moved by 4 to 5
+# percent between builds that changed only code off the path (#161). One codegen unit and fat LTO
+# let the engine's calls inline into the binding and keep the layout from deciding.
+[profile.release]
+codegen-units = 1
+lto = "fat"

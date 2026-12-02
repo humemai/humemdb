@@ -32,6 +32,8 @@ uv run --no-project --with dist/humemdb-*.whl --with pyarrow python -I bench/ben
 
 Where the binding stands against the targets of the plan, and what the misses are, is in [the research note](../../docs/research/python-binding.md#where-the-binding-stands-against-the-targets). Those figures are an untimed screening on one laptop; the timed run on a quiet lane is the study.
 
+The release profile of the workspace builds with one codegen unit and fat link-time optimisation. The binding is a cdylib over the engine, and without it the cost of a call moved by 4 to 5 percent between builds that changed only code off its path; with it a trivial call, a lookup and a node value are 6 to 15 percent cheaper (#161).
+
 SQL statements go through a per-connection cache of 128 prepared statements, as in `sqlite3`: a statement that SQLite's authorizer noted something on (a temp object, an attached database, a `PRAGMA`, `last_insert_rowid()`) is not cached, since a cached run would not note it again.
 
 A database in memory (`":memory:"`) is a `memdb` file to SQLite, so its pages are copied into the page cache when read. Its connections take a page cache of up to 128 MiB (SQLite's default is 2 MB), which grows only with what is read, so that a random read of a larger table does not evict and copy again. A file keeps SQLite's default.

@@ -2977,7 +2977,10 @@ impl Resolver<'_> {
             let args = self.exprs(args, agg)?;
             for a in &args {
                 let t = type_of(self.m, &self.vars, a);
-                if !matches!(t, Type::List(_) | Type::Json | Type::Null | Type::Any) {
+                // a text column may hold the vector as JSON text, which is how a vector column
+                // is stored; a string literal or parameter is not a list, as in Neo4j
+                let stored = t == Type::String && matches!(a, Expr::Prop(..));
+                if !stored && !matches!(t, Type::List(_) | Type::Json | Type::Null | Type::Any) {
                     return Err(self.semantic(
                         "SyntaxError",
                         format!(

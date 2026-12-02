@@ -497,7 +497,7 @@ How search differs from Neo4j:
 
 ### Similarity of two vectors in a query
 
-`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a JSON array and that a vector index covers or the mapping declares as `json`. The example is the table of [the search above](#keyword-and-vector-search):
+`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a JSON array (a text column that holds one, or a column that the mapping declares as `json`). The example is the table of [the search above](#keyword-and-vector-search):
 
 ```python
 ranked = conn.cypher(

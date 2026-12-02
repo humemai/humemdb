@@ -112,6 +112,19 @@ running: UPDATE
 
 The index uses plain SQL, so other SQLite programs can keep writing the table. Each write checks the new value against the index's condition.
 
+## A date in the statement
+
+`date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string literal are the same value as the parameter of that type, so they compare, order, and write as a parameter does, and the first comparison of a column needs the same index. A `datetime` text without an offset is in UTC, as in Neo4j. A text that is no date is refused with the form to write, and so is `datetime($text)` (a parameter or a column): pass a `datetime.datetime` as the parameter instead.
+
+```python
+for row in conn.cypher("MATCH (e:Event) WHERE e.at >= datetime('2026-02-01T00:00:00Z') RETURN e.name AS name"):
+    print(row["name"])
+```
+
+```text
+review
+```
+
 ## Comparing datetimes
 
 - As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset. A parameter `2026-01-01T10:30:00+01:00` is not equal to a stored `2026-01-01T09:30:00+00:00`, and it comes after it.
@@ -124,4 +137,4 @@ The index uses plain SQL, so other SQLite programs can keep writing the table. E
 - `toString()` of a date or datetime is refused.
 - A fraction of a second finer than a microsecond is refused.
 - An offset is at most 18 hours.
-- Cypher temporal functions are [not built](cypher.md#what-is-refused), except `datetime()` and `timestamp()` with no argument as a [written value](cypher.md#creating-nodes).
+- Cypher temporal functions are [not built](cypher.md#what-is-refused), except `date('...')`, `datetime('...')`, and `localdatetime('...')` with one string literal [as in a statement](#a-date-in-the-statement), and `datetime()` and `timestamp()` with no argument as a [written value](cypher.md#creating-nodes).

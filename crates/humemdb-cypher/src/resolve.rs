@@ -2934,6 +2934,50 @@ impl Resolver<'_> {
         }
     }
 
+    /// `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('...')` with one
+    /// string literal: a parameter that no caller can name and that the runner binds to the value.
+    /// A datetime without an offset is in UTC, the default zone of Neo4j.
+    fn temporal_literal(&mut self, kind: &str, text: &str, span: Span) -> Result<Expr, Error> {
+        use crate::temporal::{has_offset, literal_name, parameter_text};
+        let (ty, text) = match kind {
+            "date" => {
+                let ok = text.len() == 10 && parameter_text(&format!("{text}T00:00:00")).is_some();
+                (Type::Date, ok.then(|| text.to_owned()))
+            }
+            "localdatetime" => {
+                let ok = !has_offset(text) && parameter_text(text).is_some();
+                (Type::LocalDateTime, ok.then(|| text.to_owned()))
+            }
+            _ => {
+                let zoned = if has_offset(text) {
+                    text.to_owned()
+                } else {
+                    format!("{text}Z")
+                };
+                (Type::DateTime, parameter_text(&zoned).map(|_| zoned))
+            }
+        };
+        let Some(text) = text else {
+            let form = match kind {
+                "date" => "2026-01-31",
+                "localdatetime" => "2026-01-31T09:30:00, with no offset",
+                _ => {
+                    "2026-01-31T09:30:00Z, with an optional fraction and offset of at most 18 hours"
+                }
+            };
+            return Err(self.refuse_with(
+                "read.temporal",
+                span,
+                format!(
+                    "write the text of {kind}('...') as {form}, or pass the value as a parameter"
+                ),
+            ));
+        };
+        let parameter = literal_name(kind, &text);
+        self.params.insert(parameter.clone());
+        Ok(Expr::Param(parameter, ty))
+    }
+
     fn function(
         &mut self,
         name: &ast::Name,
@@ -3001,6 +3045,13 @@ impl Resolver<'_> {
                 self.params.insert(parameter.to_owned());
                 return Ok(Expr::Param(parameter.to_owned(), ty));
             }
+        }
+        if !distinct
+            && args.len() == 1
+            && matches!(lower.as_str(), "datetime" | "date" | "localdatetime")
+            && let Expr::Str(text) = self.expr(&args[0], false)?
+        {
+            return self.temporal_literal(&lower, &text, name.span);
         }
         let temporal = [
             "datetime",

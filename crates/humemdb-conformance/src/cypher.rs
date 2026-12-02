@@ -780,7 +780,8 @@ impl Compiler {
             }
         };
         for p in &program.parameters {
-            if params.get(&p.name).is_none() && !humemdb_cypher::temporal::is_clock(&p.name) {
+            if params.get(&p.name).is_none() && !humemdb_cypher::temporal::is_runner_filled(&p.name)
+            {
                 return Err(Response::Error {
                     class: "ParameterMissing".into(),
                     message: format!("expected parameter(s): {}", p.name),
@@ -822,6 +823,8 @@ impl Compiler {
         db: &Connection,
         id_columns: &[usize],
     ) -> Response {
+        let filled = with_literals(program, params);
+        let params = &filled;
         // a search starts with checks, run inside the savepoint a runner opens (which also makes
         // a vec1 search see the rows its own transaction wrote)
         let _ = db.execute_batch("SAVEPOINT humemdb_program");
@@ -977,6 +980,8 @@ pub(crate) fn write(
     id_columns: &[usize],
 ) -> Result<Written, Response> {
     let failed = |e: rusqlite::Error| write_error(&e, "the transaction");
+    let filled = with_literals(program, params);
+    let params = &filled;
     // `datetime()` and `timestamp()`: one clock reading for the whole statement
     let with_clock;
     let params = if program
@@ -1229,4 +1234,21 @@ impl Subject for Compiler {
         }
         self.answer(&case.statement, &case.params, &ad, db)
     }
+}
+
+/// The parameters of a program with those that stand for `datetime('...')` and the like bound to
+/// their values, as the runner of the engine binds them.
+fn with_literals(program: &Program, params: &Value) -> Value {
+    let mut map = params.as_object().cloned().unwrap_or_default();
+    for p in &program.parameters {
+        if let Some((kind, text)) = humemdb_cypher::temporal::literal(&p.name) {
+            let tag = match kind {
+                "date" => "$date",
+                "localdatetime" => "$localdatetime",
+                _ => "$datetime",
+            };
+            map.insert(p.name.clone(), serde_json::json!({ tag: text }));
+        }
+    }
+    Value::Object(map)
 }

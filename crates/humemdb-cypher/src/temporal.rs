@@ -34,6 +34,27 @@ pub fn is_clock(name: &str) -> bool {
     name == NOW_DATETIME || name == NOW_TIMESTAMP
 }
 
+/// The start of the name of a parameter that stands for a date or datetime written in the
+/// statement, as in `datetime('2026-01-31T09:30:00Z')`. The name holds the kind and the text, and
+/// it is no name that a Cypher parameter can have. A runner binds it itself ([`literal`]).
+pub const LITERAL: &str = "humemdb.literal.";
+
+/// The name of the parameter for the literal `text` of `kind`: `date`, `datetime`, or
+/// `localdatetime`.
+pub fn literal_name(kind: &str, text: &str) -> String {
+    format!("{LITERAL}{kind}:{text}")
+}
+
+/// The kind and the text that the parameter `name` stands for, when it is a literal.
+pub fn literal(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix(LITERAL)?.split_once(':')
+}
+
+/// Whether `name` is a parameter that a runner fills itself: a clock reading or a literal.
+pub fn is_runner_filled(name: &str) -> bool {
+    is_clock(name) || literal(name).is_some()
+}
+
 /// The clock reading of a statement, in milliseconds since 1970-01-01T00:00:00 UTC, as SQLite
 /// gives it. A runner reads it once when it starts a program that has a clock parameter, so
 /// that every row of the statement gets one value, and it gives [`NOW_DATETIME`] the text of

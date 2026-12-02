@@ -2815,7 +2815,7 @@ impl Resolver<'_> {
                 Err(self.refuse(
                     "read.where",
                     span,
-                    "compare a date with a date and a datetime with a datetime: pass a date or datetime parameter value, not text; a datetime property takes a datetime with an offset, a localdatetime property one without",
+                    "compare a date with a date and a datetime with a datetime: write the date in the statement, as datetime('2026-03-01T00:00:00Z') or date('2026-03-01'), or pass a date or datetime parameter value, not text; a datetime property takes a datetime with an offset, a localdatetime property one without",
                 ))
             }
             B::Lt | B::Le | B::Gt | B::Ge if ta.disjoint(&tb) => Err(self.refuse(

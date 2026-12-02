@@ -1,0 +1,1 @@
+{"nodes": [{"table": "Doc", "labels": ["Doc"], "key": ["id"], "properties": [{"name": "id", "column": "id", "type": "integer"}, {"name": "vec", "column": "vec", "type": "list"}, {"name": "at", "column": "at", "type": "datetime"}]}], "relationships": [], "needs": ["a datetime property", "a list property"]}

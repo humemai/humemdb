@@ -1218,6 +1218,19 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
             (ValueType::Point, _) => {
                 format!("the property {name} is a point, which is not written yet")
             }
+            (
+                ValueType::Date | ValueType::DateTime | ValueType::LocalDateTime,
+                Certain::Is(Type::String),
+            ) => {
+                let example = match declared {
+                    ValueType::Date => "date('2026-01-31')",
+                    ValueType::DateTime => "datetime('2026-01-31T09:30:00Z')",
+                    _ => "localdatetime('2026-01-31T09:30:00')",
+                };
+                format!(
+                    "the property {name} is declared {kind}, and the value is text: write the value in the statement, as {example}, or pass a {kind} value as the parameter (a JSON reply cannot carry one, so write it in the statement)"
+                )
+            }
             (_, Certain::Is(t)) if t.is_temporal() => format!(
                 "the property {name} is declared {kind}, and the value is a date or a datetime, which only a column declared date, datetime, or localdatetime holds as one: declare the column in the mapping, or write a value of the column's type"
             ),
@@ -1280,7 +1293,7 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
             // an empty list, or a list that the check below reads item by item
             Certain::Is(Type::List(t)) if matches!(**t, Type::Null | Type::Any) => Ok(()),
             _ => Err(format!(
-                "the property {name} takes a list of booleans, integers, floats, or strings, all of one type and with no null"
+                "the property {name} takes a list of booleans, integers, floats, or strings, all of one type and with no null: pass the list itself (in a JSON reply, \"{name}\": [0.5, 0.5]), not the text of one"
             )),
         }
         .map(|()| {

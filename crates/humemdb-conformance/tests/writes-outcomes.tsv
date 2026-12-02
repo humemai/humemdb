@@ -368,3 +368,9 @@ mixed.sum_where	same answer	1 rows
 mixed.with_compare	same answer	2 rows
 mixed.with_order	same answer	4 rows
 mixed.with_sum	same error	TypeError
+typed.at_literal_write	same answer	0 rows
+typed.at_text_write	refused with a named fix	write.create.node: the property at is declared datetime, and the value is text: write the value in the statement, as datetime('2026-01-31T09:30:00Z'), or pass a datetime value as the parameter (a JSON reply cannot carry one, so write it in 
+typed.compare_literal	same answer	1 rows
+typed.compare_text	refused with a named fix	read.where: compare a date with a date and a datetime with a datetime: write the date in the statement, as datetime('2026-03-01T00:00:00Z') or date('2026-03-01'), or pass a date or datetime parameter value, not text; a datetime property tak
+typed.vec_list	same answer	0 rows
+typed.vec_text	refused with a named fix	write.create.node: the property vec takes a list of booleans, integers, floats, or strings, all of one type and with no null: pass the list itself (in a JSON reply, "vec": [0.5, 0.5]), not the text of one

@@ -114,7 +114,7 @@ The index uses plain SQL, so other SQLite programs can keep writing the table. E
 
 ## A date in the statement
 
-`date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string literal are the same value as the parameter of that type, so they compare, order, and write as a parameter does, and the first comparison of a column needs the same index. A `datetime` text without an offset is in UTC, as in Neo4j. A text that is no date is refused with the form to write, and so is `datetime($text)` (a parameter or a column): pass a `datetime.datetime` as the parameter instead.
+`date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string literal are the same value as the parameter of that type, so they compare, order, and write as a parameter does, and the first comparison of a column needs the same index. A `datetime` text without an offset is in UTC, as in Neo4j. A caller that cannot pass a `datetime` object, such as an agent that replies in JSON, writes the value in the statement: `WHERE e.at > datetime('2026-03-01T00:00:00Z')`, or `CREATE (:Event {at: datetime('2026-03-01T09:30:00Z')})`. A text parameter for a date or datetime property, in a comparison or in a write, is refused with that fix. A text that is no date is refused with the form to write, and so is `datetime($text)` (a parameter or a column): pass a `datetime.datetime` as the parameter instead.
 
 ```python
 for row in conn.cypher("MATCH (e:Event) WHERE e.at >= datetime('2026-02-01T00:00:00Z') RETURN e.name AS name"):

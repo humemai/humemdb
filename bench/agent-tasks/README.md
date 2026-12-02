@@ -93,6 +93,12 @@ The statements are written later, by agents that see only the HumemDB documentat
 - **Runs:** three, all written before any is scored. All are reported and none is dropped. The median decides.
 - **Timing:** the code under test is fixed first, and `docs_pin.json` then names that same commit, so that the pages describe the code that answers. Replies that were used to change HumemDB or its documentation are spent: the next gate run needs new ones.
 
+### Replies
+
+Until 2026-12-03 a reply had to be the JSON object and nothing else, with at most one code fence around it; anything else was an `invalid_reply`. That rule produced the first Sonnet result of the [held-out set](heldout/results/2026-12-03/claude-sonnet-5-5/README.md): 55 of 98 as pre-registered, since 43 replies had a paragraph before the object, and 98 of 98 when the object was taken out afterwards. That second figure is an analysis chosen after the first and stays labelled as one.
+
+**From the next pre-registration on**, the reply may carry prose around one JSON object, and the checker takes the first top-level JSON object of the reply, as an agent framework does with model output. A run opts in by setting `AGENT_TASKS_PROSE=1` for `run_humemdb.py`, `run_neo4j.py`, and `score.py` and saying so in its pre-registration; without it nothing changes, so no earlier result is scored again by this rule. A reply with no object, or whose object is not the JSON asked for, is still an `invalid_reply`. The set digest of both sets changed on this date, since `score.py` is part of it.
+
 ### The documentation in the prompt
 
 The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `9f9f2b923378e047736620702a718e953e67c7a8`):

@@ -124,13 +124,69 @@ pub(crate) fn json_text(v: &Value) -> String {
     }
 }
 
+/// A [`Value`] read from JSON text straight into its maps and lists, with no `serde_json::Value`
+/// between: a node of 200,000 rows read through that tree took 0.9 µs each (#161). Numbers read
+/// as [`Value::from_json`] reads them: an integer that fits 64 bits, else a float.
+struct Read(Value);
+
+impl<'de> serde::Deserialize<'de> for Read {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Read, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
+                Ok(Value::Boolean(b))
+            }
+            fn visit_i64<E>(self, i: i64) -> Result<Value, E> {
+                Ok(Value::Integer(i))
+            }
+            fn visit_u64<E>(self, u: u64) -> Result<Value, E> {
+                Ok(i64::try_from(u).map_or(Value::Real(u as f64), Value::Integer))
+            }
+            fn visit_f64<E>(self, f: f64) -> Result<Value, E> {
+                Ok(Value::Real(f))
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+                Ok(Value::Text(s.to_owned()))
+            }
+            fn visit_string<E>(self, s: String) -> Result<Value, E> {
+                Ok(Value::Text(s))
+            }
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_none<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+                let mut items = Vec::with_capacity(a.size_hint().unwrap_or(0).min(4096));
+                while let Some(Read(v)) = a.next_element()? {
+                    items.push(v);
+                }
+                Ok(Value::List(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+                let mut map = BTreeMap::new();
+                while let Some((k, Read(v))) = a.next_entry::<String, Read>()? {
+                    map.insert(k, v);
+                }
+                Ok(Value::Map(map))
+            }
+        }
+        d.deserialize_any(V).map(Read)
+    }
+}
+
 /// The value of the JSON text of a result, or `None` when it is not JSON. SQLite writes an
 /// infinite float as `9.0e+999`, a number too large for `serde_json`, so such a text is read
 /// twice, with two stand-ins for each such number: where the two readings differ stood an
 /// infinity.
 pub(crate) fn from_json_text(text: &[u8]) -> Option<Value> {
-    if let Ok(j) = serde_json::from_slice(text) {
-        return Some(Value::from_json(j));
+    if let Ok(Read(v)) = serde_json::from_slice(text) {
+        return Some(v);
     }
     let read = |stand_in: u8| -> Option<serde_json::Value> {
         serde_json::from_slice(&without_infinities(text, stand_in)?).ok()

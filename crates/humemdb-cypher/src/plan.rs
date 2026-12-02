@@ -2128,24 +2128,33 @@ impl Planner<'_> {
     /// A node as `{"_labels": [label], properties...}`, a relationship as `{"_type": type,
     /// properties...}`, without the properties that are null, as Neo4j stores none.
     fn entity(&self, v: VarId, lay: &Layout, rel: bool) -> SExpr {
-        let props = self.properties_json(v, lay, false);
-        let (path, tag) = if rel {
-            ("$._type", lay.label.clone())
+        let (key, tag) = if rel {
+            ("_type", lay.label.clone())
         } else {
-            (
-                "$._labels",
-                SExpr::Call(SqlFn::Json, vec![lay.label.clone()]),
-            )
+            ("_labels", SExpr::Call(SqlFn::Json, vec![lay.label.clone()]))
         };
+        // the tag is the last member of the object, which wins over a property of the same
+        // name, as `json_set` after it did; one pass over the text instead of two (#161)
         null_if_absent(
             &lay.id,
-            SExpr::Call(SqlFn::JsonSet, vec![props, SExpr::Str(path.into()), tag]),
+            self.properties_json_with(v, lay, false, Some((key, tag))),
         )
     }
 
     /// The non-null properties as a JSON object; with `tag`, dates and datetimes tagged with
     /// their type (a map), else as text (a node or relationship, typed by its label or type).
     fn properties_json(&self, v: VarId, lay: &Layout, tag: bool) -> SExpr {
+        self.properties_json_with(v, lay, tag, None)
+    }
+
+    /// [`Self::properties_json`] with one more member, `last`, after the properties.
+    fn properties_json_with(
+        &self,
+        v: VarId,
+        lay: &Layout,
+        tag: bool,
+        last: Option<(&str, SExpr)>,
+    ) -> SExpr {
         let mut args = Vec::new();
         for (name, t) in self.b.properties(self.m, v) {
             let e = lay
@@ -2155,6 +2164,10 @@ impl Planner<'_> {
                 .map_or(SExpr::Null, |(_, e)| e.clone());
             args.push(SExpr::Str(name));
             args.push(if tag { tagged(e, &t) } else { as_json(e, &t) });
+        }
+        if let Some((key, value)) = last {
+            args.push(SExpr::Str(key.into()));
+            args.push(value);
         }
         SExpr::Call(
             SqlFn::JsonDropNulls,

@@ -1,0 +1,89 @@
+"""Ctrl-C during a long statement stops it (#161): KeyboardInterrupt within 100 ms of the signal on
+a quiet machine (the test allows half a second), the connection works afterwards, and another
+Python thread keeps running while the statement does."""
+
+import _thread
+import threading
+import time
+
+import pytest
+
+import humemdb
+
+FOREVER = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"
+
+
+def interrupt_after(seconds):
+    """Raise Ctrl-C in the main thread after `seconds`; the list gets the time it was raised."""
+    fired = []
+
+    def fire():
+        fired.append(time.perf_counter())
+        _thread.interrupt_main()
+
+    timer = threading.Timer(seconds, fire)
+    timer.start()
+    return fired, timer
+
+
+def test_ctrl_c_stops_a_long_query_and_the_connection_goes_on(mem):
+    fired, timer = interrupt_after(1.0)
+    started = time.perf_counter()
+    with pytest.raises(KeyboardInterrupt):
+        mem.execute(FOREVER).fetchone()
+    stopped = time.perf_counter()
+    timer.join()
+    assert fired, "the signal was never sent: the query ended by itself"
+    assert fired[0] - started == pytest.approx(1.0, abs=0.5)
+    assert stopped - fired[0] < 0.5, f"stopped {stopped - fired[0]:.3f} s after the signal"
+    # no signal is left over, and the connection answers
+    assert mem.execute("SELECT 41 + 1").fetchone() == (42,)
+
+
+def test_ctrl_c_stops_a_long_query_in_a_transaction_block_and_rolls_it_back(mem):
+    mem.execute("CREATE TABLE t(x INTEGER)")
+    fired, timer = interrupt_after(0.5)
+    with pytest.raises(KeyboardInterrupt):
+        with mem.transaction():
+            mem.execute("INSERT INTO t VALUES (1)")
+            mem.execute(FOREVER).fetchone()
+    timer.join()
+    assert mem.execute("SELECT count(*) FROM t").fetchone() == (0,)
+    assert not mem.in_transaction
+
+
+def test_another_thread_keeps_running_while_a_query_waits_for_ctrl_c(mem):
+    """The plan's measure: the rate of another thread during the query, against its rate idle."""
+    ticks = []
+    stop = threading.Event()
+
+    def tick():
+        while not stop.is_set():
+            ticks.append(time.perf_counter())
+            time.sleep(0.01)
+
+    thread = threading.Thread(target=tick)
+    thread.start()
+    time.sleep(0.5)
+    idle = len(ticks) / 0.5
+    ticks.clear()
+    started = time.perf_counter()
+    fired, timer = interrupt_after(1.0)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            mem.execute(FOREVER).fetchone()
+    finally:
+        busy = len(ticks) / (time.perf_counter() - started)
+        stop.set()
+        thread.join()
+        timer.join()
+    assert busy > 0.5 * idle, (busy, idle)
+
+
+def test_a_short_query_is_not_stopped_by_a_signal_that_comes_after_it(mem):
+    assert mem.execute("SELECT 1").fetchone() == (1,)
+    fired, timer = interrupt_after(0.05)
+    with pytest.raises(KeyboardInterrupt):
+        time.sleep(0.5)  # Python raises it here, not in the next statement
+    timer.join()
+    assert mem.execute("SELECT 2").fetchone() == (2,)

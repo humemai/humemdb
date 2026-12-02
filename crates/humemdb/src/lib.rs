@@ -106,6 +106,25 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// A check that SQLite makes while a statement runs, for a caller that must be able to stop it
+/// (a Python binding that has to see Ctrl-C, #161): `check` is called every `every` instructions of
+/// the statement's virtual machine, on the thread that runs it, and a `true` stops the statement
+/// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
+/// database.
+#[derive(Clone)]
+pub struct Progress {
+    pub every: i32,
+    pub check: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("every", &self.every)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Settings of [`Database::open_with`]. Unstable.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -119,6 +138,8 @@ pub struct Options {
     /// The most read-only connections that run reads beside the writer, opened when first
     /// needed (#13). 0 runs every read on the writer. A database in memory has none.
     pub readers: usize,
+    /// A check made while statements run, which can stop them ([`Progress`]).
+    pub progress: Option<Progress>,
 }
 
 impl Default for Options {
@@ -127,6 +148,7 @@ impl Default for Options {
             cache_entries: 256,
             mapping: None,
             readers: 4,
+            progress: None,
         }
     }
 }
@@ -341,8 +363,8 @@ impl Database {
                 declared: options.mapping,
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
-                writer: Pool::new(1, false),
-                readers: Pool::new(readers, true),
+                writer: Pool::new(1, false, options.progress.clone()),
+                readers: Pool::new(readers, true, options.progress),
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
                 foreign_keys: AtomicBool::new(true),
@@ -801,6 +823,7 @@ struct Pool {
     readonly: bool,
     /// For the writer: what its authorizer saw, kept across a reopen.
     seen: Option<Arc<Seen>>,
+    progress: Option<Progress>,
 }
 
 struct Idle {
@@ -809,7 +832,7 @@ struct Idle {
 }
 
 impl Pool {
-    fn new(max: usize, readonly: bool) -> Pool {
+    fn new(max: usize, readonly: bool, progress: Option<Progress>) -> Pool {
         Pool {
             idle: Mutex::new(Idle {
                 conns: Vec::new(),
@@ -819,6 +842,7 @@ impl Pool {
             max,
             readonly,
             seen: (!readonly).then(Arc::default),
+            progress,
         }
     }
 
@@ -846,7 +870,13 @@ impl Pool {
             if idle.open < self.max {
                 idle.open += 1;
                 drop(idle);
-                return match Connection::open(target, file, self.readonly, self.seen.clone()) {
+                return match Connection::open(
+                    target,
+                    file,
+                    self.readonly,
+                    self.seen.clone(),
+                    self.progress.as_ref(),
+                ) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
                         slot: Some(conn),
@@ -1295,6 +1325,7 @@ impl Connection {
         file: bool,
         readonly: bool,
         seen: Option<Arc<Seen>>,
+        progress: Option<&Progress>,
     ) -> Result<Connection> {
         let mut conn = open_sqlite(target, file)?;
         if readonly {
@@ -1312,6 +1343,10 @@ impl Connection {
         // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
         // caller's SQL, stay prepared (rusqlite's own is 16)
         conn.set_prepared_statement_cache_capacity(128);
+        if let Some(p) = progress {
+            let check = p.check.clone();
+            conn.progress_handler(p.every, Some(move || check()))?;
+        }
         Ok(Connection {
             conn,
             txn_start: Cell::new(None),

@@ -87,6 +87,53 @@ pyo3::create_exception!(
     "Not supported yet."
 );
 
+/// How many instructions of a statement SQLite runs between two looks at the signals (#161). A
+/// look is a clock reading and, at most every [`SIGNAL_GAP`], a brief attach to the interpreter.
+const SIGNAL_EVERY: i32 = 10_000;
+
+/// The least time between two attaches to the interpreter to look for a signal while a statement
+/// runs: often enough to stop a query within 100 ms of Ctrl-C, rarely enough that another Python
+/// thread loses almost none of its time.
+const SIGNAL_GAP: std::time::Duration = std::time::Duration::from_millis(10);
+
+thread_local! {
+    /// When this thread last looked for a signal while a statement ran.
+    static LAST_LOOK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The exception of a signal that stopped the statement of this thread, for its call to raise.
+    static SIGNAL: std::cell::RefCell<Option<PyErr>> = const { std::cell::RefCell::new(None) };
+}
+
+/// SQLite calls this every [`SIGNAL_EVERY`] instructions of a statement, on the thread that runs
+/// it, without the interpreter lock. It looks for a signal at most every [`SIGNAL_GAP`]: the
+/// handler of Python's `signal` module runs on the main thread only, and `KeyboardInterrupt` is
+/// what it raises for Ctrl-C. True stops the statement.
+fn signal_check() -> bool {
+    let now = std::time::Instant::now();
+    let due = LAST_LOOK.with(|last| match last.get() {
+        Some(t) if now.duration_since(t) < SIGNAL_GAP => false,
+        _ => {
+            last.set(Some(now));
+            true
+        }
+    });
+    if !due {
+        return false;
+    }
+    let seen = Python::try_attach(|py| py.check_signals().err());
+    match seen.flatten() {
+        Some(e) => {
+            SIGNAL.with(|s| *s.borrow_mut() = Some(e));
+            true
+        }
+        None => false,
+    }
+}
+
+/// The exception of a signal that stopped a statement of this thread, once.
+fn take_signal() -> Option<PyErr> {
+    SIGNAL.with(|s| s.borrow_mut().take())
+}
+
 /// The `os.fork()` calls this process has seen in a child: a handle opened before one refuses
 /// to run, since SQLite connections must not cross a fork.
 static FORKS: AtomicU64 = AtomicU64::new(0);
@@ -344,6 +391,10 @@ impl Connection {
             drop(st);
             Ok(f(Target::Db(&db)))
         });
+        // Ctrl-C seen while the statement ran: that is what the call raises, whatever SQLite says
+        if let Some(signal) = take_signal() {
+            return Err(signal);
+        }
         match out {
             Ok(done) => done.map_err(|e| error(py, e)),
             Err(refusal) => Err(Refusal::into_err(refusal)),
@@ -894,6 +945,10 @@ fn connect(
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
     options.mapping = mapping.clone();
+    options.progress = Some(humemdb::Progress {
+        every: SIGNAL_EVERY,
+        check: Arc::new(signal_check),
+    });
     let forks = FORKS.load(Ordering::Relaxed);
     let new = |db, file| Opened {
         db,

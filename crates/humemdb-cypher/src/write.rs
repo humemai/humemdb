@@ -3530,7 +3530,11 @@ pub(crate) fn compile(
         columns: bound
             .columns(mapping)
             .into_iter()
-            .map(|(name, ty)| crate::Column { name, ty })
+            .map(|(name, ty)| crate::Column {
+                name,
+                ty,
+                entity: None,
+            })
             .collect(),
         access: Access::Write,
         notes,

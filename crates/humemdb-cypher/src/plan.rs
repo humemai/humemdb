@@ -275,6 +275,9 @@ pub struct Planned {
     pub plan: Plan,
     pub binds: Vec<Bind>,
     pub columns: Vec<(String, Type)>,
+    /// For each of `columns`, the layout of its SQL columns when it is a node or relationship
+    /// returned as typed columns ([`crate::Column::entity`]); empty when none is.
+    pub entities: Vec<Option<crate::EntityColumns>>,
     /// Checks to run before the query, without binds: a row is the Neo4j code and the message
     /// of the error to raise (a temporal column that a comparison reads and that may hold
     /// another form, a search index whose table or extension is missing).
@@ -400,6 +403,8 @@ impl<'a> Planner<'a> {
             origins: BTreeMap::new(),
             kinds: BTreeMap::new(),
             compared: BTreeSet::new(),
+            node_columns: false,
+            entities: Vec::new(),
         }
     }
 
@@ -521,7 +526,19 @@ impl<'a> Planner<'a> {
 }
 
 pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
+    plan_with(text, bound, mapping, false)
+}
+
+/// [`plan`], with `node_columns` returning a node or relationship that is a whole column as typed
+/// columns.
+pub fn plan_with(
+    text: &str,
+    bound: &Bound,
+    mapping: &Mapping,
+    node_columns: bool,
+) -> Result<Planned, Error> {
     let mut p = Planner::new(text, bound, mapping);
+    p.node_columns = node_columns;
     let mut plan = p.run(&bound.clauses)?;
     p.prune(&mut plan)?;
     let checks = p.checks();
@@ -529,6 +546,7 @@ pub fn plan(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Err
         plan,
         binds: p.binds,
         columns: bound.columns(mapping),
+        entities: p.entities,
         checks,
     })
 }
@@ -803,6 +821,10 @@ struct Planner<'a> {
     kinds: BTreeMap<VarId, Kinds>,
     /// The temporal columns that a comparison, an order, or a grouping reads.
     compared: Columns,
+    /// Return a node or relationship of the last projection as typed columns.
+    node_columns: bool,
+    /// The layout of each column of the last projection that is returned as typed columns.
+    entities: Vec<Option<crate::EntityColumns>>,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -2091,8 +2113,24 @@ impl Planner<'_> {
         if p.last {
             let mut items = Vec::new();
             for it in &p.items {
-                let e = self.output(it.var)?;
-                items.push((e, self.name("c")));
+                let rel = match &self.b.vars[it.var].kind {
+                    VarKind::Node { .. } => Some(false),
+                    VarKind::Relationship { .. } => Some(true),
+                    VarKind::Value(_) => None,
+                };
+                if let (true, Some(rel)) = (self.node_columns, rel) {
+                    let lay = self.layout(it.var)?.clone();
+                    self.no_point(it.var, None)?;
+                    let (exprs, entity) = self.entity_columns(it.var, &lay, rel);
+                    for e in exprs {
+                        items.push((e, self.name("c")));
+                    }
+                    self.entities.push(Some(entity));
+                } else {
+                    let e = self.output(it.var)?;
+                    items.push((e, self.name("c")));
+                    self.entities.push(None);
+                }
             }
             return Ok(Plan::Project {
                 input: Box::new(rel),
@@ -2123,6 +2161,38 @@ impl Planner<'_> {
             }
             VarKind::Value(_) => lay.id,
         })
+    }
+
+    /// A node or relationship as the SQL columns of [`crate::Column::entity`]: its tag, then each
+    /// property as the mapping stores it.
+    fn entity_columns(
+        &self,
+        v: VarId,
+        lay: &Layout,
+        rel: bool,
+    ) -> (Vec<SExpr>, crate::EntityColumns) {
+        let tag = if rel {
+            lay.label.clone()
+        } else {
+            SExpr::Call(SqlFn::Json, vec![lay.label.clone()])
+        };
+        let mut exprs = vec![null_if_absent(&lay.id, tag)];
+        let properties = self.b.properties(self.m, v);
+        for (name, _) in &properties {
+            exprs.push(
+                lay.props
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(SExpr::Null, |(_, e)| e.clone()),
+            );
+        }
+        (
+            exprs,
+            crate::EntityColumns {
+                relationship: rel,
+                properties,
+            },
+        )
     }
 
     /// A node as `{"_labels": [label], properties...}`, a relationship as `{"_type": type,

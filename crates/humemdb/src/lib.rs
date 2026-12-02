@@ -1781,7 +1781,11 @@ impl Connection {
             query,
             &mapping,
             Dialect::Sqlite,
-            &humemdb_cypher::Options::default(),
+            // a node or relationship that is a column comes as typed columns (#268)
+            &humemdb_cypher::Options {
+                node_columns: true,
+                ..humemdb_cypher::Options::default()
+            },
             types,
         )?)
     }
@@ -1889,10 +1893,24 @@ impl Connection {
                 Step::Query { sql, binds: b } => {
                     let mut st = self.conn.prepare_cached(sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(binds(b)))?;
+                    // the labels of the last node read: the text of a mapped node's labels is the
+                    // same in every row, so it is parsed once
+                    let mut labels: Option<(Vec<u8>, Value)> = None;
                     while let Some(r) = found.next()? {
                         let mut row = Vec::with_capacity(program.columns.len());
-                        for (i, c) in program.columns.iter().enumerate() {
-                            row.push(decode(r.get_ref(i)?, &c.ty));
+                        // a node or relationship column takes more than one SQL column
+                        let mut at = 0;
+                        for c in &program.columns {
+                            match &c.entity {
+                                None => {
+                                    row.push(decode(r.get_ref(at)?, &c.ty));
+                                    at += 1;
+                                }
+                                Some(entity) => {
+                                    row.push(read_entity(r, at, entity, &mut labels)?);
+                                    at += 1 + entity.properties.len();
+                                }
+                            }
                         }
                         rows.push(row);
                     }
@@ -2118,6 +2136,52 @@ fn sql_value(v: &Value) -> rusqlite::types::Value {
         Value::Blob(b) => S::Blob(b.clone()),
         Value::List(_) | Value::Map(_) => S::Text(v.to_json().to_string()),
     }
+}
+
+/// A node or relationship of a result, read from the SQL columns that start at `at` (see
+/// [`humemdb_cypher::Column`]): a map of its properties that are not null, with `_labels` or
+/// `_type`, or null when it is absent. A property that is a map has its null entries dropped, as
+/// `json_patch` drops them from the text of a node.
+fn read_entity(
+    r: &rusqlite::Row<'_>,
+    at: usize,
+    entity: &humemdb_cypher::EntityColumns,
+    labels: &mut Option<(Vec<u8>, Value)>,
+) -> rusqlite::Result<Value> {
+    let ValueRef::Text(tag) = r.get_ref(at)? else {
+        return Ok(Value::Null);
+    };
+    let mut map = BTreeMap::new();
+    for (i, (name, ty)) in entity.properties.iter().enumerate() {
+        let v = decode(r.get_ref(at + 1 + i)?, ty);
+        if v != Value::Null {
+            map.insert(
+                name.clone(),
+                if ty.is_json() {
+                    value::drop_nulls(v)
+                } else {
+                    v
+                },
+            );
+        }
+    }
+    if entity.relationship {
+        map.insert(
+            "_type".to_owned(),
+            Value::Text(String::from_utf8_lossy(tag).into_owned()),
+        );
+    } else {
+        let parsed = match labels {
+            Some((text, v)) if text == tag => v.clone(),
+            _ => {
+                let v = value::from_json_text(tag).unwrap_or(Value::Null);
+                *labels = Some((tag.to_vec(), v.clone()));
+                v
+            }
+        };
+        map.insert("_labels".to_owned(), parsed);
+    }
+    Ok(Value::Map(map))
 }
 
 /// A value of a Cypher result column, read with the column's type: booleans from 0 and 1, and

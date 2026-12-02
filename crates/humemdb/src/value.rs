@@ -124,6 +124,20 @@ pub(crate) fn json_text(v: &Value) -> String {
     }
 }
 
+/// `v` with the entries of its maps that are null removed, in maps only and not in lists, as
+/// `json_patch` removes them (RFC 7396).
+pub(crate) fn drop_nulls(v: Value) -> Value {
+    match v {
+        Value::Map(m) => Value::Map(
+            m.into_iter()
+                .filter(|(_, x)| *x != Value::Null)
+                .map(|(k, x)| (k, drop_nulls(x)))
+                .collect(),
+        ),
+        v => v,
+    }
+}
+
 /// A [`Value`] read from JSON text straight into its maps and lists, with no `serde_json::Value`
 /// between: a node of 200,000 rows read through that tree took 0.9 µs each (#161). Numbers read
 /// as [`Value::from_json`] reads them: an integer that fits 64 bits, else a float.

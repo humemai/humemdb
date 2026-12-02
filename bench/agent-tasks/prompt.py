@@ -12,6 +12,7 @@ import argparse
 import functools
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +36,19 @@ ANSWER_FORMAT = """Reply with one JSON object and nothing else:
 {"language": "sql" or "cypher", "statements": [{"text": "...", "params": ...}]}
 The statements run in order in one transaction. For a question, the rows of the last statement are the answer. "params" is optional. In Cypher, write $name and give "params" as an object of names and values. In SQL, write ? and give "params" as a list of the values in order.
 """
+
+
+# AGENT_TASKS_LANGUAGE=cypher is the Cypher-only variant (#226): the one sentence of the introduction that
+# lets the model choose its language says "Write Cypher." instead. Nothing else in a prompt changes.
+CHOICE = "Write either SQL (SQLite's dialect) or Cypher."
+CYPHER_ONLY = "Write Cypher."
+
+
+def intro():
+    if os.environ.get("AGENT_TASKS_LANGUAGE") == "cypher":
+        assert CHOICE in INTRO
+        return INTRO.replace(CHOICE, CYPHER_ONLY)
+    return INTRO
 
 
 def git_show(commit, path):
@@ -78,7 +92,7 @@ def render_schema(spec):
 
 
 def render(schema, task):
-    return "\n".join([INTRO, documentation(), render_schema(schema[task["schema"]]), CONVENTIONS,
+    return "\n".join([intro(), documentation(), render_schema(schema[task["schema"]]), CONVENTIONS,
                       f"Task: {task['task']}", "", ANSWER_FORMAT])
 
 

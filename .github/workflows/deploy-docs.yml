@@ -3,8 +3,9 @@
 # one version, `dev`: the docs of main, deployed on every push to main that changes a doc file, and the
 # default of the site. The folder also holds the docs of the earlier Python HumemDB (up to
 # 0.1.0.dev4, alias `latest`), which stay as they are: this workflow touches only `dev` and the default.
-# A release path (a version tag deployed as `<tag>` with the alias `latest`, as humemai/tiervec does)
-# comes with the first release.
+# The release path (#25) is the job `release` below: started by hand from a version tag, it deploys
+# the docs of that tag as `<tag>` with the alias `latest`, and makes `latest` the default. It never
+# runs on a push or a tag, and it needs the environment `docs-release`, which the owner protects.
 #
 # It never runs on a pull request. It needs the organization secret HUMEMAI_DOCS_TOKEN, which
 # humemai/humemai-docs accepts a push with.
@@ -36,6 +37,7 @@ defaults:
 jobs:
   deploy:
     name: deploy docs (dev)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -109,3 +111,79 @@ jobs:
             --push \
             --config-file ../mkdocs.yml \
             dev
+
+  release:
+    name: deploy docs (release, by hand, from a tag)
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: docs-release
+    env:
+      DOCS_REPO: humemai/humemai-docs
+      DOCS_BRANCH: main
+      DOCS_PREFIX: humemdb
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag is the version of the package
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('crates/humemdb-python/pyproject.toml','rb'))['project']['version'])")
+          [ "$version" = "$TAG" ] || { echo "::error::the tag is '$TAG', the version is '$version'"; exit 1; }
+
+      - name: Check the vendored design system copy
+        run: bash docs/brand/verify.sh
+
+      - name: Check that the docs token is present
+        env:
+          DOCS_TOKEN: ${{ secrets.HUMEMAI_DOCS_TOKEN }}
+        run: |
+          if [ -z "$DOCS_TOKEN" ]; then
+            echo "HUMEMAI_DOCS_TOKEN is missing"
+            exit 1
+          fi
+
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+
+      - name: Build docs (strict)
+        run: uv run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict
+
+      - name: Check out humemai-docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.DOCS_REPO }}
+          ref: ${{ env.DOCS_BRANCH }}
+          token: ${{ secrets.HUMEMAI_DOCS_TOKEN }}
+          path: humemai-docs
+
+      - name: Configure git (humemai-docs)
+        run: |
+          git -C humemai-docs config user.name "github-actions[bot]"
+          git -C humemai-docs config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Deploy the tag with mike, alias latest, and make latest the default
+        working-directory: humemai-docs
+        run: |
+          set -euo pipefail
+          mike() {
+            uv run --no-project --python 3.12 --with-requirements ../docs-site/requirements.txt mike "$@"
+          }
+          mike deploy \
+            --deploy-prefix "$DOCS_PREFIX" \
+            --branch "$DOCS_BRANCH" \
+            --push \
+            --config-file ../mkdocs.yml \
+            --update-aliases \
+            --title "$TAG" \
+            "$TAG" latest
+          mike set-default \
+            --deploy-prefix "$DOCS_PREFIX" \
+            --branch "$DOCS_BRANCH" \
+            --push \
+            --config-file ../mkdocs.yml \
+            latest

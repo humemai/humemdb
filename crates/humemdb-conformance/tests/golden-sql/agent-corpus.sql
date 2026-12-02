@@ -26,7 +26,7 @@ SELECT DISTINCT "m25"."c3" AS "c26" FROM (SELECT "n20"."name" AS "c3", "n22"."na
 
 -- case agent.count_per_topic (fixture agent)
 -- query
-SELECT "m17"."c13" AS "c18", count("m17"."c1") AS "c19" FROM (SELECT "r16"."_from" AS "c1", "n15"."name" AS "c13" FROM "topic" AS "n15" JOIN "about" AS "r16" WHERE (("r16"."_from" IS NOT NULL) AND ("r16"."_to" = "n15"."_key"))) AS "m17" GROUP BY "m17"."c13" ORDER BY "c19" DESC NULLS FIRST, "c18" ASC NULLS LAST;
+SELECT "m17"."c13" AS "c18", count("m17"."c1") AS "c19" FROM (SELECT "r16"."_from" AS "c1", "n15"."name" AS "c13" FROM "topic" AS "n15" JOIN "about" AS "r16" WHERE (("r16"."_from" IS NOT NULL) AND ("r16"."_to" = "n15"."_key"))) AS "m17" GROUP BY "m17"."c13" ORDER BY CASE typeof("c19") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c19" DESC NULLS FIRST, "c18" ASC NULLS LAST;
 
 -- case agent.search_text (fixture agent)
 -- query, binds ?1=$word
@@ -46,7 +46,7 @@ SELECT "m48"."c9" AS "c49" FROM (SELECT "n13"."id" AS "c4", "n14"."content" AS "
 
 -- case agent.important (fixture agent)
 -- query, binds ?1=$min
-SELECT "m10"."c8" AS "c11", "m10"."c6" AS "c12" FROM (SELECT "n9"."importance" AS "c6", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE CASE WHEN (typeof("m10"."c6") IN ('integer', 'real')) THEN ("m10"."c6" >= ?1) END ORDER BY "c12" DESC NULLS FIRST;
+SELECT "m10"."c8" AS "c11", "m10"."c6" AS "c12" FROM (SELECT "n9"."importance" AS "c6", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE CASE WHEN (typeof("m10"."c6") IN ('integer', 'real')) THEN ("m10"."c6" >= ?1) END ORDER BY CASE typeof("c12") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c12" DESC NULLS FIRST;
 
 -- case agent.topics_without_memories (fixture agent)
 -- query
@@ -58,7 +58,7 @@ SELECT "m6"."c3" AS "c25", json_group_array("m24"."c20") FILTER (WHERE ("m24"."c
 
 -- case agent.preferences (fixture agent)
 -- query
-SELECT "m21"."c17" AS "c22", "m21"."c7" AS "c23" FROM (SELECT "n18"."id" AS "c3", "r20"."strength" AS "c7", "n19"."name" AS "c17" FROM "user" AS "n18" JOIN "topic" AS "n19" JOIN "prefers" AS "r20" WHERE (("r20"."_from" = "n18"."_key") AND ("r20"."_to" = "n19"."_key"))) AS "m21" WHERE ("m21"."c3" = 'u1') ORDER BY "c23" DESC NULLS FIRST;
+SELECT "m21"."c17" AS "c22", "m21"."c7" AS "c23" FROM (SELECT "n18"."id" AS "c3", "r20"."strength" AS "c7", "n19"."name" AS "c17" FROM "user" AS "n18" JOIN "topic" AS "n19" JOIN "prefers" AS "r20" WHERE (("r20"."_from" = "n18"."_key") AND ("r20"."_to" = "n19"."_key"))) AS "m21" WHERE ("m21"."c3" = 'u1') ORDER BY CASE typeof("c23") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c23" DESC NULLS FIRST;
 
 -- case agent.duplicate_people (fixture agent)
 -- query
@@ -78,7 +78,7 @@ SELECT "m6"."c3" AS "c7", coalesce("m6"."c4", 'unknown') AS "c8" FROM (SELECT "n
 
 -- case agent.active_topics (fixture agent)
 -- query
-SELECT "w22"."c20" AS "c23", "w22"."c21" AS "c24" FROM (SELECT "m17"."c11" AS "c18", "m17"."c12" AS "c19", "m17"."c13" AS "c20", count("m17"."c1") AS "c21" FROM (SELECT "r16"."_from" AS "c1", "n15"."_key" AS "c11", '["Topic"]' AS "c12", "n15"."name" AS "c13" FROM "topic" AS "n15" JOIN "about" AS "r16" WHERE (("r16"."_from" IS NOT NULL) AND ("r16"."_to" = "n15"."_key"))) AS "m17" GROUP BY "m17"."c11", "m17"."c12", "m17"."c13") AS "w22" WHERE ("w22"."c21" >= 2);
+SELECT "w22"."c20" AS "c23", "w22"."c21" AS "c24" FROM (SELECT "m17"."c11" AS "c18", "m17"."c12" AS "c19", "m17"."c13" AS "c20", count("m17"."c1") AS "c21" FROM (SELECT "r16"."_from" AS "c1", "n15"."_key" AS "c11", '["Topic"]' AS "c12", "n15"."name" AS "c13" FROM "topic" AS "n15" JOIN "about" AS "r16" WHERE (("r16"."_from" IS NOT NULL) AND ("r16"."_to" = "n15"."_key"))) AS "m17" GROUP BY "m17"."c11", "m17"."c12", "m17"."c13") AS "w22" WHERE CASE WHEN (typeof("w22"."c21") IN ('integer', 'real')) THEN ("w22"."c21" >= 2) END;
 
 -- case agent.mentions_between (fixture agent)
 -- query
@@ -164,11 +164,11 @@ SELECT NULL AS "c4", NULL AS "c5" FROM (SELECT 1 WHERE 0) AS "m3" WHERE (NULL = 
 
 -- case agent-memory.module.758 (fixture agent-memory)
 -- query
-SELECT "w31"."c24" AS "c32", NULL AS "c33", "w31"."c28" AS "c34", CASE WHEN ("w31"."c28" > 0) THEN humemdb_div(CAST("w31"."c29" AS REAL), "w31"."c28") ELSE 0.0 END AS "c35", CASE WHEN ("w31"."c28" > 0) THEN humemdb_div(CAST("w31"."c30" AS REAL), "w31"."c28") ELSE NULL END AS "c36" FROM (SELECT "w20"."c13" AS "c24", "w20"."c17" AS "c28", "w20"."c18" AS "c29", "w20"."c19" AS "c30" FROM (SELECT "m9"."c4" AS "c13", coalesce("m9"."c6", 0) AS "c17", coalesce("m9"."c5", 0) AS "c18", coalesce("m9"."c7", 0) AS "c19" FROM (SELECT "n8"."name" AS "c4", "n8"."successful_calls" AS "c5", "n8"."total_calls" AS "c6", "n8"."total_duration_ms" AS "c7" FROM "tool" AS "n8") AS "m9") AS "w20") AS "w31" ORDER BY "c34" DESC NULLS FIRST;
+SELECT "w31"."c24" AS "c32", NULL AS "c33", "w31"."c28" AS "c34", CASE WHEN CASE WHEN (typeof("w31"."c28") IN ('integer', 'real')) THEN ("w31"."c28" > 0) END THEN humemdb_div(CAST("w31"."c29" AS REAL), "w31"."c28") ELSE 0.0 END AS "c35", CASE WHEN CASE WHEN (typeof("w31"."c28") IN ('integer', 'real')) THEN ("w31"."c28" > 0) END THEN humemdb_div(CAST("w31"."c30" AS REAL), "w31"."c28") ELSE NULL END AS "c36" FROM (SELECT "w20"."c13" AS "c24", "w20"."c17" AS "c28", "w20"."c18" AS "c29", "w20"."c19" AS "c30" FROM (SELECT "m9"."c4" AS "c13", coalesce("m9"."c6", 0) AS "c17", coalesce("m9"."c5", 0) AS "c18", coalesce("m9"."c7", 0) AS "c19" FROM (SELECT "n8"."name" AS "c4", "n8"."successful_calls" AS "c5", "n8"."total_calls" AS "c6", "n8"."total_duration_ms" AS "c7" FROM "tool" AS "n8") AS "m9") AS "w20") AS "w31" ORDER BY CASE typeof("c34") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c34" DESC NULLS FIRST;
 
 -- case agent-memory.module.781 (fixture agent-memory)
 -- query
-SELECT "w41"."c34" AS "c42", NULL AS "c43", "w41"."c38" AS "c44", CASE WHEN ("w41"."c38" > 0) THEN humemdb_div(CAST("w41"."c39" AS REAL), "w41"."c38") ELSE 0.0 END AS "c45", "w41"."c40" AS "c46" FROM (SELECT "m9"."c1" AS "c31", "m9"."c2" AS "c32", "m9"."c3" AS "c33", "m9"."c4" AS "c34", "m9"."c5" AS "c35", "m9"."c6" AS "c36", "m9"."c7" AS "c37", count("m30"."c19") AS "c38", coalesce(sum(humemdb_number_only(CASE WHEN ("m30"."c25" = 'success') THEN 1 ELSE 0 END)), 0) AS "c39", avg(humemdb_number_only("m30"."c22")) AS "c40" FROM (SELECT "n8"."_key" AS "c1", '["Tool"]' AS "c2", "n8"."failed_calls" AS "c3", "n8"."name" AS "c4", "n8"."successful_calls" AS "c5", "n8"."total_calls" AS "c6", "n8"."total_duration_ms" AS "c7" FROM "tool" AS "n8") AS "m9" LEFT JOIN (SELECT "r29"."_to" AS "c10", "n28"."_key" AS "c19", "n28"."duration_ms" AS "c22", "n28"."status" AS "c25" FROM "toolcall" AS "n28" JOIN "instance_of" AS "r29" WHERE (("r29"."_from" = "n28"."_key") AND ("r29"."_to" IS NOT NULL))) AS "m30" ON ("m9"."c1" = "m30"."c10") GROUP BY "m9"."c1", "m9"."c2", "m9"."c3", "m9"."c4", "m9"."c5", "m9"."c6", "m9"."c7") AS "w41" ORDER BY "c44" DESC NULLS FIRST;
+SELECT "w41"."c34" AS "c42", NULL AS "c43", "w41"."c38" AS "c44", CASE WHEN CASE WHEN (typeof("w41"."c38") IN ('integer', 'real')) THEN ("w41"."c38" > 0) END THEN humemdb_div(CAST("w41"."c39" AS REAL), "w41"."c38") ELSE 0.0 END AS "c45", "w41"."c40" AS "c46" FROM (SELECT "m9"."c1" AS "c31", "m9"."c2" AS "c32", "m9"."c3" AS "c33", "m9"."c4" AS "c34", "m9"."c5" AS "c35", "m9"."c6" AS "c36", "m9"."c7" AS "c37", count("m30"."c19") AS "c38", coalesce(sum(humemdb_number_only(CASE WHEN ("m30"."c25" = 'success') THEN 1 ELSE 0 END)), 0) AS "c39", avg(humemdb_number_only("m30"."c22")) AS "c40" FROM (SELECT "n8"."_key" AS "c1", '["Tool"]' AS "c2", "n8"."failed_calls" AS "c3", "n8"."name" AS "c4", "n8"."successful_calls" AS "c5", "n8"."total_calls" AS "c6", "n8"."total_duration_ms" AS "c7" FROM "tool" AS "n8") AS "m9" LEFT JOIN (SELECT "r29"."_to" AS "c10", "n28"."_key" AS "c19", "n28"."duration_ms" AS "c22", "n28"."status" AS "c25" FROM "toolcall" AS "n28" JOIN "instance_of" AS "r29" WHERE (("r29"."_from" = "n28"."_key") AND ("r29"."_to" IS NOT NULL))) AS "m30" ON ("m9"."c1" = "m30"."c10") GROUP BY "m9"."c1", "m9"."c2", "m9"."c3", "m9"."c4", "m9"."c5", "m9"."c6", "m9"."c7") AS "w41" ORDER BY CASE typeof("c44") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c44" DESC NULLS FIRST;
 
 -- case agent-memory.module.831 (fixture agent-memory)
 -- query, binds ?1=$id
@@ -201,11 +201,11 @@ SELECT "w56"."c53" AS "c57", "w56"."c54" AS "c58", "w56"."c55" AS "c59" FROM (SE
 
 -- case agent-memory.module.1193 (fixture agent-memory)
 -- query
-SELECT NULL AS "c15", NULL AS "c16", count("m14"."c12") AS "c17", humemdb_avg(avg(NULL), count(NULL)) AS "c18" FROM (SELECT NULL AS "c1" WHERE 0) AS "m3" LEFT JOIN (SELECT NULL AS "c4", NULL AS "c12" WHERE 0) AS "m14" ON ("m3"."c1" = "m14"."c4") GROUP BY NULL, NULL ORDER BY "c17" DESC NULLS FIRST;
+SELECT NULL AS "c15", NULL AS "c16", count("m14"."c12") AS "c17", humemdb_avg(avg(NULL), count(NULL)) AS "c18" FROM (SELECT NULL AS "c1" WHERE 0) AS "m3" LEFT JOIN (SELECT NULL AS "c4", NULL AS "c12" WHERE 0) AS "m14" ON ("m3"."c1" = "m14"."c4") GROUP BY NULL, NULL ORDER BY CASE typeof("c17") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c17" DESC NULLS FIRST;
 
 -- case agent-memory.module.1204 (fixture agent-memory)
 -- query
-SELECT CASE WHEN ("w14"."c11" IS NULL) THEN NULL ELSE json_patch('{}', json_object('_labels', json("w14"."c12"))) END AS "c15", "w14"."c13" AS "c16" FROM (SELECT "m3"."c1" AS "c11", "m3"."c2" AS "c12", count("m10"."c8") AS "c13" FROM (SELECT NULL AS "c1", NULL AS "c2" WHERE 0) AS "m3" LEFT JOIN (SELECT NULL AS "c4", NULL AS "c8" WHERE 0) AS "m10" ON ("m3"."c1" = "m10"."c4") GROUP BY "m3"."c1", "m3"."c2" ORDER BY "c13" DESC NULLS FIRST) AS "w14";
+SELECT CASE WHEN ("w14"."c11" IS NULL) THEN NULL ELSE json_patch('{}', json_object('_labels', json("w14"."c12"))) END AS "c15", "w14"."c13" AS "c16" FROM (SELECT "m3"."c1" AS "c11", "m3"."c2" AS "c12", count("m10"."c8") AS "c13" FROM (SELECT NULL AS "c1", NULL AS "c2" WHERE 0) AS "m3" LEFT JOIN (SELECT NULL AS "c4", NULL AS "c8" WHERE 0) AS "m10" ON ("m3"."c1" = "m10"."c4") GROUP BY "m3"."c1", "m3"."c2" ORDER BY CASE typeof("c13") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c13" DESC NULLS FIRST) AS "w14";
 
 -- case agent-memory.module.1256 (fixture agent-memory)
 -- query, binds ?1=$limit
@@ -271,11 +271,11 @@ SELECT "m21"."c14" AS "c22", "m21"."c12" AS "c23" FROM (SELECT "n18"."session_id
 
 -- case agent-memory.module.1875 (fixture agent-memory)
 -- query, binds ?1=$session_id
-SELECT "w50"."c47" AS "c51", "w50"."c48" AS "c52", "w50"."c49" AS "c53" FROM (SELECT "m46"."c30" AS "c47", "m46"."c33" AS "c48", count(*) AS "c49" FROM (SELECT "n36"."session_id" AS "c5", "n38"."name" AS "c30", "n38"."type" AS "c33" FROM "conversation" AS "n36" JOIN "entity_object" AS "n38" JOIN "has_message" AS "r39" JOIN "mentions__message__entity_object" AS "r40" WHERE (((("r39"."_from" = "n36"."_key") AND ("r39"."_to" IS NOT NULL)) AND ("r40"."_from" = "r39"."_to")) AND ("r40"."_to" = "n38"."_key")) UNION ALL SELECT "n41"."session_id" AS "c5", "n43"."name" AS "c30", "n43"."type" AS "c33" FROM "conversation" AS "n41" JOIN "entity_person" AS "n43" JOIN "has_message" AS "r44" JOIN "mentions__message__entity_person" AS "r45" WHERE (((("r44"."_from" = "n41"."_key") AND ("r44"."_to" IS NOT NULL)) AND ("r45"."_from" = "r44"."_to")) AND ("r45"."_to" = "n43"."_key"))) AS "m46" WHERE ("m46"."c5" = ?1) GROUP BY "m46"."c30", "m46"."c33" ORDER BY "c49" DESC NULLS FIRST LIMIT 10) AS "w50";
+SELECT "w50"."c47" AS "c51", "w50"."c48" AS "c52", "w50"."c49" AS "c53" FROM (SELECT "m46"."c30" AS "c47", "m46"."c33" AS "c48", count(*) AS "c49" FROM (SELECT "n36"."session_id" AS "c5", "n38"."name" AS "c30", "n38"."type" AS "c33" FROM "conversation" AS "n36" JOIN "entity_object" AS "n38" JOIN "has_message" AS "r39" JOIN "mentions__message__entity_object" AS "r40" WHERE (((("r39"."_from" = "n36"."_key") AND ("r39"."_to" IS NOT NULL)) AND ("r40"."_from" = "r39"."_to")) AND ("r40"."_to" = "n38"."_key")) UNION ALL SELECT "n41"."session_id" AS "c5", "n43"."name" AS "c30", "n43"."type" AS "c33" FROM "conversation" AS "n41" JOIN "entity_person" AS "n43" JOIN "has_message" AS "r44" JOIN "mentions__message__entity_person" AS "r45" WHERE (((("r44"."_from" = "n41"."_key") AND ("r44"."_to" IS NOT NULL)) AND ("r45"."_from" = "r44"."_to")) AND ("r45"."_to" = "n43"."_key"))) AS "m46" WHERE ("m46"."c5" = ?1) GROUP BY "m46"."c30", "m46"."c33" ORDER BY CASE typeof("c49") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c49" DESC NULLS FIRST LIMIT 10) AS "w50";
 
 -- case agent-memory.module.2011 (fixture agent-memory)
 -- query
-SELECT CASE WHEN ("w20"."c16" IS NULL) THEN NULL ELSE json_patch('{}', json_object('_labels', json("w20"."c17"))) END AS "c21", "w20"."c18" AS "c22", "w20"."c19" AS "c23" FROM (SELECT "w15"."c11" AS "c16", "w15"."c12" AS "c17", "w15"."c13" AS "c18", ("w15"."c14" > 0) AS "c19" FROM (SELECT "m3"."c1" AS "c11", "m3"."c2" AS "c12", max(NULL) AS "c13", count(CASE WHEN NULL THEN 1 END) AS "c14" FROM (SELECT NULL AS "c1", NULL AS "c2" WHERE 0) AS "m3" LEFT JOIN (SELECT NULL AS "c4" WHERE 0) AS "m10" ON ("m3"."c1" = "m10"."c4") GROUP BY "m3"."c1", "m3"."c2") AS "w15" ORDER BY NULL ASC NULLS LAST, NULL ASC NULLS LAST) AS "w20";
+SELECT CASE WHEN ("w20"."c16" IS NULL) THEN NULL ELSE json_patch('{}', json_object('_labels', json("w20"."c17"))) END AS "c21", "w20"."c18" AS "c22", "w20"."c19" AS "c23" FROM (SELECT "w15"."c11" AS "c16", "w15"."c12" AS "c17", "w15"."c13" AS "c18", CASE WHEN (typeof("w15"."c14") IN ('integer', 'real')) THEN ("w15"."c14" > 0) END AS "c19" FROM (SELECT "m3"."c1" AS "c11", "m3"."c2" AS "c12", max(NULL) AS "c13", count(CASE WHEN NULL THEN 1 END) AS "c14" FROM (SELECT NULL AS "c1", NULL AS "c2" WHERE 0) AS "m3" LEFT JOIN (SELECT NULL AS "c4" WHERE 0) AS "m10" ON ("m3"."c1" = "m10"."c4") GROUP BY "m3"."c1", "m3"."c2") AS "w15" ORDER BY NULL ASC NULLS LAST, NULL ASC NULLS LAST) AS "w20";
 
 -- case agent-memory.module.2021 (fixture agent-memory)
 -- query, binds ?1=$id
@@ -407,7 +407,7 @@ SELECT count("m66"."c11") AS "c67" FROM (SELECT json_array('belongs_to_set', 'be
 
 -- case cognee.get_timestamps_in_range.2568 (fixture cognee)
 -- query
-SELECT "m20"."c5" AS "c21", "m20"."c13" AS "c22", "m20"."c12" AS "c23", coalesce(NULL, humemdb_add("m20"."c12", 1000)) AS "c24" FROM (SELECT "n14"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "documentchunk_node" AS "n14" UNION ALL SELECT "n15"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "entity_node" AS "n15" UNION ALL SELECT "n16"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "entitytype_node" AS "n16" UNION ALL SELECT "n17"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "nodeset_node" AS "n17" UNION ALL SELECT "n18"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "textdocument_node" AS "n18" UNION ALL SELECT "n19"."id" AS "c5", "n19"."time_at" AS "c12", "n19"."timestamp_str" AS "c13" FROM "timestamp_node" AS "n19") AS "m20" WHERE ("m20"."c13" IS NOT NULL) ORDER BY "c23" ASC NULLS LAST, "c21" ASC NULLS LAST;
+SELECT "m20"."c5" AS "c21", "m20"."c13" AS "c22", "m20"."c12" AS "c23", coalesce(NULL, humemdb_add("m20"."c12", 1000)) AS "c24" FROM (SELECT "n14"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "documentchunk_node" AS "n14" UNION ALL SELECT "n15"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "entity_node" AS "n15" UNION ALL SELECT "n16"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "entitytype_node" AS "n16" UNION ALL SELECT "n17"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "nodeset_node" AS "n17" UNION ALL SELECT "n18"."id" AS "c5", NULL AS "c12", NULL AS "c13" FROM "textdocument_node" AS "n18" UNION ALL SELECT "n19"."id" AS "c5", "n19"."time_at" AS "c12", "n19"."timestamp_str" AS "c13" FROM "timestamp_node" AS "n19") AS "m20" WHERE ("m20"."c13" IS NOT NULL) ORDER BY CASE typeof("c23") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END ASC NULLS LAST, "c23" ASC NULLS LAST, "c21" ASC NULLS LAST;
 
 -- case cognee.get_temporal_anchors.2610 (fixture cognee)
 -- query, binds ?1=$candidate_ids (json)
@@ -653,7 +653,7 @@ SELECT DISTINCT "m39"."c3" AS "c40" FROM (SELECT "n30"."name" AS "c3", "n32"."na
 
 -- case langchain.module.15-24 (fixture langchain)
 -- query
-SELECT "w27"."c25" AS "c28" FROM (SELECT "m22"."c1" AS "c23", "m22"."c2" AS "c24", "m22"."c3" AS "c25", count(DISTINCT "m22"."c14") AS "c26" FROM (SELECT "n17"."_key" AS "c1", '["Person"]' AS "c2", "n17"."name" AS "c3", "n19"."_key" AS "c14", "n19"."name" AS "c16" FROM "person" AS "n17" JOIN "person" AS "n19" JOIN "directed" AS "r20" JOIN "acted_in" AS "r21" WHERE (((("r20"."_from" = "n17"."_key") AND ("r20"."_to" IS NOT NULL)) AND ("r21"."_from" = "n19"."_key")) AND ("r21"."_to" = "r20"."_to"))) AS "m22" WHERE (substr("m22"."c16", 1, length('John')) = 'John') GROUP BY "m22"."c1", "m22"."c2", "m22"."c3") AS "w27" WHERE ("w27"."c26" >= 3);
+SELECT "w27"."c25" AS "c28" FROM (SELECT "m22"."c1" AS "c23", "m22"."c2" AS "c24", "m22"."c3" AS "c25", count(DISTINCT "m22"."c14") AS "c26" FROM (SELECT "n17"."_key" AS "c1", '["Person"]' AS "c2", "n17"."name" AS "c3", "n19"."_key" AS "c14", "n19"."name" AS "c16" FROM "person" AS "n17" JOIN "person" AS "n19" JOIN "directed" AS "r20" JOIN "acted_in" AS "r21" WHERE (((("r20"."_from" = "n17"."_key") AND ("r20"."_to" IS NOT NULL)) AND ("r21"."_from" = "n19"."_key")) AND ("r21"."_to" = "r20"."_to"))) AS "m22" WHERE (substr("m22"."c16", 1, length('John')) = 'John') GROUP BY "m22"."c1", "m22"."c2", "m22"."c3") AS "w27" WHERE CASE WHEN (typeof("w27"."c26") IN ('integer', 'real')) THEN ("w27"."c26" >= 3) END;
 
 -- case langchain.module.15-28 (fixture langchain)
 -- query
@@ -661,7 +661,7 @@ SELECT "m18"."c11" AS "c19", "m18"."c3" AS "c20" FROM (SELECT "n14"."name" AS "c
 
 -- case langchain.module.15-32 (fixture langchain)
 -- query
-SELECT NULL AS "c8", count("m7"."c5") AS "c9" FROM (SELECT NULL AS "c5" WHERE 0) AS "m7" GROUP BY NULL ORDER BY "c9" DESC NULLS FIRST LIMIT 1;
+SELECT NULL AS "c8", count("m7"."c5") AS "c9" FROM (SELECT NULL AS "c5" WHERE 0) AS "m7" GROUP BY NULL ORDER BY CASE typeof("c9") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c9" DESC NULLS FIRST LIMIT 1;
 
 -- case llama-index.get.112 (fixture llama-index)
 -- query, binds ?1=$subj

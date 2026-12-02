@@ -84,7 +84,7 @@ def render(schema, task):
 
 def prompts():
     schema = json.loads((HERE / "schema.json").read_text(encoding="utf-8"))
-    for line in (HERE / "tasks.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in (common.SET / "tasks.jsonl").read_text(encoding="utf-8").splitlines():
         task = json.loads(line)
         text = render(schema, task)
         yield {"task_id": task["id"], "prompt": text, "prompt_sha256": hashlib.sha256(text.encode()).hexdigest()}

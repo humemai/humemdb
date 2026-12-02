@@ -2326,7 +2326,12 @@ fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
 
 fn notice(n: &Notice) -> String {
     match n {
-        Notice::UnknownLabel(l) => format!("the label {l} is not in the mapping"),
+        Notice::UnknownLabel(l, None) => format!("the label {l} is not in the mapping"),
+        Notice::UnknownLabel(l, Some(known)) => {
+            format!(
+                "the label {l} is not in the mapping: labels are case-sensitive, did you mean {known}?"
+            )
+        }
         Notice::UnknownRelationshipType(t) => {
             format!("the relationship type {t} is not in the mapping")
         }

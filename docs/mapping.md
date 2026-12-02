@@ -64,9 +64,11 @@ for notice in missing.notices:
 
 ```text
 []
-the label Person is not in the mapping
+the label Person is not in the mapping: labels are case-sensitive, did you mean person?
 the property name of p is not in the mapping
 ```
+
+Labels, relationship types, and property names are case-sensitive. When the mapping has a label that differs from the missing one only in case, the notice names it.
 
 ## Value types
 

@@ -400,7 +400,9 @@ pub enum Agg {
 /// reads null.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    UnknownLabel(String),
+    /// A label that no node table has, and the label of the mapping that differs from it only in
+    /// case, when there is one (labels are case-sensitive, so the statement matches nothing).
+    UnknownLabel(String, Option<String>),
     UnknownRelationshipType(String),
     UnknownProperty {
         variable: String,
@@ -1679,7 +1681,15 @@ impl Resolver<'_> {
         for l in labels {
             let set: BTreeSet<usize> = self.m.sources_of(&l.text).collect();
             if set.is_empty() {
-                self.notices.push(Notice::UnknownLabel(l.text.clone()));
+                let hint = self
+                    .m
+                    .nodes
+                    .iter()
+                    .flat_map(|n| n.labels.iter())
+                    .find(|known| known.eq_ignore_ascii_case(&l.text))
+                    .cloned();
+                self.notices
+                    .push(Notice::UnknownLabel(l.text.clone(), hint));
             }
             out = Some(match out {
                 None => set,
@@ -3649,9 +3659,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_label_in_another_case_is_named_in_the_notice() {
+        let b = bind("MATCH (p:person) RETURN p").unwrap();
+        assert!(b.notices.contains(&Notice::UnknownLabel(
+            "person".into(),
+            Some("Person".into())
+        )));
+    }
+
+    #[test]
     fn unknown_names_match_nothing_with_a_notice() {
         let b = bind("MATCH (p:Persn)-[:KNOW]->(q) RETURN p.agee").unwrap();
-        assert!(b.notices.contains(&Notice::UnknownLabel("Persn".into())));
+        assert!(
+            b.notices
+                .contains(&Notice::UnknownLabel("Persn".into(), None))
+        );
         assert!(
             b.notices
                 .contains(&Notice::UnknownRelationshipType("KNOW".into()))

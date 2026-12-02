@@ -372,7 +372,7 @@ for query in [
     "MATCH (p:person) SET p:Admin",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
     "RETURN [x IN [1, 2] | x * 2] AS doubled",
-    "RETURN any(x IN [1, 2] WHERE x = 1) AS found",
+    "RETURN any(x IN [1, 2]) AS found",
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
     "MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name",
     "MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name",
@@ -394,7 +394,7 @@ write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)
 write.set.label | MATCH (p:person) SET p:Admin
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
 read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
-read.quantifier | RETURN any(x IN [1, 2] WHERE x = 1) AS found
+read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 read.where.exists_subquery | MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name
 read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name

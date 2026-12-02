@@ -34,8 +34,8 @@ EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
 def load_inputs():
-    tasks = {t["id"]: t for t in common.load_jsonl(common.HERE / "tasks.jsonl")}
-    return common.load_json("schema.json"), common.load_json("fixtures.json"), tasks
+    tasks = {t["id"]: t for t in common.load_jsonl(common.SET / "tasks.jsonl")}
+    return common.load_json("schema.json"), common.load_fixtures(), tasks
 
 
 def declared_mapping(spec):

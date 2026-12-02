@@ -253,7 +253,8 @@ def main():
         check_results(args.reference_language, args.check_results, tasks, answers, expected)
         return
     check_pin()
-    assert len(tasks) == 100 and tasks.keys() == answers.keys()
+    first = common.SET == common.HERE
+    assert tasks.keys() == answers.keys() and (len(tasks) == 100 or not first)
     assert len({t["task"] for t in tasks.values()}) == len(tasks), "two tasks have the same text"
     for task in tasks.values():
         assert set(task) == {"id", "schema", "op", "task"}, "tasks.jsonl holds only what the prompt may use"
@@ -270,7 +271,7 @@ def main():
         raise SystemExit("\n".join(failures))
     got = mix(tasks, answers)
     print(json.dumps(got, indent=1))
-    assert got == EXPECTED_MIX, "the mix differs from the one the README states"
+    assert got == EXPECTED_MIX or not first, "the mix differs from the one the README states"
     check_scorer(tasks, answers, expected)
     if args.reference_statements:
         lines = [json.dumps(s) + "\n" for s in reference_statements(tasks, answers, args.reference_language)]

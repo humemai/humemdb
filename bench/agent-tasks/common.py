@@ -4,10 +4,14 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The set of tasks: this folder, or the subfolder that AGENT_TASKS_SET names (heldout), which then holds
+# its own tasks.jsonl, answers.jsonl, and fixtures.json; the schema, the pin, and the code are shared.
+SET = HERE / os.environ.get("AGENT_TASKS_SET", "")
 FROZEN_FILES = ("schema.json", "fixtures.json", "tasks.jsonl", "answers.jsonl", "docs_pin.json", "prompt.py",
                 "common.py", "score.py", "run_humemdb.py", "run_neo4j.py")
 GATE_MODEL = "claude-sonnet-5-5"
@@ -28,9 +32,13 @@ def load_jsonl(path):
 
 def load_set():
     """Returns (schema, fixtures, tasks by id, answers by id)."""
-    tasks = {t["id"]: t for t in load_jsonl(HERE / "tasks.jsonl")}
-    answers = {a["id"]: a for a in load_jsonl(HERE / "answers.jsonl")}
-    return load_json("schema.json"), load_json("fixtures.json"), tasks, answers
+    tasks = {t["id"]: t for t in load_jsonl(SET / "tasks.jsonl")}
+    answers = {a["id"]: a for a in load_jsonl(SET / "answers.jsonl")}
+    return load_json("schema.json"), load_fixtures(), tasks, answers
+
+
+def load_fixtures():
+    return json.loads((SET / "fixtures.json").read_text(encoding="utf-8"))
 
 
 def digest():
@@ -38,7 +46,8 @@ def digest():
     h = hashlib.sha256()
     for name in FROZEN_FILES:
         # Line endings are normalised so that a checkout on Windows gives the same digest.
-        h.update(name.encode() + b"\0" + (HERE / name).read_bytes().replace(b"\r\n", b"\n") + b"\0")
+        folder = SET if name in ("fixtures.json", "tasks.jsonl", "answers.jsonl") else HERE
+        h.update(name.encode() + b"\0" + (folder / name).read_bytes().replace(b"\r\n", b"\n") + b"\0")
     return h.hexdigest()
 
 

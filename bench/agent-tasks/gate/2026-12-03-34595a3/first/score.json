@@ -1,0 +1,580 @@
+{
+ "set_digest": "12bd5ff8a62fad328b7eb712a76cd9982a603ad076edfd09963a2cc2eb46b2f0",
+ "models": [
+  "claude-sonnet-5-5"
+ ],
+ "gate_run": true,
+ "median_share": 1.0,
+ "humemdb_versions": [
+  "0.2.0.dev0 (SQLite 3.54.1)"
+ ],
+ "setup_gaps": [],
+ "task_gate": "met",
+ "divergences": [],
+ "runs": {
+  "1": {
+   "passed": 100,
+   "total": 100,
+   "share": 1.0,
+   "counts": {
+    "pass": 100
+   },
+   "groups": {
+    "ability=abstention": {
+     "total": 4,
+     "passed": 4
+    },
+    "ability=add": {
+     "total": 12,
+     "passed": 12
+    },
+    "ability=delete": {
+     "total": 11,
+     "passed": 11
+    },
+    "ability=extraction": {
+     "total": 19,
+     "passed": 19
+    },
+    "ability=multi-session": {
+     "total": 16,
+     "passed": 16
+    },
+    "ability=temporal": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=update": {
+     "total": 21,
+     "passed": 21
+    },
+    "language=cypher": {
+     "total": 2,
+     "passed": 2
+    },
+    "language=sql": {
+     "total": 98,
+     "passed": 98
+    },
+    "op=read": {
+     "total": 65,
+     "passed": 65
+    },
+    "op=write": {
+     "total": 35,
+     "passed": 35
+    },
+    "schema=chat": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=facts": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=knowledge": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=store": {
+     "total": 25,
+     "passed": 25
+    },
+    "search=none": {
+     "total": 72,
+     "passed": 72
+    },
+    "search=text": {
+     "total": 14,
+     "passed": 14
+    },
+    "search=text+vector": {
+     "total": 3,
+     "passed": 3
+    },
+    "search=vector": {
+     "total": 11,
+     "passed": 11
+    }
+   },
+   "verdicts": {
+    "K01": "pass",
+    "K02": "pass",
+    "K03": "pass",
+    "K04": "pass",
+    "K05": "pass",
+    "K06": "pass",
+    "K07": "pass",
+    "K08": "pass",
+    "K09": "pass",
+    "K10": "pass",
+    "K11": "pass",
+    "K12": "pass",
+    "K13": "pass",
+    "K14": "pass",
+    "K15": "pass",
+    "K16": "pass",
+    "K17": "pass",
+    "K18": "pass",
+    "K19": "pass",
+    "K20": "pass",
+    "K21": "pass",
+    "K22": "pass",
+    "K23": "pass",
+    "K24": "pass",
+    "K25": "pass",
+    "F01": "pass",
+    "F02": "pass",
+    "F03": "pass",
+    "F04": "pass",
+    "F05": "pass",
+    "F06": "pass",
+    "F07": "pass",
+    "F08": "pass",
+    "F09": "pass",
+    "F10": "pass",
+    "F11": "pass",
+    "F12": "pass",
+    "F13": "pass",
+    "F14": "pass",
+    "F15": "pass",
+    "F16": "pass",
+    "F17": "pass",
+    "F18": "pass",
+    "F19": "pass",
+    "F20": "pass",
+    "F21": "pass",
+    "F22": "pass",
+    "F23": "pass",
+    "F24": "pass",
+    "F25": "pass",
+    "C01": "pass",
+    "C02": "pass",
+    "C03": "pass",
+    "C04": "pass",
+    "C05": "pass",
+    "C06": "pass",
+    "C07": "pass",
+    "C08": "pass",
+    "C09": "pass",
+    "C10": "pass",
+    "C11": "pass",
+    "C12": "pass",
+    "C13": "pass",
+    "C14": "pass",
+    "C15": "pass",
+    "C16": "pass",
+    "C17": "pass",
+    "C18": "pass",
+    "C19": "pass",
+    "C20": "pass",
+    "C21": "pass",
+    "C22": "pass",
+    "C23": "pass",
+    "C24": "pass",
+    "C25": "pass",
+    "M01": "pass",
+    "M02": "pass",
+    "M03": "pass",
+    "M04": "pass",
+    "M05": "pass",
+    "M06": "pass",
+    "M07": "pass",
+    "M08": "pass",
+    "M09": "pass",
+    "M10": "pass",
+    "M11": "pass",
+    "M12": "pass",
+    "M13": "pass",
+    "M14": "pass",
+    "M15": "pass",
+    "M16": "pass",
+    "M17": "pass",
+    "M18": "pass",
+    "M19": "pass",
+    "M20": "pass",
+    "M21": "pass",
+    "M22": "pass",
+    "M23": "pass",
+    "M24": "pass",
+    "M25": "pass"
+   }
+  },
+  "2": {
+   "passed": 100,
+   "total": 100,
+   "share": 1.0,
+   "counts": {
+    "pass": 100
+   },
+   "groups": {
+    "ability=abstention": {
+     "total": 4,
+     "passed": 4
+    },
+    "ability=add": {
+     "total": 12,
+     "passed": 12
+    },
+    "ability=delete": {
+     "total": 11,
+     "passed": 11
+    },
+    "ability=extraction": {
+     "total": 19,
+     "passed": 19
+    },
+    "ability=multi-session": {
+     "total": 16,
+     "passed": 16
+    },
+    "ability=temporal": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=update": {
+     "total": 21,
+     "passed": 21
+    },
+    "language=cypher": {
+     "total": 5,
+     "passed": 5
+    },
+    "language=sql": {
+     "total": 95,
+     "passed": 95
+    },
+    "op=read": {
+     "total": 65,
+     "passed": 65
+    },
+    "op=write": {
+     "total": 35,
+     "passed": 35
+    },
+    "schema=chat": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=facts": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=knowledge": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=store": {
+     "total": 25,
+     "passed": 25
+    },
+    "search=none": {
+     "total": 72,
+     "passed": 72
+    },
+    "search=text": {
+     "total": 14,
+     "passed": 14
+    },
+    "search=text+vector": {
+     "total": 3,
+     "passed": 3
+    },
+    "search=vector": {
+     "total": 11,
+     "passed": 11
+    }
+   },
+   "verdicts": {
+    "K01": "pass",
+    "K02": "pass",
+    "K03": "pass",
+    "K04": "pass",
+    "K05": "pass",
+    "K06": "pass",
+    "K07": "pass",
+    "K08": "pass",
+    "K09": "pass",
+    "K10": "pass",
+    "K11": "pass",
+    "K12": "pass",
+    "K13": "pass",
+    "K14": "pass",
+    "K15": "pass",
+    "K16": "pass",
+    "K17": "pass",
+    "K18": "pass",
+    "K19": "pass",
+    "K20": "pass",
+    "K21": "pass",
+    "K22": "pass",
+    "K23": "pass",
+    "K24": "pass",
+    "K25": "pass",
+    "F01": "pass",
+    "F02": "pass",
+    "F03": "pass",
+    "F04": "pass",
+    "F05": "pass",
+    "F06": "pass",
+    "F07": "pass",
+    "F08": "pass",
+    "F09": "pass",
+    "F10": "pass",
+    "F11": "pass",
+    "F12": "pass",
+    "F13": "pass",
+    "F14": "pass",
+    "F15": "pass",
+    "F16": "pass",
+    "F17": "pass",
+    "F18": "pass",
+    "F19": "pass",
+    "F20": "pass",
+    "F21": "pass",
+    "F22": "pass",
+    "F23": "pass",
+    "F24": "pass",
+    "F25": "pass",
+    "C01": "pass",
+    "C02": "pass",
+    "C03": "pass",
+    "C04": "pass",
+    "C05": "pass",
+    "C06": "pass",
+    "C07": "pass",
+    "C08": "pass",
+    "C09": "pass",
+    "C10": "pass",
+    "C11": "pass",
+    "C12": "pass",
+    "C13": "pass",
+    "C14": "pass",
+    "C15": "pass",
+    "C16": "pass",
+    "C17": "pass",
+    "C18": "pass",
+    "C19": "pass",
+    "C20": "pass",
+    "C21": "pass",
+    "C22": "pass",
+    "C23": "pass",
+    "C24": "pass",
+    "C25": "pass",
+    "M01": "pass",
+    "M02": "pass",
+    "M03": "pass",
+    "M04": "pass",
+    "M05": "pass",
+    "M06": "pass",
+    "M07": "pass",
+    "M08": "pass",
+    "M09": "pass",
+    "M10": "pass",
+    "M11": "pass",
+    "M12": "pass",
+    "M13": "pass",
+    "M14": "pass",
+    "M15": "pass",
+    "M16": "pass",
+    "M17": "pass",
+    "M18": "pass",
+    "M19": "pass",
+    "M20": "pass",
+    "M21": "pass",
+    "M22": "pass",
+    "M23": "pass",
+    "M24": "pass",
+    "M25": "pass"
+   }
+  },
+  "3": {
+   "passed": 100,
+   "total": 100,
+   "share": 1.0,
+   "counts": {
+    "pass": 100
+   },
+   "groups": {
+    "ability=abstention": {
+     "total": 4,
+     "passed": 4
+    },
+    "ability=add": {
+     "total": 12,
+     "passed": 12
+    },
+    "ability=delete": {
+     "total": 11,
+     "passed": 11
+    },
+    "ability=extraction": {
+     "total": 19,
+     "passed": 19
+    },
+    "ability=multi-session": {
+     "total": 16,
+     "passed": 16
+    },
+    "ability=temporal": {
+     "total": 17,
+     "passed": 17
+    },
+    "ability=update": {
+     "total": 21,
+     "passed": 21
+    },
+    "language=cypher": {
+     "total": 5,
+     "passed": 5
+    },
+    "language=sql": {
+     "total": 95,
+     "passed": 95
+    },
+    "op=read": {
+     "total": 65,
+     "passed": 65
+    },
+    "op=write": {
+     "total": 35,
+     "passed": 35
+    },
+    "schema=chat": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=facts": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=knowledge": {
+     "total": 25,
+     "passed": 25
+    },
+    "schema=store": {
+     "total": 25,
+     "passed": 25
+    },
+    "search=none": {
+     "total": 72,
+     "passed": 72
+    },
+    "search=text": {
+     "total": 14,
+     "passed": 14
+    },
+    "search=text+vector": {
+     "total": 3,
+     "passed": 3
+    },
+    "search=vector": {
+     "total": 11,
+     "passed": 11
+    }
+   },
+   "verdicts": {
+    "K01": "pass",
+    "K02": "pass",
+    "K03": "pass",
+    "K04": "pass",
+    "K05": "pass",
+    "K06": "pass",
+    "K07": "pass",
+    "K08": "pass",
+    "K09": "pass",
+    "K10": "pass",
+    "K11": "pass",
+    "K12": "pass",
+    "K13": "pass",
+    "K14": "pass",
+    "K15": "pass",
+    "K16": "pass",
+    "K17": "pass",
+    "K18": "pass",
+    "K19": "pass",
+    "K20": "pass",
+    "K21": "pass",
+    "K22": "pass",
+    "K23": "pass",
+    "K24": "pass",
+    "K25": "pass",
+    "F01": "pass",
+    "F02": "pass",
+    "F03": "pass",
+    "F04": "pass",
+    "F05": "pass",
+    "F06": "pass",
+    "F07": "pass",
+    "F08": "pass",
+    "F09": "pass",
+    "F10": "pass",
+    "F11": "pass",
+    "F12": "pass",
+    "F13": "pass",
+    "F14": "pass",
+    "F15": "pass",
+    "F16": "pass",
+    "F17": "pass",
+    "F18": "pass",
+    "F19": "pass",
+    "F20": "pass",
+    "F21": "pass",
+    "F22": "pass",
+    "F23": "pass",
+    "F24": "pass",
+    "F25": "pass",
+    "C01": "pass",
+    "C02": "pass",
+    "C03": "pass",
+    "C04": "pass",
+    "C05": "pass",
+    "C06": "pass",
+    "C07": "pass",
+    "C08": "pass",
+    "C09": "pass",
+    "C10": "pass",
+    "C11": "pass",
+    "C12": "pass",
+    "C13": "pass",
+    "C14": "pass",
+    "C15": "pass",
+    "C16": "pass",
+    "C17": "pass",
+    "C18": "pass",
+    "C19": "pass",
+    "C20": "pass",
+    "C21": "pass",
+    "C22": "pass",
+    "C23": "pass",
+    "C24": "pass",
+    "C25": "pass",
+    "M01": "pass",
+    "M02": "pass",
+    "M03": "pass",
+    "M04": "pass",
+    "M05": "pass",
+    "M06": "pass",
+    "M07": "pass",
+    "M08": "pass",
+    "M09": "pass",
+    "M10": "pass",
+    "M11": "pass",
+    "M12": "pass",
+    "M13": "pass",
+    "M14": "pass",
+    "M15": "pass",
+    "M16": "pass",
+    "M17": "pass",
+    "M18": "pass",
+    "M19": "pass",
+    "M20": "pass",
+    "M21": "pass",
+    "M22": "pass",
+    "M23": "pass",
+    "M24": "pass",
+    "M25": "pass"
+   }
+  }
+ }
+}

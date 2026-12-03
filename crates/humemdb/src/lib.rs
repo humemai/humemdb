@@ -1223,6 +1223,9 @@ struct Connection {
     foreign_keys: Cell<bool>,
     /// A write runs in a transaction of its own, which no later statement can add to.
     own_write: Cell<bool>,
+    /// The text of the last program-cache key made here, kept so that a call makes its key in
+    /// memory that is already there (#347).
+    key_buf: RefCell<String>,
 }
 
 /// The most statements that a connection keeps prepared: the size of the cache of Python's
@@ -1405,6 +1408,7 @@ impl Connection {
             writer,
             foreign_keys: Cell::new(true),
             own_write: Cell::new(false),
+            key_buf: RefCell::new(String::new()),
         })
     }
 
@@ -1708,16 +1712,20 @@ impl Connection {
         let program = match prior {
             Some((v, p)) if clean && v == version => p,
             _ if clean => {
-                let key = cache_key(query, params);
-                let cached = lock(&sh.programs).get(&key, version);
-                match cached {
-                    Some(p) => p,
-                    None => {
-                        let p = Arc::new(self.compile(sh, query, &types(), version, true)?);
-                        lock(&sh.programs).insert(&key, version, p.clone());
+                // the key is made in the connection's own buffer, taken out while it is used
+                let mut buf = self.key_buf.take();
+                let key = cache_key(query, params, &mut buf);
+                let cached = lock(&sh.programs).get(key, version);
+                let found = match cached {
+                    Some(p) => Ok(p),
+                    None => self.compile(sh, query, &types(), version, true).map(|p| {
+                        let p = Arc::new(p);
+                        lock(&sh.programs).insert(key, version, p.clone());
                         p
-                    }
-                }
+                    }),
+                };
+                self.key_buf.replace(buf);
+                found?
             }
             _ => {
                 lock(&sh.programs).bypass();
@@ -1919,16 +1927,14 @@ impl Connection {
     }
 
     /// The values of a run's parameters as the program binds them: the caller's, one clock
-    /// reading for a write that reads the time, and the temporal literals of the statement.
+    /// reading for a write that reads the time, and the temporal literals of the statement. The
+    /// caller's are not copied (#347): only what the runner fills itself is made here.
     fn collect_params<'a>(
         &self,
         program: &Program,
-        params: &'a [(&str, Value)],
-    ) -> Result<Vec<(String, std::borrow::Cow<'a, Value>)>> {
-        let mut params: Vec<(String, std::borrow::Cow<'a, Value>)> = params
-            .iter()
-            .map(|(n, v)| ((*n).to_owned(), value::bound(v)))
-            .collect();
+        params: &'a [(&'a str, Value)],
+    ) -> Result<Given<'a>> {
+        let mut filled: Vec<(String, Value)> = Vec::new();
         // `datetime()` and `timestamp()` of a write: one clock reading for the whole statement
         if program
             .parameters
@@ -1943,13 +1949,13 @@ impl Connection {
                     "the clock of SQLite is outside the years 0000 to 9999".into(),
                 ));
             };
-            params.push((
+            filled.push((
                 humemdb_cypher::temporal::NOW_DATETIME.to_owned(),
-                std::borrow::Cow::Owned(Value::DateTime(text)),
+                Value::DateTime(text),
             ));
-            params.push((
+            filled.push((
                 humemdb_cypher::temporal::NOW_TIMESTAMP.to_owned(),
-                std::borrow::Cow::Owned(Value::Integer(millis)),
+                Value::Integer(millis),
             ));
         }
         // `datetime('...')` and the like, written in the statement
@@ -1960,13 +1966,10 @@ impl Connection {
                 } else {
                     Value::DateTime(text.to_owned())
                 };
-                params.push((
-                    p.name.clone(),
-                    std::borrow::Cow::Owned(value::bound(&v).into_owned()),
-                ));
+                filled.push((p.name.clone(), value::bound(&v).into_owned()));
             }
         }
-        Ok(params)
+        Ok(Given { params, filled })
     }
 
     /// The number of rows that the filter inside a `SEARCH` selects, counted up to one more than
@@ -1985,17 +1988,12 @@ impl Connection {
     /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
     /// then the steps in order; a check that returns a row stops it with that row's error.
     fn run(&self, program: &Program, params: &[(&str, Value)]) -> Result<Rows> {
-        let params = self.collect_params(program, params)?;
-        let value = |name: &str| {
-            params
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, v)| v.as_ref())
-        };
+        let given = self.collect_params(program, params)?;
         for p in &program.parameters {
-            let Some(v) = value(&p.name) else {
+            let Some(v) = given.get(&p.name) else {
                 return Err(Error::ParameterMissing(p.name.clone()));
             };
+            let v = &*v;
             if let Some(check) = &p.check {
                 let value = match check {
                     ParameterCheck::NonNegativeInteger => match v {
@@ -2017,19 +2015,7 @@ impl Connection {
                 }
             }
         }
-        let binds = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<rusqlite::types::Value> {
-            binds
-                .iter()
-                .map(|b| {
-                    let v = value(&b.parameter).unwrap_or(&Value::Null);
-                    if b.json {
-                        rusqlite::types::Value::Text(value::json_text(v))
-                    } else {
-                        sql_value(v)
-                    }
-                })
-                .collect()
-        };
+        let binds = |b: &[humemdb_cypher::plan::Bind]| bind_values(&given, b);
         let mut rows = Vec::new();
         let mut counters = (program.access == Access::Write).then(Counters::default);
         let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
@@ -2039,7 +2025,7 @@ impl Connection {
             match step {
                 Step::Check { sql, binds: b } => {
                     let mut st = self.conn.prepare_cached(sql)?;
-                    let mut found = st.query(rusqlite::params_from_iter(binds(b)))?;
+                    let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     if let Some(r) = found.next()? {
                         let code: String = r.get(0)?;
                         let message: String = r.get(1)?;
@@ -2051,7 +2037,7 @@ impl Connection {
                         self.conn.execute_batch(sql)
                     } else {
                         self.conn
-                            .execute(sql, rusqlite::params_from_iter(binds(b)))
+                            .execute(sql, rusqlite::params_from_iter(bind_refs(&given, b)))
                             .map(drop)
                     };
                     if let Err(e) = done {
@@ -2073,27 +2059,32 @@ impl Connection {
                         _ => unreachable!("matched as a query or a choice"),
                     };
                     let mut st = self.conn.prepare_cached(sql)?;
-                    let mut found = st.query(rusqlite::params_from_iter(binds(b)))?;
+                    let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the
                     // same in every row, so it is parsed once
                     let mut labels: Option<(Vec<u8>, Arc<[String]>)> = None;
                     // the property names of each entity column, shared by every entity of it
-                    let names: Vec<Option<Arc<[String]>>> = program
-                        .columns
-                        .iter()
-                        .map(|c| {
-                            c.entity
-                                .as_ref()
-                                .map(|e| e.properties.iter().map(|(n, _)| n.clone()).collect())
-                        })
-                        .collect();
+                    let names: Vec<Option<Arc<[String]>>> =
+                        if program.columns.iter().any(|c| c.entity.is_some()) {
+                            program
+                                .columns
+                                .iter()
+                                .map(|c| {
+                                    c.entity.as_ref().map(|e| {
+                                        e.properties.iter().map(|(n, _)| n.clone()).collect()
+                                    })
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                     while let Some(r) = found.next()? {
                         let mut row = Vec::with_capacity(program.columns.len());
                         // a node or relationship column takes more than one SQL column
                         let mut at = 0;
-                        for (c, shared) in program.columns.iter().zip(&names) {
-                            match (&c.entity, shared) {
-                                (Some(entity), Some(shared)) => {
+                        for (i, c) in program.columns.iter().enumerate() {
+                            match (&c.entity, names.get(i)) {
+                                (Some(entity), Some(Some(shared))) => {
                                     row.push(read_entity(r, at, entity, shared, &mut labels)?);
                                     at += 1 + entity.properties.len();
                                 }
@@ -2181,18 +2172,38 @@ impl Connection {
     }
 }
 
+/// The values of a run's parameters by name: the caller's, which are read in place, and the few
+/// that the runner fills (a clock reading, the literals of the statement).
+struct Given<'a> {
+    params: &'a [(&'a str, Value)],
+    filled: Vec<(String, Value)>,
+}
+
+impl Given<'_> {
+    /// The value a name binds, as the program binds it: the first of the caller's, else a
+    /// filled one.
+    fn get(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {
+        match self.params.iter().find(|(n, _)| *n == name) {
+            Some((_, v)) => Some(value::bound(v)),
+            None => self
+                .filled
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| std::borrow::Cow::Borrowed(v)),
+        }
+    }
+}
+
 /// The values for the placeholders of a step, from the program's parameters.
 fn bind_values(
-    given: &[(String, std::borrow::Cow<'_, Value>)],
+    given: &Given<'_>,
     binds: &[humemdb_cypher::plan::Bind],
 ) -> Vec<rusqlite::types::Value> {
     binds
         .iter()
         .map(|b| {
-            let v = given
-                .iter()
-                .find(|(n, _)| *n == b.parameter)
-                .map_or(&Value::Null, |(_, v)| v.as_ref());
+            let v = given.get(&b.parameter);
+            let v = v.as_deref().unwrap_or(&Value::Null);
             if b.json {
                 rusqlite::types::Value::Text(value::json_text(v))
             } else {
@@ -2200,6 +2211,38 @@ fn bind_values(
             }
         })
         .collect()
+}
+
+/// [`bind_values`] for a statement that binds them at once: a scalar or a text is lent to
+/// SQLite as it is, where `bind_values` makes a copy of it first (#347).
+fn bind_refs<'g>(
+    given: &'g Given<'_>,
+    binds: &'g [humemdb_cypher::plan::Bind],
+) -> impl Iterator<Item = rusqlite::types::ToSqlOutput<'g>> {
+    use rusqlite::types::{ToSqlOutput, Value as S, ValueRef};
+    binds.iter().map(move |b| {
+        match given
+            .get(&b.parameter)
+            .unwrap_or(std::borrow::Cow::Borrowed(&Value::Null))
+        {
+            std::borrow::Cow::Borrowed(v) if !b.json => match v {
+                Value::Null => ToSqlOutput::Borrowed(ValueRef::Null),
+                Value::Boolean(x) => ToSqlOutput::Owned(S::Integer(i64::from(*x))),
+                Value::Integer(i) => ToSqlOutput::Owned(S::Integer(*i)),
+                Value::Real(f) => ToSqlOutput::Owned(S::Real(*f)),
+                Value::Text(t) | Value::Date(t) | Value::DateTime(t) => {
+                    ToSqlOutput::Borrowed(ValueRef::Text(t.as_bytes()))
+                }
+                Value::Blob(x) => ToSqlOutput::Borrowed(ValueRef::Blob(x)),
+                other => ToSqlOutput::Owned(sql_value(other)),
+            },
+            v => ToSqlOutput::Owned(if b.json {
+                S::Text(value::json_text(&v))
+            } else {
+                sql_value(&v)
+            }),
+        }
+    })
 }
 
 /// The error of a check that stopped a program: a refusal, or Neo4j's error.
@@ -2317,24 +2360,54 @@ fn value_type(v: &Value) -> Type {
 }
 
 /// The key of a compiled program in the cache: the statement, and the types of its values.
-fn cache_key<'a>(query: &'a str, params: &[(&str, Value)]) -> std::borrow::Cow<'a, str> {
-    use std::fmt::Write;
+///
+/// The key is the statement itself when there are no parameters, and otherwise it is written
+/// into `buf`, which is emptied first and keeps its memory for the next call (#347).
+fn cache_key<'a>(query: &'a str, params: &[(&str, Value)], buf: &'a mut String) -> &'a str {
     if params.is_empty() {
-        return std::borrow::Cow::Borrowed(query);
+        return query;
     }
+    buf.clear();
+    buf.push_str(query);
     // by name, as the map of types the program is compiled for: a name given twice counts once,
-    // with its last value
-    let mut by_name: Vec<(&str, &Value)> = params.iter().map(|(n, v)| (*n, v)).collect();
-    by_name.sort_by_key(|(n, _)| *n);
-    let mut key = String::with_capacity(query.len() + 16 * by_name.len());
-    key.push_str(query);
-    for (i, (name, v)) in by_name.iter().enumerate() {
-        if by_name.get(i + 1).is_some_and(|(next, _)| next == name) {
-            continue;
+    // with its last value. Names that are already in order and all different (one parameter
+    // always is) are written as they come, which is what almost every call passes.
+    if params.windows(2).all(|w| w[0].0 < w[1].0) {
+        for (name, v) in params {
+            push_key_part(buf, name, v);
         }
-        let _ = write!(key, "\0{name}:{:?}", value_type(v));
+    } else {
+        let mut by_name: Vec<(&str, &Value)> = params.iter().map(|(n, v)| (*n, v)).collect();
+        by_name.sort_by_key(|(n, _)| *n);
+        for (i, (name, v)) in by_name.iter().enumerate() {
+            if by_name.get(i + 1).is_some_and(|(next, _)| next == name) {
+                continue;
+            }
+            push_key_part(buf, name, v);
+        }
     }
-    std::borrow::Cow::Owned(key)
+    buf
+}
+
+/// One parameter of a program-cache key: its name and the name of its type as `Type`'s `Debug`
+/// writes it, which a scalar gets without the formatter.
+fn push_key_part(key: &mut String, name: &str, v: &Value) {
+    use std::fmt::Write;
+    key.push('\0');
+    key.push_str(name);
+    key.push(':');
+    match v {
+        Value::Null => key.push_str("Null"),
+        Value::Boolean(_) => key.push_str("Boolean"),
+        Value::Integer(_) => key.push_str("Integer"),
+        Value::Real(_) => key.push_str("Float"),
+        Value::Text(_) => key.push_str("String"),
+        Value::Blob(_) => key.push_str("Bytes"),
+        Value::Date(_) => key.push_str("Date"),
+        _ => {
+            let _ = write!(key, "{:?}", value_type(v));
+        }
+    }
 }
 
 fn sql_value(v: &Value) -> rusqlite::types::Value {
@@ -2534,5 +2607,123 @@ mod tests {
         assert_eq!(sql_kind("insert into t values (1)"), Kind::Change);
         assert_eq!(sql_kind("PRAGMA user_version"), Kind::Other);
         assert_eq!(sql_kind("-- select\nselect 1"), Kind::Other);
+    }
+}
+
+#[cfg(test)]
+mod key_and_bind_tests {
+    use super::{Given, Value, bind_refs, bind_values, cache_key, value_type};
+    use humemdb_cypher::plan::Bind;
+    use rusqlite::types::{ToSqlOutput, ValueRef};
+    use std::collections::BTreeMap;
+
+    /// The key as it was made before #347: sorted by name, the last of a repeated name, the
+    /// types written by `Debug`.
+    fn reference(query: &str, params: &[(&str, Value)]) -> String {
+        use std::fmt::Write;
+        if params.is_empty() {
+            return query.to_owned();
+        }
+        let mut by_name: Vec<(&str, &Value)> = params.iter().map(|(n, v)| (*n, v)).collect();
+        by_name.sort_by_key(|(n, _)| *n);
+        let mut key = String::from(query);
+        for (i, (name, v)) in by_name.iter().enumerate() {
+            if by_name.get(i + 1).is_some_and(|(next, _)| next == name) {
+                continue;
+            }
+            let _ = write!(key, "\0{name}:{:?}", value_type(v));
+        }
+        key
+    }
+
+    fn samples() -> Vec<Value> {
+        vec![
+            Value::Null,
+            Value::Boolean(true),
+            Value::Integer(3),
+            Value::Real(0.5),
+            Value::Text("x".into()),
+            Value::Blob(vec![1, 2]),
+            Value::List(vec![Value::Integer(1), Value::Real(2.0)]),
+            Value::List(vec![]),
+            Value::Map(BTreeMap::from([("k".to_owned(), Value::Integer(1))])),
+            Value::Date("2026-01-31".into()),
+            Value::DateTime("2026-01-31T09:30:00Z".into()),
+            Value::DateTime("2026-01-31T09:30:00".into()),
+        ]
+    }
+
+    #[test]
+    fn the_cache_key_is_what_it_was_before_the_buffer() {
+        let mut buf = String::from("left over from another call");
+        let values = samples();
+        for a in &values {
+            for b in &values {
+                for params in [
+                    vec![],
+                    vec![("a", a.clone())],
+                    vec![("a", a.clone()), ("b", b.clone())],
+                    vec![("b", b.clone()), ("a", a.clone())],
+                    vec![("a", a.clone()), ("a", b.clone())],
+                    vec![("b", a.clone()), ("a", b.clone()), ("b", b.clone())],
+                    vec![("a", a.clone()), ("ab", b.clone()), ("b", a.clone())],
+                ] {
+                    assert_eq!(
+                        cache_key("MATCH (n) RETURN $a", &params, &mut buf),
+                        reference("MATCH (n) RETURN $a", &params),
+                        "{params:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn binds_lent_to_sqlite_are_the_values_that_binds_copied() {
+        let params: Vec<(&str, Value)> = samples()
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (
+                    [
+                        "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11",
+                    ][i],
+                    v,
+                )
+            })
+            .collect();
+        let filled = vec![("f".to_owned(), Value::Text("filled".into()))];
+        let given = Given {
+            params: &params,
+            filled,
+        };
+        let mut binds: Vec<Bind> = Vec::new();
+        for name in [
+            "p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10", "p11", "f", "none",
+        ] {
+            for json in [false, true] {
+                binds.push(Bind {
+                    parameter: name.to_owned(),
+                    json,
+                });
+            }
+        }
+        let copied = bind_values(&given, &binds);
+        let lent: Vec<_> = bind_refs(&given, &binds).collect();
+        assert_eq!(copied.len(), lent.len());
+        for ((c, l), b) in copied.iter().zip(lent).zip(&binds) {
+            let l = match l {
+                ToSqlOutput::Borrowed(ValueRef::Null) => rusqlite::types::Value::Null,
+                ToSqlOutput::Borrowed(ValueRef::Text(t)) => {
+                    rusqlite::types::Value::Text(String::from_utf8(t.to_vec()).unwrap())
+                }
+                ToSqlOutput::Borrowed(ValueRef::Blob(x)) => {
+                    rusqlite::types::Value::Blob(x.to_vec())
+                }
+                ToSqlOutput::Owned(v) => v,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(*c, l, "{b:?}");
+        }
     }
 }

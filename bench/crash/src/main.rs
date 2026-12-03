@@ -43,6 +43,7 @@ fn worker_main(args: &[String]) -> Result<ExitCode, String> {
         seed,
         stop,
         max,
+        keep_going: false,
     })?;
     Ok(ExitCode::SUCCESS)
 }

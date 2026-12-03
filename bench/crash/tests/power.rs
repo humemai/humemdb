@@ -24,6 +24,7 @@ fn run_worker(dir: &std::path::Path, seed: u64) -> Result<(), String> {
         seed,
         stop: None,
         max: COMMITS,
+        keep_going: false,
     };
     // a thread, so that a panic is a result and not the end of the test
     std::thread::spawn(move || worker(&args))

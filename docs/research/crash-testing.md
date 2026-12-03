@@ -112,10 +112,15 @@ To show that the checks bite, a second test turns on a disk that reports a sync 
 
 Result, 2026-12-03: 3 seeds of 2,000 runs (5,999 of the 6,000 reached their cut; every run is cut at a random one of the roughly 410 writes, syncs, and truncations of 20 commits, with a checkpoint among them), 0 broken invariants: no acknowledged commit was lost, no file failed `integrity_check`, no transaction was partly present, and the full-text and vector indexes agreed with the rows after every cut. 0 bugs found.
 
+### I/O errors
+
+The same shim can fail an operation and let the process live (`cut::fail`): from the nth write, sync, or truncation of the database file or the log, `count` operations (1, or up to 6 in a row, a disk that goes away and comes back) return an I/O error, and a failing write has written nothing or, half of the runs, its first half. The worker (`keep_going`) does not stop at a failed commit or checkpoint: it counts the failure, reads the ledger and the rows again through the same `Database` handle, and carries on with the next commit. A handle whose view differs from the file then fails at once, because the next commit asserts on the rows it expects. Half of the runs end in a power cut with the error's leavings in the files. After each run, `check`: the failed commit may be present (the one in flight) or absent, every acknowledged one is present, no transaction is partly present, the indexes agree.
+
+Result, 2026-12-03: 3 seeds of 2,000 runs, each with an error somewhere in 20 commits (10,798 commits or checkpoints reported failed, 3,000 runs followed by a power cut), 0 broken invariants. 0 bugs found. The test is `bench/crash/tests/errors.rs`; the nightly job runs it with the power cuts.
+
 ## Not done yet
 
 - **Named points inside the crate.** `write.after_commit` as the crate sees it (after `COMMIT`, before `transaction` returns) and `checkpoint.mid` are reached by timing only (`kill.commit` and `kill.checkpoint` above). A build-time feature of `humemdb` that aborts at a named point, as planned, would make them exact.
-- **I/O errors.** A failing `xWrite` or `xSync` that the process survives (a power cut ends the run; an error does not), and what the same `Database` does after it.
 - **Disk full: done** (#158). `crates/humemdb/tests/faults.rs` caps the file with `PRAGMA max_page_count` (no root, no special file system) and writes until SQLite answers "database or disk is full": the failed block is rolled back whole (a total that the ledger must equal), the error says why, the writer goes on, `integrity_check` passes, and after the cap is lifted a full-text and a vector index hold exactly the documents of their table, also after a reopen. Two tests, 0 bugs found.
 - **The other faults** in the table above (damaged files, a restored backup, an outside writer, a second process), and the cases from later notes in [#18](https://github.com/humemai/humemdb/issues/18): Litestream beside the library, `INSERT OR REPLACE` with recursive triggers off, a reused row id, deletes with foreign keys off, and a failed batch that half commits.
 - **Derived state outside the transaction.** I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` points wait for the DuckDB copy of M5.

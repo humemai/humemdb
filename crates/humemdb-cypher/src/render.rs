@@ -217,11 +217,41 @@ impl Renderer {
         }
         let mut used = vec![false; items.len()];
         let (mut group, mut order) = (Vec::new(), Vec::new());
-        for (k, desc) in keys {
-            let i = items.iter().position(|(e, n)| match k {
+        let column = |k: &SExpr| {
+            items.iter().position(|(e, n)| match k {
                 SExpr::Out(o) => o == n,
                 k => k == e,
-            })?;
+            })
+        };
+        for (k, desc) in keys {
+            // the rank of a column's type, which a column of numbers that may hold text sorts by
+            // before the column itself (#316): a function of the column, so it adds no group
+            if let SExpr::Case {
+                subject: Some(subject),
+                branches,
+                otherwise,
+            } = k
+                && let SExpr::Call(SqlFn::TypeOf, args) = subject.as_ref()
+                && let [inner] = args.as_slice()
+                && let Some(i) = column(inner)
+            {
+                let rank = SExpr::Case {
+                    subject: Some(Box::new(SExpr::Call(
+                        SqlFn::TypeOf,
+                        vec![items[i].0.clone()],
+                    ))),
+                    branches: branches.clone(),
+                    otherwise: otherwise.clone(),
+                };
+                let e = self.expr(&rank);
+                let dir = if *desc { " DESC" } else { "" };
+                group.push(format!("({e} IS NULL)"));
+                group.push(e.clone());
+                order.push(format!("({e} IS NULL){dir}"));
+                order.push(format!("{e}{dir}"));
+                continue;
+            }
+            let i = column(k)?;
             if used[i] {
                 // a key sorted on already decides nothing more
                 continue;
@@ -994,6 +1024,23 @@ mod tests {
         // a literal column keeps DISTINCT, since GROUP BY would read it as a column number
         let s = sql("MATCH (p:Person) RETURN DISTINCT 1 AS one, p.name AS n ORDER BY n");
         assert!(s.contains("SELECT DISTINCT"), "{s}");
+    }
+
+    #[test]
+    fn distinct_under_order_by_of_a_column_of_numbers_stays_one_group_by() {
+        // the column may hold text, so the sort starts with the rank of its type (#316); that
+        // rank is a function of the column and must not bring back a second sort after DISTINCT
+        let s = sql("MATCH (p:Person) RETURN DISTINCT p.age AS a ORDER BY a");
+        assert!(!s.contains("DISTINCT"), "{s}");
+        let (group, order) = s
+            .split_once(" GROUP BY ")
+            .unwrap()
+            .1
+            .split_once(" ORDER BY ")
+            .unwrap();
+        // the rank and its null test, then the column and its null test, in both
+        assert_eq!(group.matches("typeof(").count(), 2, "{s}");
+        assert_eq!(order.matches("typeof(").count(), 2, "{s}");
     }
 
     #[test]

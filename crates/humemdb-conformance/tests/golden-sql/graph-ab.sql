@@ -242,7 +242,7 @@ SELECT "m17"."c8" AS "c18" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FRO
 
 -- case hunt2.distinct_order_limit (fixture toy)
 -- query
-SELECT DISTINCT "m18"."c12" AS "c19" FROM (SELECT "r17"."b" AS "c12" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL))) AS "m18" ORDER BY CASE typeof("c19") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC NULLS FIRST, "c19" DESC NULLS FIRST LIMIT 2;
+SELECT "m18"."c12" AS "c19" FROM (SELECT "r17"."b" AS "c12" FROM "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL))) AS "m18" GROUP BY (CASE typeof("m18"."c12") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END IS NULL), CASE typeof("m18"."c12") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END, ("m18"."c12" IS NULL), "m18"."c12" ORDER BY (CASE typeof("m18"."c12") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END IS NULL) DESC, CASE typeof("m18"."c12") WHEN 'text' THEN 0 WHEN 'integer' THEN 1 WHEN 'real' THEN 1 END DESC, ("m18"."c12" IS NULL) DESC, "m18"."c12" DESC LIMIT 2;
 
 -- case hunt2.agg_skip (fixture toy)
 -- query

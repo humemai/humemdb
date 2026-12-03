@@ -119,3 +119,23 @@ conn.close()
 ```
 
 A cursor and a Cypher result are also Arrow streams (the Arrow PyCapsule interface), so libraries such as pyarrow and Polars can read them. Neither is a dependency of HumemDB.
+
+## From a shell
+
+`humemdb` is also a command, and `python -m humemdb` the same, for a shell that has no Python session of its own, such as an agent's. It runs one statement on a file and prints each row as one JSON object on a line. `--cypher` says the statement is Cypher, `--param` gives a parameter (`NAME=VALUE` for `$NAME` in Cypher, the values in order for the `?` marks of SQL; a value is JSON when it parses and text otherwise), `-` reads the statement from standard input, and an error goes to standard error with exit status 1.
+
+```python
+import subprocess
+import sys
+
+run = subprocess.run(
+    [sys.executable, "-m", "humemdb", "memory.db", "SELECT count(*) AS n FROM knows"],
+    capture_output=True,
+    text=True,
+)
+print(run.stdout, end="")
+```
+
+```text
+{"n": 1}
+```

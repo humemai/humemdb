@@ -64,12 +64,15 @@ def connect(
     readers: int | None = None,
     cache_entries: int | None = None,
     mapping: Mapping[str, Any] | None = None,
+    durability: Literal["strict", "relaxed"] | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:".
 
     Connecting again to a file open in this process shares its database. `readers` is the most
     read-only connections beside the writer (4), `cache_entries` the most compiled Cypher
-    programs kept (256), and `mapping` declares node and relationship sources in place of the
+    programs kept (256), `durability` what a commit promises for a file after a power cut:
+    "strict" (the default; the log is on the device when the commit returns) or "relaxed" (a power
+    cut may lose the newest commits, never corrupts the file; a process crash loses none), and `mapping` declares node and relationship sources in place of the
     inferred mapping (unstable): {"nodes": [{"table": "event", "labels": ["Event"],
     "key": ["id"], "properties": {"name": "string", "day": "date", "at": "datetime"}}],
     "relationships": [{"type": "FOLLOWS", "table": "follows", "key": ["src", "dst"],
@@ -90,7 +93,10 @@ class Connection:
     def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[Param]]) -> Cursor:
         """Run the statement once per parameter sequence, all in one transaction."""
     def executescript(self, sql_script: str) -> Cursor:
-        """Inside a block, a script with a transaction statement raises ProgrammingError."""
+        """Outside a block, a script of several statements is one transaction: a failure leaves none
+        of the statements before it, unless it controls transactions itself (BEGIN, COMMIT,
+        SAVEPOINT) or has a VACUUM, PRAGMA, or ATTACH, which end the transaction first. Inside a
+        block, a script with a transaction statement raises ProgrammingError."""
     def commit(self) -> None:
         """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
     def rollback(self) -> None:

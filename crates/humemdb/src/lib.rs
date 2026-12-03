@@ -153,6 +153,46 @@ pub struct Options {
     /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
     /// [`Database::enable_checksums`].
     pub checksums: bool,
+    /// What a commit promises on a file after a power cut ([`Durability`]); strict by default
+    /// (#17). A database in memory has no file to lose.
+    pub durability: Durability,
+}
+
+/// What a commit promises about a power cut or an operating system crash, the two classes of
+/// MMDBBench (#17). A process crash loses no acknowledged commit in either class: the write-ahead
+/// log is in the operating system's cache by then. A reader sees the same rows in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Durability {
+    /// `synchronous=FULL`, and `fullfsync=ON` on macOS: a commit returns after the log is on the
+    /// device, so nothing acknowledged is lost as far as the device honours the sync. About 1
+    /// sync per commit; the median commit took 0.2 to 0.3 ms on a runner disk (#17).
+    #[default]
+    Strict,
+    /// `synchronous=NORMAL`: the log is synced at a checkpoint and not at each commit, so a power
+    /// cut may lose the newest commits, and the file is never corrupt by it. The median commit
+    /// took 0.011 ms on the same disk (#17).
+    Relaxed,
+}
+
+impl Durability {
+    /// `"strict"` or `"relaxed"`, as the Python binding writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Durability::Strict => "strict",
+            Durability::Relaxed => "relaxed",
+        }
+    }
+
+    /// The SQLite statements that set it on a connection to a file.
+    fn pragmas(self) -> &'static str {
+        match self {
+            Durability::Strict if cfg!(target_os = "macos") => {
+                "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON"
+            }
+            Durability::Strict => "PRAGMA synchronous = FULL",
+            Durability::Relaxed => "PRAGMA synchronous = NORMAL",
+        }
+    }
 }
 
 impl Default for Options {
@@ -164,6 +204,7 @@ impl Default for Options {
             progress: None,
             search_scan_up_to: humemdb_cypher::Options::default().search_scan_up_to,
             checksums: true,
+            durability: Durability::Strict,
         }
     }
 }
@@ -181,6 +222,13 @@ impl Options {
     #[must_use]
     pub fn with_checksums(mut self, on: bool) -> Options {
         self.checksums = on;
+        self
+    }
+
+    /// These options, with this durability class for a file ([`Durability`]).
+    #[must_use]
+    pub fn with_durability(mut self, durability: Durability) -> Options {
+        self.durability = durability;
         self
     }
 
@@ -405,7 +453,7 @@ impl Database {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let keep = open_sqlite(&target, false, false)?;
+        let keep = open_sqlite(&target, false, false, Durability::default())?;
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer()?);
         Ok(db)
@@ -427,8 +475,20 @@ impl Database {
                 search_scan_up_to: options.search_scan_up_to,
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
-                writer: Pool::new(1, false, options.progress.clone(), options.checksums),
-                readers: Pool::new(readers, true, options.progress, options.checksums),
+                writer: Pool::new(
+                    1,
+                    false,
+                    options.progress.clone(),
+                    options.checksums,
+                    options.durability,
+                ),
+                readers: Pool::new(
+                    readers,
+                    true,
+                    options.progress,
+                    options.checksums,
+                    options.durability,
+                ),
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
                 foreign_keys: AtomicBool::new(true),
@@ -915,6 +975,7 @@ struct Pool {
     progress: Option<Progress>,
     /// A new file gets page checksums.
     checksums: bool,
+    durability: Durability,
 }
 
 struct Idle {
@@ -929,7 +990,13 @@ struct Idle {
 }
 
 impl Pool {
-    fn new(max: usize, readonly: bool, progress: Option<Progress>, checksums: bool) -> Pool {
+    fn new(
+        max: usize,
+        readonly: bool,
+        progress: Option<Progress>,
+        checksums: bool,
+        durability: Durability,
+    ) -> Pool {
         Pool {
             idle: Mutex::new(Idle {
                 conns: Vec::new(),
@@ -942,6 +1009,7 @@ impl Pool {
             seen: (!readonly).then(Arc::default),
             progress,
             checksums,
+            durability,
         }
     }
 
@@ -987,6 +1055,7 @@ impl Pool {
                     self.seen.clone(),
                     self.progress.as_ref(),
                     self.checksums,
+                    self.durability,
                 ) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
@@ -1285,7 +1354,12 @@ fn set_lookaside(conn: &rusqlite::Connection) {
     }
 }
 
-fn open_sqlite(target: &str, file: bool, checksums: bool) -> Result<rusqlite::Connection> {
+fn open_sqlite(
+    target: &str,
+    file: bool,
+    checksums: bool,
+    durability: Durability,
+) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
     if file {
         register_cksumvfs()?;
@@ -1330,8 +1404,83 @@ fn open_sqlite(target: &str, file: bool, checksums: bool) -> Result<rusqlite::Co
                 "{target}: the journal mode is {mode}, and HumemDB needs WAL"
             )));
         }
+        // set on every connection, since SQLite keeps it per connection and its own default
+        // depends on how it was built
+        conn.execute_batch(durability.pragmas())?;
     }
     Ok(conn)
+}
+
+/// The statements of a text, each with its closing semicolon, cut where SQLite says that a
+/// statement is complete (`sqlite3_complete`, which knows that a trigger's body has semicolons
+/// inside). A tail that is not complete (a syntax error, or no semicolon) stays one part for
+/// SQLite to run and refuse.
+fn statements_of(sql: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (i, c) in sql.char_indices() {
+        if c != ';' {
+            continue;
+        }
+        let part = &sql[start..=i];
+        if is_complete(part) {
+            parts.push(part);
+            start = i + 1;
+        }
+    }
+    if !sql[start..].trim().is_empty() {
+        parts.push(&sql[start..]);
+    }
+    // a part of comments and blanks only is not a statement
+    parts.retain(|p| first_word(p).is_some());
+    parts
+}
+
+fn is_complete(text: &str) -> bool {
+    match std::ffi::CString::new(text) {
+        // SAFETY: a NUL-terminated string that outlives the call
+        Ok(c) => unsafe { rusqlite::ffi::sqlite3_complete(c.as_ptr()) != 0 },
+        Err(_) => false,
+    }
+}
+
+/// The first word of a statement, in upper case, after blanks and comments.
+fn first_word(part: &str) -> Option<String> {
+    let mut rest = part;
+    loop {
+        rest = rest.trim_start();
+        if let Some(r) = rest.strip_prefix("--") {
+            rest = r.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(r) = rest.strip_prefix("/*") {
+            rest = r.split_once("*/").map_or("", |(_, tail)| tail);
+        } else {
+            break;
+        }
+    }
+    let word: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    (!word.is_empty()).then(|| word.to_ascii_uppercase())
+}
+
+/// Whether a statement controls transactions, or is one that SQLite refuses inside one.
+fn controls_transactions(part: &str) -> bool {
+    matches!(
+        first_word(part).as_deref(),
+        Some(
+            "BEGIN"
+                | "COMMIT"
+                | "END"
+                | "ROLLBACK"
+                | "SAVEPOINT"
+                | "RELEASE"
+                | "VACUUM"
+                | "PRAGMA"
+                | "ATTACH"
+                | "DETACH"
+        )
+    )
 }
 
 /// The declared type of each column of a prepared statement. Reading them costs about 70 ns a
@@ -1554,8 +1703,9 @@ impl Connection {
         seen: Option<Arc<Seen>>,
         progress: Option<&Progress>,
         checksums: bool,
+        durability: Durability,
     ) -> Result<Connection> {
-        let mut conn = open_sqlite(target, file, checksums)?;
+        let mut conn = open_sqlite(target, file, checksums, durability)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
@@ -1642,8 +1792,48 @@ impl Connection {
             .map_err(|e| self.sql_error(e))
     }
 
+    /// Run the statements of `sql`. Outside a transaction, a text of several statements is one
+    /// transaction, so that a failure leaves none of the statements before it (#12); SQLite alone
+    /// would commit each as it ran. The statements of the text that control transactions
+    /// (`BEGIN`, `COMMIT`, `SAVEPOINT`, ...) or that SQLite refuses inside one (`VACUUM`,
+    /// `PRAGMA`, `ATTACH`) are not wrapped: the run before one commits, and the rest runs as
+    /// SQLite runs it. Inside a transaction the text runs in it.
     fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.conn.execute_batch(sql).map_err(|e| self.sql_error(e))
+        let parts = if self.conn.is_autocommit() {
+            statements_of(sql)
+        } else {
+            Vec::new()
+        };
+        if parts.len() < 2 {
+            return self.conn.execute_batch(sql).map_err(|e| self.sql_error(e));
+        }
+        let mut open = false;
+        let mut run = || -> rusqlite::Result<()> {
+            for part in &parts {
+                if controls_transactions(part) {
+                    if open {
+                        open = false;
+                        self.conn.execute_batch("COMMIT")?;
+                    }
+                } else if !open && self.conn.is_autocommit() {
+                    self.conn.execute_batch("BEGIN IMMEDIATE")?;
+                    open = true;
+                }
+                self.conn.execute_batch(part)?;
+            }
+            if open {
+                open = false;
+                self.conn.execute_batch("COMMIT")?;
+            }
+            Ok(())
+        };
+        run().map_err(|e| {
+            if !self.conn.is_autocommit() && open {
+                // SQLite rolls some failures back by itself; the rollback of the rest is ours
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
+            self.sql_error(e)
+        })
     }
 
     /// Prepare `sql` through the connection's statement cache, as `sqlite3` and `apsw` do: parsing
@@ -2764,6 +2954,77 @@ fn notice(n: &Notice) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{Database, Value, controls_transactions, first_word, statements_of};
+
+    #[test]
+    fn a_text_is_cut_into_its_statements_where_sqlite_says_they_end() {
+        let text = "CREATE TABLE t(a); -- one; two\n INSERT INTO t VALUES ('x;y'); \
+                    CREATE TRIGGER g AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t WHERE 0; END; \
+                    /* c; */ SELECT 1";
+        let parts = statements_of(text);
+        assert_eq!(parts.len(), 4, "{parts:?}");
+        assert!(parts[1].contains("'x;y'"));
+        assert!(parts[2].starts_with(" CREATE TRIGGER") && parts[2].ends_with("END;"));
+        assert_eq!(parts[3].trim(), "/* c; */ SELECT 1");
+        // a text with only comments and blanks after the last semicolon is no statement
+        assert_eq!(statements_of("SELECT 1; -- done\n").len(), 1);
+        assert_eq!(
+            first_word(" /* a */ -- b\n begin immediate").as_deref(),
+            Some("BEGIN")
+        );
+        assert!(controls_transactions("COMMIT;") && controls_transactions("vacuum;"));
+        assert!(!controls_transactions(
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
+        ));
+    }
+
+    #[test]
+    fn a_batch_is_one_transaction_unless_it_controls_transactions_itself() {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+            .unwrap();
+        // fails at the second statement: the first is not kept
+        assert!(
+            db.execute_batch("INSERT INTO t VALUES (1); INSERT INTO t VALUES (1)")
+                .is_err()
+        );
+        assert_eq!(
+            db.query("SELECT count(*) FROM t", &[]).unwrap().rows[0][0],
+            Value::Integer(0)
+        );
+        // a trigger's body has semicolons, and the text is still one transaction
+        assert!(db
+            .execute_batch(
+                "CREATE TRIGGER g AFTER INSERT ON t BEGIN INSERT INTO t VALUES (new.id + 100); END; \
+                 INSERT INTO t VALUES (1); INSERT INTO t VALUES (1)"
+            )
+            .is_err());
+        assert_eq!(
+            db.query("SELECT count(*) FROM sqlite_master WHERE name = 'g'", &[])
+                .unwrap()
+                .rows[0][0],
+            Value::Integer(0)
+        );
+        // a text that has its own transaction runs as it always did
+        db.execute_batch("BEGIN; INSERT INTO t VALUES (7); COMMIT; INSERT INTO t VALUES (8)")
+            .unwrap();
+        assert_eq!(
+            db.query("SELECT count(*) FROM t", &[]).unwrap().rows[0][0],
+            Value::Integer(2)
+        );
+        // a statement before a transaction of the text commits when that one begins
+        let failed =
+            db.execute_batch("INSERT INTO t VALUES (9); BEGIN; INSERT INTO t VALUES (9); COMMIT");
+        assert!(failed.is_err());
+        db.execute_batch("ROLLBACK").unwrap_or(());
+        assert_eq!(
+            db.query("SELECT count(*) FROM t WHERE id = 9", &[])
+                .unwrap()
+                .rows[0][0],
+            Value::Integer(1)
+        );
+    }
+
     use super::{Kind, sql_kind};
 
     /// The first word of the text, as it was read before `sql_kind` (#161): one scan for each

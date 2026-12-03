@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use humemdb::{CellRef, Database, Mapping, Options, OwnedTransaction, Row, Rows, Type, Value};
+use humemdb::{
+    CellRef, Database, Durability, Mapping, Options, OwnedTransaction, Row, Rows, Type, Value,
+};
 use humemdb_cypher::mapping::{
     End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
 };
@@ -184,6 +186,7 @@ struct Opened {
     readers: usize,
     cache_entries: usize,
     mapping: Option<Mapping>,
+    durability: Durability,
 }
 
 /// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
@@ -978,16 +981,28 @@ fn declared<'py>(m: &Bound<'py, PyAny>) -> PyResult<Mapping> {
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, mapping=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, mapping=None, durability=None))]
 fn connect(
     py: Python<'_>,
     database: PathBuf,
     readers: Option<usize>,
     cache_entries: Option<usize>,
     mapping: Option<&Bound<'_, PyAny>>,
+    durability: Option<&str>,
 ) -> PyResult<Connection> {
     let mapping = mapping.map(declared).transpose()?;
+    let durability = durability
+        .map(|d| match d {
+            "strict" => Ok(Durability::Strict),
+            "relaxed" => Ok(Durability::Relaxed),
+            other => Err(ProgrammingError::new_err(format!(
+                "durability={other:?}: write \"strict\" (the default: a commit returns after the log is on \
+                 the device) or \"relaxed\" (a power cut may lose the newest commits)"
+            ))),
+        })
+        .transpose()?;
     let mut options = Options::default();
+    options.durability = durability.unwrap_or(options.durability);
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
     options.mapping = mapping.clone();
@@ -1002,6 +1017,7 @@ fn connect(
         readers: options.readers,
         cache_entries: options.cache_entries,
         mapping: mapping.clone(),
+        durability: options.durability,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1034,15 +1050,17 @@ fn connect(
         if let Some(opened) = found {
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
+                || durability.is_some_and(|d| d != opened.durability)
                 || (mapping.is_some() && mapping != opened.mapping);
             if differs {
                 return Err(Err(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, mapping {}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, mapping {}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
+                    opened.durability.name(),
                     if opened.mapping.is_some() {
                         "declared"
                     } else {

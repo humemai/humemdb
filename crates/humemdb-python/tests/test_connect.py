@@ -289,3 +289,43 @@ def test_the_version_is_the_one_of_pyproject_and_a_name_the_release_job_takes():
     # a tag is the version, bare: scripts/check-release-tag.sh holds the same rule
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+|\.post[1-9][0-9]*)?", version)
 
+
+
+def test_a_file_is_strict_unless_it_is_asked_to_be_relaxed(path):
+    # SQLite's numbers: 2 is FULL, 1 is NORMAL
+    strict = humemdb.connect(path)
+    assert strict.execute("PRAGMA synchronous").fetchone() == (2,)
+    with pytest.raises(humemdb.ProgrammingError, match="other options"):
+        humemdb.connect(path, durability="relaxed")
+    strict.close()
+    relaxed = humemdb.connect(path, durability="relaxed")
+    assert relaxed.execute("PRAGMA synchronous").fetchone() == (1,)
+    relaxed.close()
+    with pytest.raises(humemdb.ProgrammingError, match='"strict"'):
+        humemdb.connect(path, durability="fast")
+
+
+def test_the_command_line_runs_sql_and_cypher_and_prints_json_lines(path):
+    import json
+    import subprocess
+    import sys
+
+    def run(*args, stdin=None):
+        return subprocess.run(
+            [sys.executable, "-m", "humemdb", str(path), *args],
+            input=stdin,
+            capture_output=True,
+            text=True,
+        )
+
+    assert run("CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT)").stdout.strip() == '{"changed": 0}'
+    assert run("INSERT INTO note VALUES (?, ?)", "-p", "1", "-p", "hello").stdout.strip() == '{"changed": 1}'
+    out = run("SELECT id, body FROM note WHERE id = ?", "-p", "1")
+    assert [json.loads(line) for line in out.stdout.splitlines()] == [{"id": 1, "body": "hello"}]
+    out = run("--cypher", "MATCH (n:note {id: $id}) RETURN n.body AS body", "-p", "id=1")
+    assert [json.loads(line) for line in out.stdout.splitlines()] == [{"body": "hello"}]
+    out = run("-", stdin="SELECT count(*) AS n FROM note")
+    assert json.loads(out.stdout) == {"n": 1}
+    # an error names the fix, goes to standard error, and ends with status 1
+    out = run("SELECT * FROM nothing")
+    assert out.returncode == 1 and out.stdout == "" and out.stderr.startswith("humemdb: ")

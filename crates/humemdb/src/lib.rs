@@ -1492,8 +1492,8 @@ fn declared(st: &rusqlite::Statement<'_>) -> Vec<Option<String>> {
 }
 
 /// The rows of a prepared query, as SQLite stored them.
-fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
-    let columns: Arc<[String]> = st.column_names().map(str::to_owned).collect();
+fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
+    let columns = st.column_names();
     let n = columns.len();
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Rows::with_columns(columns);

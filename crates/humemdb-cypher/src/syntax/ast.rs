@@ -109,7 +109,28 @@ pub struct Call {
 pub struct Match {
     pub optional: bool,
     pub patterns: Vec<PathPattern>,
+    /// The `WHERE` of the `MATCH`; after a `SEARCH` it filters the hits, in either position.
     pub where_clause: Option<Expr>,
+    /// Cypher 25's `SEARCH` subclause.
+    pub search: Option<Box<SearchSubclause>>,
+    pub span: Span,
+}
+
+/// `SEARCH n IN (VECTOR INDEX name FOR query [WHERE filter] LIMIT k) [SCORE AS s]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchSubclause {
+    pub variable: Name,
+    /// `VECTOR INDEX`; the other form is `FULLTEXT INDEX`.
+    pub vector: bool,
+    /// The index name: a literal, or `None` for a parameter.
+    pub index: Option<Name>,
+    pub query: Expr,
+    /// `WHERE` inside the parentheses: the filter of the search itself.
+    pub filter: Option<Expr>,
+    /// `SKIP`, which the subclause does not build.
+    pub skip: Option<Expr>,
+    pub limit: Expr,
+    pub score: Option<Name>,
     pub span: Span,
 }
 

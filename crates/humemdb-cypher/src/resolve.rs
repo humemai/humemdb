@@ -290,8 +290,11 @@ pub struct Search {
     pub limit: Option<Expr>,
     pub node: VarId,
     pub score: VarId,
-    /// The `WHERE` after `YIELD`.
+    /// The `WHERE` after `YIELD`, or after the `SEARCH` subclause: it filters the hits.
     pub filter: Option<Expr>,
+    /// The `WHERE` inside a `SEARCH` subclause: it selects the rows that the search ranks, so
+    /// that the hits are the `limit` nearest of them. Only a vector search has one.
+    pub prefilter: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -763,12 +766,53 @@ const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "relationship search is not built yet: search the node table with db.index.fulltext.queryNodes or db.index.vector.queryNodes";
 const INDEX_NAME_FIX: &str = "write the index name as a string literal, as in db.index.vector.queryNodes('memory_embedding', $k, $vector); the mapping's search list names the indexes";
 const CORRELATED_FIX: &str = "pass the query, the number of results, and the vector as parameters or literals; a search that reads a variable of an earlier clause is not built yet";
+const SEARCH_SHAPE_FIX: &str = "write a MATCH of one node pattern with one label and no properties, then the subclause for the same variable: MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector LIMIT k); a search over a pattern with more in it is not built";
+const SEARCH_FULLTEXT_FIX: &str =
+    "only the vector form is built: use CALL db.index.fulltext.queryNodes for a full-text search";
+const SEARCH_SKIP_FIX: &str =
+    "take the first rows with LIMIT and skip in the host: SKIP inside SEARCH is not built";
+const SEARCH_LABEL_FIX: &str = "give the label of the table that the index covers: the mapping's search list says which table that is";
+const SEARCH_FILTER_FIX: &str = "the filter inside SEARCH reads the searched node, parameters, and literals only: compare its properties as in WHERE n.tenant = $tenant, and put anything else in the WHERE after the subclause";
 const SEARCH_OPTIONS_FIX: &str =
     "write the options as a map literal with limit only, as in {limit: $limit}";
 const SKIP_LIMIT_FIX: &str =
     "compute the value in your code and pass it as one parameter, as in LIMIT $limit";
 
 /// Whether an expression reads a variable (and so would need a search per row).
+/// Whether `e` reads a variable other than `own`.
+fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
+    use ast::ExprKind as K;
+    let any = |xs: &[ast::Expr]| xs.iter().any(|x| reads_other_variable(x, own));
+    match &e.kind {
+        K::Variable(v) => v != own,
+        K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => {
+            reads_other_variable(b, own)
+        }
+        K::Index(a, b) | K::Binary(_, a, b) => {
+            reads_other_variable(a, own) || reads_other_variable(b, own)
+        }
+        K::List(xs) | K::Function { arguments: xs, .. } => any(xs),
+        K::Map(es) => es.iter().any(|(_, x)| reads_other_variable(x, own)),
+        K::Case {
+            subject,
+            branches,
+            otherwise,
+        } => {
+            subject
+                .as_deref()
+                .is_some_and(|x| reads_other_variable(x, own))
+                || branches
+                    .iter()
+                    .any(|(a, b)| reads_other_variable(a, own) || reads_other_variable(b, own))
+                || otherwise
+                    .as_deref()
+                    .is_some_and(|x| reads_other_variable(x, own))
+        }
+        _ => false,
+    }
+}
+
 fn reads_variable(e: &ast::Expr) -> bool {
     use ast::ExprKind as K;
     match &e.kind {
@@ -1863,10 +1907,127 @@ impl Resolver<'_> {
             node,
             score,
             filter,
+            prefilter: None,
+        }))
+    }
+
+    /// `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR query [WHERE filter] LIMIT k)
+    /// [SCORE AS s] [WHERE hits]`: the nodes of the label that pass `filter`, the `k` nearest to
+    /// the query, then those that pass `hits`. A search clause that binds `n`, as the procedure
+    /// does.
+    fn search_subclause(
+        &mut self,
+        mc: &ast::Match,
+        s: &ast::SearchSubclause,
+    ) -> Result<Clause, Error> {
+        let refuse = |this: &Self, span, fix| this.refuse("read.search_clause", span, fix);
+        if mc.optional {
+            return Err(refuse(self, s.span, SEARCH_SHAPE_FIX));
+        }
+        let [pattern] = mc.patterns.as_slice() else {
+            return Err(refuse(self, s.span, SEARCH_SHAPE_FIX));
+        };
+        let start = &pattern.start;
+        if !pattern.steps.is_empty()
+            || start.properties.is_some()
+            || start.labels.len() != 1
+            || start.variable.as_ref().map(|v| &v.text) != Some(&s.variable.text)
+        {
+            return Err(refuse(self, pattern.span, SEARCH_SHAPE_FIX));
+        }
+        if !s.vector {
+            return Err(refuse(self, s.span, SEARCH_FULLTEXT_FIX));
+        }
+        if let Some(skip) = &s.skip {
+            return Err(refuse(self, skip.span, SEARCH_SKIP_FIX));
+        }
+        let Some(name) = &s.index else {
+            return Err(refuse(self, s.query.span, INDEX_NAME_FIX));
+        };
+        for e in [&s.query, &s.limit] {
+            if reads_variable(e) {
+                return Err(self.refuse("read.call.search", e.span, CORRELATED_FIX));
+            }
+        }
+        let Some(index) = self
+            .m
+            .search_index(&name.text)
+            .filter(|&i| matches!(self.m.search[i].kind, SearchKind::Vector(_)))
+        else {
+            return Err(self.semantic(
+                "IndexNotFound",
+                format!(
+                    "No such index '{}'. Declare it in the mapping's search list, with the vec1 table that holds it",
+                    name.text
+                ),
+                name.span,
+            ));
+        };
+        let table = self
+            .m
+            .node_of(&self.m.search[index].table)
+            .unwrap_or(usize::MAX);
+        let (paths, _) = self.bind_paths(&mc.patterns, false)?;
+        let node = paths[0].start;
+        let labels = match &self.vars[node].kind {
+            VarKind::Node { labels } => labels.clone(),
+            _ => Vec::new(),
+        };
+        if labels != [table] {
+            return Err(refuse(self, start.span, SEARCH_LABEL_FIX));
+        }
+        let query = self.expr(&s.query, false)?;
+        let limit = self.expr(&s.limit, false)?;
+        // the filter of the search reads the node, and nothing else of the statement
+        let prefilter = match &s.filter {
+            Some(f) => {
+                if reads_other_variable(f, &s.variable.text) {
+                    return Err(refuse(self, f.span, SEARCH_FILTER_FIX));
+                }
+                let e = self.expr(f, false)?;
+                self.predicate(&e, f.span)?;
+                Some(e)
+            }
+            None => None,
+        };
+        let score = match &s.score {
+            Some(v) => {
+                if self.scope.contains_key(&v.text) {
+                    return Err(self.semantic(
+                        "SyntaxError",
+                        format!("Variable `{}` already declared", v.text),
+                        v.span,
+                    ));
+                }
+                let id = self.push(&v.text, VarKind::Value(Type::Float), false);
+                self.scope.insert(v.text.clone(), id);
+                id
+            }
+            None => self.push(" score", VarKind::Value(Type::Float), true),
+        };
+        let filter = match &mc.where_clause {
+            Some(w) => {
+                let f = self.expr(w, false)?;
+                self.predicate(&f, w.span)?;
+                Some(f)
+            }
+            None => None,
+        };
+        Ok(Clause::Search(Search {
+            index,
+            query,
+            limit: Some(limit),
+            node,
+            score,
+            filter,
+            prefilter,
         }))
     }
 
     fn match_clause(&mut self, mc: &ast::Match) -> Result<Clause, Error> {
+        if let Some(s) = &mc.search {
+            return self.search_subclause(mc, s);
+        }
         let (paths, mut filter) = self.bind_paths(&mc.patterns, false)?;
         if let Some(w) = &mc.where_clause {
             let f = self.expr(w, false)?;

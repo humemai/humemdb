@@ -495,6 +495,58 @@ print(near.data())
 [{'title': 'green pear'}, {'title': 'red apple'}]
 ```
 
+### A filter inside a vector search
+
+A search that filters after it ranks loses most of its hits when the filter is selective: `db.index.vector.queryNodes` returns the `k` nearest rows of the whole table, and a `WHERE` after `YIELD` then drops those of other owners. Neo4j's `SEARCH` subclause (Cypher 25) puts the filter inside the search, so the `k` hits are the nearest of the rows that pass it:
+
+```python
+conn.executescript(
+    """
+    CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, note TEXT, embedding TEXT);
+    INSERT INTO memory VALUES
+        (1, 'ada', 'likes tea', '[1.0, 0.0]'),
+        (2, 'ada', 'likes trains', '[0.9, 0.1]'),
+        (3, 'bob', 'likes tea', '[0.99, 0.01]'),
+        (4, 'bob', 'likes jazz', '[0.0, 1.0]');
+    """
+)
+conn.cypher(
+    """
+    CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:memory) ON m.embedding
+    OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}
+    """
+)
+
+inside = conn.cypher(
+    "MATCH (m:memory) "
+    "SEARCH m IN (VECTOR INDEX memory_embedding FOR $vector WHERE m.owner = $owner LIMIT 2) "
+    "SCORE AS score RETURN m.note AS note ORDER BY score DESC",
+    vector=[1.0, 0.0],
+    owner="bob",
+)
+print(inside.data())
+
+after = conn.cypher(
+    "CALL db.index.vector.queryNodes('memory_embedding', 2, $vector) "
+    "YIELD node, score WHERE node.owner = $owner RETURN node.note AS note",
+    vector=[1.0, 0.0],
+    owner="bob",
+)
+print(after.data())
+```
+
+```text
+[{'note': 'likes tea'}, {'note': 'likes jazz'}]
+[{'note': 'likes tea'}]
+```
+
+The form is `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`, then a `WHERE` that filters the hits, as in Neo4j, and `n` and `s` are variables of the rest of the statement. The score is the one of `queryNodes`.
+
+- The `MATCH` is one node pattern with one label and no properties, for the table that the index covers. A `SEARCH` after `OPTIONAL MATCH` or a longer pattern, `SKIP` inside it, a name that is not a literal, and the `FULLTEXT INDEX` form are refused with their fix.
+- The filter reads the searched node, parameters, and literals. Neo4j takes equality, ranges, and `IN` joined by `AND` on the properties that the index declares with `WITH [...]`; here any condition on a property of the node passes, since SQL selects the rows, and no declaration is needed.
+- When fewer than `k` rows pass the filter, you get those rows.
+- The rows come from one of two plans that return the same rows in the same order, picked when the statement runs by how many rows the filter selects. Up to 1,000 rows, the search ranks only those, looking each up in the `vec1` table by its key. With more, it asks the `vec1` table for every vector, nearest first, and keeps the first `k` that pass. The limit is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust). `explain` names the plan and the count. The vector note has the numbers that make about a thousand the crossover; the time of the two plans on this index is not measured yet.
+
 How search differs from Neo4j:
 
 - The full-text query uses FTS5's query syntax, not Lucene's, and `field:value` is not understood.

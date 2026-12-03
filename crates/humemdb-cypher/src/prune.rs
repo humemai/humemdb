@@ -62,7 +62,15 @@ fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
                 SearchPlan::FullText { query, limit, .. } => {
                     std::iter::once(query).chain(limit.iter_mut()).collect()
                 }
-                SearchPlan::Vector { query, k, .. } => vec![query, k],
+                SearchPlan::Vector {
+                    query,
+                    k,
+                    selection,
+                    ..
+                } => std::iter::once(query)
+                    .chain(std::iter::once(k))
+                    .chain(selection.iter_mut().map(|s| &mut s.filter))
+                    .collect(),
             },
             Vec::new(),
         ),

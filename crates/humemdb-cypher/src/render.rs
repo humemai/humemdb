@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use crate::functions;
 use crate::mapping::{Collation, Similarity};
-use crate::plan::{Plan, SExpr, SearchPlan, SqlAgg, SqlFn, SqlOp};
+use crate::plan::{
+    KeyTable, Plan, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
+};
 
 /// The SQL dialect to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +44,19 @@ fn string(s: &str) -> String {
 /// The SQL of a plan whose top is a projection, or a relation (rendered as `SELECT *`).
 pub fn render(plan: &Plan, dialect: Dialect) -> String {
     Renderer { dialect }.select(plan)
+}
+
+/// The SQL of a probe: one row, the number of rows that its filter selects, counted up to
+/// `at_most + 1`.
+pub fn probe(p: &crate::plan::Probe, at_most: i64, dialect: Dialect) -> String {
+    let r = Renderer { dialect };
+    format!(
+        "SELECT count(*) FROM (SELECT 1 FROM {} AS {} WHERE ({}) LIMIT {})",
+        quote(&p.node),
+        quote(&p.alias),
+        r.expr(&p.filter),
+        at_most.saturating_add(1)
+    )
 }
 
 struct Renderer {
@@ -470,6 +485,7 @@ impl Renderer {
                 query,
                 k,
                 keys,
+                selection,
             } => {
                 let v = quote("v");
                 let qv = format!("vec1_from_json({})", self.expr(query));
@@ -480,6 +496,9 @@ impl Renderer {
                         format!("1.0 / (1.0 + vec1_l2_distance({c}, {qv}))")
                     }
                 };
+                if let Some(sel) = selection {
+                    return self.filtered_vector(table, similarity, query, k, keys, sel);
+                }
                 let hits = format!(
                     "{}({qv}, '{{K:' || CAST({} AS INTEGER) || '}}') AS {v}",
                     quote(table),
@@ -496,6 +515,68 @@ impl Renderer {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    /// A vector search whose rows a filter inside it selects: the `k` nearest of the rows that
+    /// pass, as a `SELECT` of `key` and `score`, ordered by the score and then the key.
+    fn filtered_vector(
+        &self,
+        table: &str,
+        similarity: &Similarity,
+        query: &SExpr,
+        k: &SExpr,
+        keys: &Option<KeyTable>,
+        sel: &Selection,
+    ) -> String {
+        let (f, node, vtab) = (quote(&sel.alias), quote(&sel.node), quote(table));
+        let node_key = format!("{f}.{}", quote(&sel.key));
+        let filter = self.expr(&sel.filter);
+        let limit = format!("CAST({} AS INTEGER)", self.expr(k));
+        let qv = format!("vec1_from_json({})", self.expr(query));
+        let (v, vector) = (quote("v"), quote(&sel.column));
+        let score = match similarity {
+            Similarity::Cosine => {
+                format!("1.0 - vec1_cos_distance({v}.{vector}, {qv}) / 2.0")
+            }
+            Similarity::Euclidean => {
+                format!("1.0 / (1.0 + vec1_l2_distance({v}.{vector}, {qv}))")
+            }
+        };
+        // the rowid of a row in the `vec1` table: the key itself, or the rid of its key table
+        let (join_key, rid) = match keys {
+            None => (String::new(), node_key.clone()),
+            Some(kt) => {
+                let ktab = quote(&kt.table);
+                (
+                    format!(" JOIN {ktab} ON {ktab}.\"key\" = {node_key}"),
+                    format!("{ktab}.\"rid\""),
+                )
+            }
+        };
+        match sel.method {
+            // the rows the filter selects, each looked up in the table by its rowid
+            SearchMethod::Scan => format!(
+                "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} JOIN {vtab} AS {v} ON {v}.rowid = {rid} WHERE ({filter}) ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
+            ),
+            // every vector in the table, nearest first, and the first `k` rows that pass
+            SearchMethod::Index => {
+                let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
+                format!(
+                    "SELECT {node_key} AS \"key\", \"h\".\"score\" AS \"score\" FROM (SELECT {v}.rowid AS \"rid\", {score} AS \"score\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"h\".\"score\" DESC, {node_key} LIMIT {limit}",
+                    join = match keys {
+                        None => String::new(),
+                        Some(kt) => format!(
+                            "JOIN {ktab} ON {ktab}.\"rid\" = \"h\".\"rid\" ",
+                            ktab = quote(&kt.table)
+                        ),
+                    },
+                    on = match keys {
+                        None => format!("{node_key} = \"h\".\"rid\""),
+                        Some(kt) => format!("{node_key} = {}.\"key\"", quote(&kt.table)),
+                    }
+                )
             }
         }
     }

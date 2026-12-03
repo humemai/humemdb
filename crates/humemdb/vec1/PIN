@@ -6,3 +6,5 @@ version=3540100
 year=2026
 src_sha256=387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b
 vec1_sha256=a38c62274093bec34631831371ad433703d6dde7fa9ecd6088da4ed33d4a61f9
+# ../cksumvfs/cksumvfs.c is ext/misc/cksumvfs.c of the same release, the page checksum VFS (#343).
+cksumvfs_sha256=8eb06cacc9ac88b6365a5f3d5aeee3cea56ea75c9484579ae039949cc8b1c481

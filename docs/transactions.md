@@ -76,3 +76,48 @@ Open one `Database` per file in a process and share it by cloning. A second `Dat
     Do not open the same file in the same process with a second SQLite library, such as Python's `sqlite3`. In a [test](https://github.com/humemai/humemdb/blob/main/docs/research/analytics-path.md#1-two-copies-of-sqlite-in-one-process-lose-commits) that lost acknowledged commits.
 
 A HumemDB file is a normal SQLite file, so other programs can read it. A connection waits up to 5 seconds for a lock that another connection holds, then fails. A SQLite tool without `vec1` can be expected to read the ordinary tables but not a vector table (inferred, not tested).
+
+A program that only reads the file needs nothing else: the [page checksums](#page-checksums) below sit in bytes that every SQLite reads past. A program that writes the file breaks them, unless it keeps them too, and HumemDB then refuses the file as damaged. Write it from HumemDB, or [repair the checksums](#a-program-that-wrote-without-them) after the other program has written.
+
+## Page checksums
+
+SQLite keeps no checksum of a page of its database file, so a flipped bit in a value is read back as the flipped value, and `PRAGMA integrity_check` does not notice. In a test of 300 random one-bit flips in a HumemDB file, 18 gave a wrong answer with a clean `integrity_check`. So a file that HumemDB creates keeps an 8-byte checksum at the end of each page, with SQLite's own checksum VFS (`cksumvfs`, built into HumemDB), and every page read from the file is verified. A page that fails is never an answer: the call raises an error that says what to do (`DatabaseError` in Python, `Error::Corrupt` in Rust). The same 300 flips are all refused now.
+
+```python
+import humemdb
+
+checked = humemdb.connect("checked.db")
+checked.execute("CREATE TABLE fact(id INTEGER PRIMARY KEY, text TEXT)")
+with checked.transaction():
+    checked.executemany("INSERT INTO fact VALUES (?, ?)", [(i, "x" * 60) for i in range(400)])
+print(checked.checksums, humemdb.connect(":memory:").checksums)
+checked.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+checked.close()
+
+data = bytearray(open("checked.db", "rb").read())
+data[3 * 4096 + 700] ^= 0x01  # one bit, in the data of one page
+open("checked.db", "wb").write(data)
+
+damaged = humemdb.connect("checked.db")
+try:
+    damaged.execute("SELECT sum(length(text)) FROM fact").fetchall()
+    damaged.execute("PRAGMA integrity_check").fetchall()
+except humemdb.DatabaseError as error:
+    print(str(error)[:61])
+```
+
+```text
+True False
+damaged file: a page of the database file failed its checksum
+```
+
+What it costs, counted as user instructions per call on one core, against the same build without it: within 1 percent for a trivial call and for a key lookup whose pages are in the cache, 1.0 percent for a write transaction, 3.6 percent for a scan of a million rows, and about 4,150 instructions for each 4 KB page that is read from the file. The last is 31 percent of a key lookup in a table of 1,000,000 rows that reads a page of the file each time (SQLite's default cache is 2 MB); a database in memory has no file and pays nothing. The checksum takes 8 bytes of each page, so a file is 0.03 percent larger.
+
+- **The log.** The write-ahead log has its own checksum on every frame, which SQLite checks: a damaged frame ends the log there, and the database opens at the last whole commit.
+- **An older file.** A file that was made before the checksums, or with `Options::with_checksums(false)` in Rust, is opened as it is, without them. `conn.checksums` says which kind a file is, and `conn.enable_checksums()` (`Database::enable_checksums` in Rust) gives it checksums: it sets the reserved bytes and runs `VACUUM`, which rewrites the file, so it needs room for a second copy and no other statement running.
+- **A damaged file.** Restore a backup. To read what is left, open a copy and run `PRAGMA checksum_verification = OFF`: the pages are read without the check, and `PRAGMA quick_check` lists what is damaged.
+- **A short file.** SQLite reads the last page of a file that ends inside it as zero-filled, without a check, so a cut that removes only the last 8 bytes (the checksum) is not an error: no data is lost. Any longer cut is.
+
+### A program that wrote without them
+
+A program that writes the file without the checksum VFS (the `sqlite3` shell, Python's `sqlite3` in another process) leaves the old checksum on each page it changed, and HumemDB then raises the damaged-file error although the data is fine. To put the checksums right, run `PRAGMA checksum_verification = OFF`, then `VACUUM`, then `PRAGMA checksum_verification = ON` on a HumemDB connection: with the check off the pages are read as they are, and `VACUUM` writes every page again with its checksum. Do it only when you know that the other program wrote the file, since the same error is what a damaged disk gives.

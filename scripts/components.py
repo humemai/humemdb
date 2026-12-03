@@ -201,6 +201,9 @@ def main():
                  f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_sha256'][:12]}`, both in `{rel(VEC1_PIN)}`). "
                  "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. "
                  f"The tests of `humemdb-conformance` load the extension that `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release; this page fails to generate when either release differs from the bundled SQLite"])
+    rows.append(["`cksumvfs`", f"bundled, from SQLite {release}", "public domain",
+                 f"`crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite {release} source release (the same archive, file SHA-256 `{pin['cksumvfs_sha256'][:12]}`, in `{rel(VEC1_PIN)}`). "
+                 "`crates/humemdb/build.rs` checks the file's SHA-256, compiles it into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `vec1/update.sh` fetches it again"])
     for name, (what, when, issue) in PLANNED.items():
         p = one(name)
         if p:

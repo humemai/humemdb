@@ -1168,6 +1168,29 @@ impl Connection {
         Ok(CypherResult::from_rows(rows))
     }
 
+    /// Whether the file keeps and verifies a checksum on each page (a file that HumemDB creates
+    /// does). False for a database in memory and for a file made before checksums.
+    #[getter]
+    fn checksums(&self, py: Python<'_>) -> PyResult<bool> {
+        self.run(py, |t| match t {
+            Target::Db(db) => db.checksums(),
+            Target::Tx(_) => Err(humemdb::Error::Misuse(
+                "checksums() cannot run inside a transaction block: run it outside".into(),
+            )),
+        })
+    }
+
+    /// Give a file that has no page checksums one on every page: `VACUUM` rewrites the file, so
+    /// it needs room for a second copy. Run it with no other statement running on this database.
+    fn enable_checksums(&self, py: Python<'_>) -> PyResult<()> {
+        self.run(py, |t| match t {
+            Target::Db(db) => db.enable_checksums(),
+            Target::Tx(_) => Err(humemdb::Error::Misuse(
+                "enable_checksums() cannot run inside a transaction block: run it outside".into(),
+            )),
+        })
+    }
+
     /// What a Cypher statement would do, without running it: a dict with `access` (`read`,
     /// `write`, or `schema`), `parameters`, `columns` (each a dict with `name` and `type`),
     /// `steps` (each a dict with `kind`, `tables`, `sql`, and `parameters`), and `notices`,

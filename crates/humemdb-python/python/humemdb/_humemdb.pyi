@@ -121,6 +121,13 @@ class Connection:
         """What a Cypher statement would do, without running it: access, parameters, columns,
         steps (kind, tables, sql, parameters), and notices (among them the ON DELETE actions of
         tables outside the graph that a delete may start)."""
+    @property
+    def checksums(self) -> bool:
+        """Whether the file keeps and verifies a checksum on each page (a file that HumemDB
+        creates does; a database in memory and an older file do not)."""
+    def enable_checksums(self) -> None:
+        """Give a file with no page checksums one on every page: VACUUM rewrites the file, so it
+        needs room for a second copy; run it with no other statement running."""
 
 class Transaction:
     def __enter__(self) -> Connection: ...

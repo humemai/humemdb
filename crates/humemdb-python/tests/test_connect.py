@@ -223,3 +223,22 @@ def test_a_fork_while_a_thread_connects_leaves_the_child_able_to_connect(tmp_pat
     # the parent's registry still works
     humemdb.connect(tmp_path / "after.db").close()
 
+
+def test_a_new_file_keeps_a_checksum_on_each_page_and_a_flipped_byte_is_an_error(tmp_path):
+    path = tmp_path / "c.db"
+    conn = humemdb.connect(str(path))
+    conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT)")
+    with conn.transaction():
+        conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 50) for i in range(500)])
+    assert conn.checksums is True
+    assert humemdb.connect(":memory:").checksums is False
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    conn.close()
+    data = bytearray(path.read_bytes())
+    assert data[20] == 8, "8 bytes of each page are reserved for the checksum"
+    data[4096 * 3 + 200] ^= 0x01
+    path.write_bytes(bytes(data))
+    broken = humemdb.connect(str(path))
+    with pytest.raises(humemdb.DatabaseError, match="Restore a backup"):
+        broken.execute("PRAGMA integrity_check").fetchall()
+        broken.execute("SELECT count(*), sum(length(s)) FROM t").fetchall()

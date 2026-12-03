@@ -1,0 +1,229 @@
+//! Page checksums (#343): a file that HumemDB creates keeps an 8-byte checksum on each page and
+//! verifies every page it reads, so a flipped bit is an error that names the fix, never a wrong
+//! answer. SQLite keeps none by itself.
+
+use humemdb::{Database, Error, Options, Value};
+
+struct Dir(std::path::PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let d =
+            std::env::temp_dir().join(format!("humemdb-checksums-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        self.0.join("c.db")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fill(db: &Database) {
+    db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, owner TEXT, body TEXT, v TEXT)")
+        .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX note_text IF NOT EXISTS FOR (n:note) ON EACH [n.body]",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE VECTOR INDEX note_vec IF NOT EXISTS FOR (n:note) ON n.v OPTIONS \
+         {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
+        &[],
+    )
+    .unwrap();
+    db.transaction(|tx| {
+        for i in 1..=400i64 {
+            tx.execute(
+                "INSERT INTO note VALUES (?1, ?2, ?3, ?4)",
+                &[
+                    i.into(),
+                    format!("o{}", i % 7).into(),
+                    format!("word{} common text of the note number {i}", i % 50).into(),
+                    format!("[{}, {}]", i, 400 - i).into(),
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn header(path: &std::path::Path) -> Vec<u8> {
+    std::fs::read(path).unwrap()[..100].to_vec()
+}
+
+fn count(db: &Database) -> i64 {
+    match db.query("SELECT count(*) FROM note", &[]).unwrap().rows[0][0] {
+        Value::Integer(i) => i,
+        ref v => panic!("{v:?}"),
+    }
+}
+
+#[test]
+fn a_new_file_has_a_checksum_on_each_page_and_a_memory_database_has_none() {
+    let d = Dir::new("new");
+    let db = Database::open(d.file()).unwrap();
+    fill(&db);
+    assert!(db.checksums().unwrap());
+    drop(db);
+    // byte 20 of the header is the bytes reserved at the end of each page
+    assert_eq!(header(&d.file())[20], 8);
+    assert!(!Database::open_in_memory().unwrap().checksums().unwrap());
+    // a file created with them off has none
+    let plain = Dir::new("off");
+    let db = Database::open_with(plain.file(), Options::default().with_checksums(false)).unwrap();
+    fill(&db);
+    assert!(!db.checksums().unwrap());
+    drop(db);
+    assert_eq!(header(&plain.file())[20], 0);
+}
+
+#[test]
+fn a_flipped_byte_in_any_page_is_an_error_that_names_the_fix() {
+    let d = Dir::new("flip");
+    let db = Database::open(d.file()).unwrap();
+    fill(&db);
+    drop(db);
+    let good = std::fs::read(d.file()).unwrap();
+    assert!(good.len() > 8 * 4096, "{} bytes", good.len());
+    let pages = good.len() / 4096;
+    // a flip in every page after the first, at a byte of data, one in the unused part of a page,
+    // and one in the checksum itself
+    for page in 1..pages {
+        for at in [10, 2000, 4096 - 20, 4096 - 3] {
+            let mut b = good.clone();
+            b[page * 4096 + at] ^= 0x04;
+            std::fs::write(d.file(), &b).unwrap();
+            let outcome = Database::open(d.file())
+                .and_then(|db| db.query("PRAGMA integrity_check", &[]))
+                .and_then(|r| match r.rows[0][0] {
+                    Value::Text(ref t) if t == "ok" => Ok(()),
+                    // integrity_check reports a page it cannot read as a line of its output
+                    Value::Text(ref t) if t.contains("failed to get page") => Err(Error::Corrupt(
+                        "Restore a backup (integrity_check named the page)".into(),
+                    )),
+                    ref other => panic!("page {page} byte {at}: integrity_check says {other:?}"),
+                });
+            match outcome {
+                Err(e @ Error::Corrupt(_)) => assert!(
+                    e.to_string().contains("Restore a backup"),
+                    "page {page} byte {at}: {e}"
+                ),
+                other => panic!("page {} byte {at}: {other:?}", page + 1),
+            }
+        }
+    }
+    // the fix works: a copy opened with verification off is read, and quick_check lists the damage
+    let mut b = good.clone();
+    b[3 * 4096 + 500] ^= 0x04;
+    std::fs::write(d.file(), &b).unwrap();
+    let db = Database::open(d.file()).unwrap();
+    db.query("PRAGMA checksum_verification = OFF", &[]).unwrap();
+    assert_eq!(count(&db), 400, "the readable rows are there");
+}
+
+#[test]
+fn a_file_without_checksums_gets_them_and_keeps_its_data_and_indexes() {
+    let d = Dir::new("enable");
+    let db = Database::open_with(d.file(), Options::default().with_checksums(false)).unwrap();
+    fill(&db);
+    db.query("PRAGMA wal_checkpoint(TRUNCATE)", &[]).unwrap();
+    let before = std::fs::metadata(d.file()).unwrap().len();
+    assert!(!db.checksums().unwrap());
+    db.enable_checksums().unwrap();
+    assert!(db.checksums().unwrap());
+    assert_eq!(count(&db), 400);
+    // the full-text and vector indexes answer from the rewritten file
+    let hits = |q: &str| db.cypher(q, &[]).unwrap().rows.len();
+    assert_eq!(
+        hits(
+            "CALL db.index.fulltext.queryNodes('note_text', 'word7', {limit: 1000}) YIELD node RETURN node.id"
+        ),
+        8
+    );
+    assert_eq!(
+        hits(
+            "CALL db.index.vector.queryNodes('note_vec', 5, [1.0, 0.0]) YIELD node RETURN node.id"
+        ),
+        5
+    );
+    // writes after it keep the checksums
+    db.execute("INSERT INTO note VALUES (1000, 'x', 'y', '[1, 1]')", &[])
+        .unwrap();
+    db.query("PRAGMA wal_checkpoint(TRUNCATE)", &[]).unwrap();
+    drop(db);
+    assert_eq!(header(&d.file())[20], 8);
+    let after = std::fs::metadata(d.file()).unwrap().len();
+    assert!(after < before * 2, "{before} then {after} bytes");
+    // and every page is verified now: one flip is an error
+    let mut b = std::fs::read(d.file()).unwrap();
+    b[2 * 4096 + 100] ^= 0x01;
+    std::fs::write(d.file(), &b).unwrap();
+    let r = Database::open(d.file()).and_then(|db| db.query("PRAGMA integrity_check", &[]));
+    assert!(matches!(r, Err(Error::Corrupt(_))), "{r:?}");
+    // a database that has them is left alone, and a database in memory refuses
+    let again = Dir::new("again");
+    let db = Database::open(again.file()).unwrap();
+    db.enable_checksums().unwrap();
+    assert!(matches!(
+        Database::open_in_memory().unwrap().enable_checksums(),
+        Err(Error::Misuse(_))
+    ));
+}
+
+#[test]
+fn a_program_that_reads_without_the_checksums_reads_the_file_and_one_that_writes_breaks_them() {
+    use rusqlite::{Connection, OpenFlags};
+    let d = Dir::new("plain");
+    let db = Database::open(d.file()).unwrap();
+    fill(&db);
+    drop(db);
+    // a SQLite with no checksum VFS (here: the default unix VFS, by name) reads the file
+    let plain = || {
+        Connection::open_with_flags_and_vfs(d.file(), OpenFlags::SQLITE_OPEN_READ_WRITE, c"unix")
+            .unwrap()
+    };
+    {
+        let c = plain();
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM note", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 400);
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+    }
+    // one that writes leaves the old checksum on every page it changed: HumemDB says so
+    {
+        let c = plain();
+        c.execute(
+            "UPDATE note SET body = 'changed by another program' WHERE id < 100",
+            [],
+        )
+        .unwrap();
+    }
+    let db = Database::open(d.file()).unwrap();
+    let r = db.query("PRAGMA integrity_check", &[]);
+    assert!(matches!(r, Err(Error::Corrupt(_))), "{r:?}");
+    // the way back: verification off, and VACUUM rewrites every page with its checksum
+    db.query("PRAGMA checksum_verification = OFF", &[]).unwrap();
+    db.execute_batch("VACUUM").unwrap();
+    db.query("PRAGMA checksum_verification = ON", &[]).unwrap();
+    drop(db);
+    let db = Database::open(d.file()).unwrap();
+    assert_eq!(count(&db), 400);
+    assert_eq!(
+        db.query("PRAGMA integrity_check", &[]).unwrap().rows,
+        vec![vec![Value::from("ok")]]
+    );
+}

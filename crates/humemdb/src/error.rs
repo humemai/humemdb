@@ -35,11 +35,22 @@ pub enum Error {
     /// [`crate::BUSY_TIMEOUT`], as SQLite's busy timeout ends a wait for another connection's
     /// lock; the text names the fix.
     Busy(String),
+    /// A page of the file failed its checksum: the file is damaged (bad storage, or a write by a
+    /// program that does not keep the checksums), and what was read is not to be trusted. The
+    /// text names the fix.
+    Corrupt(String),
     /// For a transaction block to return when it wants its transaction rolled back; the text
     /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
     /// back by itself: for each later statement in the block, and for its commit.
     Rollback(String),
 }
+
+/// What a checksum fault says to do (#343).
+const CHECKSUM_FIX: &str = "a page of the database file failed its checksum, so the file was \
+changed by something other than HumemDB (a bad disk, a bad copy, or a program that writes the \
+file without keeping the checksums). Restore a backup. To read what is left, open a copy of the \
+file with PRAGMA checksum_verification = OFF and copy the rows you need into a new database; \
+`PRAGMA quick_check` on the copy lists what is damaged";
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -65,6 +76,7 @@ impl fmt::Display for Error {
             Error::Program(e) => write!(f, "program: {e}"),
             Error::Misuse(e) => write!(f, "misuse: {e}"),
             Error::Busy(e) => write!(f, "busy: {e}"),
+            Error::Corrupt(e) => write!(f, "damaged file: {e}"),
             Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
         }
     }
@@ -84,6 +96,14 @@ impl From<rusqlite::Error> for Error {
     /// An error that a function of `humemdb_cypher::functions` raised is Neo4j's error, or a
     /// refusal.
     fn from(e: rusqlite::Error) -> Self {
+        if let rusqlite::Error::SqliteFailure(f, _) = &e
+            && (f.extended_code == rusqlite::ffi::SQLITE_IOERR_DATA
+                // a virtual table that read a page that failed its checksum while it was being
+                // made reports only that it could not be made (full-text and vector indexes)
+                || (f.code == rusqlite::ErrorCode::Unknown && crate::checksum_fault_seen()))
+        {
+            return Error::Corrupt(CHECKSUM_FIX.to_owned());
+        }
         if let rusqlite::Error::SqliteFailure(_, Some(m)) = &e
             && let Some((code, message)) = humemdb_cypher::functions::raised(m)
         {

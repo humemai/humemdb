@@ -232,13 +232,13 @@ pub(crate) fn compile(
         SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping)?,
         SchemaKind::Index | SchemaKind::Unique => range(query, s, mapping)?,
     };
-    Ok(Program {
+    Ok(Program::new(
         steps,
-        parameters: Vec::new(),
-        columns: Vec::new(),
-        access: Access::Schema,
-        notes: Vec::new(),
-    })
+        Vec::new(),
+        Vec::new(),
+        Access::Schema,
+        Vec::new(),
+    ))
 }
 
 fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {

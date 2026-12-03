@@ -28,7 +28,7 @@ fn every_sqlite_type_round_trips_through_the_cells() {
         .query("SELECT id, a, b, s, x FROM m ORDER BY id", &[])
         .unwrap();
     assert_eq!(rows.len(), 4);
-    assert_eq!(rows.columns, ["id", "a", "b", "s", "x"]);
+    assert_eq!(&*rows.columns, ["id", "a", "b", "s", "x"]);
     assert_eq!(
         rows.to_values(),
         vec![
@@ -115,7 +115,7 @@ fn a_result_without_rows_has_its_columns_and_no_cells() {
     let db = database();
     let rows = db.query("SELECT id, s FROM m", &[]).unwrap();
     assert!(rows.is_empty());
-    assert_eq!(rows.columns, ["id", "s"]);
+    assert_eq!(&*rows.columns, ["id", "s"]);
     assert!(rows.get(0).is_none());
     assert_eq!(rows.iter().count(), 0);
     assert_eq!(rows.to_values(), Vec::<Vec<Value>>::new());

@@ -2773,13 +2773,7 @@ fn join(first: Program, second: Program) -> Program {
     steps.extend(second.steps);
     let mut notes = first.notes;
     notes.extend(second.notes);
-    Program {
-        steps,
-        parameters,
-        columns: second.columns,
-        access: second.access,
-        notes,
-    }
+    Program::new(steps, parameters, second.columns, second.access, notes)
 }
 
 /// The program of a write: the bound statement has one writing clause or more after its reading
@@ -3662,10 +3656,10 @@ pub(crate) fn compile(
             notes.push(n);
         }
     }
-    Ok(Program {
+    Ok(Program::new(
         steps,
         parameters,
-        columns: bound
+        bound
             .columns(mapping)
             .into_iter()
             .map(|(name, ty)| crate::Column {
@@ -3674,7 +3668,7 @@ pub(crate) fn compile(
                 entity: None,
             })
             .collect(),
-        access: Access::Write,
+        Access::Write,
         notes,
-    })
+    ))
 }

@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use std::sync::Arc;
+
 use rusqlite::types::ValueRef;
 
 use crate::value::Value;
@@ -108,7 +110,7 @@ impl PartialEq<Value> for CellRef<'_> {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct Rows {
-    pub columns: Vec<String>,
+    pub columns: Arc<[String]>,
     /// For Cypher: the labels, relationship types, and properties that the mapping does not
     /// have, which match nothing (as Neo4j notifies them). For a write, also the column
     /// defaults that show as properties and the triggers of the tables it wrote.
@@ -119,7 +121,7 @@ pub struct Rows {
     /// comes as ISO-8601 text in a [`Type::Date`], [`Type::DateTime`], or
     /// [`Type::LocalDateTime`] column, and inside a
     /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
-    pub types: Vec<Type>,
+    pub types: Arc<[Type]>,
     /// For SQL that starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`: the rows it
     /// changed (SQLite's `sqlite3_changes`). `None` for other statements.
     pub changes: Option<u64>,
@@ -145,7 +147,7 @@ pub struct Row<'a> {
 
 impl Rows {
     /// An empty result with these columns.
-    pub(crate) fn with_columns(columns: Vec<String>) -> Rows {
+    pub(crate) fn with_columns(columns: Arc<[String]>) -> Rows {
         let width = columns.len();
         Rows {
             // room for the first row, so that a result of one row (an agent's usual) allocates
@@ -394,7 +396,7 @@ mod tests {
     use super::*;
 
     fn filled() -> Rows {
-        let mut r = Rows::with_columns(vec!["a".into(), "b".into(), "c".into()]);
+        let mut r = Rows::with_columns(vec!["a".into(), "b".into(), "c".into()].into());
         r.push_sql(ValueRef::Integer(7)).unwrap();
         r.push_sql(ValueRef::Text(b"hello")).unwrap();
         r.push_sql(ValueRef::Null).unwrap();
@@ -460,7 +462,7 @@ mod tests {
 
     #[test]
     fn invalid_utf8_reads_as_replacement_characters() {
-        let mut r = Rows::with_columns(vec!["t".into()]);
+        let mut r = Rows::with_columns(vec!["t".into()].into());
         r.push_sql(ValueRef::Text(&[b'a', 0xff, b'b'])).unwrap();
         r.end_row().unwrap();
         assert_eq!(r.row(0).get(0), CellRef::Text("a\u{fffd}b"));
@@ -476,17 +478,17 @@ mod tests {
         assert_eq!(r.column(0, 1).count(), 2);
         assert_eq!(r.column(0, 9).count(), 0);
         assert!(r.get(3).is_none());
-        let empty = Rows::with_columns(vec!["a".into()]);
+        let empty = Rows::with_columns(vec!["a".into()].into());
         assert!(empty.is_empty());
         assert_eq!(empty.iter().count(), 0);
     }
 
     #[test]
     fn equality_is_by_value_not_by_how_a_text_was_stored() {
-        let mut a = Rows::with_columns(vec!["t".into()]);
+        let mut a = Rows::with_columns(vec!["t".into()].into());
         a.push_sql(ValueRef::Text(b"x")).unwrap();
         a.end_row().unwrap();
-        let mut b = Rows::with_columns(vec!["t".into()]);
+        let mut b = Rows::with_columns(vec!["t".into()].into());
         b.push_value(Value::Text("x".into())).unwrap();
         b.end_row().unwrap();
         assert_eq!(a, b);

@@ -1296,7 +1296,7 @@ struct Cursor {
     /// How many rows `fetchmany()` returns by default.
     #[pyo3(get, set)]
     arraysize: usize,
-    columns: Vec<String>,
+    columns: Arc<[String]>,
     /// The text of the statement that made `columns`: Arrow asks the engine for the declared
     /// types of its columns when it needs them, which is rare and costs more than a lookup
     /// (#161). A `str` held, not copied.
@@ -1313,7 +1313,7 @@ impl Cursor {
         Cursor {
             conn,
             arraysize: 1,
-            columns: Vec::new(),
+            columns: Arc::default(),
             sql: None,
             rows: Rows::default(),
             next: 0,
@@ -1341,13 +1341,13 @@ impl Cursor {
         self.open()?;
         let params = sql_params(params)?;
         let text = sql.to_str()?;
-        let mut rows = self.conn.get().run(py, |t| t.query(text, &params))?;
+        let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
         self.rowcount = rows.changes.map_or(-1, |n| n as i64);
         if rows.last_insert_rowid.is_some() {
             self.lastrowid = rows.last_insert_rowid;
         }
         self.sql = (!rows.columns.is_empty()).then(|| sql.clone().unbind());
-        self.columns = std::mem::take(&mut rows.columns);
+        self.columns = rows.columns.clone();
         self.rows = rows;
         self.next = 0;
         Ok(())
@@ -1383,7 +1383,7 @@ impl Cursor {
         if last.is_some() {
             self.lastrowid = last;
         }
-        self.columns.clear();
+        self.columns = Arc::default();
         self.sql = None;
         self.rows = Rows::default();
         self.next = 0;
@@ -1538,7 +1538,7 @@ impl Cursor {
 /// One record of a Cypher result: a tuple of values with a key for each.
 #[pyclass(frozen, module = "humemdb")]
 struct Record {
-    keys: Arc<Vec<String>>,
+    keys: Arc<[String]>,
     values: Py<PyTuple>,
 }
 
@@ -1590,7 +1590,7 @@ impl Record {
     }
 
     fn keys(&self) -> Vec<String> {
-        self.keys.as_ref().clone()
+        self.keys.to_vec()
     }
 
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
@@ -1720,16 +1720,16 @@ impl From<humemdb::Counters> for PyCounters {
 /// as records (built once, on first use) or as Arrow.
 #[pyclass(frozen, module = "humemdb", name = "Result")]
 struct CypherResult {
-    keys: Arc<Vec<String>>,
+    keys: Arc<[String]>,
     rows: Rows,
     records: PyOnceLock<Vec<Py<Record>>>,
 }
 
 impl CypherResult {
-    fn from_rows(mut rows: Rows) -> CypherResult {
+    fn from_rows(rows: Rows) -> CypherResult {
         CypherResult {
-            // the names move into the shared keys: `rows.columns` is empty from here on
-            keys: Arc::new(std::mem::take(&mut rows.columns)),
+            // the names are shared with the rows and with the program they came from
+            keys: rows.columns.clone(),
             rows,
             records: PyOnceLock::new(),
         }
@@ -1788,7 +1788,7 @@ impl CypherResult {
 #[pymethods]
 impl CypherResult {
     fn keys(&self) -> Vec<String> {
-        self.keys.as_ref().clone()
+        self.keys.to_vec()
     }
 
     /// Every record as a dict. When the records were not built yet, the dicts are built from the

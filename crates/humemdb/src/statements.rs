@@ -2,9 +2,12 @@
 //!
 //! `rusqlite`'s own cache (`prepare_cached`) trims the text, hashes it with SipHash-like cost,
 //! allocates an `Arc<str>` for the key on every call, and hashes again when the statement goes
-//! back. A trivial call spent about 6 percent of its instructions there. This cache takes the
-//! statement out of a map keyed by the text (one multiplicative hash of the bytes) and puts it
-//! back under the same boxed key, so a call that hits allocates nothing.
+//! back. A trivial call spent about 6 percent of its instructions there. This cache finds a text
+//! with one multiplicative hash of its bytes, lends the statement out of its slot, and puts it
+//! back into the same slot by number: a call that hits allocates nothing, hashes once, and
+//! changes no table. (A first version took the statement out of a map and inserted it again; with
+//! more texts in the map that cost about 300 instructions more per call, from the hash and the
+//! moves of the entry.)
 //!
 //! A `rusqlite::Statement` borrows its connection, which a struct that holds both cannot say.
 //! The statements here are held as `Statement<'static>`, and the module keeps that sound by three
@@ -16,8 +19,8 @@
 //!    `rusqlite::Connection` seen at the first use is kept, and a different address on a later
 //!    call empties the cache first (a statement of a moved connection is dropped, never run;
 //!    dropping one only finalizes the SQLite statement).
-//! 3. A statement is lent only while the cache is borrowed for the call, and is gone from the
-//!    map while it is lent, so no two users share it.
+//! 3. A statement is lent only while the cache is borrowed for the call, and is gone from its
+//!    slot while it is lent, so no two users share it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -60,13 +63,65 @@ impl Hasher for Fx {
     }
 }
 
-type Map = HashMap<Box<str>, Statement<'static>, BuildHasherDefault<Fx>>;
+/// One text and its statement. The statement is `None` while it is lent.
+struct Slot {
+    key: Box<str>,
+    st: Option<Statement<'static>>,
+}
+
+/// The slots, and which text is in which: a text is found with one hash, and a statement that
+/// goes back is put into its slot by number, with no second hash and no table change.
+#[derive(Default)]
+struct Inner {
+    index: HashMap<Box<str>, usize, BuildHasherDefault<Fx>>,
+    slots: Vec<Option<Slot>>,
+    /// Numbers of `slots` that hold `None`.
+    free: Vec<usize>,
+    /// Where the search for a text to drop starts, so that the same one is not always dropped.
+    hand: usize,
+    /// Counts the times the cache was emptied: a statement lent before knows its number is stale.
+    epoch: u64,
+}
+
+impl Inner {
+    fn clear(&mut self) {
+        self.index.clear();
+        self.slots.clear();
+        self.free.clear();
+        self.epoch += 1;
+    }
+
+    /// Make room for one more text: drop a statement that is not lent and is not `except`. False
+    /// when every statement is lent.
+    fn evict(&mut self, except: &str) -> bool {
+        let n = self.slots.len();
+        for step in 0..n {
+            let i = (self.hand + step) % n;
+            if let Some(slot) = &self.slots[i]
+                && slot.st.is_some()
+                && *slot.key != *except
+            {
+                self.remove(i);
+                self.hand = i + 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn remove(&mut self, i: usize) {
+        if let Some(slot) = self.slots[i].take() {
+            self.index.remove(&slot.key);
+            self.free.push(i);
+        }
+    }
+}
 
 /// The statements of one connection, at most `capacity` of them.
 pub(crate) struct Statements {
-    map: RefCell<Map>,
+    inner: RefCell<Inner>,
     capacity: usize,
-    /// The address of the `rusqlite::Connection` that the statements in `map` borrow.
+    /// The address of the `rusqlite::Connection` that the statements in `inner` borrow.
     anchor: Cell<*const Connection>,
 }
 
@@ -78,19 +133,26 @@ pub(crate) struct Statements {
 // reason, and `Statement` is not only because it borrows the connection.
 unsafe impl Send for Statements {}
 
-/// A statement lent by [`Statements::take`]: it goes back under its text when dropped, unless it
-/// was told not to ([`Held::discard`]) or the cache is full of other texts and drops it.
+/// A statement lent by [`Statements::take`]: it goes back to its slot when dropped, unless it was
+/// told not to ([`Held::discard`]), or the cache was emptied meanwhile.
 pub(crate) struct Held<'c> {
     cache: &'c Statements,
-    key: Option<Box<str>>,
+    /// The slot it came out of and the epoch of that, or the text of a statement that was
+    /// prepared for this call (it gets a slot when it goes back, if its text has none).
+    from: Origin,
     st: Option<Statement<'static>>,
     keep: bool,
+}
+
+enum Origin {
+    Slot(usize, u64),
+    New(Box<str>),
 }
 
 impl Statements {
     pub(crate) fn new(capacity: usize) -> Statements {
         Statements {
-            map: RefCell::new(Map::default()),
+            inner: RefCell::new(Inner::default()),
             capacity,
             anchor: Cell::new(std::ptr::null()),
         }
@@ -107,38 +169,48 @@ impl Statements {
         sql: &str,
     ) -> rusqlite::Result<Held<'c>> {
         let here: *const Connection = conn;
-        let mut map = self.map.borrow_mut();
+        let mut inner = self.inner.borrow_mut();
         if self.anchor.get() != here {
-            // moved (or the first call): nothing in the map may be run against this connection
-            map.clear();
+            // moved (or the first call): nothing kept may be run against this connection
+            inner.clear();
             self.anchor.set(here);
         }
-        if let Some((key, st)) = map.remove_entry(sql) {
+        if let Some(&i) = inner.index.get(sql)
+            && let Some(slot) = &mut inner.slots[i]
+            && let Some(st) = slot.st.take()
+        {
+            let epoch = inner.epoch;
             return Ok(Held {
                 cache: self,
-                key: Some(key),
+                from: Origin::Slot(i, epoch),
                 st: Some(st),
                 keep: true,
             });
         }
-        drop(map);
+        drop(inner);
         let st = conn.prepare(sql)?;
-        // SAFETY: the statement is kept only in `self.map` and in a `Held` that borrows `self`;
+        // SAFETY: the statement is kept only in `self.inner` and in a `Held` that borrows `self`;
         // by the rules in the module documentation, `conn` is alive and in place whenever one of
-        // them is run, and the map is dropped before `conn` is closed.
+        // them is run, and the slots are dropped before `conn` is closed.
         let st: Statement<'static> = unsafe { std::mem::transmute::<Statement<'c>, _>(st) };
         Ok(Held {
             cache: self,
-            key: Some(Box::from(sql)),
+            from: Origin::New(Box::from(sql)),
             st: Some(st),
             keep: true,
         })
     }
 
-    /// The statements held now.
+    /// The statements held now (not the ones lent).
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.map.borrow().len()
+        self.inner
+            .borrow()
+            .slots
+            .iter()
+            .flatten()
+            .filter(|s| s.st.is_some())
+            .count()
     }
 }
 
@@ -165,24 +237,53 @@ impl std::ops::DerefMut for Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         let Some(mut st) = self.st.take() else { return };
-        if !self.keep {
-            return;
-        }
-        // its values would stay bound, and a text or a blob in them would stay in memory
-        st.clear_bindings();
-        let Ok(mut map) = self.cache.map.try_borrow_mut() else {
+        let Ok(mut inner) = self.cache.inner.try_borrow_mut() else {
             return;
         };
-        let key = self.key.take();
-        if map.len() >= self.cache.capacity
-            && !key.as_deref().is_some_and(|k| map.contains_key(k))
-            && let Some(old) = map.keys().next().cloned()
-        {
-            // full of other texts: one of them goes, whichever the map shows first
-            map.remove(&old);
-        }
-        if let Some(key) = key {
-            map.insert(key, st);
+        let from = std::mem::replace(&mut self.from, Origin::Slot(0, 0));
+        match from {
+            // its own slot, still the same cache: back in, with no hash
+            Origin::Slot(i, epoch) if epoch == inner.epoch => {
+                if self.keep {
+                    // its values would stay bound, and a text or a blob in them would stay in memory
+                    st.clear_bindings();
+                    if let Some(slot) = &mut inner.slots[i] {
+                        slot.st = Some(st);
+                    }
+                } else {
+                    inner.remove(i);
+                }
+            }
+            // the cache was emptied while it was lent: it is dropped, never kept
+            Origin::Slot(..) => {}
+            Origin::New(key) => {
+                if !self.keep {
+                    return;
+                }
+                st.clear_bindings();
+                // another user of the same text put its statement back first: that one stays
+                if inner.index.contains_key(&*key) {
+                    return;
+                }
+                if inner.index.len() >= self.cache.capacity && !inner.evict(&key) {
+                    return;
+                }
+                let slot = Some(Slot {
+                    key: key.clone(),
+                    st: Some(st),
+                });
+                let i = match inner.free.pop() {
+                    Some(i) => {
+                        inner.slots[i] = slot;
+                        i
+                    }
+                    None => {
+                        inner.slots.push(slot);
+                        inner.slots.len() - 1
+                    }
+                };
+                inner.index.insert(key, i);
+            }
         }
     }
 }
@@ -196,6 +297,11 @@ mod tests {
         c.execute_batch("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT)")
             .unwrap();
         c
+    }
+
+    fn ask(cache: &Statements, c: &Connection, sql: &str) -> i64 {
+        let mut st = cache.take(c, sql).unwrap();
+        st.query_row([], |r| r.get(0)).unwrap()
     }
 
     fn run(cache: &Statements, c: &Connection, sql: &str, p: impl rusqlite::Params) -> usize {
@@ -310,6 +416,67 @@ mod tests {
             (1, 1),
             "the statement of c1 was not run on c2 or the other way"
         );
+    }
+
+    #[test]
+    fn a_discarded_hit_frees_its_slot_and_the_slot_is_used_again() {
+        let c = conn();
+        let cache = Statements::new(2);
+        drop(cache.take(&c, "SELECT 1").unwrap());
+        drop(cache.take(&c, "SELECT 2").unwrap());
+        assert_eq!(cache.len(), 2);
+        // a hit that is discarded leaves nothing behind
+        let mut st = cache.take(&c, "SELECT 1").unwrap();
+        st.discard();
+        drop(st);
+        assert_eq!(cache.len(), 1);
+        // and its slot takes the next text, so the slots do not grow past the capacity
+        for i in 3..20 {
+            let sql = format!("SELECT {i}");
+            let mut st = cache.take(&c, &sql).unwrap();
+            let got: i64 = st.query_row([], |r| r.get(0)).unwrap();
+            assert_eq!(got, i);
+        }
+        assert_eq!(cache.len(), 2);
+        assert!(cache.inner.borrow().slots.len() <= 3);
+    }
+
+    #[test]
+    fn a_statement_lent_when_the_cache_is_emptied_is_dropped_not_kept() {
+        let c1 = conn();
+        let c2 = conn();
+        let cache = Statements::new(4);
+        ask(&cache, &c1, "SELECT 1");
+        let lent = cache.take(&c1, "SELECT 1").unwrap();
+        // another connection empties the cache while the statement is out
+        ask(&cache, &c2, "SELECT 2");
+        drop(lent);
+        assert_eq!(
+            cache.len(),
+            1,
+            "only the statement of the second connection"
+        );
+        // the text is prepared again on the connection that asks now
+        let mut st = cache.take(&c2, "SELECT 1").unwrap();
+        let got: i64 = st.query_row([], |r| r.get(0)).unwrap();
+        assert_eq!(got, 1);
+    }
+
+    #[test]
+    fn a_full_cache_of_lent_statements_keeps_nothing_new() {
+        let c = conn();
+        let cache = Statements::new(2);
+        ask(&cache, &c, "SELECT 1");
+        ask(&cache, &c, "SELECT 2");
+        let a = cache.take(&c, "SELECT 1").unwrap();
+        let b = cache.take(&c, "SELECT 2").unwrap();
+        // both slots are out: a third text runs, and is not kept
+        ask(&cache, &c, "SELECT 3");
+        drop((a, b));
+        assert_eq!(cache.len(), 2);
+        let before = cache.inner.borrow().slots.len();
+        ask(&cache, &c, "SELECT 1");
+        assert_eq!(cache.inner.borrow().slots.len(), before);
     }
 
     #[test]

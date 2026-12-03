@@ -611,6 +611,23 @@ def test_building_the_records_does_not_run_the_garbage_collector_and_leaves_it_a
         gc.enable()
 
 
+def test_node_results_leave_the_garbage_collector_as_it_was(people):
+    """A result of nodes builds a dict and a list for each, and keeps the collector running while it does.
+
+    Pausing it did not save work for them (the one run after the build walked the whole heap while
+    it was cold, which cost more cycles than the runs between, #347), so only a result of plain
+    columns pauses it. Either way the collector is as the caller had it.
+    """
+    try:
+        for state in (True, False):
+            gc.enable() if state else gc.disable()
+            nodes = people.cypher("MATCH (p:person) RETURN p").data()
+            assert nodes and "p" in nodes[0] and gc.isenabled() is state
+            assert people.cypher("MATCH (p:person) RETURN p").records and gc.isenabled() is state
+    finally:
+        gc.enable()
+
+
 def test_a_cached_read_sees_a_schema_change_made_by_another_process(tmp_path):
     """The cached read does not read the schema cookie each call: SQLite's own check must show it (#347)."""
     import subprocess

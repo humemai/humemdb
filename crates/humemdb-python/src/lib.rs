@@ -1828,8 +1828,29 @@ impl CypherResult {
         )
     }
 
+    /// Whether a column can hold a list, a map, a node or a relationship, which Python makes as
+    /// a tracked container each. For those the collector's work is the same whether it runs while
+    /// they are built or once after, and a run over a heap built all at once costs more cycles
+    /// (it reads cold memory) than the runs between (#347).
+    fn makes_containers(&self) -> bool {
+        self.rows.types().iter().any(|t| {
+            !matches!(
+                t,
+                Type::Null
+                    | Type::Boolean
+                    | Type::Integer
+                    | Type::Float
+                    | Type::String
+                    | Type::Bytes
+                    | Type::Date
+                    | Type::DateTime
+                    | Type::LocalDateTime
+            )
+        })
+    }
+
     fn build(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
-        let _gc = GcPause::new(py);
+        let _gc = (!self.makes_containers()).then(|| GcPause::new(py));
         let mut records = Vec::with_capacity(self.rows.len());
         let mut strings = Keys::default();
         for at in 0..self.rows.len() {
@@ -1862,7 +1883,7 @@ impl CypherResult {
             }
             return Ok(out);
         }
-        let _gc = GcPause::new(py);
+        let _gc = (!self.makes_containers()).then(|| GcPause::new(py));
         let mut strings = Keys::default();
         for row in self.rows.iter() {
             let dict = PyDict::new(py);

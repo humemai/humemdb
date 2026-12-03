@@ -1,0 +1,155 @@
+name: canary
+
+# Every week, the latest of everything that the project is built from, not what it pins: the newest
+# stable Rust, the newest release of every crate that Cargo.toml allows once its exact `=` pins are
+# lifted, and the newest build tool and test dependencies of the Python binding. It builds, runs the
+# tests of the workspace (the conformance cases and the TCK among them, but not the Neo4j comparison,
+# which has its own nightly job), builds the wheel, and runs the Python tests and the docs snippets
+# on it. Nothing here is committed: it is a scratch copy of main, and what it learns is a failing run
+# and an issue, so that a breaking release is known before Dependabot's pull request for it is read
+# (docs/components.md, "How versions are kept current").
+#
+# A red run opens an issue (or comments on the open one) with what moved and the last lines of each
+# failing step, through scripts/open-check-issue.sh and not through a model, and a green run closes
+# it. The schedule runs in humemai/humemdb only; anyone can run it by hand.
+
+on:
+  schedule:
+    - cron: "37 4 * * 3"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/canary.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canary
+  cancel-in-progress: false
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  latest:
+    if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # the newest stable Rust, whatever rust-toolchain.toml pins
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The newest stable Rust
+        run: rustup toolchain install stable --profile minimal && rustc --version | tee "$RUNNER_TEMP/rustc.txt"
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: vec1, the SQLite extension that the vector search cases load
+        run: bash crates/humemdb-conformance/tools/vec1.sh
+      - name: Lift the exact pins and update the lock file to the newest releases
+        id: update
+        continue-on-error: true
+        env:
+          # without this, Cargo holds back a release that needs a newer Rust than the workspace's
+          # `rust-version` (1.94) and the canary would never see it
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
+        run: |
+          # `=0.43.0` becomes `0.43.0`: the same requirement as Cargo writes it, which takes any
+          # compatible newer release. A requirement that Cargo cannot satisfy fails here.
+          sed -i -E 's/"=([0-9])/"\1/g' Cargo.toml crates/*/Cargo.toml bench/*/Cargo.toml
+          cp Cargo.lock "$RUNNER_TEMP/Cargo.lock.before"
+          cargo update 2>&1 | tee "$RUNNER_TEMP/update.txt"
+      - name: Build and test the workspace
+        id: test
+        if: steps.update.outcome == 'success'
+        continue-on-error: true
+        run: cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/test.txt"
+      - name: The wheel, built by the newest maturin
+        id: wheel
+        if: steps.update.outcome == 'success'
+        continue-on-error: true
+        run: uvx maturin build --release -m crates/humemdb-python/Cargo.toml --out dist 2>&1 | tee "$RUNNER_TEMP/wheel.txt"
+      - name: The Python tests, the example, and the docs snippets, on the newest Python and pytest, pyarrow, polars
+        id: python
+        if: steps.wheel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
+          for py in 3.11 3.15; do
+            uv run --no-project --python "$py" --with "$wheel" --with pytest --with pyarrow --with polars \
+              pytest crates/humemdb-python/tests
+            uv run --no-project --python "$py" --with "$wheel" python crates/humemdb-python/examples/quickstart.py
+            uv run --no-project --python "$py" --with "$wheel" python docs-site/run_snippets.py python
+          done 2>&1 | tee "$RUNNER_TEMP/python.txt"
+      - name: The report
+        id: report
+        if: always()
+        env:
+          OUTCOMES: >-
+            update=${{ steps.update.outcome }} test=${{ steps.test.outcome }}
+            wheel=${{ steps.wheel.outcome }} python=${{ steps.python.outcome }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          failed=0
+          {
+            echo "The weekly canary failed: $url"
+            echo
+            echo "It builds main with the newest of everything (docs/components.md, 'How versions are kept current'): $(cat "$RUNNER_TEMP/rustc.txt")."
+            echo "Read the changelog of the crate or tool named below, run the conformance on a branch with that release, fix, and merge; Dependabot's pull request for it comes next."
+          } > "$body"
+          for pair in $OUTCOMES; do
+            name=${pair%%=*}
+            outcome=${pair#*=}
+            if [ "$outcome" = failure ]; then
+              failed=1
+              {
+                echo
+                echo "### $name"
+                echo
+                echo '```text'
+                tail -n 60 "$RUNNER_TEMP/$name.txt"
+                echo '```'
+              } >> "$body"
+            fi
+          done
+          if [ "$failed" = 1 ]; then
+            {
+              echo
+              echo "### what moved"
+              echo
+              echo '```text'
+              grep -E "^ +(Updating|Adding|Removing|Downgrading)" "$RUNNER_TEMP/update.txt" || echo "nothing, or cargo update did not run"
+              echo '```'
+            } >> "$body"
+          fi
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            if [ "$failed" = 1 ]; then
+              scripts/open-check-issue.sh "Weekly canary failed: the latest versions" "$body" bug area:testing
+            else
+              echo "The canary is green again: $url" > "$body"
+              scripts/open-check-issue.sh --resolve "Weekly canary failed: the latest versions" "$body"
+            fi
+          fi
+          {
+            echo "### What the canary updated"
+            echo '```text'
+            grep -E "^ +(Updating|Adding|Removing|Downgrading)" "$RUNNER_TEMP/update.txt" || echo "nothing, or cargo update did not run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Fail the run when something broke
+        if: always() && steps.report.outputs.failed == '1'
+        run: exit 1

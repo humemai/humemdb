@@ -32,6 +32,33 @@ UPDATE_RULE = (
     "and `rusqlite`, `libsqlite3-sys`, `tools/vec1.sh`, and `crates/humemdb/vec1` move in the same pull request, so the bundled SQLite and vec1 stay on one SQLite release."
 )
 
+# How the pins are kept current: the jobs that watch for a new release, a security advisory, or a
+# breaking release, and what a person or an agent does when one of them goes red.
+KEEPING_CURRENT = """## How versions are kept current
+
+Every pin is exact, so nothing moves by itself. Four things watch for change, and each one ends in a pull request or an issue that a person or an agent acts on.
+
+| what | when | what it does |
+|---|---|---|
+| Dependabot (`.github/dependabot.yml`) | weekly | Opens one pull request per new release of a crate, a GitHub Action, the Rust toolchain, a build or test dependency of the Python binding, or a pin of the documentation build. `rusqlite` and `libsqlite3-sys` come in one pull request. The ordinary CI checks run on it. |
+| `security.yml` | weekly, and on every pull request that touches `Cargo.lock` or the Python and documentation pins | Runs `cargo audit` and `cargo deny check advisories licenses bans` (rules in `deny.toml`), and `uv audit` and `pip-audit` for the Python build and documentation dependencies. A finding opens the issue "Weekly check failed: advisories", or comments on the open one. No model is involved. A green run closes the issue. |
+| `canary.yml` | weekly | Takes a scratch copy of main, lifts every exact `=` pin, runs `cargo update` on the newest stable Rust, builds, runs the workspace tests (the conformance cases and the openCypher TCK subset among them), builds the wheel, and runs the Python tests with the newest build and test dependencies. Nothing is committed. A red run opens or updates the issue "Weekly canary failed: the latest versions", which lists what moved and the failing step, so a breaking release is known before Dependabot proposes it. A green run closes the issue. |
+| `conformance-neo4j.yml`, `crash.yml`, `install-from-index.yml` | nightly, nightly, weekly | Compare the conformance cases with a pinned Neo4j, kill the process during writes and check what survives, and install the published wheel on six targets from the package index. |
+
+What to do when one goes red:
+
+1. A Dependabot pull request: read the changelog of the release, then read the failing check. A red conformance or TCK check is a real difference in behaviour: run `cargo test -p humemdb-conformance` locally, decide whether the new behaviour is right, and fix the code or the expectation in the same pull request. Merge when every check is green. If the release cannot be taken yet, close the pull request with the reason in a comment, so that Dependabot does not propose it again.
+2. A canary issue: it is the early warning for the next Dependabot pull request. Open an issue for the fix and fix it on main with the pins unchanged where possible, so that the later bump is a plain version change.
+3. A security issue: take the fixed version through a Dependabot or hand-made pull request. When no fixed version exists, add the advisory to `ignore` in `deny.toml` with the reason and what would end the exception, and look at the list again at each release.
+
+Pins that move together:
+
+- `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
+- `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.
+- The pins of `docs-site/requirements.txt` (MkDocs Material and mike), as one group.
+"""
+
 # Components the plans name that are not in the tree yet: (what, first needed, issues).
 PLANNED = {
     "duckdb": ("DuckDB, through the `duckdb` crate behind a feature", "M5, the database layer", "#22"),
@@ -229,6 +256,7 @@ def main():
         "",
         UPDATE_RULE,
         "",
+        KEEPING_CURRENT,
         "## Components",
         "",
         "| component | version | licence | pin and update rule |",

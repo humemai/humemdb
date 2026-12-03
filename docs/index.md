@@ -4,10 +4,10 @@ HumemDB is an embedded database for agent memory. It runs inside your process, k
 
 ## Status
 
-HumemDB is a pre-release. `0.2.0.dev0`, the first release of this database, is on PyPI and installs with `uv add --prerelease allow humemdb` (it is a pre-release, which uv installs only when asked); the install was run in a clean project on all six wheel targets with no compiler, and [a workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week. The Rust crates are not on crates.io: [build them from source](install.md).
+HumemDB is a pre-release. `0.2.0.dev0`, the first release of this database, is on PyPI and installs with `uv add humemdb` (it is the only version that is not yanked, so uv takes it although it is a pre-release); the install was run in a clean project on all six wheel targets with no compiler, and [a workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week. The Rust crates are not on crates.io: [build them from source](install.md).
 
 !!! warning "The `humemdb` package on PyPI is something else, for now"
-    The versions of `humemdb` on PyPI (0.0.0 and 0.1.0.dev0 to 0.1.0.dev4) are an earlier, pure Python HumemDB from the same project, not the database these pages describe, and all of them are yanked, so `uv add humemdb` never resolves to them. The first release of this database is `0.2.0.dev0` ([#285](https://github.com/humemai/humemdb/issues/285)); `uv add humemdb` finds it only with `--prerelease allow`. The version selector of this site lists the documentation of the old versions too.
+    The versions of `humemdb` on PyPI (0.0.0 and 0.1.0.dev0 to 0.1.0.dev4) are an earlier, pure Python HumemDB from the same project, not the database these pages describe, and all of them are yanked, so `uv add humemdb` never resolves to them. The first release of this database is `0.2.0.dev0` ([#285](https://github.com/humemai/humemdb/issues/285)); `uv add humemdb` takes it, since no other version is left, and `--prerelease allow` does the same. The version selector of this site lists the documentation of the old versions too.
 
 ## What the first release does and does not do
 

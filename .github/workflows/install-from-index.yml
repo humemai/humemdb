@@ -1,7 +1,7 @@
 name: install from the index
 
 # Gate 3 of #226 on the published package: in a clean `uv init` project on each of the six wheel
-# targets, `uv add --prerelease allow humemdb` from PyPI, then the quickstart example and the
+# targets, `uv add humemdb` from PyPI (a pinned dev version with `--prerelease allow`), then the quickstart example and the
 # docs snippets of the checkout run on what was installed. `--no-build` makes uv refuse a source
 # build, so a target with no wheel on the index fails instead of compiling. GitHub offers no macOS
 # or Windows image without a compiler, so this is the closest check there; Alpine, which has none,
@@ -9,7 +9,7 @@ name: install from the index
 #
 # It reads the index, not the code of the commit, so a pull request runs it only when it changes
 # this file or its script. Otherwise it runs by hand (`version` pins one release, empty takes the
-# newest the index offers, pre-releases allowed) and once a week. The organization's runners are
+# newest the index offers, as `uv add humemdb` resolves it) and once a week. The organization's runners are
 # shared, so six jobs a week is the whole load.
 
 on:
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "A version to install, for example 0.2.0.dev0 (empty: the newest, pre-releases allowed)"
+        description: "A version to install, for example 0.2.0.dev0 (empty: what `uv add humemdb` resolves)"
         required: false
         default: ""
   schedule:

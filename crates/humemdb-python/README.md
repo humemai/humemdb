@@ -17,7 +17,7 @@ import pyarrow
 table = pyarrow.table(conn.execute("SELECT * FROM person"))
 ```
 
-The first release is `0.2.0.dev0`, on PyPI; it installs with `uv add --prerelease allow humemdb` (a pre-release is installed only when asked; once a version without `dev` is the newest, `uv add humemdb` is enough). CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64 and x86-64), and Windows (x86-64).
+The first release is `0.2.0.dev0`, on PyPI; it installs with `uv add humemdb`, since it is the only version of the project that is not yanked and uv takes a pre-release when no other version exists (`uv add --prerelease allow humemdb` does the same, and takes a later dev version once a release exists beside it). CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64 and x86-64), and Windows (x86-64).
 
 See the top-level README for the API and `examples/quickstart.py` for a runnable example.
 

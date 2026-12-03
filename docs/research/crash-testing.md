@@ -131,11 +131,26 @@ Result, 2026-12-03: 5 seeds of 4,000 statements, 0 broken invariants. 0 bugs fou
 - A batch (`execute_batch`) outside a block commits each statement as it runs, as SQLite does: when the second fails, the first is in the file. The indexes agree with the table either way; a caller that needs all or nothing uses `transaction`, which the rolled-back blocks above show is all or nothing, indexes included.
 - Cypher `DELETE` of a node whose table has a child table is refused with the Neo4j error and the fix (`DETACH DELETE`), where the SQL `DELETE` cascades.
 
+### Damaged files and a restored backup
+
+`bench/crash/tests/damage.rs` cuts, flips, and replaces bytes of the files of a database that a worker left (a killed process leaves a log of commits 33 to 39 on top of a checkpoint at 32) and holds each file to its own rule, since SQLite checksums every frame of the log and no page of the database file.
+
+| damage | rule | result, 2026-12-03 |
+|---|---|---|
+| the log cut at a frame or inside one, a byte flipped in a frame (40 random), a flipped byte in its header, zeroed, empty | opens at the last whole commit, a consistent prefix: `integrity_check`, the prefix of the ledger, the balances, and both indexes against the model | 60 of 60 cases; the commits that survive run from the checkpoint at 32 to all 39 |
+| the database file cut short (6 lengths), or a wrong header byte (9 positions) | refused with SQLite's error, or a byte SQLite does not read changes nothing | all refused (an empty file is a new database, which the first query says) |
+| one byte flipped in a page of the database file, 300 random positions | refused or caught by `integrity_check`, else a wrong answer | 245 change nothing, 32 refused, 5 caught, **18 wrong with a clean `integrity_check`** |
+| a backup copied back over the file, with no log and no shared memory of the newer state | the database is the backup, and the workload goes on from it | consistent at the backup's 8 commits, and 13 after 5 more |
+
+The 18 are values that SQLite cannot check: it keeps no checksum of a page of the database file. It is [#343](https://github.com/humemai/humemdb/issues/343), a design question with the options. The test counts the silent ones and fails when there are none, so that a checksum added later is noticed.
+
+A backup put back with the log of a newer state still in the directory is not covered: the results of three attempts did not agree with SQLite's description of the log, and the rule "delete the log and the shared memory when restoring" is the one to document.
+
 ## Not done yet
 
 - **Named points inside the crate.** Subsumed for the file: the power-cut run ends the process at each of the roughly 410 writes, syncs, and truncations of 20 commits, among them the sync that makes a commit durable (`write.after_commit` as the file sees it) and every step of a checkpoint (`checkpoint.mid`). A build-time feature of `humemdb` that aborts at a named point would add only points between two file operations (after the last sync of `COMMIT` and the return of `transaction`), where the files are the same as at the sync, so a kill there leaves what the cut after that sync leaves.
 - **Disk full: done** (#158). `crates/humemdb/tests/faults.rs` caps the file with `PRAGMA max_page_count` (no root, no special file system) and writes until SQLite answers "database or disk is full": the failed block is rolled back whole (a total that the ledger must equal), the error says why, the writer goes on, `integrity_check` passes, and after the cap is lifted a full-text and a vector index hold exactly the documents of their table, also after a reopen. Two tests, 0 bugs found.
-- **The other faults** in the table above: damaged files (bytes flipped in the file: SQLite has no page checksums, so a flip in a data page can answer wrongly without an error; what HumemDB can add is a question for a checksum VFS), a restored backup, an outside writer (a program that writes the file with the `sqlite3` shell), a second process, and Litestream beside the library.
+- **The other faults** in the table above: an outside writer (a program that writes the file with the `sqlite3` shell), a second process, and Litestream beside the library. Damaged files and a restored backup are in the section above.
 - **Derived state outside the transaction.** I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` points wait for the DuckDB copy of M5.
 - **More write paths.** The transaction handle of the Python binding joins the workload when it is a write path of its own. Cypher writes are in it (next list).
 - **Other platforms.** CI runs the test on Linux only; the plan has macOS and Windows run the named points.

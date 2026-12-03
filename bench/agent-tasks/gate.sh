@@ -56,7 +56,7 @@ for set in first heldout; do
     # the key is in the environment of this one command only
     ANTHROPIC_API_KEY="$(cat "$key_file")" uv run --no-project --with anthropic python ask_model.py \
       --prompts "$d/prompts.jsonl" --model claude-sonnet-5-5 --effort high --cache --run "$run" \
-      --out "$d/statements.jsonl" --usage "$d/usage.jsonl" --max-cost "$limit"
+      --out "$d/statements.jsonl" --usage "$d/usage.jsonl" --max-cost "$limit" --workers "${WORKERS:-6}"
   done
   uv run --no-project --python 3.12 --with "$wheel" python run_humemdb.py \
     --statements "$d/statements.jsonl" --out "$d/results.humemdb.jsonl"

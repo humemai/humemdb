@@ -1282,6 +1282,31 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
+/// The slots of SQLite's lookaside allocator for one connection. The default is about a hundred
+/// slots, and a prepared statement of a few joins keeps a dozen of them for as long as it stays
+/// prepared. A connection that keeps statements (the cache holds up to 128 of them, and a Cypher
+/// program has two or three) used them all, and from then on a call that needs one lookaside
+/// allocation (every SQL lookup needs one) went to `malloc` and `free` instead: 300 instructions
+/// more than the same call on a connection with few statements (#347). The slots are touched when
+/// they are set up, so this costs about 0.6 MB of memory for each connection.
+const LOOKASIDE_SLOT_BYTES: std::ffi::c_int = 1200;
+const LOOKASIDE_SLOTS: std::ffi::c_int = 512;
+
+/// Give `conn` a lookaside of [`LOOKASIDE_SLOTS`] slots. A failure leaves the default one.
+fn set_lookaside(conn: &rusqlite::Connection) {
+    // SAFETY: the handle is the open connection's, no statement is prepared on it yet, and a null
+    // buffer asks SQLite to allocate (and free) the memory itself.
+    unsafe {
+        rusqlite::ffi::sqlite3_db_config(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBCONFIG_LOOKASIDE,
+            std::ptr::null_mut::<std::ffi::c_void>(),
+            LOOKASIDE_SLOT_BYTES,
+            LOOKASIDE_SLOTS,
+        );
+    }
+}
+
 fn open_sqlite(target: &str, file: bool, checksums: bool) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
     if file {
@@ -1298,6 +1323,7 @@ fn open_sqlite(target: &str, file: bool, checksums: bool) -> Result<rusqlite::Co
         OpenFlags::default()
     };
     let conn = rusqlite::Connection::open_with_flags(target, flags)?;
+    set_lookaside(&conn);
     if !file {
         // A database in memory is a `memdb` file to SQLite, whose pages are copied into the
         // page cache when read. The default cache (2 MB) evicts and copies again on a random
@@ -2945,5 +2971,66 @@ mod key_and_bind_tests {
             };
             assert_eq!(*c, l, "{b:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lookaside_tests {
+    use super::*;
+
+    /// SQLite's count of the allocations that wanted a lookaside slot and found none, read and
+    /// reset.
+    fn misses_for_lack_of_slots(c: &rusqlite::Connection) -> i32 {
+        let (mut current, mut high) = (0, 0);
+        // SAFETY: the connection's own handle, and two integers to write to
+        unsafe {
+            rusqlite::ffi::sqlite3_db_status(
+                c.handle(),
+                rusqlite::ffi::SQLITE_DBSTATUS_LOOKASIDE_MISS_FULL,
+                &mut current,
+                &mut high,
+                1,
+            )
+        };
+        high
+    }
+
+    #[test]
+    fn a_connection_with_many_statements_kept_has_lookaside_slots_left_for_a_lookup() {
+        let db = Database::open_in_memory().unwrap();
+        db.execute(
+            "create table m(id integer primary key, a integer, b real, s text)",
+            &[],
+        )
+        .unwrap();
+        for i in 0..20 {
+            db.execute(
+                "insert into m values (?1, ?2, ?3, ?4)",
+                &[
+                    Value::Integer(i),
+                    Value::Integer(i),
+                    Value::Real(0.5),
+                    Value::Text("t".into()),
+                ],
+            )
+            .unwrap();
+        }
+        // thirty statements stay prepared, as an agent's own few dozen do
+        for k in 0..30 {
+            db.query(
+                &format!("select a, b, s from m where id > ? and a < {}", 100 + k),
+                &[Value::Integer(1)],
+            )
+            .unwrap();
+        }
+        let lookup = "select a, b, s from m where id = ?";
+        db.query(lookup, &[Value::Integer(1)]).unwrap();
+        misses_for_lack_of_slots(&db.writer().unwrap().conn);
+        for i in 0..200 {
+            db.query(lookup, &[Value::Integer(i % 20)]).unwrap();
+        }
+        // with the default lookaside, every lookup here missed once
+        let w = db.writer().unwrap();
+        assert_eq!(misses_for_lack_of_slots(&w.conn), 0);
     }
 }

@@ -2989,7 +2989,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            db.query("SELECT count(*) FROM t", &[]).unwrap().rows[0][0],
+            db.query("SELECT count(*) FROM t", &[]).unwrap().to_values()[0][0],
             Value::Integer(0)
         );
         // a trigger's body has semicolons, and the text is still one transaction
@@ -3002,14 +3002,14 @@ mod tests {
         assert_eq!(
             db.query("SELECT count(*) FROM sqlite_master WHERE name = 'g'", &[])
                 .unwrap()
-                .rows[0][0],
+                .to_values()[0][0],
             Value::Integer(0)
         );
         // a text that has its own transaction runs as it always did
         db.execute_batch("BEGIN; INSERT INTO t VALUES (7); COMMIT; INSERT INTO t VALUES (8)")
             .unwrap();
         assert_eq!(
-            db.query("SELECT count(*) FROM t", &[]).unwrap().rows[0][0],
+            db.query("SELECT count(*) FROM t", &[]).unwrap().to_values()[0][0],
             Value::Integer(2)
         );
         // a statement before a transaction of the text commits when that one begins
@@ -3020,7 +3020,7 @@ mod tests {
         assert_eq!(
             db.query("SELECT count(*) FROM t WHERE id = 9", &[])
                 .unwrap()
-                .rows[0][0],
+                .to_values()[0][0],
             Value::Integer(1)
         );
     }

@@ -23,7 +23,11 @@ impl Drop for Dir {
 }
 
 fn pragma(db: &Database, name: &str) -> i64 {
-    match &db.query(&format!("PRAGMA {name}"), &[]).unwrap().rows[0][0] {
+    match &db
+        .query(&format!("PRAGMA {name}"), &[])
+        .unwrap()
+        .to_values()[0][0]
+    {
         Value::Integer(n) => *n,
         Value::Text(t) => t.parse().unwrap(),
         other => panic!("{other:?}"),
@@ -66,7 +70,7 @@ fn relaxed_is_an_explicit_setting_and_commits_all_the_same() {
     let db = Database::open(&path).unwrap();
     assert_eq!(pragma(&db, "synchronous"), FULL);
     assert_eq!(
-        db.query("SELECT v FROM t", &[]).unwrap().rows,
+        db.query("SELECT v FROM t", &[]).unwrap().to_values(),
         vec![vec![Value::Text("a".into())]]
     );
 }

@@ -33,7 +33,7 @@ impl Drop for Dir {
 }
 
 fn int(rows: &humemdb::Rows) -> i64 {
-    match &rows.rows[0][0] {
+    match &rows.to_values()[0][0] {
         Value::Integer(n) => *n,
         other => panic!("{other:?}"),
     }
@@ -117,7 +117,7 @@ fn a_sum_that_transfers_keep_constant_is_constant_for_every_reader() {
         .query("SELECT sum(balance), count(*) FROM account", &[])
         .unwrap();
     assert_eq!(
-        end.rows[0],
+        end.to_values()[0],
         vec![Value::Integer(total), Value::Integer(ACCOUNTS)]
     );
 }
@@ -279,7 +279,7 @@ fn a_backup_holds_every_commit_that_returned_before_it() {
         .query("SELECT balance FROM account ORDER BY id", &[])
         .unwrap();
     let got: Vec<i64> = rows
-        .rows
+        .to_values()
         .iter()
         .map(|r| match &r[0] {
             Value::Integer(n) => *n,

@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         help="what a commit promises after a power cut (default strict: the log is on the device)",
     )
     parser.add_argument("--version", action="version", version=f"humemdb {humemdb.__version__}")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     statement = args.statement
     if statement is None or statement == "-":
         statement = sys.stdin.read()

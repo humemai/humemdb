@@ -33,7 +33,7 @@ use arrow_array::{ArrayRef, ListArray, NullArray, RecordBatch, RecordBatchIterat
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef, TimeUnit};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
-use humemdb::{Type, Value};
+use humemdb::{CellRef, Rows, Type, Value};
 use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
@@ -77,17 +77,19 @@ impl Kind {
     }
 
     /// Whether `v` is a value of this type (NULL is a value of every type).
-    fn fits(&self, v: &Value) -> bool {
+    fn fits(&self, v: CellRef<'_>) -> bool {
         match (self, v) {
-            (_, Value::Null) | (Kind::Json, _) => true,
-            (Kind::Boolean, Value::Boolean(_)) | (Kind::Integer, Value::Integer(_)) => true,
-            (Kind::Float, Value::Integer(_) | Value::Real(_)) => true,
-            (Kind::Text, Value::Text(_)) | (Kind::Bytes, Value::Blob(_)) => true,
-            (Kind::Date, Value::Text(s)) => date(s).is_some(),
-            (Kind::DateTime { zoned }, Value::Text(s)) => {
+            (_, CellRef::Null) | (Kind::Json, _) => true,
+            (Kind::Boolean, CellRef::Boolean(_)) | (Kind::Integer, CellRef::Integer(_)) => true,
+            (Kind::Float, CellRef::Integer(_) | CellRef::Real(_)) => true,
+            (Kind::Text, CellRef::Text(_)) | (Kind::Bytes, CellRef::Blob(_)) => true,
+            (Kind::Date, CellRef::Text(s)) => date(s).is_some(),
+            (Kind::DateTime { zoned }, CellRef::Text(s)) => {
                 datetime(s).is_some_and(|(_, z)| z == *zoned)
             }
-            (Kind::List(k), Value::List(items)) => items.iter().all(|x| k.fits(x)),
+            (Kind::List(k), CellRef::Other(Value::List(items))) => {
+                items.iter().all(|x| k.fits(CellRef::from(x)))
+            }
             _ => false,
         }
     }
@@ -111,19 +113,19 @@ fn datetime(s: &str) -> Option<(i64, bool)> {
 }
 
 /// The type of values as SQLite stored them (see the module's rule for a mix).
-fn stored(values: &[&Value]) -> Kind {
+fn stored(values: &[CellRef<'_>]) -> Kind {
     let (mut boolean, mut integer, mut real, mut text, mut blob, mut list, mut map) =
         (false, false, false, false, false, false, false);
     for v in values {
         match v {
-            Value::Null => {}
-            Value::Boolean(_) => boolean = true,
-            Value::Integer(_) => integer = true,
-            Value::Real(_) => real = true,
-            Value::Text(_) => text = true,
-            Value::Blob(_) => blob = true,
-            Value::List(_) => list = true,
-            Value::Map(_) => map = true,
+            CellRef::Null => {}
+            CellRef::Boolean(_) => boolean = true,
+            CellRef::Integer(_) => integer = true,
+            CellRef::Real(_) => real = true,
+            CellRef::Text(_) => text = true,
+            CellRef::Blob(_) => blob = true,
+            CellRef::Other(Value::List(_)) => list = true,
+            CellRef::Other(Value::Map(_)) => map = true,
             // a value this version does not know: carried as text
             _ => text = true,
         }
@@ -137,13 +139,14 @@ fn stored(values: &[&Value]) -> Kind {
         (false, false, false, true, false, false, false) => Kind::Text,
         (false, false, false, false, true, false, false) => Kind::Bytes,
         (false, false, false, false, false, true, false) => {
-            let items: Vec<&Value> = values
+            let items: Vec<CellRef<'_>> = values
                 .iter()
                 .filter_map(|v| match v {
-                    Value::List(items) => Some(items.iter()),
+                    CellRef::Other(Value::List(items)) => Some(items.iter()),
                     _ => None,
                 })
                 .flatten()
+                .map(CellRef::from)
                 .collect();
             Kind::List(Box::new(stored(&items)))
         }
@@ -155,7 +158,7 @@ fn stored(values: &[&Value]) -> Kind {
 
 /// A SQL column: its stored values, or, when it has none but NULL, its declared type's affinity
 /// (SQLite's rules, section 3.1 of its datatype page).
-fn sql_kind(declared: Option<&str>, values: &[&Value]) -> Kind {
+fn sql_kind(declared: Option<&str>, values: &[CellRef<'_>]) -> Kind {
     let kind = stored(values);
     if kind != Kind::Null {
         return kind;
@@ -178,7 +181,7 @@ fn sql_kind(declared: Option<&str>, values: &[&Value]) -> Kind {
 }
 
 /// A Cypher column: the planned type when every value fits it, else its stored values.
-fn cypher_kind(t: &Type, values: &[&Value]) -> Kind {
+fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
     let planned = match t {
         Type::Boolean => Kind::Boolean,
         Type::Integer => Kind::Integer,
@@ -188,7 +191,7 @@ fn cypher_kind(t: &Type, values: &[&Value]) -> Kind {
         Type::Date => Kind::Date,
         Type::DateTime | Type::LocalDateTime => {
             let first = values.iter().find_map(|v| match v {
-                Value::Text(s) => Some(datetime(s)),
+                CellRef::Text(s) => Some(datetime(s)),
                 _ => None,
             });
             match first {
@@ -198,19 +201,20 @@ fn cypher_kind(t: &Type, values: &[&Value]) -> Kind {
         }
         Type::Json | Type::Map | Type::Node | Type::Relationship => Kind::Json,
         Type::List(element) => {
-            let items: Vec<&Value> = values
+            let items: Vec<CellRef<'_>> = values
                 .iter()
                 .filter_map(|v| match v {
-                    Value::List(items) => Some(items.iter()),
+                    CellRef::Other(Value::List(items)) => Some(items.iter()),
                     _ => None,
                 })
                 .flatten()
+                .map(CellRef::from)
                 .collect();
             Kind::List(Box::new(cypher_kind(element, &items)))
         }
         _ => return stored(values),
     };
-    if values.iter().all(|v| planned.fits(v)) {
+    if values.iter().all(|v| planned.fits(*v)) {
         planned
     } else {
         stored(values)
@@ -218,21 +222,21 @@ fn cypher_kind(t: &Type, values: &[&Value]) -> Kind {
 }
 
 /// A value as text, in a column of mixed values.
-fn text(v: &Value) -> String {
+fn text(v: CellRef<'_>) -> String {
     match v {
-        Value::Text(s) => s.clone(),
-        Value::Integer(i) => i.to_string(),
+        CellRef::Text(s) => s.to_owned(),
+        CellRef::Integer(i) => i.to_string(),
         // the shortest decimal that reads back as the same float
-        Value::Real(f) => format!("{f:?}"),
-        Value::Boolean(b) => b.to_string(),
-        Value::Blob(b) => String::from_utf8_lossy(b).into_owned(),
+        CellRef::Real(f) => format!("{f:?}"),
+        CellRef::Boolean(b) => b.to_string(),
+        CellRef::Blob(b) => String::from_utf8_lossy(b).into_owned(),
         other => other.to_json().to_string(),
     }
 }
 
 /// The column of `values` as an array of type `kind`. A value that does not fit is a null; the
 /// callers choose `kind` so that every value fits.
-fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
+fn array(kind: &Kind, values: &[CellRef<'_>]) -> Result<ArrayRef, ArrowError> {
     let n = values.len();
     Ok(match kind {
         Kind::Null => Arc::new(NullArray::new(n)),
@@ -240,7 +244,7 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
             let mut b = BooleanBuilder::with_capacity(n);
             for v in values {
                 b.append_option(match v {
-                    Value::Boolean(x) => Some(*x),
+                    CellRef::Boolean(x) => Some(*x),
                     _ => None,
                 });
             }
@@ -250,7 +254,7 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
             let mut b = Int64Builder::with_capacity(n);
             for v in values {
                 b.append_option(match v {
-                    Value::Integer(i) => Some(*i),
+                    CellRef::Integer(i) => Some(*i),
                     _ => None,
                 });
             }
@@ -260,8 +264,8 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
             let mut b = Float64Builder::with_capacity(n);
             for v in values {
                 b.append_option(match v {
-                    Value::Integer(i) => Some(*i as f64),
-                    Value::Real(f) => Some(*f),
+                    CellRef::Integer(i) => Some(*i as f64),
+                    CellRef::Real(f) => Some(*f),
                     _ => None,
                 });
             }
@@ -270,10 +274,10 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
         Kind::Text | Kind::Json => {
             let mut b = StringBuilder::with_capacity(n, 0);
             for v in values {
-                match v {
-                    Value::Null => b.append_null(),
+                match *v {
+                    CellRef::Null => b.append_null(),
                     v if *kind == Kind::Json => b.append_value(v.to_json().to_string()),
-                    Value::Text(s) => b.append_value(s),
+                    CellRef::Text(s) => b.append_value(s),
                     v => b.append_value(text(v)),
                 }
             }
@@ -282,9 +286,9 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
         Kind::Bytes => {
             let mut b = BinaryBuilder::with_capacity(n, 0);
             for v in values {
-                match v {
-                    Value::Null => b.append_null(),
-                    Value::Blob(x) => b.append_value(x),
+                match *v {
+                    CellRef::Null => b.append_null(),
+                    CellRef::Blob(x) => b.append_value(x),
                     v => b.append_value(text(v).as_bytes()),
                 }
             }
@@ -294,7 +298,7 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
             let mut b = Date32Builder::with_capacity(n);
             for v in values {
                 b.append_option(match v {
-                    Value::Text(s) => date(s),
+                    CellRef::Text(s) => date(s),
                     _ => None,
                 });
             }
@@ -305,7 +309,7 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
                 .with_timezone_opt(zoned.then_some("UTC"));
             for v in values {
                 b.append_option(match v {
-                    Value::Text(s) => datetime(s).map(|(t, _)| t),
+                    CellRef::Text(s) => datetime(s).map(|(t, _)| t),
                     _ => None,
                 });
             }
@@ -314,12 +318,12 @@ fn array(kind: &Kind, values: &[&Value]) -> Result<ArrayRef, ArrowError> {
         Kind::List(element) => {
             let mut offsets = Vec::with_capacity(n + 1);
             let mut valid = Vec::with_capacity(n);
-            let mut items: Vec<&Value> = Vec::new();
+            let mut items: Vec<CellRef<'_>> = Vec::new();
             offsets.push(0i32);
             for v in values {
                 match v {
-                    Value::List(xs) => {
-                        items.extend(xs.iter());
+                    CellRef::Other(Value::List(xs)) => {
+                        items.extend(xs.iter().map(CellRef::from));
                         valid.push(true);
                     }
                     _ => valid.push(false),
@@ -349,22 +353,20 @@ pub(crate) struct Table {
 
 fn table(
     columns: &[String],
-    rows: &[Vec<Value>],
-    kind: impl Fn(usize, &[&Value]) -> Kind,
+    rows: &Rows,
+    from: usize,
+    kind: impl Fn(usize, &[CellRef<'_>]) -> Kind,
 ) -> Result<Table, ArrowError> {
     let mut fields = Vec::with_capacity(columns.len());
     let mut arrays = Vec::with_capacity(columns.len());
     for (i, name) in columns.iter().enumerate() {
-        let values: Vec<&Value> = rows
-            .iter()
-            .map(|r| r.get(i).unwrap_or(&Value::Null))
-            .collect();
+        let values: Vec<CellRef<'_>> = rows.column(i, from).collect();
         let k = kind(i, &values);
         fields.push(Field::new(name, k.data_type(), true));
         arrays.push(array(&k, &values)?);
     }
     let schema = Arc::new(Schema::new(fields));
-    let batch = if rows.is_empty() || columns.is_empty() {
+    let batch = if from >= rows.len() || columns.is_empty() {
         None
     } else {
         Some(RecordBatch::try_new(schema.clone(), arrays)?)
@@ -376,20 +378,17 @@ fn table(
 pub(crate) fn sql(
     columns: &[String],
     declared: &[Option<String>],
-    rows: &[Vec<Value>],
+    rows: &Rows,
+    from: usize,
 ) -> Result<Table, ArrowError> {
-    table(columns, rows, |i, values| {
+    table(columns, rows, from, |i, values| {
         sql_kind(declared.get(i).and_then(|d| d.as_deref()), values)
     })
 }
 
 /// Cypher rows, typed by the compiled program.
-pub(crate) fn cypher(
-    columns: &[String],
-    types: &[Type],
-    rows: &[Vec<Value>],
-) -> Result<Table, ArrowError> {
-    table(columns, rows, |i, values| {
+pub(crate) fn cypher(columns: &[String], types: &[Type], rows: &Rows) -> Result<Table, ArrowError> {
+    table(columns, rows, 0, |i, values| {
         cypher_kind(types.get(i).unwrap_or(&Type::Any), values)
     })
 }

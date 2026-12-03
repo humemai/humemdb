@@ -785,7 +785,7 @@ fn measure_warm(
     };
     // the cold arm's check (the compiled SQL's rows against the hand-written rows), and the
     // number of rows that `cypher()` returned
-    let database_rows = first.rows.len();
+    let database_rows = first.len();
     drop(first);
     rec["rows_match"] = json!(c.1 == h.1 && database_rows == h.0);
     let warmup =

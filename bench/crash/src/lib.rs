@@ -302,9 +302,9 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
         .map_err(|e| format!("side log: {e}"))?;
     let q = |sql: &str| db.query(sql, &[]).map_err(|e| format!("{sql}: {e}"));
     let load = || -> Result<(i64, BTreeSet<i64>), String> {
-        let last = int(&q("SELECT coalesce(max(seq), 0) FROM ledger")?.rows[0][0])?;
+        let last = int(&q("SELECT coalesce(max(seq), 0) FROM ledger")?.to_values()[0][0])?;
         let mut live = BTreeSet::new();
-        for row in q("SELECT id FROM doc ORDER BY id")?.rows {
+        for row in q("SELECT id FROM doc ORDER BY id")?.to_values() {
             live.insert(int(&row[0])?);
         }
         Ok((last, live))
@@ -483,7 +483,7 @@ pub fn setup(path: &Path) -> Result<(String, String, i64), String> {
     }
     let one = |sql: &str| -> Result<Value, String> {
         let rows = db.query(sql, &[]).map_err(|e| format!("{sql}: {e}"))?;
-        Ok(rows.rows[0][0].clone())
+        Ok(rows.to_values()[0][0].clone())
     };
     for table in [FTS, VEC] {
         let n = int(&one(&format!(
@@ -520,8 +520,8 @@ pub fn check(
 
     // I1
     let ic = q("PRAGMA integrity_check", &[])?;
-    if ic.rows != vec![vec![Value::from("ok")]] {
-        return Err(format!("I1: integrity_check returned {:?}", ic.rows));
+    if ic.to_values() != vec![vec![Value::from("ok")]] {
+        return Err(format!("I1: integrity_check returned {:?}", ic.to_values()));
     }
 
     // I2, I3, and the state a named point must leave
@@ -530,9 +530,9 @@ pub fn check(
         &[],
     )?;
     let (count, min, max) = (
-        int(&l.rows[0][0])?,
-        int(&l.rows[0][1])?,
-        int(&l.rows[0][2])?,
+        int(&l.to_values()[0][0])?,
+        int(&l.to_values()[0][1])?,
+        int(&l.to_values()[0][2])?,
     );
     if count != max || (count > 0 && min != 1) {
         return Err(format!(
@@ -583,8 +583,8 @@ pub fn check(
         "SELECT seq, op, doc FROM ledger WHERE seq > ?1 ORDER BY seq",
         &[from.into()],
     )?;
-    for (row, s) in ledger.rows.iter().zip(&steps) {
-        let want = vec![s.seq.into(), s.change.name().into(), s.doc.into()];
+    for (row, s) in ledger.to_values().iter().zip(&steps) {
+        let want: Vec<Value> = vec![s.seq.into(), s.change.name().into(), s.doc.into()];
         if *row != want {
             return Err(format!(
                 "I4: ledger row {row:?}, the workload says {want:?}"
@@ -605,22 +605,22 @@ pub fn check(
             ]
         })
         .collect();
-    if docs.rows != want {
+    if docs.to_values() != want {
         let first = docs
-            .rows
+            .to_values()
             .iter()
             .zip(&want)
             .find(|(a, b)| a != b)
             .map(|(a, b)| format!("{a:?} where {b:?} was expected"));
         return Err(format!(
             "I4: {} rows of doc, {} expected after commit {max}; first difference: {}",
-            docs.rows.len(),
+            docs.len(),
             want.len(),
             first.unwrap_or_else(|| "one is a prefix of the other".into())
         ));
     }
     let balances = q("SELECT balance FROM acct ORDER BY id", &[])?;
-    let got: Vec<Value> = balances.rows.iter().map(|r| r[0].clone()).collect();
+    let got: Vec<Value> = balances.to_values().iter().map(|r| r[0].clone()).collect();
     let want: Vec<Value> = model.balances.iter().map(|b| (*b).into()).collect();
     if got != want {
         return Err(format!(
@@ -638,11 +638,11 @@ pub fn check(
     let fts = format!("SELECT rowid FROM {FTS} WHERE {FTS} MATCH ?1 ORDER BY rowid");
     for (id, d) in &model.docs {
         let found = q(&fts, &[token(d.token).into()])?;
-        if found.rows != vec![vec![Value::from(*id)]] {
+        if found.to_values() != vec![vec![Value::from(*id)]] {
             return Err(format!(
                 "full-text search for {} finds {:?}, not row {id}",
                 token(d.token),
-                found.rows
+                found.to_values()
             ));
         }
     }
@@ -654,11 +654,11 @@ pub fn check(
     };
     for t in gone {
         let found = q(&fts, &[token(t).into()])?;
-        if !found.rows.is_empty() {
+        if !found.is_empty() {
             return Err(format!(
                 "full-text search finds {} of a deleted or replaced text: {:?}",
                 token(t),
-                found.rows
+                found.to_values()
             ));
         }
     }
@@ -670,12 +670,12 @@ pub fn check(
     );
     for (id, d) in &model.docs {
         let found = q(&knn, &[d.embedding.as_str().into(), "{K: 1}".into()])?;
-        let hit = matches!(found.rows.first().map(Vec::as_slice),
+        let hit = matches!(found.to_values().first().map(Vec::as_slice),
             Some([Value::Integer(r), Value::Real(dist)]) if r == id && *dist == 0.0);
-        if found.rows.len() != 1 || !hit {
+        if found.len() != 1 || !hit {
             return Err(format!(
                 "vector search for the vector of row {id} finds {:?}",
-                found.rows
+                found.to_values()
             ));
         }
     }
@@ -684,17 +684,17 @@ pub fn check(
         let k = format!("{{K: {}}}", model.docs.len() + 16);
         let found = q(&knn, &[zero.into(), k.into()])?;
         let mut ids = BTreeSet::new();
-        for row in &found.rows {
+        for row in &found.to_values() {
             ids.insert(int(&row[0])?);
         }
         let live = model.live();
-        if ids != live || found.rows.len() != live.len() {
+        if ids != live || found.len() != live.len() {
             let extra: Vec<_> = ids.difference(&live).collect();
             let missing: Vec<_> = live.difference(&ids).collect();
             return Err(format!(
                 "vector search over all rows: {} found, {} present; not present {extra:?}, \
                  missing {missing:?}",
-                found.rows.len(),
+                found.len(),
                 live.len()
             ));
         }
@@ -717,7 +717,7 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
     let docs = q("SELECT id, body, embedding FROM doc ORDER BY id", &[])?;
     let mut rows = Vec::new();
     let mut words: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-    for r in &docs.rows {
+    for r in &docs.to_values() {
         let (Value::Integer(id), Value::Text(body), Value::Text(emb)) = (&r[0], &r[1], &r[2])
         else {
             return Err(format!("a row of doc of another shape: {r:?}"));
@@ -730,8 +730,12 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
     let fts = format!("SELECT rowid FROM {FTS} WHERE {FTS} MATCH ?1 ORDER BY rowid");
     for (w, ids) in &words {
         let found = q(&fts, &[w.as_str().into()])?;
-        let got: BTreeSet<i64> = found.rows.iter().filter_map(|r| int(&r[0]).ok()).collect();
-        if got != *ids || found.rows.len() != ids.len() {
+        let got: BTreeSet<i64> = found
+            .to_values()
+            .iter()
+            .filter_map(|r| int(&r[0]).ok())
+            .collect();
+        if got != *ids || found.len() != ids.len() {
             return Err(format!(
                 "full-text search for {w} finds rows {got:?}, the table has it in {ids:?}"
             ));
@@ -742,10 +746,10 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
             continue;
         }
         let found = q(&fts, &[w.as_str().into()])?;
-        if !found.rows.is_empty() {
+        if !found.is_empty() {
             return Err(format!(
                 "full-text search finds {w} in rows {:?}, which no row of the table holds",
-                found.rows
+                found.to_values()
             ));
         }
     }
@@ -755,22 +759,26 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
     for (id, emb) in &rows {
         let found = q(&knn, &[emb.as_str().into(), "{K: 1}".into()])?;
         // rows that hold the same vector tie at distance 0: any of them is the answer
-        let hit = matches!(found.rows.first().map(Vec::as_slice),
+        let hit = matches!(found.to_values().first().map(Vec::as_slice),
             Some([Value::Integer(r), Value::Real(dist)])
                 if *dist == 0.0 && rows.iter().any(|(i, e)| i == r && e == emb));
-        if found.rows.len() != 1 || !hit {
+        if found.len() != 1 || !hit {
             return Err(format!(
                 "vector search for the vector of row {id} finds {:?}",
-                found.rows
+                found.to_values()
             ));
         }
     }
     let zero = format!("[{}]", ["0"; DIM].join(", "));
     let k = format!("{{K: {}}}", rows.len() + 16);
     let found = q(&knn, &[zero.into(), k.into()])?;
-    let got: BTreeSet<i64> = found.rows.iter().filter_map(|r| int(&r[0]).ok()).collect();
+    let got: BTreeSet<i64> = found
+        .to_values()
+        .iter()
+        .filter_map(|r| int(&r[0]).ok())
+        .collect();
     let want: BTreeSet<i64> = rows.iter().map(|(id, _)| *id).collect();
-    if got != want || found.rows.len() != want.len() {
+    if got != want || found.len() != want.len() {
         return Err(format!(
             "vector search over all rows finds {got:?}, the table has {want:?}"
         ));

@@ -82,7 +82,7 @@ fn each_check_fails_on_the_damage_it_is_for() {
             &[],
         )
         .unwrap()
-        .rows
+        .to_values()
         .remove(0);
     let (id, body, embedding) = (row[0].clone(), row[1].clone(), row[2].clone());
     let run = |sql: &str, params: &[Value]| {

@@ -45,7 +45,7 @@ fn answer(db: &Database, query: &str, params: &[(&str, Value)]) -> (Vec<Vec<Valu
                     .iter()
                     .map(|s| s.split(' ').next().unwrap().to_owned())
                     .collect();
-                return (rows.rows, words);
+                return (rows.to_values(), words);
             }
             Err(Error::Refused { feature, fix }) => {
                 assert_eq!(feature, "read.temporal", "{fix}");
@@ -74,7 +74,7 @@ fn refusal(db: &Database, query: &str, params: &[(&str, Value)]) -> String {
 fn stored(db: &Database) -> Vec<String> {
     db.query("SELECT at FROM E ORDER BY id", &[])
         .unwrap()
-        .rows
+        .to_values()
         .into_iter()
         .map(|r| match &r[0] {
             Value::Text(s) => s.clone(),

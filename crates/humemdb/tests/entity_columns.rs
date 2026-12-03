@@ -79,7 +79,7 @@ fn entity_map(v: &Value) -> BTreeMap<String, Value> {
 fn one(db: &Database, query: &str) -> Vec<Vec<Value>> {
     db.cypher(query, &[])
         .unwrap_or_else(|e| panic!("{query}: {e}"))
-        .rows
+        .to_values()
 }
 
 /// `v` as a node holds it: no null in a map, and a date or datetime that `properties()` tags as

@@ -29,12 +29,12 @@ fn main() -> Result<(), humemdb::Error> {
             &[("id", 1.into())],
         )?;
         assert_eq!(rows.columns, vec!["name"]);
-        assert_eq!(rows.rows, vec![vec![Value::from("Grace")]]);
+        assert_eq!(rows.to_values(), vec![vec![Value::from("Grace")]]);
         Ok(())
     })?;
 
     let count = db.query("SELECT count(*) FROM person", &[])?;
-    assert_eq!(count.rows, vec![vec![Value::from(2)]]);
+    assert_eq!(count.to_values(), vec![vec![Value::from(2)]]);
     println!("ok");
     Ok(())
 }

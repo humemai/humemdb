@@ -43,6 +43,9 @@ pub enum Error {
     /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
     /// back by itself: for each later statement in the block, and for its commit.
     Rollback(String),
+    /// A result holds more text or bytes than a [`crate::Rows`] can address (4 GiB); the text
+    /// names the fix.
+    ResultTooLarge(String),
 }
 
 /// What a checksum fault says to do (#343).
@@ -78,6 +81,7 @@ impl fmt::Display for Error {
             Error::Busy(e) => write!(f, "busy: {e}"),
             Error::Corrupt(e) => write!(f, "damaged file: {e}"),
             Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
+            Error::ResultTooLarge(e) => write!(f, "result too large: {e}"),
         }
     }
 }

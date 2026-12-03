@@ -37,7 +37,7 @@ fn count(db: &Database, condition: &str) -> i64 {
     match &db
         .query(&format!("SELECT count(*) FROM E WHERE {condition}"), &[])
         .unwrap()
-        .rows[0][0]
+        .to_values()[0][0]
     {
         Value::Integer(n) => *n,
         other => panic!("{other:?}"),
@@ -61,7 +61,7 @@ fn one_clock_reading_for_a_whole_statement() {
     let distinct = |column: &str| {
         db.query(&format!("SELECT count(DISTINCT {column}) FROM E"), &[])
             .unwrap()
-            .rows[0][0]
+            .to_values()[0][0]
             .clone()
     };
     assert_eq!(distinct("at"), Value::Integer(1));

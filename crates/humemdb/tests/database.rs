@@ -29,8 +29,8 @@ impl Drop for TempFile {
 }
 
 fn one(rows: &humemdb::Rows) -> Value {
-    assert_eq!(rows.rows.len(), 1, "{rows:?}");
-    rows.rows[0][0].clone()
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows.to_values()[0][0].clone()
 }
 
 fn count(db: &Database, table: &str) -> Value {
@@ -128,8 +128,9 @@ fn fts5_and_vec1_need_no_extension_load_on_the_writer_and_the_readers() {
         .query("SELECT rowid FROM notes WHERE notes MATCH 'dog'", &[])
         .unwrap();
     assert_eq!(one(&hit), Value::from(2));
-    let near =
-        |rows: humemdb::Rows| -> Vec<Value> { rows.rows.iter().map(|r| r[0].clone()).collect() };
+    let near = |rows: humemdb::Rows| -> Vec<Value> {
+        rows.to_values().iter().map(|r| r[0].clone()).collect()
+    };
     let sql = "SELECT rowid FROM vecs(vec1_from_json(?1), '{K: 2}') ORDER BY distance";
     let want = vec![Value::from(1), Value::from(3)];
     // on a reader
@@ -175,7 +176,7 @@ fn names_in(tx: &Transaction<'_>) -> Vec<Value> {
 }
 
 fn column(rows: humemdb::Rows) -> Vec<Value> {
-    rows.rows.into_iter().map(|r| r[0].clone()).collect()
+    rows.to_values().into_iter().map(|r| r[0].clone()).collect()
 }
 
 const INDEXES: &str =
@@ -513,7 +514,7 @@ fn errors_name_the_fix() {
     assert_eq!(one(&limited), Value::from("Ada"));
     // a label the mapping does not have matches nothing, with a notice
     let none = db.cypher("MATCH (x:nobody) RETURN x", &[]).unwrap();
-    assert!(none.rows.is_empty());
+    assert!(none.is_empty());
     assert_eq!(none.notices.len(), 1, "{none:?}");
 }
 
@@ -528,7 +529,7 @@ fn values_come_back_typed() {
         )
         .unwrap();
     assert_eq!(r.columns, ["p", "yes", "l", "m"]);
-    let row = &r.rows[0];
+    let row = &r.to_values()[0];
     match &row[0] {
         Value::Entity(node) => {
             assert_eq!(node.get("name"), Some(&Value::from("Ada")));
@@ -1013,7 +1014,7 @@ fn a_write_that_waits_for_a_block_that_does_not_end_fails_after_the_busy_timeout
 /// The first value of a query, or its error as text.
 fn first(db: &Database, sql: &str) -> Result<Value, String> {
     let rows = db.query(sql, &[]).map_err(|e| e.to_string())?;
-    Ok(rows.rows[0][0].clone())
+    Ok(rows.to_values()[0][0].clone())
 }
 
 #[test]

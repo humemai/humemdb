@@ -44,7 +44,7 @@ fn database() -> Database {
 fn ids(db: &Database, query: &str) -> Vec<i64> {
     db.cypher(query, &[])
         .unwrap()
-        .rows
+        .to_values()
         .iter()
         .map(|r| match &r[0] {
             Value::Integer(n) => *n,
@@ -117,7 +117,7 @@ fn a_literal_is_a_written_value() {
     let text = |id: i64, column: &str| match &db
         .query(&format!("SELECT {column} FROM E WHERE id = {id}"), &[])
         .unwrap()
-        .rows[0][0]
+        .to_values()[0][0]
     {
         Value::Text(s) => s.clone(),
         other => panic!("{other:?}"),

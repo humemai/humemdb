@@ -57,12 +57,11 @@ fn tag(v: Json) -> Json {
 fn response(r: Result<humemdb::Rows, Error>) -> Response {
     match r {
         Ok(rows) => Response::Rows {
-            columns: rows.columns,
             rows: rows
-                .rows
                 .iter()
                 .map(|r| r.iter().map(|v| tag(v.to_json())).collect())
                 .collect(),
+            columns: rows.columns,
         },
         Err(Error::Refused { feature, fix }) => Response::Refused { feature, fix },
         Err(Error::Statement { code, message }) => Response::Error {

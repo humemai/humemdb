@@ -25,7 +25,7 @@ fn a_parameter_is_typed_by_its_value() {
         .unwrap();
     // a date is not the string that spells it
     assert_eq!(
-        r.rows,
+        r.to_values(),
         vec![vec![
             Value::from("2026-01-31"),
             Value::from("2026-01-31T09:30:00+01:00"),
@@ -42,7 +42,7 @@ fn sql_stores_the_text() {
     db.execute("INSERT INTO t VALUES (?)", &[date("2026-01-31")])
         .unwrap();
     let r = db.query("SELECT d FROM t", &[]).unwrap();
-    assert_eq!(r.rows, vec![vec![Value::from("2026-01-31")]]);
+    assert_eq!(r.to_values(), vec![vec![Value::from("2026-01-31")]]);
 }
 
 #[test]

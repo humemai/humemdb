@@ -82,7 +82,7 @@ fn response(r: &Result<Rows, Error>) -> Response {
         Ok(rows) => Response::Rows {
             columns: rows.columns.clone(),
             rows: rows
-                .rows
+                .to_values()
                 .iter()
                 .map(|r| r.iter().map(|v| tag(v.to_json())).collect())
                 .collect(),
@@ -343,7 +343,7 @@ fn database() -> (TempFile, Database) {
 fn count(db: &Database, table: &str) -> Value {
     db.query(&format!("SELECT count(*) FROM {table}"), &[])
         .unwrap()
-        .rows[0][0]
+        .to_values()[0][0]
         .clone()
 }
 
@@ -372,7 +372,7 @@ fn a_write_returns_its_counters_notices_and_generated_keys() {
         )
         .unwrap();
     assert_eq!(
-        rows.rows,
+        rows.to_values(),
         vec![
             vec![1.into(), "today".into(), "a".into()],
             vec![2.into(), "today".into(), "b".into()],
@@ -398,7 +398,7 @@ fn a_write_returns_its_counters_notices_and_generated_keys() {
             &[("body", "c".into()), ("made", Value::Null)],
         )
         .unwrap();
-    assert_eq!(rows.rows, vec![vec![Value::from("today")]]);
+    assert_eq!(rows.to_values(), vec![vec![Value::from("today")]]);
     assert_eq!(rows.counters.unwrap().properties_set, 1);
     // an empty reading part writes nothing, and a read counts nothing
     let rows = db
@@ -428,7 +428,7 @@ fn a_write_reads_before_it_writes_and_keeps_values_exactly() {
             &[("a", 0.1.into()), ("b", 0.2.into())],
         )
         .unwrap();
-    assert_eq!(rows.rows, vec![vec![Value::from(0.1 + 0.2)]]);
+    assert_eq!(rows.to_values(), vec![vec![Value::from(0.1 + 0.2)]]);
     // an empty batch writes nothing, and a batch of mixed types is checked row by row
     let batch = "UNWIND $items AS x CREATE (:note {body: x})";
     let rows = db
@@ -495,7 +495,7 @@ fn a_failed_write_changes_nothing_and_a_block_keeps_its_earlier_writes() {
         block
             .query("SELECT count(*) FROM temp.sqlite_schema", &[])
             .unwrap()
-            .rows,
+            .to_values(),
         vec![vec![Value::from(0)]]
     );
     block.rollback().unwrap();
@@ -689,7 +689,7 @@ fn a_float_in_a_list_that_sql_builds_keeps_its_value() {
         )
         .unwrap();
     assert_eq!(
-        rows.rows,
+        rows.to_values(),
         vec![vec![Value::List(vec![
             (0.1 + 0.2).into(),
             1.0e300.into(),
@@ -733,7 +733,7 @@ fn a_rolled_back_write_leaves_the_vector_index_as_it_was() {
             &vector,
         )
         .unwrap()
-        .rows
+        .to_values()
         .len()
     };
     assert!(
@@ -744,7 +744,7 @@ fn a_rolled_back_write_leaves_the_vector_index_as_it_was() {
     let rows = db
         .cypher("CREATE (d:Doc {id: 2, v: $v}) RETURN d.v AS v", &vector)
         .unwrap();
-    assert_eq!(rows.rows, vec![vec![vector[0].1.clone()]]);
+    assert_eq!(rows.to_values(), vec![vec![vector[0].1.clone()]]);
     // HumemDB's own triggers are not named
     assert!(rows.notices.is_empty(), "{:?}", rows.notices);
     assert_eq!(found(), 1);
@@ -790,7 +790,7 @@ fn a_value_read_under_a_key_of_a_map_arrives_as_it_was_passed() {
     let stored = db
         .query("SELECT score FROM person ORDER BY id", &[])
         .unwrap()
-        .rows;
+        .to_values();
     assert_eq!(stored.len(), floats.len());
     let changed: Vec<(f64, &Value)> = floats
         .iter()
@@ -814,14 +814,14 @@ fn a_value_read_under_a_key_of_a_map_arrives_as_it_was_passed() {
     let query = "WITH $row AS m CREATE (p:person {id: m.id, name: m['name'], age: m.age}) \
                  RETURN p.name AS name";
     let rows = db.cypher(query, &[("row", row)]).unwrap();
-    assert_eq!(rows.rows, vec![vec![Value::from(text)]]);
+    assert_eq!(rows.to_values(), vec![vec![Value::from(text)]]);
     let got = db
         .query(
             &format!("SELECT name, age FROM person WHERE id = {}", i64::MIN),
             &[],
         )
         .unwrap();
-    assert_eq!(got.rows, vec![vec![text.into(), i64::MAX.into()]]);
+    assert_eq!(got.to_values(), vec![vec![text.into(), i64::MAX.into()]]);
     // a missing key and a null set nothing, so the default applies; an untyped column keeps
     // the type
     let rows = Value::List(vec![
@@ -838,7 +838,7 @@ fn a_value_read_under_a_key_of_a_map_arrives_as_it_was_passed() {
         )
         .unwrap();
     assert_eq!(
-        done.rows,
+        done.to_values(),
         vec![
             vec![2.0.into(), "today".into()],
             vec![2.into(), "today".into()],
@@ -993,7 +993,7 @@ fn a_value_under_a_key_that_a_column_would_change_is_refused() {
     )
     .unwrap();
     let got = db.query("SELECT raised, tags FROM flag", &[]).unwrap();
-    assert_eq!(got.rows, vec![vec![1.into(), r#"["a","b"]"#.into()]]);
+    assert_eq!(got.to_values(), vec![vec![1.into(), r#"["a","b"]"#.into()]]);
 }
 
 fn people() -> (TempFile, Database) {
@@ -1009,7 +1009,7 @@ fn people() -> (TempFile, Database) {
 fn everyone(db: &Database) -> Vec<Vec<Value>> {
     db.query("SELECT * FROM person ORDER BY id", &[])
         .unwrap()
-        .rows
+        .to_values()
 }
 
 #[test]
@@ -1023,7 +1023,7 @@ fn a_set_reads_the_values_of_its_moment_and_counts_as_neo4j_does() {
         )
         .unwrap();
     assert_eq!(
-        rows.rows,
+        rows.to_values(),
         vec![
             vec![11.into(), 11.0.into(), Value::Null],
             vec![12.into(), 12.0.into(), Value::Null],
@@ -1038,7 +1038,7 @@ fn a_set_reads_the_values_of_its_moment_and_counts_as_neo4j_does() {
             &[],
         )
         .unwrap();
-    assert_eq!(done.rows, vec![vec![Value::from(7)]]);
+    assert_eq!(done.to_values(), vec![vec![Value::from(7)]]);
     // Neo4j counts each key of a map, a null for an absent property too
     assert_eq!(done.counters.unwrap().properties_set, 3);
     // an OPTIONAL MATCH without a match changes nothing
@@ -1171,7 +1171,7 @@ fn contents(db: &Database) -> Vec<Vec<Vec<Value>>> {
         .map(|t| {
             db.query(&format!("SELECT * FROM {t} ORDER BY 1, 2"), &[])
                 .unwrap()
-                .rows
+                .to_values()
         })
         .collect()
 }
@@ -1204,7 +1204,7 @@ fn a_delete_counts_each_node_and_relationship_once() {
             &[],
         )
         .unwrap();
-    assert_eq!(done.rows, vec![vec![Value::from(2), Value::from(2)]]);
+    assert_eq!(done.to_values(), vec![vec![Value::from(2), Value::from(2)]]);
     assert_eq!(deleted(&done), (1, 2));
     assert!(
         done.notices.iter().any(|n| n.contains("column home")),
@@ -1212,7 +1212,9 @@ fn a_delete_counts_each_node_and_relationship_once() {
         done.notices
     );
     assert_eq!(
-        db.query("SELECT count(home) FROM folk", &[]).unwrap().rows,
+        db.query("SELECT count(home) FROM folk", &[])
+            .unwrap()
+            .to_values(),
         vec![vec![Value::from(0)]]
     );
     // a row that goes keeps the column it requires: the pet and its owner leave together
@@ -1400,7 +1402,10 @@ fn a_column_that_a_relationship_refers_to_is_not_changed() {
         other => panic!("{other:?}"),
     }
     assert_eq!(
-        declared.query("SELECT code FROM shop", &[]).unwrap().rows,
+        declared
+            .query("SELECT code FROM shop", &[])
+            .unwrap()
+            .to_values(),
         vec![vec![Value::from("a")]]
     );
 }
@@ -1459,7 +1464,7 @@ fn a_create_writes_relationships_of_both_kinds() {
             &[],
         )
         .unwrap();
-    assert_eq!(done.rows, vec![vec![Value::from(3)]]);
+    assert_eq!(done.to_values(), vec![vec![Value::from(3)]]);
     assert!(
         done.notices.iter().any(|n| n.contains("column owner")),
         "{:?}",
@@ -1497,7 +1502,7 @@ fn a_create_writes_relationships_of_both_kinds() {
             &[]
         )
         .unwrap()
-        .rows,
+        .to_values(),
         vec![
             vec![Value::from(3), Value::from(2)],
             vec![Value::from(8), Value::from(9)]
@@ -1613,7 +1618,7 @@ fn cities() -> (TempFile, Database) {
 fn visits(db: &Database) -> Vec<Vec<Value>> {
     db.query("SELECT name, visits FROM city ORDER BY name", &[])
         .unwrap()
-        .rows
+        .to_values()
 }
 
 #[test]
@@ -1671,7 +1676,7 @@ fn two_writers_that_merge_one_key_make_one_node() {
     let twice = db
         .query("SELECT count(*) FROM city WHERE visits = 2", &[])
         .unwrap();
-    assert_eq!(twice.rows[0][0], Value::from(ROUNDS));
+    assert_eq!(twice.to_values()[0][0], Value::from(ROUNDS));
 }
 
 /// A `MERGE` that starts while another writer holds the lock, and has added the node but not
@@ -1808,7 +1813,7 @@ fn a_merge_takes_what_the_table_can_hold_or_changes_nothing() {
     assert_eq!(count(&db, "doc"), Value::from(0));
     let write = "MERGE (d:doc {id: 'a'}) ON CREATE SET d.title = 'first' RETURN d.made AS made";
     let rows = db.cypher(write, &[]).unwrap();
-    assert_eq!(rows.rows, vec![vec![Value::from("today")]]);
+    assert_eq!(rows.to_values(), vec![vec![Value::from("today")]]);
     assert!(rows.notices.iter().any(|n| n.contains("made")), "{rows:?}");
     // a matched row takes no default, and says so
     let rows = db.cypher(write, &[]).unwrap();
@@ -1917,7 +1922,7 @@ fn a_merge_of_a_relationship_finds_it_or_makes_it_as_create_would() {
         ]
     };
     let made = db.cypher(knows, &pair(1, 2, 2020)).unwrap();
-    assert_eq!(made.rows, vec![vec![Value::from(2020)]]);
+    assert_eq!(made.to_values(), vec![vec![Value::from(2020)]]);
     let counters = made.counters.unwrap();
     assert_eq!(
         (counters.relationships_created, counters.properties_set),
@@ -1925,7 +1930,7 @@ fn a_merge_of_a_relationship_finds_it_or_makes_it_as_create_would() {
     );
     // the same relationship is found, and ON MATCH SET runs
     let found = db.cypher(knows, &pair(1, 2, 2020)).unwrap();
-    assert_eq!(found.rows, vec![vec![Value::from(2120)]]);
+    assert_eq!(found.to_values(), vec![vec![Value::from(2120)]]);
     let counters = found.counters.unwrap();
     assert_eq!(
         (counters.relationships_created, counters.properties_set),
@@ -1944,7 +1949,7 @@ fn a_merge_of_a_relationship_finds_it_or_makes_it_as_create_would() {
             &[("ids", rows)],
         )
         .unwrap();
-    assert_eq!(repeated.rows, vec![vec![Value::from(3)]]);
+    assert_eq!(repeated.to_values(), vec![vec![Value::from(3)]]);
     assert_eq!(count(&db, "knows"), Value::from(4));
     // a foreign key relationship is filled, found, and not added twice
     let lives = |person, city| {
@@ -1972,7 +1977,7 @@ fn a_merge_of_a_relationship_finds_it_or_makes_it_as_create_would() {
     assert_eq!(
         db.query("SELECT city_id FROM person WHERE id = 1", &[])
             .unwrap()
-            .rows,
+            .to_values(),
         vec![vec![Value::from(2)]]
     );
 }
@@ -2058,7 +2063,7 @@ fn two_writers_that_merge_one_relationship_make_it_once() {
     let distinct = db
         .query("SELECT count(DISTINCT since) FROM knows", &[])
         .unwrap();
-    assert_eq!(distinct.rows[0][0], Value::from(ROUNDS));
+    assert_eq!(distinct.to_values()[0][0], Value::from(ROUNDS));
 }
 
 #[test]

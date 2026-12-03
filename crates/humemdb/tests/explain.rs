@@ -18,7 +18,7 @@ fn database() -> Database {
 fn count(db: &Database, table: &str) -> Value {
     db.query(&format!("SELECT count(*) FROM {table}"), &[])
         .unwrap()
-        .rows[0][0]
+        .to_values()[0][0]
         .clone()
 }
 

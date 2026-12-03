@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use humemdb::{Database, Mapping, Options, OwnedTransaction, Rows, Type, Value};
+use humemdb::{CellRef, Database, Mapping, Options, OwnedTransaction, Row, Rows, Type, Value};
 use humemdb_cypher::mapping::{
     End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
 };
@@ -211,6 +211,8 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
             DataError::new_err(message)
         }
         E::Statement { .. } => ProgrammingError::new_err(message),
+        // a result of more than 4 GiB of text (#331): the fix is in the message
+        E::ResultTooLarge(_) => DataError::new_err(message),
         // a block whose transaction SQLite rolled back by itself (#175)
         // and a wait for the writer that a block held for too long
         E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) => {
@@ -732,7 +734,7 @@ fn to_py<'py>(
 }
 
 /// A row of SQL as a tuple, as SQLite stored the values.
-fn sql_row<'py>(py: Python<'py>, row: &[Value]) -> PyResult<Bound<'py, PyTuple>> {
+fn sql_row<'py>(py: Python<'py>, row: Row<'_>) -> PyResult<Bound<'py, PyTuple>> {
     let items = row
         .iter()
         .map(|v| sql_value(py, v))
@@ -744,14 +746,37 @@ fn sql_row<'py>(py: Python<'py>, row: &[Value]) -> PyResult<Bound<'py, PyTuple>>
 /// they take a path of their own, so that a row costs what it did before maps and entities came
 /// through `to_py` (#161).
 #[inline]
-fn sql_value<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, PyAny>> {
+fn sql_value<'py>(py: Python<'py>, v: CellRef<'_>) -> PyResult<Bound<'py, PyAny>> {
     Ok(match v {
-        Value::Null => py.None().into_bound(py),
-        Value::Integer(i) => i.into_pyobject(py)?.into_any(),
-        Value::Real(f) => PyFloat::new(py, *f).into_any(),
-        Value::Text(s) => PyString::new(py, s).into_any(),
-        Value::Blob(b) => PyBytes::new(py, b).into_any(),
-        other => to_py(py, other, Hint::Text, Hint::Text, &mut Keys::default())?,
+        CellRef::Null => py.None().into_bound(py),
+        CellRef::Integer(i) => i.into_pyobject(py)?.into_any(),
+        CellRef::Real(f) => PyFloat::new(py, f).into_any(),
+        CellRef::Text(s) => PyString::new(py, s).into_any(),
+        CellRef::Blob(b) => PyBytes::new(py, b).into_any(),
+        other => to_py_cell(py, other, Hint::Text, Hint::Text, &mut Keys::default())?,
+    })
+}
+
+/// [`to_py`] for a value of a result, which keeps its text in the result's buffer.
+#[inline]
+fn to_py_cell<'py>(
+    py: Python<'py>,
+    v: CellRef<'_>,
+    h: Hint,
+    each: Hint,
+    keys: &mut Keys,
+) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match v {
+        CellRef::Null => py.None().into_bound(py),
+        CellRef::Boolean(b) => PyBool::new(py, b).to_owned().into_any(),
+        CellRef::Integer(i) => i.into_pyobject(py)?.into_any(),
+        CellRef::Real(f) => PyFloat::new(py, f).into_any(),
+        CellRef::Text(s) if h == Hint::Text => PyString::new(py, s).into_any(),
+        CellRef::Text(s) => temporal(py, s, h)?,
+        CellRef::Date(s) => temporal(py, s, Hint::Date)?,
+        CellRef::DateTime(s) => temporal(py, s, Hint::DateTime)?,
+        CellRef::Blob(b) => PyBytes::new(py, b).into_any(),
+        CellRef::Other(v) => to_py(py, v, h, each, keys)?,
     })
 }
 
@@ -1276,7 +1301,7 @@ struct Cursor {
     /// types of its columns when it needs them, which is rare and costs more than a lookup
     /// (#161). A `str` held, not copied.
     sql: Option<Py<PyString>>,
-    rows: Vec<Vec<Value>>,
+    rows: Rows,
     next: usize,
     rowcount: i64,
     lastrowid: Option<i64>,
@@ -1290,7 +1315,7 @@ impl Cursor {
             arraysize: 1,
             columns: Vec::new(),
             sql: None,
-            rows: Vec::new(),
+            rows: Rows::default(),
             next: 0,
             rowcount: -1,
             lastrowid: None,
@@ -1316,14 +1341,14 @@ impl Cursor {
         self.open()?;
         let params = sql_params(params)?;
         let text = sql.to_str()?;
-        let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
+        let mut rows = self.conn.get().run(py, |t| t.query(text, &params))?;
         self.rowcount = rows.changes.map_or(-1, |n| n as i64);
         if rows.last_insert_rowid.is_some() {
             self.lastrowid = rows.last_insert_rowid;
         }
         self.sql = (!rows.columns.is_empty()).then(|| sql.clone().unbind());
-        self.columns = rows.columns;
-        self.rows = rows.rows;
+        self.columns = std::mem::take(&mut rows.columns);
+        self.rows = rows;
         self.next = 0;
         Ok(())
     }
@@ -1360,7 +1385,7 @@ impl Cursor {
         }
         self.columns.clear();
         self.sql = None;
-        self.rows.clear();
+        self.rows = Rows::default();
         self.next = 0;
         Ok(())
     }
@@ -1369,8 +1394,8 @@ impl Cursor {
         self.open()?;
         let end = self.rows.len().min(self.next.saturating_add(n));
         let out = PyList::empty(py);
-        for row in &self.rows[self.next..end] {
-            out.append(sql_row(py, row)?)?;
+        for i in self.next..end {
+            out.append(sql_row(py, self.rows.row(i))?)?;
         }
         self.next = end;
         Ok(out)
@@ -1463,7 +1488,7 @@ impl Cursor {
 
     fn close(&mut self) {
         self.closed = true;
-        self.rows = Vec::new();
+        self.rows = Rows::default();
     }
 
     /// PEP 249; does nothing.
@@ -1493,7 +1518,7 @@ impl Cursor {
         let _ = requested_schema;
         self.open()?;
         let rows = std::mem::take(&mut self.rows);
-        let rest = &rows[self.next.min(rows.len())..];
+        let from = self.next.min(rows.len());
         self.next = 0;
         let columns = &self.columns;
         let declared = match &self.sql {
@@ -1504,7 +1529,7 @@ impl Cursor {
             _ => Vec::new(),
         };
         let table = py
-            .detach(|| arrow::sql(columns, &declared, rest))
+            .detach(|| arrow::sql(columns, &declared, &rows, from))
             .map_err(|e| InternalError::new_err(e.to_string()))?;
         arrow::capsule(py, table)
     }
@@ -1739,15 +1764,15 @@ impl CypherResult {
         let rows = &self.rows;
         let hints = self.hints();
         let keys = &self.keys;
-        let mut records = Vec::with_capacity(rows.rows.len());
+        let mut records = Vec::with_capacity(rows.len());
         let mut strings = Keys::default();
-        for row in &rows.rows {
+        for row in rows.iter() {
             let items = row
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
                     let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
-                    to_py(py, v, h, each, &mut strings)
+                    to_py_cell(py, v, h, each, &mut strings)
                 })
                 .collect::<PyResult<Vec<_>>>()?;
             let record = Record {
@@ -1785,13 +1810,13 @@ impl CypherResult {
         }
         let hints = self.hints();
         let mut strings = Keys::default();
-        for row in &self.rows.rows {
+        for row in self.rows.iter() {
             let dict = PyDict::new(py);
             for (i, v) in row.iter().enumerate() {
                 let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
                 dict.set_item(
                     key_objects[i].bind(py),
-                    to_py(py, v, h, each, &mut strings)?,
+                    to_py_cell(py, v, h, each, &mut strings)?,
                 )?;
             }
             out.append(dict)?;
@@ -1840,7 +1865,7 @@ impl CypherResult {
     }
 
     fn __len__(&self) -> usize {
-        self.rows.rows.len()
+        self.rows.len()
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -1859,7 +1884,7 @@ impl CypherResult {
         let _ = requested_schema;
         let rows = &self.rows;
         let table = py
-            .detach(|| arrow::cypher(&self.keys, &rows.types, &rows.rows))
+            .detach(|| arrow::cypher(&self.keys, &rows.types, rows))
             .map_err(|e| InternalError::new_err(e.to_string()))?;
         arrow::capsule(py, table)
     }

@@ -41,7 +41,7 @@ fn answer(db: &Database, query: &str, column: &str) -> Vec<Vec<Value>> {
     let query = query.replace("{c}", column);
     db.cypher(&query, &params)
         .unwrap_or_else(|e| panic!("{query}: {e}"))
-        .rows
+        .to_values()
 }
 
 fn ints(rows: &[&[i64]]) -> Vec<Vec<Value>> {
@@ -178,7 +178,7 @@ fn a_relationship_joins_by_the_collation_of_the_referenced_key() {
     let rows = |q: &str| {
         db.cypher(q, &[])
             .unwrap_or_else(|e| panic!("{q}: {e}"))
-            .rows
+            .to_values()
     };
     let pairs = |p: &[(i64, &str)]| -> Vec<Vec<Value>> {
         p.iter()

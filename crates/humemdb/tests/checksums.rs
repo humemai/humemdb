@@ -62,7 +62,11 @@ fn header(path: &std::path::Path) -> Vec<u8> {
 }
 
 fn count(db: &Database) -> i64 {
-    match db.query("SELECT count(*) FROM note", &[]).unwrap().rows[0][0] {
+    match db
+        .query("SELECT count(*) FROM note", &[])
+        .unwrap()
+        .to_values()[0][0]
+    {
         Value::Integer(i) => i,
         ref v => panic!("{v:?}"),
     }
@@ -105,7 +109,7 @@ fn a_flipped_byte_in_any_page_is_an_error_that_names_the_fix() {
             std::fs::write(d.file(), &b).unwrap();
             let outcome = Database::open(d.file())
                 .and_then(|db| db.query("PRAGMA integrity_check", &[]))
-                .and_then(|r| match r.rows[0][0] {
+                .and_then(|r| match r.to_values()[0][0] {
                     Value::Text(ref t) if t == "ok" => Ok(()),
                     // integrity_check reports a page it cannot read as a line of its output
                     Value::Text(ref t) if t.contains("failed to get page") => Err(Error::Corrupt(
@@ -143,7 +147,7 @@ fn a_file_without_checksums_gets_them_and_keeps_its_data_and_indexes() {
     assert!(db.checksums().unwrap());
     assert_eq!(count(&db), 400);
     // the full-text and vector indexes answer from the rewritten file
-    let hits = |q: &str| db.cypher(q, &[]).unwrap().rows.len();
+    let hits = |q: &str| db.cypher(q, &[]).unwrap().len();
     assert_eq!(
         hits(
             "CALL db.index.fulltext.queryNodes('note_text', 'word7', {limit: 1000}) YIELD node RETURN node.id"
@@ -223,7 +227,7 @@ fn a_program_that_reads_without_the_checksums_reads_the_file_and_one_that_writes
     let db = Database::open(d.file()).unwrap();
     assert_eq!(count(&db), 400);
     assert_eq!(
-        db.query("PRAGMA integrity_check", &[]).unwrap().rows,
+        db.query("PRAGMA integrity_check", &[]).unwrap().to_values(),
         vec![vec![Value::from("ok")]]
     );
 }

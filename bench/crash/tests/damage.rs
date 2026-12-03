@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use humemdb::{Database, Value};
+use humemdb::{CellRef, Database};
 use humemdb_crash::{FILE, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
 
 const SEED: u64 = 7;
@@ -51,9 +51,9 @@ fn run(d: &Path, max: i64) {
 fn present(path: &Path) -> Result<i64, String> {
     let db = Database::open(path).map_err(|e| e.to_string())?;
     match db.query("SELECT coalesce(max(seq), 0) FROM ledger", &[]) {
-        Ok(r) => match r.rows[0][0] {
-            Value::Integer(i) => Ok(i),
-            ref other => Err(format!("{other:?}")),
+        Ok(r) => match r.row(0).get(0) {
+            CellRef::Integer(i) => Ok(i),
+            other => Err(format!("{other:?}")),
         },
         Err(e) => Err(e.to_string()),
     }

@@ -60,7 +60,7 @@ fn busy(e: &str) -> bool {
 const TOUCH: &str = "UPDATE acct SET balance = balance WHERE id = 1";
 
 fn count(db: &Database, sql: &str) -> i64 {
-    match db.query(sql, &[]).unwrap().rows[0][0] {
+    match db.query(sql, &[]).unwrap().to_values()[0][0] {
         Value::Integer(i) => i,
         ref v => panic!("{v:?}"),
     }

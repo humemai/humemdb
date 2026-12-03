@@ -122,7 +122,7 @@ impl Fixture {
             .db
             .query("SELECT id, body, embedding FROM doc", &[])
             .unwrap();
-        rows.rows
+        rows.to_values()
             .iter()
             .map(|r| {
                 let Value::Text(e) = &r[2] else {
@@ -146,7 +146,7 @@ impl Fixture {
                 &[("w", word.into()), ("l", Value::Integer(limit as i64))],
             )
             .unwrap();
-        rows.rows.iter().map(|r| show(&r[0])).collect()
+        rows.to_values().iter().map(|r| show(&r[0])).collect()
     }
 
     fn nearest(&self, q: &[f64], k: usize) -> Vec<(String, f64)> {
@@ -164,7 +164,7 @@ impl Fixture {
                 ],
             )
             .unwrap();
-        rows.rows
+        rows.to_values()
             .iter()
             .map(|r| {
                 let Value::Real(s) = r[1] else {
@@ -412,7 +412,7 @@ fn a_vector_search_can_come_up_short_when_recursive_triggers_are_off() {
 fn humemdb_connections_have_recursive_triggers_on() {
     let db = Database::open_in_memory().unwrap();
     let rows = db.query("PRAGMA recursive_triggers", &[]).unwrap();
-    assert_eq!(rows.rows, vec![vec![Value::Integer(1)]]);
+    assert_eq!(rows.to_values(), vec![vec![Value::Integer(1)]]);
 }
 
 fn names(db: &Database, like: &str) -> Vec<String> {
@@ -424,7 +424,7 @@ fn names(db: &Database, like: &str) -> Vec<String> {
             &[like.into()],
         )
         .unwrap();
-    rows.rows.iter().map(|r| show(&r[0])).collect()
+    rows.to_values().iter().map(|r| show(&r[0])).collect()
 }
 
 #[test]
@@ -440,7 +440,7 @@ fn a_key_table_is_made_only_for_a_key_that_is_not_an_integer_and_dropped_with_th
         let labels =
             f.db.cypher("MATCH (n:doc) RETURN count(n) AS c", &[])
                 .unwrap();
-        assert_eq!(labels.rows[0][0], Value::Integer(6));
+        assert_eq!(labels.to_values()[0][0], Value::Integer(6));
         f.db.cypher("DROP INDEX ft", &[]).unwrap();
         assert_eq!(names(&f.db, "humemdb\\_key\\_%").len(), tables, "{key:?}");
         f.db.cypher("DROP INDEX ve", &[]).unwrap();
@@ -451,7 +451,7 @@ fn a_key_table_is_made_only_for_a_key_that_is_not_an_integer_and_dropped_with_th
         let left =
             f.db.query("SELECT count(*) FROM humemdb_objects", &[])
                 .unwrap();
-        assert_eq!(left.rows[0][0], Value::Integer(0));
+        assert_eq!(left.to_values()[0][0], Value::Integer(0));
         // the user's table is as it was
         assert_eq!(f.table().len(), 6);
     }
@@ -468,7 +468,7 @@ fn an_index_made_twice_and_a_table_filled_before_the_index_are_searched() {
     let keys =
         f.db.query("SELECT count(*) FROM humemdb_key_ft", &[])
             .unwrap();
-    assert_eq!(keys.rows[0][0], Value::Integer(6));
+    assert_eq!(keys.to_values()[0][0], Value::Integer(6));
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn a_null_key_is_not_searched_and_does_not_stop_the_index_or_the_writes() {
             &[],
         )
         .unwrap();
-    let found: Vec<String> = rows.rows.iter().map(|r| show(&r[0])).collect();
+    let found: Vec<String> = rows.to_values().iter().map(|r| show(&r[0])).collect();
     assert_eq!(found, ["a", "b"]);
 }
 
@@ -526,7 +526,7 @@ fn keys_that_the_table_compares_without_case_are_one_key_in_the_index() {
             &[("w", w.into())],
         )
         .unwrap()
-        .rows
+        .to_values()
         .iter()
         .map(|r| show(&r[0]))
         .collect::<Vec<_>>()

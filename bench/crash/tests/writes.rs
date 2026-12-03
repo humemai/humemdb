@@ -233,7 +233,7 @@ fn snapshot(db: &Database) -> Vec<Vec<Vec<Value>>> {
         "SELECT id, doc FROM note ORDER BY id",
     ]
     .iter()
-    .map(|q| db.query(q, &[]).unwrap().rows)
+    .map(|q| db.query(q, &[]).unwrap().to_values())
     .collect()
 }
 
@@ -312,7 +312,10 @@ fn no_way_to_write_a_row_leaves_an_index_apart_from_its_table() {
                 "statement {n}: a block that rolled back left a change in the tables"
             );
         }
-        let orphans = db.query("PRAGMA foreign_key_check", &[]).unwrap().rows;
+        let orphans = db
+            .query("PRAGMA foreign_key_check", &[])
+            .unwrap()
+            .to_values();
         assert!(
             orphans.is_empty(),
             "after statement {n} ({}: {} {:?}): child rows without their parent: {orphans:?}",
@@ -351,7 +354,7 @@ fn recursive_triggers_off_is_the_documented_hazard() {
             &[("w", word.into())],
         )
         .unwrap()
-        .rows
+        .to_values()
     };
     let make = || {
         let db = Database::open_in_memory().unwrap();

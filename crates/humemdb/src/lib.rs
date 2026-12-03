@@ -42,17 +42,18 @@
 //!         "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name",
 //!         &[("id", 1.into())],
 //!     )?;
-//!     assert_eq!(rows.rows, vec![vec![Value::from("Ada")]]);
+//!     assert_eq!(rows.to_values(), vec![vec![Value::from("Ada")]]);
 //!     Ok(())
 //! })?;
 //! let count = db.query("SELECT count(*) FROM person", &[])?;
-//! assert_eq!(count.rows, vec![vec![Value::from(1)]]);
+//! assert_eq!(count.to_values(), vec![vec![Value::from(1)]]);
 //! # Ok::<(), humemdb::Error>(())
 //! ```
 
 mod cache;
 mod catalog;
 mod error;
+mod rows;
 mod statements;
 mod value;
 
@@ -80,6 +81,7 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
+pub use rows::{CellRef, Row, Rows};
 pub use value::{Entity, Value};
 
 /// The code of a constraint that a write would break, as Neo4j names it.
@@ -189,30 +191,6 @@ impl Options {
             ..Options::default()
         }
     }
-}
-
-/// The rows of a statement.
-#[derive(Debug, Clone, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Rows {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<Value>>,
-    /// For Cypher: the labels, relationship types, and properties that the mapping does not
-    /// have, which match nothing (as Neo4j notifies them). For a write, also the column
-    /// defaults that show as properties and the triggers of the tables it wrote.
-    pub notices: Vec<String>,
-    /// For a Cypher write: what it changed. `None` for every other statement.
-    pub counters: Option<Counters>,
-    /// For Cypher: the type of each column, from the compiled program. A date or a datetime
-    /// comes as ISO-8601 text in a [`Type::Date`], [`Type::DateTime`], or
-    /// [`Type::LocalDateTime`] column, and inside a
-    /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
-    pub types: Vec<Type>,
-    /// For SQL that starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`: the rows it
-    /// changed (SQLite's `sqlite3_changes`). `None` for other statements.
-    pub changes: Option<u64>,
-    /// For the same statements: SQLite's `sqlite3_last_insert_rowid` on the writer after it.
-    pub last_insert_rowid: Option<i64>,
 }
 
 /// What a Cypher statement would do, as [`Database::explain`] compiles it. Nothing was run, so
@@ -1369,23 +1347,20 @@ fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
     let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
     let n = columns.len();
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
-    let mut out = Vec::new();
+    let mut out = Rows::with_columns(columns);
     while let Some(r) = found.next()? {
-        let mut row = Vec::with_capacity(n);
         for i in 0..n {
-            row.push(Value::from_sql(r.get_ref(i)?));
+            out.push_sql(r.get_ref(i)?)?;
         }
-        out.push(row);
+        out.end_row()?;
     }
-    Ok(Rows {
-        columns,
-        rows: out,
-        ..Rows::default()
-    })
+    Ok(out)
 }
 
 /// What a Cypher call on a connection gave: rows, or, on a reader, a program that is not a read,
-/// for the writer to run.
+/// for the writer to run. `Rows` is the common case and holds its buffers by value: boxing it
+/// would add an allocation to every Cypher call (#161).
+#[allow(clippy::large_enum_variant)]
 enum Ran {
     Rows(Rows),
     NotRead(MappingVersion, Arc<Program>),
@@ -2267,7 +2242,7 @@ impl Connection {
             }
         }
         let binds = |b: &[humemdb_cypher::plan::Bind]| bind_values(&given, b);
-        let mut rows = Vec::new();
+        let mut rows = Rows::with_columns(program.columns.iter().map(|c| c.name.clone()).collect());
         let mut counters = (program.access == Access::Write).then(Counters::default);
         let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
         let _writing =
@@ -2330,22 +2305,27 @@ impl Connection {
                             Vec::new()
                         };
                     while let Some(r) = found.next()? {
-                        let mut row = Vec::with_capacity(program.columns.len());
                         // a node or relationship column takes more than one SQL column
                         let mut at = 0;
                         for (i, c) in program.columns.iter().enumerate() {
                             match (&c.entity, names.get(i)) {
                                 (Some(entity), Some(Some(shared))) => {
-                                    row.push(read_entity(r, at, entity, shared, &mut labels)?);
+                                    rows.push_value(read_entity(
+                                        r,
+                                        at,
+                                        entity,
+                                        shared,
+                                        &mut labels,
+                                    )?)?;
                                     at += 1 + entity.properties.len();
                                 }
                                 _ => {
-                                    row.push(decode(r.get_ref(at)?, &c.ty));
+                                    push_decoded(&mut rows, r.get_ref(at)?, &c.ty)?;
                                     at += 1;
                                 }
                             }
                         }
-                        rows.push(row);
+                        rows.end_row()?;
                     }
                 }
                 Step::Create(create) => {
@@ -2412,14 +2392,10 @@ impl Connection {
                 }
             }
         }
-        Ok(Rows {
-            columns: program.columns.iter().map(|c| c.name.clone()).collect(),
-            rows,
-            notices,
-            counters,
-            types: program.columns.iter().map(|c| c.ty.clone()).collect(),
-            ..Rows::default()
-        })
+        rows.notices = notices;
+        rows.counters = counters;
+        rows.types = program.columns.iter().map(|c| c.ty.clone()).collect();
+        Ok(rows)
     }
 }
 
@@ -2750,6 +2726,17 @@ fn decode(v: ValueRef<'_>, ty: &Type) -> Value {
             value::restore(value)
         }
         _ => value,
+    }
+}
+
+/// [`decode`] a value of a Cypher result column into the row being built. The common case, a
+/// value that reads as SQLite stored it, goes straight from the statement into the result with
+/// no [`Value`] made on the way.
+fn push_decoded(rows: &mut Rows, v: ValueRef<'_>, ty: &Type) -> Result<()> {
+    match v {
+        ValueRef::Integer(_) if *ty == Type::Boolean => rows.push_value(decode(v, ty)),
+        ValueRef::Text(t) if ty.is_json() || t.contains(&1) => rows.push_value(decode(v, ty)),
+        v => rows.push_sql(v),
     }
 }
 

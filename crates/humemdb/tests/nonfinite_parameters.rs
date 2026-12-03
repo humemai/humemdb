@@ -37,7 +37,10 @@ fn an_infinite_parameter_on_its_own_and_finite_containers_are_taken() {
         let r = db
             .cypher("RETURN $x AS x, $x = $x AS e", &[("x", Value::Real(f))])
             .unwrap();
-        assert_eq!(r.rows, vec![vec![Value::Real(f), Value::Boolean(true)]]);
+        assert_eq!(
+            r.to_values(),
+            vec![vec![Value::Real(f), Value::Boolean(true)]]
+        );
     }
     let list = Value::List(vec![Value::Real(f64::MAX), Value::Null]);
     db.cypher("RETURN $x AS x", &[("x", list)]).unwrap();
@@ -51,7 +54,7 @@ const INF: f64 = f64::INFINITY;
 fn row(db: &Database, query: &str, x: f64) -> Vec<Value> {
     let r = db.cypher(query, &[("x", Value::Real(x))]);
     r.unwrap_or_else(|e| panic!("{query}, {x}: {e}"))
-        .rows
+        .to_values()
         .remove(0)
 }
 
@@ -71,7 +74,10 @@ fn an_infinity_that_a_statement_puts_into_a_list_or_a_map_stays_one() {
         let r = db
             .cypher("UNWIND [$x, 1.0] AS v RETURN v", &[("x", Value::Real(x))])
             .unwrap();
-        assert_eq!(r.rows, vec![vec![Value::Real(x)], vec![Value::Real(1.0)]]);
+        assert_eq!(
+            r.to_values(),
+            vec![vec![Value::Real(x)], vec![Value::Real(1.0)]]
+        );
     }
     assert_eq!(
         row(&db, "RETURN [1e308 * 10, -1e308 * 10, 1.5] AS v", 0.0),

@@ -56,7 +56,7 @@ fn answer(db: &Database, language: &str, text: &str) -> Result<Vec<Vec<Value>>, 
     } else {
         db.cypher(text, &[])
     };
-    rows.map(|r| r.rows).map_err(|e| e.to_string())
+    rows.map(|r| r.to_values()).map_err(|e| e.to_string())
 }
 
 #[test]

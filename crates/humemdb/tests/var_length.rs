@@ -98,12 +98,12 @@ fn long_paths_run_up_to_the_tables_sqlite_joins() {
         let rows = db
             .cypher(&query, &[])
             .unwrap_or_else(|e| panic!("{query}: {e}"))
-            .rows;
+            .to_values();
         assert_eq!(rows, vec![vec![Value::from(hops + 1)]], "{query}");
     }
     let query = "MATCH (a:person {id: 1})-[:knows*1..50]->(b:person) RETURN count(b)";
     assert_eq!(
-        db.cypher(query, &[]).unwrap().rows,
+        db.cypher(query, &[]).unwrap().to_values(),
         vec![vec![Value::from(50)]]
     );
     for pattern in ["-[:knows*64..64]->", "-[:knows*1..64]->"] {

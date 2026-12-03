@@ -108,7 +108,7 @@ fn run(db: &Database, query: &str, t: &str, k: i64) -> Vec<(String, f64)> {
     let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
     db.cypher(query, &[("q", q), ("t", t.into()), ("k", k.into())])
         .unwrap_or_else(|e| panic!("{query}: {e}"))
-        .rows
+        .to_values()
         .iter()
         .map(|r| {
             let id = match &r[0] {

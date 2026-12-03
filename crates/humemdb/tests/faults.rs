@@ -29,7 +29,7 @@ impl Drop for TempFile {
 }
 
 fn int(db: &Database, sql: &str) -> i64 {
-    match &db.query(sql, &[]).unwrap().rows[0][0] {
+    match &db.query(sql, &[]).unwrap().to_values()[0][0] {
         Value::Integer(i) => *i,
         other => panic!("{sql}: {other:?}"),
     }
@@ -37,7 +37,11 @@ fn int(db: &Database, sql: &str) -> i64 {
 
 fn integrity(db: &Database) {
     let rows = db.query("PRAGMA integrity_check", &[]).unwrap();
-    assert_eq!(rows.rows, vec![vec![Value::Text("ok".into())]], "{rows:?}");
+    assert_eq!(
+        rows.to_values(),
+        vec![vec![Value::Text("ok".into())]],
+        "{rows:?}"
+    );
 }
 
 fn pad() -> Value {
@@ -111,7 +115,7 @@ fn a_full_disk_rolls_the_block_back_and_the_database_goes_on() {
 
 fn ids(rows: &humemdb::Rows) -> Vec<i64> {
     let mut out: Vec<i64> = rows
-        .rows
+        .to_values()
         .iter()
         .map(|r| match &r[0] {
             Value::Integer(i) => *i,

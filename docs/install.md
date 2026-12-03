@@ -1,8 +1,8 @@
 # Build from source
 
-The first release, `0.2.0.dev0`, is prepared and not published yet ([#285](https://github.com/humemai/humemdb/issues/285)), so today you build HumemDB on your machine. From the release on, the Python binding installs from PyPI with `uv add --prerelease allow humemdb`: `0.2.0.dev0` is a pre-release, which uv installs only when asked, and the same command installs `0.2.0` and later when they exist. Once a version without `dev` is the newest, `uv add humemdb` is enough.
+The first release, `0.2.0.dev0` ([#285](https://github.com/humemai/humemdb/issues/285)), is on PyPI. The Python binding installs with `uv add --prerelease allow humemdb`: `0.2.0.dev0` is a pre-release, which uv installs only when asked, and the same command installs `0.2.0` and later when they exist. Once a version without `dev` is the newest, `uv add humemdb` is enough. This was run in a clean `uv init` project on Linux x86-64 (manylinux wheel, no compiler needed); [a workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it on the other five wheel targets (manylinux aarch64, musllinux, macOS arm64, macOS x86-64, Windows). The old `0.0.0` and `0.1.0.dev0` to `0.1.0.dev4` on PyPI are an earlier, different package and are yanked.
 
-To build it you need:
+To build it from source instead, you need:
 
 - Git
 - Rust, installed with [rustup](https://rustup.rs). HumemDB needs Rust 1.94 or later, and inside the repository rustup picks the release pinned in `rust-toolchain.toml`.

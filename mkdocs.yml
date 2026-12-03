@@ -1,6 +1,6 @@
 site_name: HumemDB
 site_url: https://docs.humem.ai/humemdb/
-site_description: Documentation for HumemDB, an embedded database for agent memory with SQL and Cypher over one SQLite file (not released)
+site_description: Documentation for HumemDB, an embedded database for agent memory with SQL and Cypher over one SQLite file (pre-release)
 site_author: HumemAI
 repo_url: https://github.com/humemai/humemdb
 repo_name: humemai/humemdb
@@ -52,7 +52,7 @@ theme:
 plugins:
   - search
 
-# docs-site/hooks.py puts the "not released" banner on every page.
+# docs-site/hooks.py puts the "pre-release" banner on every page.
 hooks:
   - docs-site/hooks.py
 

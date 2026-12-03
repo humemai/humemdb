@@ -1257,3 +1257,144 @@ fn a_cached_read_that_would_succeed_on_a_stale_mapping_is_run_again() {
     assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
     assert_eq!(db.cache_stats().fast_hits, 3);
 }
+
+/// The cached read does not read the schema cookie itself: it asks the statement whether SQLite
+/// prepared it again (#347). Each way that the schema can change under a cached program, between
+/// two calls that run as one statement, must still be seen.
+#[test]
+fn a_cached_read_sees_a_schema_change_made_through_its_own_handle() {
+    let f = TempFile::new("fast-read-own");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name";
+    let ask = |id: i64| db.cypher(q, &[("id", Value::Integer(id))]).unwrap();
+    for _ in 0..4 {
+        assert_eq!(one(&ask(1)), Value::from("Ada"));
+    }
+    assert_eq!(db.cache_stats().fast_hits, 3);
+    db.execute_batch("ALTER TABLE person RENAME COLUMN name TO full_name")
+        .unwrap();
+    assert_eq!(one(&ask(1)), Value::Null);
+    // the change is read once, and the next calls run as one statement again
+    let hits = db.cache_stats().fast_hits;
+    for _ in 0..3 {
+        assert_eq!(one(&ask(1)), Value::Null);
+    }
+    assert_eq!(db.cache_stats().fast_hits, hits + 3);
+    // and a change back is seen too
+    db.execute_batch("ALTER TABLE person RENAME COLUMN full_name TO name")
+        .unwrap();
+    assert_eq!(one(&ask(1)), Value::from("Ada"));
+}
+
+#[test]
+fn a_cached_read_sees_a_schema_change_made_by_another_handle_on_every_call_in_between() {
+    let f = TempFile::new("fast-read-handles");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let other = Database::open(&f.0).unwrap();
+    let q = "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name";
+    let ask = |id: i64| db.cypher(q, &[("id", Value::Integer(id))]).unwrap();
+    for round in 0..4 {
+        for _ in 0..3 {
+            assert_eq!(one(&ask(1)), Value::from("Ada"), "round {round}");
+        }
+        // a change that leaves this property in place: the program is stale all the same
+        other
+            .execute_batch(&format!("CREATE TABLE extra{round}(x INTEGER)"))
+            .unwrap();
+        assert_eq!(one(&ask(1)), Value::from("Ada"), "round {round}");
+    }
+    assert!(db.cache_stats().misses >= 5, "{:?}", db.cache_stats());
+    other
+        .execute_batch("ALTER TABLE person RENAME COLUMN name TO full_name")
+        .unwrap();
+    assert_eq!(one(&ask(1)), Value::Null);
+}
+
+#[test]
+fn a_cached_read_sees_a_schema_change_made_by_another_process() {
+    // the child half: the same test, run again by the parent with this variable set
+    if let Ok(path) = std::env::var("HUMEMDB_CHILD_DDL") {
+        let db = Database::open(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE person ADD COLUMN age INTEGER; UPDATE person SET age = 36 WHERE id = 1;",
+        )
+        .unwrap();
+        return;
+    }
+    let f = TempFile::new("fast-read-process");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) WHERE p.id = $id RETURN p.age AS age";
+    let ask = |id: i64| db.cypher(q, &[("id", Value::Integer(id))]).unwrap();
+    for _ in 0..4 {
+        assert_eq!(one(&ask(1)), Value::Null);
+    }
+    assert_eq!(db.cache_stats().fast_hits, 3);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_cached_read_sees_a_schema_change_made_by_another_process",
+            "--test-threads=1",
+        ])
+        .env("HUMEMDB_CHILD_DDL", &f.0)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child process failed: {status}");
+    assert_eq!(one(&ask(1)), Value::from(36));
+}
+
+#[test]
+fn a_cached_read_over_no_table_follows_the_table_that_appears_and_goes() {
+    let f = TempFile::new("fast-read-tableless");
+    let db = Database::open(&f.0).unwrap();
+    let other = Database::open(&f.0).unwrap();
+    let q = "MATCH (t:thing) RETURN count(t) AS c";
+    for _ in 0..3 {
+        assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(0));
+    }
+    other
+        .execute_batch("CREATE TABLE thing(id INTEGER PRIMARY KEY); INSERT INTO thing VALUES (1);")
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(1));
+    }
+    other.execute_batch("DROP TABLE thing").unwrap();
+    for _ in 0..3 {
+        assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(0));
+    }
+}
+
+/// A program that still runs on the changed schema, and answers differently from a new one: the
+/// property that was not a column when it was compiled is read as null by its SQL.
+#[test]
+fn a_cached_read_that_still_runs_after_a_column_appears_is_compiled_again() {
+    let f = TempFile::new("fast-read-column");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let other = Database::open(&f.0).unwrap();
+    let q = "MATCH (p:person) WHERE p.id = $id RETURN p.age AS age";
+    let ask = |id: i64| db.cypher(q, &[("id", Value::Integer(id))]).unwrap();
+    for _ in 0..4 {
+        assert_eq!(one(&ask(1)), Value::Null);
+    }
+    assert_eq!(db.cache_stats().fast_hits, 3);
+    // from another handle
+    other
+        .execute_batch(
+            "ALTER TABLE person ADD COLUMN age INTEGER; UPDATE person SET age = 36 WHERE id = 1;",
+        )
+        .unwrap();
+    assert_eq!(one(&ask(1)), Value::from(36));
+    for _ in 0..3 {
+        assert_eq!(one(&ask(1)), Value::from(36));
+    }
+    other
+        .execute_batch("ALTER TABLE person DROP COLUMN age")
+        .unwrap();
+    assert_eq!(one(&ask(1)), Value::Null);
+    for _ in 0..3 {
+        assert_eq!(one(&ask(1)), Value::Null);
+    }
+}

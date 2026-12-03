@@ -47,10 +47,10 @@ pub enum Error {
 
 /// What a checksum fault says to do (#343).
 const CHECKSUM_FIX: &str = "a page of the database file failed its checksum, so the file was \
-changed by something other than HumemDB (a bad disk, a bad copy, or a program that writes the \
-file without keeping the checksums). Restore a backup. To read what is left, open a copy of the \
-file with PRAGMA checksum_verification = OFF and copy the rows you need into a new database; \
-`PRAGMA quick_check` on the copy lists what is damaged";
+changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the \
+file (the data is then fine), run PRAGMA checksum_verification = OFF; VACUUM; PRAGMA \
+checksum_verification = ON; on a HumemDB connection (one statement at a time) to write the \
+checksums again";
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

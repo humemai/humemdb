@@ -120,4 +120,4 @@ What it costs, counted as user instructions per call on one core, against the sa
 
 ### A program that wrote without them
 
-A program that writes the file without the checksum VFS (the `sqlite3` shell, Python's `sqlite3` in another process) leaves the old checksum on each page it changed, and HumemDB then raises the damaged-file error although the data is fine. To put the checksums right, run `PRAGMA checksum_verification = OFF`, then `VACUUM`, then `PRAGMA checksum_verification = ON` on a HumemDB connection: with the check off the pages are read as they are, and `VACUUM` writes every page again with its checksum. Do it only when you know that the other program wrote the file, since the same error is what a damaged disk gives.
+A program that writes the file without the checksum VFS (the `sqlite3` shell, Python's `sqlite3` in another process) leaves the old checksum on each page it changed, and HumemDB then raises the damaged-file error although the data is fine. The [limits page](limits.md#writing-a-humemdb-file-with-another-sqlite-program) has the three statements that put the checksums right, with a run of them.

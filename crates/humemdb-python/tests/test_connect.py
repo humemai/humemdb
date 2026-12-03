@@ -242,3 +242,38 @@ def test_a_new_file_keeps_a_checksum_on_each_page_and_a_flipped_byte_is_an_error
     with pytest.raises(humemdb.DatabaseError, match="Restore a backup"):
         broken.execute("PRAGMA integrity_check").fetchall()
         broken.execute("SELECT count(*), sum(length(s)) FROM t").fetchall()
+
+
+def test_a_file_written_by_pythons_sqlite3_is_refused_with_the_recipe_and_the_recipe_repairs_it(tmp_path):
+    path = str(tmp_path / "shared.db")
+    conn = humemdb.connect(path)
+    conn.execute("CREATE TABLE fact(id INTEGER PRIMARY KEY, text TEXT)")
+    with conn.transaction():
+        conn.executemany("INSERT INTO fact VALUES (?, ?)", [(i, "x" * 60) for i in range(400)])
+    conn.close()
+    # Python's own sqlite3, in another process (two SQLite libraries must not share one)
+    code = (
+        "import sqlite3; c = sqlite3.connect(%r); "
+        "c.execute(\"UPDATE fact SET text = 'written by sqlite3'\"); c.commit(); c.close()" % path
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+    # HumemDB refuses the file, in one line that holds the fix and the exact statements
+    conn = humemdb.connect(path)
+    with pytest.raises(humemdb.DatabaseError) as raised:
+        conn.execute("SELECT count(*) FROM fact WHERE text LIKE 'written%'").fetchall()
+        conn.execute("PRAGMA integrity_check").fetchall()
+    message = str(raised.value)
+    assert "\n" not in message
+    assert "Restore a backup" in message
+    assert "PRAGMA checksum_verification = OFF; VACUUM; PRAGMA checksum_verification = ON;" in message
+    # the recipe, one statement at a time
+    conn.execute("PRAGMA checksum_verification = OFF").fetchall()
+    conn.execute("VACUUM")
+    conn.execute("PRAGMA checksum_verification = ON").fetchall()
+    assert conn.execute("SELECT count(*) FROM fact WHERE text = 'written by sqlite3'").fetchone() == (400,)
+    assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    conn.close()
+    again = humemdb.connect(path)
+    assert again.execute("SELECT count(*) FROM fact").fetchone() == (400,)
+    assert again.checksums is True
+

@@ -36,6 +36,52 @@
 - Open one file in one process through one library: [a second SQLite library in the same process can lose commits](transactions.md#other-sqlite-programs).
 - A block that holds the writer makes other writes wait, and fail after 5 seconds.
 
+## Writing a HumemDB file with another SQLite program
+
+A file that HumemDB creates keeps a checksum on each page ([page checksums](transactions.md#page-checksums)). Another SQLite program can read such a file, but one that writes it (the `sqlite3` shell, Python's `sqlite3`, DB Browser, any SQLite built without the checksum VFS) changes pages without updating their checksums. HumemDB then refuses the file as damaged on the first page it reads, although the data is fine, since a bad disk gives the same error. The refusal says what to do. If the other program wrote the file, run these three statements on a HumemDB connection, one at a time: with the check off, HumemDB reads the pages as they are, and `VACUUM` writes every page again with its checksum.
+
+```python
+import subprocess
+import sys
+
+import humemdb
+
+conn = humemdb.connect("shared.db")
+conn.execute("CREATE TABLE fact(id INTEGER PRIMARY KEY, text TEXT)")
+with conn.transaction():
+    conn.executemany("INSERT INTO fact VALUES (?, ?)", [(i, "x" * 60) for i in range(400)])
+conn.close()
+
+# another program writes the file (a separate process, since two SQLite libraries must not
+# share one process)
+subprocess.run(
+    [sys.executable, "-c", "import sqlite3; c = sqlite3.connect('shared.db'); "
+     "c.execute(\"UPDATE fact SET text = 'written by sqlite3'\"); c.commit(); c.close()"],
+    check=True,
+)
+
+conn = humemdb.connect("shared.db")
+try:
+    conn.execute("SELECT count(*) FROM fact WHERE text LIKE 'written%'").fetchall()
+    conn.execute("PRAGMA integrity_check").fetchall()
+except humemdb.DatabaseError as error:
+    print(error)
+
+conn.execute("PRAGMA checksum_verification = OFF").fetchall()
+conn.execute("VACUUM")
+conn.execute("PRAGMA checksum_verification = ON").fetchall()
+print(conn.execute("SELECT count(*) FROM fact WHERE text = 'written by sqlite3'").fetchone())
+print(conn.execute("PRAGMA integrity_check").fetchone())
+```
+
+```text
+damaged file: a page of the database file failed its checksum, so the file was changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the file (the data is then fine), run PRAGMA checksum_verification = OFF; VACUUM; PRAGMA checksum_verification = ON; on a HumemDB connection (one statement at a time) to write the checksums again
+(400,)
+('ok',)
+```
+
+Do this only when you know that the other program wrote the file. A file that was damaged by a disk gives the same error, and the three statements then write the damage into new checksums: restore a backup instead. To write a file with another program and keep the checksums, load SQLite's `cksumvfs` in that program.
+
 ## Platforms
 
 CI builds the Python wheel for Linux (manylinux_2_28 on x86-64 and arm64, and musllinux_1_2 on x86-64), macOS (arm64 and x86-64), and Windows x86-64. Those wheels are build results, not releases. The Python binding needs CPython 3.11 or later, and the Rust crates need Rust 1.94 or later.

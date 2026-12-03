@@ -1,6 +1,8 @@
 # Build from source
 
-There is no package to install yet, so you build HumemDB on your machine. You need:
+The first release, `0.2.0.dev0`, is prepared and not published yet ([#285](https://github.com/humemai/humemdb/issues/285)), so today you build HumemDB on your machine. From the release on, the Python binding installs from PyPI with `uv add --prerelease allow humemdb`: `0.2.0.dev0` is a pre-release, which uv installs only when asked, and the same command installs `0.2.0` and later when they exist. Once a version without `dev` is the newest, `uv add humemdb` is enough.
+
+To build it you need:
 
 - Git
 - Rust, installed with [rustup](https://rustup.rs). HumemDB needs Rust 1.94 or later, and inside the repository rustup picks the release pinned in `rust-toolchain.toml`.
@@ -37,7 +39,17 @@ uv run python -c "import humemdb; print(humemdb.sqlite_version)"
 3.54.1
 ```
 
-The last line is the version of the SQLite that HumemDB bundles and always runs.
+The last line is the version of the SQLite that HumemDB bundles and always runs. The version of HumemDB itself is `humemdb.__version__`:
+
+```python
+import humemdb
+
+print(humemdb.__version__)
+```
+
+```text
+0.2.0.dev0
+```
 
 ## Rust
 

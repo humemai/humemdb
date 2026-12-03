@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-python"
-version = "0.0.0"
+version = "0.2.0-dev.0"
 description = "The Python binding of HumemDB, built with PyO3 and maturin (pre-alpha, unstable API)"
 edition.workspace = true
 license.workspace = true

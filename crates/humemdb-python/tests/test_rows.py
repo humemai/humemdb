@@ -49,3 +49,32 @@ def test_a_result_without_rows_has_its_columns(mem):
 def test_cypher_values_keep_their_kinds(mem):
     r = mem.cypher("RETURN 1 AS i, 2.5 AS f, 'x' AS s, true AS b, null AS n, [1, 'a'] AS l, {k: 'v'} AS m")
     assert r.single().data() == {"i": 1, "f": 2.5, "s": "x", "b": True, "n": None, "l": [1, "a"], "m": {"k": "v"}}
+
+
+def test_fetchall_does_not_run_the_garbage_collector_and_leaves_it_as_it_was(mem):
+    """The collector is off while many tuples are built, and back as the caller had it (#347).
+
+    On Python 3.11 30,000 tuples made it walk them 85 times (one run for every 700 containers).
+    """
+    import gc
+
+    mem.execute("CREATE TABLE big(id INTEGER PRIMARY KEY, a INTEGER, s TEXT)")
+    mem.executemany("INSERT INTO big VALUES (?, ?, ?)", ((i, i % 90, f"t{i}") for i in range(30000)))
+
+    def collections():
+        return sum(s["collections"] for s in gc.get_stats())
+
+    try:
+        for state in (True, False):
+            gc.enable() if state else gc.disable()
+            cursor = mem.execute("SELECT id, a, s FROM big")
+            gc.collect()
+            before = collections()
+            rows = cursor.fetchall()
+            assert len(rows) == 30000 and rows[7] == (7, 7, "t7") and gc.isenabled() is state
+            assert collections() - before <= 1, "the collector ran while the tuples were built"
+            # a few rows are not worth the guard, and read the same
+            assert mem.execute("SELECT id FROM big").fetchmany(3) == [(0,), (1,), (2,)]
+            assert gc.isenabled() is state
+    finally:
+        gc.enable()

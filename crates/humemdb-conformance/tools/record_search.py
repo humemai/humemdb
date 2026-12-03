@@ -121,6 +121,22 @@ CASES = [
     ("vec.round", "vector", f"CALL {VQ}('memory_embedding', 2, $embedding) YIELD node, score RETURN node.id AS id, round(score, 3) AS score", {"embedding": E2}, False, ["score"]),
     ("vec.standalone", "vector", f"CALL {VQ}('memory_embedding', 2, $e)", {"e": E1}, False, ["score"]),
     ("vec.no_index", "vector", f"CALL {VQ}('memory_text', 2, $e) YIELD node RETURN node.id AS id", {"e": E1}, False, []),
+    # the SEARCH subclause of Cypher 25 (#160): the filter inside it selects the rows that are ranked
+    ("search.unfiltered", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e LIMIT 3) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.filter_literal", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'fact' LIMIT 3) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.filter_parameter", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = $kind LIMIT $k) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E2, "kind": "note", "k": 2}, True, ["score"]),
+    ("search.filter_fewer_than_k", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'event' LIMIT 5) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.filter_none", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'nothing' LIMIT 5) SCORE AS score RETURN m.id AS id, score", {"e": E1}, False, ["score"]),
+    ("search.filter_in", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind IN ['task', 'event'] LIMIT 3) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E2}, True, ["score"]),
+    ("search.filter_and", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'fact' AND m.id > 2 LIMIT 3) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.where_after", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'fact' LIMIT 4) SCORE AS score WHERE m.id > 2 RETURN m.id AS id, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.where_before", "search", "MATCH (m:Memory) WHERE m.id > 2 SEARCH m IN (VECTOR INDEX memory_embedding FOR $e LIMIT 4) SCORE AS score RETURN m.id AS id, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.no_score", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'fact' LIMIT 2) RETURN m.id AS id ORDER BY id", {"e": E1}, True, []),
+    ("search.return_node", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'task' LIMIT 2) SCORE AS score RETURN m, score ORDER BY score DESC", {"e": E2}, True, ["score"]),
+    ("search.then_match", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'fact' LIMIT 3) SCORE AS score MATCH (m)-[:ABOUT]->(t:Topic) RETURN m.id AS id, t.name AS topic, score ORDER BY score DESC", {"e": E1}, True, ["score"]),
+    ("search.limit_zero", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX memory_embedding FOR $e WHERE m.kind = 'fact' LIMIT 0) SCORE AS score RETURN m.id AS id", {"e": E1}, False, []),
+    ("search.no_index", "search", "MATCH (m:Memory) SEARCH m IN (VECTOR INDEX nope FOR $e LIMIT 2) SCORE AS score RETURN m.id AS id", {"e": E1}, False, []),
+    ("search.wrong_label", "search", "MATCH (t:Topic) SEARCH t IN (VECTOR INDEX memory_embedding FOR $e LIMIT 2) SCORE AS score RETURN t.id AS id", {"e": E1}, False, []),
 ]
 # Searches of indexes that the case's setup creates with CREATE FULLTEXT INDEX or CREATE VECTOR
 # INDEX (#119), with the fixture's own indexes dropped first, since Neo4j keeps one full-text index
@@ -264,7 +280,8 @@ def main():
         # Neo4j keeps one full-text index per schema, so the CJK one covers kind too
         s.run("CREATE FULLTEXT INDEX memory_cjk IF NOT EXISTS FOR (m:Memory) ON EACH [m.text, m.kind] "
               "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}").consume()
-        s.run("CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding "
+        # `WITH [m.kind, m.id]` declares the properties that a filter inside SEARCH may read (#160)
+        s.run("CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding WITH [m.kind, m.id] "
               "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}").consume()
         s.run("CALL db.awaitIndexes(120)").consume()
         out = []

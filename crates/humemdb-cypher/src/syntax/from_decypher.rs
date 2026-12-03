@@ -1064,12 +1064,6 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
                     sp(m.span),
                 ));
             }
-            if let Some(search) = &m.search {
-                return Err(Refusal::NotOpenCypher(
-                    "the SEARCH subclause is Cypher 25 and is not built yet: use CALL db.index.vector.queryNodes",
-                    sp(search.span),
-                ));
-            }
             let patterns = m
                 .pattern
                 .parts
@@ -1080,6 +1074,7 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
                 optional: m.optional,
                 patterns,
                 where_clause: m.where_clause.as_ref().map(expr).transpose()?,
+                search: m.search.as_deref().map(search).transpose()?.map(Box::new),
                 span: sp(m.span),
             }))
         }
@@ -1111,6 +1106,33 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
             Some("read the file in the host and send UNWIND $rows"),
         )),
     }
+}
+
+fn search(s: &dc::Search) -> R<SearchSubclause> {
+    let index = match &s.index {
+        dc::SearchIndex::Name(n) => Some(name(n)),
+        dc::SearchIndex::Parameter(_) => None,
+    };
+    if s.analyzer.is_some() {
+        return Err(Refusal::Feature(
+            "read.search_clause",
+            sp(s.span),
+            Some(
+                "a vector search takes no analyzer: write SEARCH n IN (VECTOR INDEX name FOR $vector WHERE ... LIMIT k)",
+            ),
+        ));
+    }
+    Ok(SearchSubclause {
+        variable: var(&s.variable),
+        vector: s.vector,
+        index,
+        query: expr(&s.query)?,
+        filter: s.where_clause.as_ref().map(expr).transpose()?,
+        skip: s.skip.as_ref().map(expr).transpose()?,
+        limit: expr(&s.limit)?,
+        score: s.score.as_ref().map(var),
+        span: sp(s.span),
+    })
 }
 
 /// An unbounded variable-length pattern. The bound that runs depends on the tables: the limit is

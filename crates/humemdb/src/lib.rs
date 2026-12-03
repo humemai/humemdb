@@ -140,6 +140,11 @@ pub struct Options {
     pub readers: usize,
     /// A check made while statements run, which can stop them ([`Progress`]).
     pub progress: Option<Progress>,
+    /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`)
+    /// ranks only the rows the filter selects when they are this many or fewer, and every vector
+    /// of the index otherwise. Both give the same rows in the same order; 0 always ranks the
+    /// index, and a very large number always the selected rows (#160).
+    pub search_scan_up_to: i64,
 }
 
 impl Default for Options {
@@ -149,11 +154,20 @@ impl Default for Options {
             mapping: None,
             readers: 4,
             progress: None,
+            search_scan_up_to: humemdb_cypher::Options::default().search_scan_up_to,
         }
     }
 }
 
 impl Options {
+    /// These options, with a vector search that has a filter inside it ranking the rows that the
+    /// filter selects when they are `rows` or fewer, and the index otherwise.
+    #[must_use]
+    pub fn with_search_scan_up_to(mut self, rows: i64) -> Options {
+        self.search_scan_up_to = rows;
+        self
+    }
+
     /// The defaults, with this declared mapping.
     pub fn with_mapping(mapping: Mapping) -> Options {
         Options {
@@ -212,7 +226,7 @@ pub struct Explain {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 pub struct ExplainStep {
-    /// `query`, `execute`, `check`, `guard`, `notice`, `create`, `set`, `merge`, or `delete`.
+    /// `query`, `choose` (the plan of a filtered vector search that the rows selected pick), `execute`, `check`, `guard`, `notice`, `create`, `set`, `merge`, or `delete`.
     pub kind: String,
     /// For a write: the tables it changes.
     pub tables: Vec<String>,
@@ -239,6 +253,7 @@ struct Shared {
     declared: Option<Mapping>,
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
+    search_scan_up_to: i64,
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
@@ -358,6 +373,7 @@ impl Database {
                 target,
                 path,
                 declared: options.mapping,
+                search_scan_up_to: options.search_scan_up_to,
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
                 writer: Pool::new(1, false, options.progress.clone()),
@@ -1752,6 +1768,29 @@ impl Connection {
                     out.sql = Some(sql.clone());
                     out.parameters = names(binds);
                 }
+                Step::Choose(c) => {
+                    // the plan that runs depends on a count of rows, which the probe reads now
+                    // with the values given
+                    let given = self.collect_params(&program, params)?;
+                    let values = bind_values(&given, &c.probe_binds);
+                    let selected = self.selected(c, values)?;
+                    let (plan, sql, b) = if selected <= c.scan_up_to {
+                        ("scan", &c.scan, &c.scan_binds)
+                    } else {
+                        ("index", &c.index, &c.index_binds)
+                    };
+                    out.kind = "choose".into();
+                    let counted = if selected > c.scan_up_to {
+                        format!("more than {}", c.scan_up_to)
+                    } else {
+                        selected.to_string()
+                    };
+                    out.sql = Some(format!(
+                        "-- {plan}: {counted} rows selected, a scan when {} or fewer\n{sql}",
+                        c.scan_up_to
+                    ));
+                    out.parameters = names(b);
+                }
                 Step::Execute { sql, binds } => {
                     out.kind = "execute".into();
                     out.sql = Some(sql.clone());
@@ -1870,17 +1909,24 @@ impl Connection {
             // a node or relationship that is a column comes as typed columns (#268)
             &humemdb_cypher::Options {
                 node_columns: true,
+                search_scan_up_to: sh.search_scan_up_to,
                 ..humemdb_cypher::Options::default()
             },
             types,
         )?)
     }
 
-    /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
-    /// then the steps in order; a check that returns a row stops it with that row's error.
-    fn run(&self, program: &Program, params: &[(&str, Value)]) -> Result<Rows> {
-        let mut params: Vec<(&str, std::borrow::Cow<'_, Value>)> =
-            params.iter().map(|(n, v)| (*n, value::bound(v))).collect();
+    /// The values of a run's parameters as the program binds them: the caller's, one clock
+    /// reading for a write that reads the time, and the temporal literals of the statement.
+    fn collect_params<'a>(
+        &self,
+        program: &Program,
+        params: &'a [(&str, Value)],
+    ) -> Result<Vec<(String, std::borrow::Cow<'a, Value>)>> {
+        let mut params: Vec<(String, std::borrow::Cow<'a, Value>)> = params
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), value::bound(v)))
+            .collect();
         // `datetime()` and `timestamp()` of a write: one clock reading for the whole statement
         if program
             .parameters
@@ -1896,11 +1942,11 @@ impl Connection {
                 ));
             };
             params.push((
-                humemdb_cypher::temporal::NOW_DATETIME,
+                humemdb_cypher::temporal::NOW_DATETIME.to_owned(),
                 std::borrow::Cow::Owned(Value::DateTime(text)),
             ));
             params.push((
-                humemdb_cypher::temporal::NOW_TIMESTAMP,
+                humemdb_cypher::temporal::NOW_TIMESTAMP.to_owned(),
                 std::borrow::Cow::Owned(Value::Integer(millis)),
             ));
         }
@@ -1913,15 +1959,35 @@ impl Connection {
                     Value::DateTime(text.to_owned())
                 };
                 params.push((
-                    p.name.as_str(),
+                    p.name.clone(),
                     std::borrow::Cow::Owned(value::bound(&v).into_owned()),
                 ));
             }
         }
+        Ok(params)
+    }
+
+    /// The number of rows that the filter inside a `SEARCH` selects, counted up to one more than
+    /// the most that the scan plan takes.
+    fn selected(
+        &self,
+        c: &humemdb_cypher::Choice,
+        values: Vec<rusqlite::types::Value>,
+    ) -> Result<i64> {
+        Ok(self
+            .conn
+            .prepare_cached(&c.probe)?
+            .query_row(rusqlite::params_from_iter(values), |r| r.get(0))?)
+    }
+
+    /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
+    /// then the steps in order; a check that returns a row stops it with that row's error.
+    fn run(&self, program: &Program, params: &[(&str, Value)]) -> Result<Rows> {
+        let params = self.collect_params(program, params)?;
         let value = |name: &str| {
             params
                 .iter()
-                .find(|(n, _)| *n == name)
+                .find(|(n, _)| n == name)
                 .map(|(_, v)| v.as_ref())
         };
         for p in &program.parameters {
@@ -1990,7 +2056,20 @@ impl Connection {
                         return Err(schema_error(e, program.access));
                     }
                 }
-                Step::Query { sql, binds: b } => {
+                step @ (Step::Query { .. } | Step::Choose(_)) => {
+                    let (sql, b) = match step {
+                        Step::Query { sql, binds } => (sql, binds),
+                        // a filtered vector search: count the rows the filter selects, and run
+                        // the plan for that many
+                        Step::Choose(c) => {
+                            if self.selected(c, binds(&c.probe_binds))? <= c.scan_up_to {
+                                (&c.scan, &c.scan_binds)
+                            } else {
+                                (&c.index, &c.index_binds)
+                            }
+                        }
+                        _ => unreachable!("matched as a query or a choice"),
+                    };
                     let mut st = self.conn.prepare_cached(sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(binds(b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the
@@ -2098,6 +2177,27 @@ impl Connection {
             ..Rows::default()
         })
     }
+}
+
+/// The values for the placeholders of a step, from the program's parameters.
+fn bind_values(
+    given: &[(String, std::borrow::Cow<'_, Value>)],
+    binds: &[humemdb_cypher::plan::Bind],
+) -> Vec<rusqlite::types::Value> {
+    binds
+        .iter()
+        .map(|b| {
+            let v = given
+                .iter()
+                .find(|(n, _)| *n == b.parameter)
+                .map_or(&Value::Null, |(_, v)| v.as_ref());
+            if b.json {
+                rusqlite::types::Value::Text(value::json_text(v))
+            } else {
+                sql_value(v)
+            }
+        })
+        .collect()
 }
 
 /// The error of a check that stopped a program: a refusal, or Neo4j's error.

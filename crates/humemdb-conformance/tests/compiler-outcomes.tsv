@@ -455,6 +455,21 @@ search	vec.match_after	same answer	4 rows
 search	vec.round	refused with a named fix	read.functions.scalar: round to a whole number with round(x), or round to a precision in the host
 search	vec.standalone	same answer	2 rows
 search	vec.no_index	same error	IndexNotFound
+search	search.unfiltered	same answer	3 rows
+search	search.filter_literal	same answer	3 rows
+search	search.filter_parameter	same answer	2 rows
+search	search.filter_fewer_than_k	same answer	1 rows
+search	search.filter_none	same answer	0 rows
+search	search.filter_in	same answer	3 rows
+search	search.filter_and	same answer	3 rows
+search	search.where_after	same answer	2 rows
+search	search.where_before	same answer	2 rows
+search	search.no_score	same answer	2 rows
+search	search.return_node	same answer	2 rows
+search	search.then_match	same answer	3 rows
+search	search.limit_zero	same answer	0 rows
+search	search.no_index	same error	IndexNotFound
+search	search.wrong_label	refused with a named fix	read.search: give the label of the table that the index covers: the mapping's search list says which table that is
 search	created.ft	same answer	3 rows
 search	created.ft_filter	same answer	2 rows
 search	created.cjk_zh3	same answer	2 rows

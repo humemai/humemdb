@@ -78,7 +78,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// What [`compile`] may do besides the defaults.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub limits: syntax::Limits,
     /// Return a node or relationship that is a whole column of a read (`RETURN n`) as typed
@@ -86,6 +86,20 @@ pub struct Options {
     /// the column contract of [`Column`] as it was; a runner that reads the entity columns turns
     /// it on (#268).
     pub node_columns: bool,
+    /// A filtered vector search ranks the rows that its filter selects when they are this many or
+    /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The vector note
+    /// measured the crossover at about a thousand rows of 768 dimensions (#160).
+    pub search_scan_up_to: i64,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            limits: syntax::Limits::default(),
+            node_columns: false,
+            search_scan_up_to: 1000,
+        }
+    }
 }
 
 /// One statement to run. Before the first step, a runner applies the [`Parameter::check`] of
@@ -102,6 +116,14 @@ pub enum Step {
     /// Run `sql` with one value per placeholder, `?1` being `binds[0]`; its rows are the result,
     /// read with [`Program::columns`].
     Query { sql: String, binds: Vec<plan::Bind> },
+    /// A read whose vector search has a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE
+    /// ...)`), with two plans that return the same rows in the same order. Run `probe`, which
+    /// returns one integer, the number of rows the filter selects counted up to `scan_up_to + 1`.
+    /// When it is `scan_up_to` or less, run `scan`, which ranks only the rows selected; otherwise
+    /// run `index`, which ranks every vector of the `vec1` table and keeps the first rows that
+    /// pass the filter. The rows of the one that ran are the result, read with
+    /// [`Program::columns`].
+    Choose(Box<Choice>),
     /// Run `sql`, which returns no rows, with one value per placeholder. A schema command is
     /// `Execute` steps: the record table ([`mapping::RECORD_DDL`]), then for each object its row
     /// of the record and its `CREATE ... IF NOT EXISTS` (or its `DROP ... IF EXISTS`). SQLite's
@@ -141,6 +163,18 @@ pub enum Step {
     /// Run `sql`, which takes no values; the first column of each row is a notice of the
     /// result.
     Notice { sql: String },
+}
+
+/// The two plans of a [`Step::Choose`] and what picks between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub probe: String,
+    pub probe_binds: Vec<plan::Bind>,
+    pub scan_up_to: i64,
+    pub scan: String,
+    pub scan_binds: Vec<plan::Bind>,
+    pub index: String,
+    pub index_binds: Vec<plan::Bind>,
 }
 
 /// The start of the code of a [`Step::Check`] row that refuses rather than fails:
@@ -379,6 +413,7 @@ pub fn compile_with_types(
         return write::compile(query, &bound, mapping, dialect);
     }
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
+    let probe = plan::search_probe(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
     let parameters = bound
         .parameters
@@ -400,10 +435,32 @@ pub fn compile_with_types(
             binds: Vec::new(),
         })
         .collect();
-    steps.push(Step::Query {
-        sql,
-        binds: planned.binds,
-    });
+    match probe {
+        // a filter inside the search: the same read planned for both methods, and a count that
+        // picks one when it runs
+        Some(probe) => {
+            let other = plan::plan_searching(
+                query,
+                &bound,
+                mapping,
+                options.node_columns,
+                plan::SearchMethod::Index,
+            )?;
+            steps.push(Step::Choose(Box::new(Choice {
+                probe: render::probe(&probe, options.search_scan_up_to, dialect),
+                probe_binds: probe.binds,
+                scan_up_to: options.search_scan_up_to,
+                scan: sql,
+                scan_binds: planned.binds,
+                index: render::render(&other.plan, dialect),
+                index_binds: other.binds,
+            })));
+        }
+        None => steps.push(Step::Query {
+            sql,
+            binds: planned.binds,
+        }),
+    }
     Ok(Program {
         steps,
         parameters,

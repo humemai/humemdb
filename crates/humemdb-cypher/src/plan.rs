@@ -126,7 +126,37 @@ pub enum SearchPlan {
         query: SExpr,
         k: SExpr,
         keys: Option<KeyTable>,
+        /// The filter inside a `SEARCH` subclause, and how the `k` nearest of the rows it
+        /// selects are found.
+        selection: Option<Box<Selection>>,
     },
+}
+
+/// The rows that a filtered vector search ranks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selection {
+    /// The node table, the alias that `filter` reads it by, its key column, and the column of the
+    /// `vec1` table that holds the vector.
+    pub node: String,
+    pub alias: String,
+    pub key: String,
+    pub column: String,
+    pub filter: SExpr,
+    pub method: SearchMethod,
+}
+
+/// How a filtered vector search finds the `k` nearest of the rows its filter selects. Both are
+/// exact over a flat `vec1` index and return the same rows in the same order; they differ in
+/// what they read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchMethod {
+    /// Select the rows with the filter, which an ordinary index can answer, and rank only those:
+    /// the work grows with the rows selected.
+    #[default]
+    Scan,
+    /// Rank every vector with the `vec1` table, and keep the first `k` that pass the filter: the
+    /// work is that of one search of the table, whatever the filter selects.
+    Index,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -421,6 +451,7 @@ impl<'a> Planner<'a> {
             compared: BTreeSet::new(),
             node_columns: false,
             entities: Vec::new(),
+            search_method: SearchMethod::Scan,
         }
     }
 
@@ -553,8 +584,20 @@ pub fn plan_with(
     mapping: &Mapping,
     node_columns: bool,
 ) -> Result<Planned, Error> {
+    plan_searching(text, bound, mapping, node_columns, SearchMethod::Scan)
+}
+
+/// [`plan_with`], finding the rows of a filtered vector search by `method`.
+pub fn plan_searching(
+    text: &str,
+    bound: &Bound,
+    mapping: &Mapping,
+    node_columns: bool,
+    method: SearchMethod,
+) -> Result<Planned, Error> {
     let mut p = Planner::new(text, bound, mapping);
     p.node_columns = node_columns;
+    p.search_method = method;
     let mut plan = p.run(&bound.clauses)?;
     p.prune(&mut plan)?;
     let checks = p.checks();
@@ -565,6 +608,38 @@ pub fn plan_with(
         entities: p.entities,
         checks,
     })
+}
+
+/// What counts the rows that the filter inside a `SEARCH` subclause selects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    /// The node table, the alias that `filter` reads it by, and the filter.
+    pub node: String,
+    pub alias: String,
+    pub filter: SExpr,
+    pub binds: Vec<Bind>,
+}
+
+/// The probe of the filtered vector search of a read, if it has one.
+pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Option<Probe>, Error> {
+    let Some(s) = bound.clauses.iter().find_map(|c| match c {
+        Clause::Search(s) if s.prefilter.is_some() => Some(s),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let mut p = Planner::new(text, bound, mapping);
+    let label = mapping
+        .node_of(&mapping.search[s.index].table)
+        .unwrap_or(usize::MAX);
+    let filter = s.prefilter.as_ref().expect("a filtered search");
+    let selection = p.selection(s, label, filter)?;
+    Ok(Some(Probe {
+        node: selection.node,
+        alias: selection.alias,
+        filter: selection.filter,
+        binds: p.binds,
+    }))
 }
 
 /// A value that the reading part of a write keeps for the writing part.
@@ -843,6 +918,8 @@ struct Planner<'a> {
     node_columns: bool,
     /// The layout of each column of the last projection that is returned as typed columns.
     entities: Vec<Option<crate::EntityColumns>>,
+    /// How a vector search with a filter inside it finds its rows.
+    search_method: SearchMethod,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -1308,6 +1385,23 @@ impl Planner<'_> {
         })
     }
 
+    /// The filter inside a `SEARCH` subclause, planned over its own alias of the node table.
+    fn selection(&mut self, s: &Search, label: usize, filter: &Expr) -> Result<Selection, Error> {
+        let n = &self.m.nodes[label];
+        let alias = self.name("f");
+        let lay = self.node_layout(s.node, &alias, label);
+        self.cols.insert(s.node, lay);
+        let filter = self.value(filter)?;
+        Ok(Selection {
+            node: n.table.clone(),
+            alias,
+            key: n.key[0].clone(),
+            column: self.m.search[s.index].columns[0].clone(),
+            filter,
+            method: self.search_method,
+        })
+    }
+
     /// The hits of a search joined to its node table, then to what came before (the arguments
     /// read no variable, so the search runs once).
     fn search_clause(&mut self, rel: Plan, s: &Search) -> Result<Plan, Error> {
@@ -1331,6 +1425,10 @@ impl Planner<'_> {
                     None => SExpr::Null,
                 },
                 keys: self.key_table(idx, label),
+                selection: match &s.prefilter {
+                    Some(f) => Some(Box::new(self.selection(s, label, f)?)),
+                    None => None,
+                },
             },
         };
         let (q, t) = (self.name("q"), self.name("t"));

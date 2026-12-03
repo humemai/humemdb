@@ -26,10 +26,50 @@ fn render(
     ) {
         Ok(p) => {
             let mut s = String::new();
+            // a filtered vector search: the probe, then the two plans it picks between
+            let mut flat: Vec<(&str, &String, &Vec<humemdb_cypher::plan::Bind>)> = Vec::new();
+            for step in &p.steps {
+                if let Step::Choose(c) = step {
+                    flat.push(("probe", &c.probe, &c.probe_binds));
+                    flat.push(("scan", &c.scan, &c.scan_binds));
+                    flat.push(("index", &c.index, &c.index_binds));
+                }
+            }
+            let mut choices = flat.into_iter();
             for step in &p.steps {
                 let (kind, sql, binds) = match step {
                     Step::Query { sql, binds } => ("query", sql, binds),
                     Step::Execute { sql, binds } => ("execute", sql, binds),
+                    Step::Choose(_) => match (choices.next(), choices.next(), choices.next()) {
+                        (Some(a), Some(b), Some(c)) => {
+                            for (kind, sql, binds) in [a, b, c] {
+                                let names: Vec<String> = binds
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, b)| {
+                                        format!(
+                                            "?{}=${}{}",
+                                            i + 1,
+                                            b.parameter,
+                                            if b.json { " (json)" } else { "" }
+                                        )
+                                    })
+                                    .collect();
+                                let _ = writeln!(
+                                    s,
+                                    "-- choose {kind}{}",
+                                    if names.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(", binds {}", names.join(", "))
+                                    }
+                                );
+                                let _ = writeln!(s, "{};", sql.trim_end());
+                            }
+                            continue;
+                        }
+                        _ => unreachable!("three statements for each choice"),
+                    },
                     other => {
                         let _ = writeln!(s, "-- step {other:?}");
                         continue;

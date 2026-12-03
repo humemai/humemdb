@@ -67,6 +67,7 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - temporal values and functions (`read.temporal`)
 - UNION, UNION ALL (`read.union`)
 - search procedures named as in Neo4j (`read.call.search`)
+- the SEARCH subclause over a vector index, with a filter inside it (`read.search_clause`)
 - SET n = map (`write.set.replace`)
 - MERGE of relationships and longer patterns (`write.merge.rel`)
 - several writing parts joined by WITH (`write.multipart`)
@@ -76,7 +77,6 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 
 - CALL procedures (`read.call`)
 - vector.similarity.cosine() (`read.functions.vector_similarity`)
-- the SEARCH clause (`read.search_clause`)
 - SET n:Label, REMOVE n:Label (`write.set.label`)
 - writes on DuckDB or PostgreSQL (`write.duckdb_postgres`)
 - DROP INDEX and DROP CONSTRAINT on the user's own SQLite indexes (`schema.drop.user`)

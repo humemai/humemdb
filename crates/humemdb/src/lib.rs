@@ -655,8 +655,9 @@ impl Database {
 
     fn writer(&self) -> Result<Lease<'_>> {
         let sh = &*self.shared;
-        let here = std::thread::current().id();
-        if lock(&sh.holder).is_some_and(|h| h.thread == here) {
+        // the thread is asked for only when a block holds the writer: `thread::current` clones
+        // and drops an `Arc` on every call otherwise (#347)
+        if lock(&sh.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
             return Err(Error::Misuse(
                 "this thread holds the writer in an open transaction block: run the statement \
                  on the block's Transaction"
@@ -854,12 +855,11 @@ impl OwnedTransaction {
     /// The transaction for a statement of this thread, which holds it from now on: the Misuse
     /// check follows the value to the thread that uses it.
     fn held(&self) -> Transaction<'_> {
-        let here = std::thread::current().id();
         if let Some(h) = lock(&self.shared.holder)
             .as_mut()
             .filter(|h| h.block == self.block)
         {
-            h.thread = here;
+            h.thread = std::thread::current().id();
         }
         self.tx()
     }

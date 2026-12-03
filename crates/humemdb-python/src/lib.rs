@@ -1766,7 +1766,6 @@ impl From<humemdb::Counters> for PyCounters {
 /// as records (built once, on first use) or as Arrow.
 #[pyclass(frozen, module = "humemdb", name = "Result")]
 struct CypherResult {
-    keys: Arc<[String]>,
     rows: Rows,
     records: PyOnceLock<Vec<Py<Record>>>,
 }
@@ -1774,8 +1773,6 @@ struct CypherResult {
 impl CypherResult {
     fn from_rows(rows: Rows) -> CypherResult {
         CypherResult {
-            // the names are shared with the rows and with the program they came from
-            keys: rows.columns.clone(),
             rows,
             records: PyOnceLock::new(),
         }
@@ -1799,7 +1796,8 @@ impl CypherResult {
     /// strings and a shared allocation that its caller never read (#161).
     fn key_objects(&self, py: Python<'_>) -> Arc<Vec<Py<PyString>>> {
         Arc::new(
-            self.keys
+            self.rows
+                .columns
                 .iter()
                 .map(|k| PyString::intern(py, k).unbind())
                 .collect(),
@@ -1821,7 +1819,7 @@ impl CypherResult {
         Py::new(
             py,
             Record {
-                keys: self.keys.clone(),
+                keys: self.rows.columns.clone(),
                 values: PyTuple::new(py, items)?.unbind(),
             },
         )
@@ -1841,7 +1839,7 @@ impl CypherResult {
 #[pymethods]
 impl CypherResult {
     fn keys(&self) -> Vec<String> {
-        self.keys.to_vec()
+        self.rows.columns.to_vec()
     }
 
     /// Every record as a dict. When the records were not built yet, the dicts are built from the
@@ -1937,7 +1935,7 @@ impl CypherResult {
         let _ = requested_schema;
         let rows = &self.rows;
         let table = py
-            .detach(|| arrow::cypher(&self.keys, rows.types(), rows))
+            .detach(|| arrow::cypher(&rows.columns, rows.types(), rows))
             .map_err(|e| InternalError::new_err(e.to_string()))?;
         arrow::capsule(py, table)
     }

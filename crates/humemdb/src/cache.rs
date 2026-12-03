@@ -3,9 +3,12 @@
 //! parameterized statements.
 
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
 use humemdb_cypher::Program;
+
+use crate::statements::Fx;
 
 /// What the mapping of a compiled program depends on: SQLite's schema version (a table, an
 /// index, or the record of #112 changed), and whether foreign keys are enforced, which lets
@@ -48,7 +51,9 @@ struct Entry {
 pub(crate) struct Cache {
     /// By statement text, then one entry per mapping version (usually one): a lookup borrows
     /// the text, where a key of the pair would copy it on every call (#161).
-    entries: HashMap<String, Vec<Entry>>,
+    /// Hashed as the statement cache hashes (`Fx`): the text is the caller's own, and the SipHash
+    /// that `HashMap` uses by default was 1.5 percent of the cycles of a cached lookup (#347).
+    entries: HashMap<String, Vec<Entry>, BuildHasherDefault<Fx>>,
     count: usize,
     tick: u64,
     stats: CacheStats,
@@ -57,7 +62,7 @@ pub(crate) struct Cache {
 impl Cache {
     pub fn new(capacity: usize) -> Cache {
         Cache {
-            entries: HashMap::new(),
+            entries: HashMap::default(),
             count: 0,
             tick: 0,
             stats: CacheStats {

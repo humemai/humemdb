@@ -85,7 +85,7 @@ fn a_cached_cypher_key_lookup_allocates_only_what_its_result_needs() {
     // columns) and the parameter list that the call is given; before #347 the call also made
     // a key, a copy of the parameter, a vector of binds, and a vector of names
     assert!(
-        found <= 10,
+        found <= 8,
         "a cached Cypher key lookup made {found} allocations"
     );
 }

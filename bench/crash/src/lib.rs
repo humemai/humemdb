@@ -702,6 +702,82 @@ pub fn check(
     Ok(max)
 }
 
+/// The full-text and vector indexes against the table they index, with the table as the only
+/// truth: FTS5's own integrity check against the content table, each word of each text finds
+/// exactly the rows that hold it, no token in `gone` is found, each vector finds a row with that
+/// vector at distance 0, and a search for all rows finds exactly the rows present. For the
+/// write patterns (`tests/writes.rs`), where no model of the statements exists.
+pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String> {
+    let q = |sql: &str, p: &[Value]| db.query(sql, p).map_err(|e| format!("{sql}: {e}"));
+    db.execute(
+        &format!("INSERT INTO {FTS}({FTS}, rank) VALUES ('integrity-check', 1)"),
+        &[],
+    )
+    .map_err(|e| format!("FTS5 integrity-check: {e}"))?;
+    let docs = q("SELECT id, body, embedding FROM doc ORDER BY id", &[])?;
+    let mut rows = Vec::new();
+    let mut words: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    for r in &docs.rows {
+        let (Value::Integer(id), Value::Text(body), Value::Text(emb)) = (&r[0], &r[1], &r[2])
+        else {
+            return Err(format!("a row of doc of another shape: {r:?}"));
+        };
+        rows.push((*id, emb.clone()));
+        for w in body.split_whitespace() {
+            words.entry(w.to_string()).or_default().insert(*id);
+        }
+    }
+    let fts = format!("SELECT rowid FROM {FTS} WHERE {FTS} MATCH ?1 ORDER BY rowid");
+    for (w, ids) in &words {
+        let found = q(&fts, &[w.as_str().into()])?;
+        let got: BTreeSet<i64> = found.rows.iter().filter_map(|r| int(&r[0]).ok()).collect();
+        if got != *ids || found.rows.len() != ids.len() {
+            return Err(format!(
+                "full-text search for {w} finds rows {got:?}, the table has it in {ids:?}"
+            ));
+        }
+    }
+    for w in gone {
+        if words.contains_key(w) {
+            continue;
+        }
+        let found = q(&fts, &[w.as_str().into()])?;
+        if !found.rows.is_empty() {
+            return Err(format!(
+                "full-text search finds {w} in rows {:?}, which no row of the table holds",
+                found.rows
+            ));
+        }
+    }
+    let knn = format!(
+        "SELECT rowid, distance FROM {VEC}(vec1_from_json(?1), ?2) ORDER BY distance, rowid"
+    );
+    for (id, emb) in &rows {
+        let found = q(&knn, &[emb.as_str().into(), "{K: 1}".into()])?;
+        // rows that hold the same vector tie at distance 0: any of them is the answer
+        let hit = matches!(found.rows.first().map(Vec::as_slice),
+            Some([Value::Integer(r), Value::Real(dist)])
+                if *dist == 0.0 && rows.iter().any(|(i, e)| i == r && e == emb));
+        if found.rows.len() != 1 || !hit {
+            return Err(format!(
+                "vector search for the vector of row {id} finds {:?}",
+                found.rows
+            ));
+        }
+    }
+    let zero = format!("[{}]", ["0"; DIM].join(", "));
+    let k = format!("{{K: {}}}", rows.len() + 16);
+    let found = q(&knn, &[zero.into(), k.into()])?;
+    let got: BTreeSet<i64> = found.rows.iter().filter_map(|r| int(&r[0]).ok()).collect();
+    let want: BTreeSet<i64> = rows.iter().map(|(id, _)| *id).collect();
+    if got != want || found.rows.len() != want.len() {
+        return Err(format!(
+            "vector search over all rows finds {got:?}, the table has {want:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// A run of the driver.
 #[derive(Debug, Clone)]
 pub struct Config {

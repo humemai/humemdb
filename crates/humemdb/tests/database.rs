@@ -726,7 +726,7 @@ fn rows_carry_changes_for_sql_and_column_types_for_cypher() {
         .unwrap();
     assert_eq!((r.changes, r.last_insert_rowid), (Some(2), Some(2)));
     let r = db.query("SELECT count(*) FROM ev", &[]).unwrap();
-    assert_eq!((r.changes, r.types.len()), (None, 0));
+    assert_eq!((r.changes, r.types().len()), (None, 0));
     assert_eq!(
         db.declared_types("SELECT count(*) FROM ev").unwrap(),
         vec![None]
@@ -742,7 +742,7 @@ fn rows_carry_changes_for_sql_and_column_types_for_cypher() {
     let r = db
         .cypher("MATCH (e:ev) RETURN e.name AS name, e.at AS at", &[])
         .unwrap();
-    assert_eq!(&*r.types, [humemdb::Type::String, humemdb::Type::Integer]);
+    assert_eq!(r.types(), [humemdb::Type::String, humemdb::Type::Integer]);
 }
 
 /// A table with row 1, for the blocks that SQLite rolls back by itself (#175).

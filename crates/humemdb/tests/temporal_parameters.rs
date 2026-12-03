@@ -32,7 +32,7 @@ fn a_parameter_is_typed_by_its_value() {
             Value::Boolean(false),
         ]]
     );
-    assert_eq!(&*r.types, [Type::Date, Type::DateTime, Type::Boolean]);
+    assert_eq!(r.types(), [Type::Date, Type::DateTime, Type::Boolean]);
 }
 
 #[test]

@@ -2584,7 +2584,7 @@ impl Connection {
         }
         rows.notices = notices;
         rows.counters = counters;
-        rows.types = program.column_types.clone();
+        rows.types = Some(program.column_types.clone());
         Ok(rows)
     }
 }

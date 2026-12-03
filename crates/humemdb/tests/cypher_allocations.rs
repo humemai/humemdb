@@ -90,3 +90,39 @@ fn a_cached_cypher_key_lookup_allocates_only_what_its_result_needs() {
         "a cached Cypher key lookup made {found} allocations"
     );
 }
+
+#[test]
+fn a_sql_key_lookup_allocates_only_what_its_result_needs() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute(
+        "create table m(id integer primary key, a integer, b real, s text)",
+        &[],
+    )
+    .unwrap();
+    for i in 0..50 {
+        db.execute(
+            "insert into m values (?1, ?2, ?3, ?4)",
+            &[
+                Value::Integer(i),
+                Value::Integer(i % 7),
+                Value::Real(i as f64 * 0.5),
+                Value::Text(format!("t{i}")),
+            ],
+        )
+        .unwrap();
+    }
+    let lookup = |i: u64| {
+        let rows = db
+            .query(
+                "select a, b, s from m where id = ?1",
+                &[Value::Integer(i as i64 % 50)],
+            )
+            .unwrap();
+        assert!(rows.len() == 1 && matches!(rows.row(0).get(2), CellRef::Text(_)));
+    };
+    let found = allocations(20, lookup);
+    // the result's cells and its string, and the rows it holds: the names of the columns are one
+    // `Arc` kept with the statement, and a SQL result holds no types, where an empty `Arc` of
+    // each was an allocation and a free for every call (#347)
+    assert!(found <= 3, "a SQL key lookup made {found} allocations");
+}

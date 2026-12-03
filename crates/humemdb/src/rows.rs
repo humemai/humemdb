@@ -120,8 +120,10 @@ pub struct Rows {
     /// For Cypher: the type of each column, from the compiled program. A date or a datetime
     /// comes as ISO-8601 text in a [`Type::Date`], [`Type::DateTime`], or
     /// [`Type::LocalDateTime`] column, and inside a
-    /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL.
-    pub types: Arc<[Type]>,
+    /// map as `{"$date": text}` or `{"$datetime": text}`. Empty for SQL. Read with
+    /// [`Rows::types`]: a SQL result holds none, where an empty `Arc` would be an allocation and
+    /// a free for every call (#347).
+    pub(crate) types: Option<Arc<[Type]>>,
     /// For SQL that starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`: the rows it
     /// changed (SQLite's `sqlite3_changes`). `None` for other statements.
     pub changes: Option<u64>,
@@ -149,14 +151,27 @@ impl Rows {
     /// An empty result with these columns.
     pub(crate) fn with_columns(columns: Arc<[String]>) -> Rows {
         let width = columns.len();
+        // every field is named: `..Rows::default()` would make an empty `Arc` of names, and one of
+        // types, which is an allocation each, and free the first at once (#347)
         Rows {
+            columns,
+            notices: Vec::new(),
+            counters: None,
+            types: None,
+            changes: None,
+            last_insert_rowid: None,
             // room for the first row, so that a result of one row (an agent's usual) allocates
             // once for its values
             cells: Vec::with_capacity(width),
+            text: None,
             width: u32::try_from(width).unwrap_or(u32::MAX),
-            columns,
-            ..Rows::default()
+            count: 0,
         }
+    }
+
+    /// For Cypher: the type of each column, from the compiled program; empty for SQL.
+    pub fn types(&self) -> &[Type] {
+        self.types.as_deref().unwrap_or(&[])
     }
 
     /// How many rows there are.
@@ -323,7 +338,7 @@ impl PartialEq for Rows {
         self.columns == other.columns
             && self.notices == other.notices
             && self.counters == other.counters
-            && self.types == other.types
+            && self.types() == other.types()
             && self.changes == other.changes
             && self.last_insert_rowid == other.last_insert_rowid
             && self.len() == other.len()

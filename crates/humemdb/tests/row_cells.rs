@@ -147,7 +147,7 @@ fn cypher_values_keep_their_kinds() {
     assert!(matches!(row.get(6), CellRef::Other(Value::Map(m)) if m.len() == 1));
     // a date comes as ISO-8601 text, with the column's type in `types`
     assert_eq!(row.get(7), CellRef::Text("2026-01-31"));
-    assert_eq!(rows.types.len(), 8);
+    assert_eq!(rows.types().len(), 8);
 }
 
 #[test]

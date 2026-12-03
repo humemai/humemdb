@@ -22,6 +22,9 @@ pub(crate) struct MappingVersion {
 pub struct CacheStats {
     /// A statement found compiled for the current mapping version.
     pub hits: u64,
+    /// Of the hits, the reads that ran as one statement with no savepoint around it, and were
+    /// found afterwards to have run under the mapping version they were compiled for (#347).
+    pub fast_hits: u64,
     /// A statement compiled, then kept.
     pub misses: u64,
     /// Entries dropped to make room, oldest use first.
@@ -75,6 +78,28 @@ impl Cache {
         entry.used = tick;
         self.stats.hits += 1;
         Some(entry.program.clone())
+    }
+
+    /// The program of `text` that was used last, whatever its mapping version, counted as a
+    /// fast hit: the caller runs it and checks the version afterwards, and gives the hit back
+    /// with [`Cache::retract_fast_hit`] when the check fails (#347).
+    pub fn latest(&mut self, text: &str) -> Option<(MappingVersion, Arc<Program>)> {
+        let entry = self
+            .entries
+            .get_mut(text)?
+            .iter_mut()
+            .max_by_key(|e| e.used)?;
+        self.tick += 1;
+        entry.used = self.tick;
+        self.stats.hits += 1;
+        self.stats.fast_hits += 1;
+        Some((entry.version, entry.program.clone()))
+    }
+
+    /// Take back the hit that [`Cache::latest`] counted.
+    pub fn retract_fast_hit(&mut self) {
+        self.stats.hits -= 1;
+        self.stats.fast_hits -= 1;
     }
 
     pub fn insert(&mut self, text: &str, version: MappingVersion, program: Arc<Program>) {

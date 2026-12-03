@@ -341,7 +341,7 @@ schema	agent-memory.module.1849	refused with a named fix	schema.show: read the S
 schema	agent-memory.module.1850	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
 schema	agent-memory.module.1852	refused with a named fix	schema.show: read the SQLite catalog (sqlite_schema) instead
 schema	cognee.initialize.221	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
-schema	graphiti.delete_all_indexes.73	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
+schema	graphiti.delete_all_indexes.73	same error	SyntaxError
 schema	graphiti.get_range_indices.45	same answer	0 rows
 schema	graphiti.get_range_indices.46	same answer	0 rows
 schema	graphiti.get_range_indices.47	same answer	0 rows

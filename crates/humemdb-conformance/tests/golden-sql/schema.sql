@@ -499,7 +499,7 @@ CREATE INDEX IF NOT EXISTS "entity_name_entity_person" ON "entity_person" ("id")
 -- refused: schema.constraint.unique
 
 -- case graphiti.delete_all_indexes.73 (fixture graphiti)
--- refused: read.call
+-- error: SyntaxError
 
 -- case graphiti.get_range_indices.45 (fixture graphiti)
 -- execute

@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 # The parser, used by the `syntax` module only. Pinned exactly: a new release is taken after the
 # harness in docs/research/experiments/cypher has run on it (docs/README.md, parser row).
-decypher = { version = "=0.4.1", default-features = false }
+decypher = { version = "=0.5.0", default-features = false }
 
 [dev-dependencies]
 serde_json = "1"

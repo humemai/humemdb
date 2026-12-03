@@ -152,7 +152,7 @@ llama-index.delete.760	same answer	0 rows
 llama-index.delete_entity.194	same answer	0 rows
 llama-index.delete_rel.185	same answer	0 rows
 llama-index.upsert_nodes.365	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-llama-index.upsert_nodes.383	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
+llama-index.upsert_nodes.383	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 llama-index.upsert_relations.412	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: no node table has the labels (:Entity): create it, as in CREATE TABLE "Entity"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Chunk:__Node__), (:ORGANIZATION:__Entity__:__Node__), 
 mcp-neo4j.add_observations.216	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
@@ -173,8 +173,8 @@ neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the se
 neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
-neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
-neo4j-graphrag-python.upsert_relationship_query.129	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
+neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+neo4j-graphrag-python.upsert_relationship_query.129	same error	SyntaxError
 atomic.create_last_row	same error	ConstraintValidationFailed
 atomic.merge_on_match_fails	refused with a named fix	write.set.property: the column id of city holds the key, which SET does not change: delete the row and create it again
 atomic.second_clause	same error	ConstraintValidationFailed

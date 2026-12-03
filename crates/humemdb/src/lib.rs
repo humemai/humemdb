@@ -53,6 +53,7 @@
 mod cache;
 mod catalog;
 mod error;
+mod statements;
 mod value;
 
 use std::cell::{Cell, RefCell};
@@ -444,7 +445,7 @@ impl Database {
                 return rows(&mut st, params);
             }
             // not a read after all: the writer runs it, and this statement is not kept
-            st.keep = false;
+            st.discard();
         }
         self.on_writer(|c| c.query_as(sql, kind, params))
     }
@@ -1203,6 +1204,9 @@ impl Ran {
 /// readers are made of. Used by one thread at a time (`rusqlite`'s connection is `Send`, not
 /// `Sync`), lent out by a [`Pool`].
 struct Connection {
+    /// The prepared statements of `conn`. Declared first, so that they are finalized before the
+    /// connection closes ([`statements::Statements::take`]).
+    statements: statements::Statements,
     conn: rusqlite::Connection,
     /// The mapping version when the open transaction started, when known. A program compiled
     /// in a transaction that has changed the schema is not cached: a rollback takes the change
@@ -1221,35 +1225,10 @@ struct Connection {
     own_write: Cell<bool>,
 }
 
-/// A statement from [`Connection::prepare`]: back in the statement cache when dropped, unless
-/// `keep` is false.
-struct Prepared<'c> {
-    st: Option<rusqlite::CachedStatement<'c>>,
-    keep: bool,
-}
-
-impl<'c> std::ops::Deref for Prepared<'c> {
-    type Target = rusqlite::Statement<'c>;
-    fn deref(&self) -> &Self::Target {
-        self.st.as_ref().expect("held until dropped")
-    }
-}
-
-impl std::ops::DerefMut for Prepared<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.st.as_mut().expect("held until dropped")
-    }
-}
-
-impl Drop for Prepared<'_> {
-    fn drop(&mut self) {
-        if !self.keep
-            && let Some(st) = self.st.take()
-        {
-            st.discard();
-        }
-    }
-}
+/// The most statements that a connection keeps prepared: the size of the cache of Python's
+/// `sqlite3` (the statements of a program, and a caller's SQL, stay prepared; rusqlite's own is
+/// 16).
+const STATEMENTS: usize = 128;
 
 /// What a connection's authorizer saw while SQLite prepared statements on it (#176).
 #[derive(Default)]
@@ -1412,12 +1391,13 @@ impl Connection {
         }))?;
         // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
         // caller's SQL, stay prepared (rusqlite's own is 16)
-        conn.set_prepared_statement_cache_capacity(128);
+        conn.set_prepared_statement_cache_capacity(STATEMENTS);
         if let Some(p) = progress {
             let check = p.check.clone();
             conn.progress_handler(p.every, Some(move || check()))?;
         }
         Ok(Connection {
+            statements: statements::Statements::new(STATEMENTS),
             conn,
             txn_start: Cell::new(None),
             ended: RefCell::new(None),
@@ -1491,19 +1471,21 @@ impl Connection {
     /// attached database, a PRAGMA, or `last_insert_rowid()`) is dropped after its run, and so
     /// is every statement that is not a query or a change (the refusal of `BEGIN`, `COMMIT`,
     /// and `SAVEPOINT` in a block is the authorizer's too).
-    fn prepare(&self, sql: &str) -> Result<Prepared<'_>> {
+    fn prepare(&self, sql: &str) -> Result<statements::Held<'_>> {
         self.prepare_as(sql, sql_kind(sql))
     }
 
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
-    fn prepare_as(&self, sql: &str, kind: Kind) -> Result<Prepared<'_>> {
+    fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
         self.seen.touched.store(false, Ordering::Relaxed);
-        let st = self
-            .conn
-            .prepare_cached(sql)
+        let mut st = self
+            .statements
+            .take(&self.conn, sql)
             .map_err(|e| self.sql_error(e))?;
-        let keep = !self.seen.touched.load(Ordering::Relaxed) && kind != Kind::Other;
-        Ok(Prepared { st: Some(st), keep })
+        if self.seen.touched.load(Ordering::Relaxed) || kind == Kind::Other {
+            st.discard();
+        }
+        Ok(st)
     }
 
     fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {

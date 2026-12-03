@@ -28,7 +28,7 @@ fn main() -> Result<(), humemdb::Error> {
             "MATCH (a:person)-[:knows]->(b:person) WHERE a.id = $id RETURN b.name AS name",
             &[("id", 1.into())],
         )?;
-        assert_eq!(rows.columns, vec!["name"]);
+        assert_eq!(*rows.columns, ["name"]);
         assert_eq!(rows.to_values(), vec![vec![Value::from("Grace")]]);
         Ok(())
     })?;

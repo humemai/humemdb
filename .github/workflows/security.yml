@@ -1,0 +1,139 @@
+name: security
+
+# Advisories on what the project is built from, checked every week and on a pull request that changes
+# a lock file or one of the files below, because an advisory is published about code that did not
+# change (docs/components.md, "How versions are kept current"):
+#
+#   cargo deny   advisories (RustSec: vulnerable, unmaintained, and yanked crates), licences against the
+#                list in deny.toml, duplicate versions as warnings, and where crates come from
+#   cargo audit  the same database through the other tool: vulnerabilities in Cargo.lock
+#   uv audit     the lock file of the Python binding (OSV)
+#   pip-audit    the pins of the documentation build, with what they pull in (OSV)
+#
+# A finding fails the run. On the schedule and by hand it also opens an issue, or comments on the one
+# that is open, through scripts/open-check-issue.sh and not through a model; a pull request only fails.
+# `simulate` makes the run fail on purpose, to try the issue path. The schedule runs in
+# humemai/humemdb only.
+
+on:
+  schedule:
+    - cron: "7 5 * * 1"
+  pull_request:
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/*/Cargo.toml"
+      - "deny.toml"
+      - "crates/humemdb-python/uv.lock"
+      - "crates/humemdb-python/pyproject.toml"
+      - "docs-site/requirements.txt"
+      - "scripts/open-check-issue.sh"
+      - ".github/workflows/security.yml"
+  workflow_dispatch:
+    inputs:
+      simulate:
+        description: "Fail on purpose, to try the issue it opens (true or false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security
+  cancel-in-progress: false
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  advisories:
+    if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: cargo-deny and cargo-audit
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.22.2,cargo-audit@0.23.0
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      # each check runs whatever the one before it found, writes its output to a file of its own, and
+      # the last steps report all of them
+      - name: cargo deny check advisories licenses bans sources
+        id: deny
+        continue-on-error: true
+        run: cargo deny --locked check advisories licenses bans sources 2>&1 | tee "$RUNNER_TEMP/deny.txt"
+      - name: cargo audit
+        id: audit
+        continue-on-error: true
+        run: cargo audit --file Cargo.lock 2>&1 | tee "$RUNNER_TEMP/audit.txt"
+      - name: uv audit, the Python binding
+        id: uvaudit
+        continue-on-error: true
+        working-directory: crates/humemdb-python
+        run: uv audit --locked --preview-features audit-command 2>&1 | tee "$RUNNER_TEMP/uvaudit.txt"
+      - name: pip-audit, the documentation build
+        id: pipaudit
+        continue-on-error: true
+        run: uvx pip-audit==2.10.1 -r docs-site/requirements.txt 2>&1 | tee "$RUNNER_TEMP/pipaudit.txt"
+      - name: A simulated finding
+        id: simulated
+        if: inputs.simulate == 'true'
+        continue-on-error: true
+        run: |
+          echo "simulated: this finding is made up, to try the issue path" | tee "$RUNNER_TEMP/simulated.txt"
+          exit 1
+      - name: The findings
+        id: report
+        if: always()
+        env:
+          OUTCOMES: >-
+            deny=${{ steps.deny.outcome }} audit=${{ steps.audit.outcome }}
+            uvaudit=${{ steps.uvaudit.outcome }} pipaudit=${{ steps.pipaudit.outcome }}
+            simulated=${{ steps.simulated.outcome }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          failed=0
+          {
+            echo "The weekly advisory check failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "What to do is in docs/components.md, 'How versions are kept current': read the advisory, move the crate or the pin it names, run the conformance, and merge; or add the advisory to the ignore list of deny.toml with the reason, when it does not apply."
+          } > "$body"
+          for pair in $OUTCOMES; do
+            name=${pair%%=*}
+            outcome=${pair#*=}
+            if [ "$outcome" = failure ]; then
+              failed=1
+              {
+                echo
+                echo "### $name"
+                echo
+                echo '```text'
+                tail -n 80 "$RUNNER_TEMP/$name.txt"
+                echo '```'
+              } >> "$body"
+            fi
+          done
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          if [ "$failed" = 1 ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            scripts/open-check-issue.sh "Weekly check failed: advisories" "$body" bug area:safety
+          fi
+      - name: Fail the run when a check found something
+        if: always() && steps.report.outputs.failed == '1'
+        run: exit 1

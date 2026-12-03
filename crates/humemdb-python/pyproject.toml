@@ -20,6 +20,9 @@ classifiers = [
     "Topic :: Database",
 ]
 
+[project.scripts]
+humemdb = "humemdb.__main__:main"
+
 [project.urls]
 Repository = "https://github.com/humemai/humemdb"
 

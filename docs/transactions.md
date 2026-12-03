@@ -79,6 +79,34 @@ A HumemDB file is a normal SQLite file, so other programs can read it. A connect
 
 A program that only reads the file needs nothing else: the [page checksums](#page-checksums) below sit in bytes that every SQLite reads past. A program that writes the file breaks them, unless it keeps them too, and HumemDB then refuses the file as damaged. Write it from HumemDB, or [repair the checksums](#a-program-that-wrote-without-them) after the other program has written.
 
+## What a query sees
+
+Every query reads one committed state of the database, which includes every write that had returned before the query started; inside a write transaction, SQL and Cypher also see that transaction's own writes. No query sees part of a transaction, and a query that cannot meet this returns an error and never older data.
+
+`crates/humemdb/tests/consistency.rs` holds it to this: threads that move money between accounts while readers add up the balances (the sum never changes), a write that has returned and is read at once from the same and from another handle, a delete that stays deleted, a batch that fails halfway and leaves nothing, and a copy of the file taken after a commit.
+
+A text of several SQL statements, `executescript` in Python and `execute_batch` in Rust, is one transaction when it runs outside a block, so that a failure leaves none of the statements before it, where SQLite alone would have committed each as it ran. A statement of the text that controls transactions (`BEGIN`, `COMMIT`, `SAVEPOINT`) or that SQLite refuses inside one (`VACUUM`, `PRAGMA`, `ATTACH`) ends that transaction: the statements before it commit, and the rest runs as SQLite runs it. Inside a block the text runs in the block.
+
+## Durability
+
+A file is strict by default: a commit returns after its write-ahead log is on the device (`synchronous=FULL`, and `fullfsync=ON` on macOS), so a power cut or an operating system crash loses no commit that was acknowledged, as far as the device honours the sync. `durability="relaxed"` (`Options::with_durability(Durability::Relaxed)` in Rust) is `synchronous=NORMAL`: the log is synced at a checkpoint, a power cut may lose the newest commits and never corrupts the file, and a commit took 0.011 ms against 0.2 to 0.3 ms on a runner disk ([#17](https://github.com/humemai/humemdb/issues/17)). In both, a crash of the process loses nothing, and readers see the same rows. The class is a setting of the handle, not of the file, and a database in memory has none.
+
+```python
+import humemdb
+
+conn = humemdb.connect("durable.db")
+print(conn.execute("PRAGMA synchronous").fetchone())
+conn.close()
+relaxed = humemdb.connect("durable.db", durability="relaxed")
+print(relaxed.execute("PRAGMA synchronous").fetchone())
+relaxed.close()
+```
+
+```text
+(2,)
+(1,)
+```
+
 ## Page checksums
 
 SQLite keeps no checksum of a page of its database file, so a flipped bit in a value is read back as the flipped value, and `PRAGMA integrity_check` does not notice. In a test of 300 random one-bit flips in a HumemDB file, 18 gave a wrong answer with a clean `integrity_check`. So a file that HumemDB creates keeps an 8-byte checksum at the end of each page, with SQLite's own checksum VFS (`cksumvfs`, built into HumemDB), and every page read from the file is verified. A page that fails is never an answer: the call raises an error that says what to do (`DatabaseError` in Python, `Error::Corrupt` in Rust). The same 300 flips are all refused now.

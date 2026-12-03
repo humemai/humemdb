@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-conformance"
-version = "0.2.0-dev.0"
+version = "0.2.0"
 description = "Conformance cases for humemdb-cypher: SQLite fixtures, recorded Neo4j answers, and a runner with four outcomes per case"
 edition.workspace = true
 license.workspace = true

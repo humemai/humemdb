@@ -1,9 +1,9 @@
 """MkDocs hook for the HumemDB documentation: every page starts, after its title, with a note that
-HumemDB is a pre-release, so a reader who lands on any page sees it."""
+HumemDB is an early release, so a reader who lands on any page sees it."""
 
 BANNER = [
     '<div class="hm-banner" markdown>',
-    "**Pre-release.** `0.2.0.dev0` is on PyPI (`uv add humemdb`), and the API will change.",
+    "**Early release.** `0.2.0` is on PyPI (`uv add humemdb`), and the API will change.",
     "</div>",
 ]
 

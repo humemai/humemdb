@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "A version to install, for example 0.2.0.dev0 (empty: what `uv add humemdb` resolves)"
+        description: "A version to install, for example 0.2.0 or 0.2.0.dev0 (empty: what `uv add humemdb` resolves)"
         required: false
         default: ""
   schedule:

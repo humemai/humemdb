@@ -1,5 +1,5 @@
 //! The Python binding of HumemDB: the extension module `humemdb._humemdb`, which
-//! `python/humemdb/__init__.py` re-exports as `humemdb`. Pre-release and unstable (#19).
+//! `python/humemdb/__init__.py` re-exports as `humemdb`. Early release and unstable (#19).
 //!
 //! `humemdb.connect(path)` returns a [`Connection`], a thin handle on the one shared
 //! [`humemdb::Database`] of that file in this process. SQL follows PEP 249 (`execute`,

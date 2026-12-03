@@ -1,6 +1,6 @@
 # Build from source
 
-The first release, `0.2.0.dev0` ([#285](https://github.com/humemai/humemdb/issues/285)), is on PyPI. The Python binding installs with `uv add humemdb`: `0.2.0.dev0` is a pre-release, and uv takes a pre-release when no other version is left, which holds here since the older versions are yanked. `uv add --prerelease allow humemdb` does the same, and it is the form that keeps taking the newest dev version once `0.2.0` exists beside it. This was run in a clean `uv init` project, with no compiler, on all six wheel targets (manylinux x86-64 and aarch64, musllinux, macOS arm64 and x86-64, Windows): the quickstart example and the snippets of these pages passed on each. [A workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week. The old `0.0.0` and `0.1.0.dev0` to `0.1.0.dev4` on PyPI are an earlier, different package and are yanked.
+The first release, `0.2.0` ([#285](https://github.com/humemai/humemdb/issues/285), [#226](https://github.com/humemai/humemdb/issues/226)), is on PyPI. The Python binding installs with `uv add humemdb`. The development version `0.2.0.dev0` that came before it is also on PyPI; uv takes `0.2.0` over it, and the older versions are yanked. This was run in a clean `uv init` project, with no compiler, on all six wheel targets (manylinux x86-64 and aarch64, musllinux, macOS arm64 and x86-64, Windows): the quickstart example and the snippets of these pages passed on each. [A workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week. The old `0.0.0` and `0.1.0.dev0` to `0.1.0.dev4` on PyPI are an earlier, different package and are yanked.
 
 To build it from source instead, you need:
 
@@ -48,7 +48,7 @@ print(humemdb.__version__)
 ```
 
 ```text
-0.2.0.dev0
+0.2.0
 ```
 
 ## Rust

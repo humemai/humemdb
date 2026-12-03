@@ -46,6 +46,13 @@ struct Unsynced {
     ops: Vec<Op>,
 }
 
+#[derive(Clone, Copy)]
+struct Fail {
+    at: u64,
+    count: u64,
+    partial: bool,
+}
+
 #[derive(Default)]
 struct State {
     /// After the cut: every change to a file fails.
@@ -53,6 +60,15 @@ struct State {
     /// Writes, syncs, and truncations of watched files since `arm`.
     ops: u64,
     cut_at: Option<u64>,
+    failed: u64,
+    /// Reads of watched files since `arm`, and the read errors to inject (`fail_reads`).
+    reads: u64,
+    fail_reads: Option<(u64, u64)>,
+    reads_failed: u64,
+    /// An error and not a cut: the operations from the `at`th on, `count` of them, fail with an
+    /// I/O error, and the process lives on. `partial`: a write that fails has written its first
+    /// half.
+    fail: Option<Fail>,
     /// A disk that reports a sync done and keeps the data in its cache.
     lying: bool,
     files: HashMap<String, Unsynced>,
@@ -139,6 +155,39 @@ pub fn lie_about_sync(on: bool) {
     }
 }
 
+/// Make the `count` operations from the `at`th on (watched writes, syncs, truncations since
+/// [`arm`]) fail with an I/O error, the process living on. A failed sync syncs nothing; a failed
+/// truncation truncates nothing; a failed write writes nothing, or with `partial` its first
+/// half.
+pub fn fail(at: u64, count: u64, partial: bool) {
+    install();
+    if let Some(st) = state().as_mut() {
+        st.fail = Some(Fail { at, count, partial });
+    }
+}
+
+/// Make the `count` reads of watched files from the `at`th on (since [`arm`]) fail with an I/O
+/// error. Reads are counted apart from the writes, syncs, and truncations that [`fail`] and the
+/// cut count.
+pub fn fail_reads(at: u64, count: u64) {
+    install();
+    if let Some(st) = state().as_mut() {
+        st.fail_reads = Some((at, count));
+    }
+}
+
+/// Reads of watched files since [`arm`], and how many of them failed by [`fail_reads`].
+pub fn reads() -> (u64, u64) {
+    state()
+        .as_ref()
+        .map_or((0, 0), |s| (s.reads, s.reads_failed))
+}
+
+/// Operations that failed so far, by [`fail`].
+pub fn failed() -> u64 {
+    state().as_ref().map_or(0, |s| s.failed)
+}
+
 /// Writes, syncs, and truncations of watched files since [`arm`].
 pub fn ops() -> u64 {
     state().as_ref().map_or(0, |s| s.ops)
@@ -160,6 +209,7 @@ pub fn power_cut(seed: u64) -> Result<Cut, String> {
         let st = s.as_mut().ok_or("power_cut before install")?;
         st.dead = false;
         st.cut_at = None;
+        st.fail = None;
         std::mem::take(&mut st.files)
     };
     let mode = rng.below(4);
@@ -464,7 +514,22 @@ unsafe extern "C" fn f_read(
     n: c_int,
     off: i64,
 ) -> c_int {
-    unsafe { (rm(f).xRead.unwrap())(real(f), buf, n, off) }
+    unsafe {
+        if watched(f).is_some()
+            && let Some(st) = state().as_mut()
+            && !st.dead
+        {
+            st.reads += 1;
+            if let Some((at, count)) = st.fail_reads
+                && st.reads >= at
+                && st.reads < at + count
+            {
+                st.reads_failed += 1;
+                return ffi::SQLITE_IOERR_READ;
+            }
+        }
+        (rm(f).xRead.unwrap())(real(f), buf, n, off)
+    }
 }
 
 /// The size of the file now, through the default VFS.
@@ -487,18 +552,31 @@ unsafe fn bytes_at(f: *mut ffi::sqlite3_file, off: u64, n: u64) -> Vec<u8> {
     buf
 }
 
-/// Count one change to the watched file `path`; `false` when it must fail: the cut is now or
-/// was before.
-fn count(st: &mut State) -> bool {
+enum Verdict {
+    Go,
+    /// The cut is now or was before: the change does not happen.
+    Cut,
+    /// An injected I/O error.
+    Fail(Fail),
+}
+
+/// Count one change to a watched file and say whether it happens.
+fn count(st: &mut State) -> Verdict {
     if st.dead {
-        return false;
+        return Verdict::Cut;
     }
     st.ops += 1;
     if st.cut_at == Some(st.ops) {
         st.dead = true;
-        return false;
+        return Verdict::Cut;
     }
-    true
+    match st.fail {
+        Some(f) if st.ops >= f.at && st.ops < f.at + f.count => {
+            st.failed += 1;
+            Verdict::Fail(f)
+        }
+        _ => Verdict::Go,
+    }
 }
 
 unsafe extern "C" fn f_write(
@@ -515,9 +593,13 @@ unsafe extern "C" fn f_write(
         let Some(st) = s.as_mut() else {
             return (rm(f).xWrite.unwrap())(real(f), buf, n, off);
         };
-        if !count(st) {
-            return ffi::SQLITE_IOERR_WRITE;
-        }
+        // the bytes that get written: all, the first half of a failing write, or none
+        let (n, failing) = match count(st) {
+            Verdict::Go => (n, false),
+            Verdict::Cut => return ffi::SQLITE_IOERR_WRITE,
+            Verdict::Fail(f) if f.partial && n >= 2 => (n / 2, true),
+            Verdict::Fail(_) => return ffi::SQLITE_IOERR_WRITE,
+        };
         let (o, len) = (off as u64, n as u64);
         let before = size_of_file(f);
         let pre = bytes_at(f, o, len);
@@ -529,6 +611,9 @@ unsafe extern "C" fn f_write(
                 un.size_before = before;
             }
             un.ops.push(Op::Write { off: o, data, pre });
+        }
+        if failing {
+            return ffi::SQLITE_IOERR_WRITE;
         }
         rc
     }
@@ -543,7 +628,7 @@ unsafe extern "C" fn f_truncate(f: *mut ffi::sqlite3_file, size: i64) -> c_int {
         let Some(st) = s.as_mut() else {
             return (rm(f).xTruncate.unwrap())(real(f), size);
         };
-        if !count(st) {
+        if !matches!(count(st), Verdict::Go) {
             return ffi::SQLITE_IOERR_TRUNCATE;
         }
         let to = size as u64;
@@ -570,7 +655,7 @@ unsafe extern "C" fn f_sync(f: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
         let Some(st) = s.as_mut() else {
             return (rm(f).xSync.unwrap())(real(f), flags);
         };
-        if !count(st) {
+        if !matches!(count(st), Verdict::Go) {
             return ffi::SQLITE_IOERR_FSYNC;
         }
         if st.lying {

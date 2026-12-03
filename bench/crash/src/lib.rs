@@ -251,7 +251,14 @@ pub struct WorkerArgs {
     pub seed: u64,
     pub stop: Option<(String, i64)>,
     pub max: i64,
+    /// An I/O error that fails a commit (or the checkpoint) does not end the worker: it counts
+    /// the failure in [`FAILED`], reads the ledger and the rows again through the same handle,
+    /// and goes on with the next commit. For the error-injection run, where the process lives.
+    pub keep_going: bool,
 }
+
+/// Commits and checkpoints that failed in a worker with `keep_going`.
+pub static FAILED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Silence the markers: a worker run inside a test process has no driver reading them.
 pub static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -294,120 +301,138 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
         .open(a.dir.join(ACKS))
         .map_err(|e| format!("side log: {e}"))?;
     let q = |sql: &str| db.query(sql, &[]).map_err(|e| format!("{sql}: {e}"));
-    let last = int(&q("SELECT coalesce(max(seq), 0) FROM ledger")?.rows[0][0])?;
-    let mut live = BTreeSet::new();
-    for row in q("SELECT id FROM doc ORDER BY id")?.rows {
-        live.insert(int(&row[0])?);
-    }
+    let load = || -> Result<(i64, BTreeSet<i64>), String> {
+        let last = int(&q("SELECT coalesce(max(seq), 0) FROM ledger")?.rows[0][0])?;
+        let mut live = BTreeSet::new();
+        for row in q("SELECT id FROM doc ORDER BY id")?.rows {
+            live.insert(int(&row[0])?);
+        }
+        Ok((last, live))
+    };
+    let (mut last, mut live) = load()?;
     mark("R");
     let at = |point: &str, seq: i64| matches!(&a.stop, Some((p, s)) if p == point && *s == seq);
-    for seq in last + 1..=last + a.max {
+    let mut attempts = 0;
+    while attempts < a.max {
+        attempts += 1;
+        let seq = last + 1;
         let s = step(a.seed, seq, &live);
-        db.transaction(|tx| {
-            mark(&format!("B {seq}"));
-            if at("write.begin", seq) {
-                park("write.begin", seq);
-            }
-            let (body, embedding) = (s.body.as_str(), s.embedding.as_str());
-            let changed: u64 = if cypher_commit(seq) {
-                // the same writes in Cypher: CREATE, SET, and DELETE of the mapped tables, with
-                // the full-text and vector indexes that HumemDB's triggers keep
-                let written = |rows: humemdb::Rows| rows.counters.expect("a write has counters");
-                let made = written(tx.cypher(
-                    "CREATE (:ledger {seq: $seq, op: $op, doc: $doc})",
-                    &[
-                        ("seq", seq.into()),
-                        ("op", s.change.name().into()),
-                        ("doc", s.doc.into()),
-                    ],
-                )?);
-                assert_eq!(made.nodes_created, 1, "commit {seq}: the ledger row");
-                let id = [("id", Value::from(s.doc))];
-                let both = [
-                    ("id", Value::from(s.doc)),
-                    ("body", body.into()),
-                    ("embedding", embedding.into()),
-                ];
-                match s.change {
-                    Change::Insert => {
-                        written(tx.cypher(
-                            "CREATE (:doc {id: $id, body: $body, embedding: $embedding})",
-                            &both,
-                        )?)
-                        .nodes_created
-                    }
-                    Change::Update => {
-                        written(tx.cypher(
+        let committed = db
+            .transaction(|tx| {
+                mark(&format!("B {seq}"));
+                if at("write.begin", seq) {
+                    park("write.begin", seq);
+                }
+                let (body, embedding) = (s.body.as_str(), s.embedding.as_str());
+                let changed: u64 = if cypher_commit(seq) {
+                    // the same writes in Cypher: CREATE, SET, and DELETE of the mapped tables, with
+                    // the full-text and vector indexes that HumemDB's triggers keep
+                    let written =
+                        |rows: humemdb::Rows| rows.counters.expect("a write has counters");
+                    let made = written(tx.cypher(
+                        "CREATE (:ledger {seq: $seq, op: $op, doc: $doc})",
+                        &[
+                            ("seq", seq.into()),
+                            ("op", s.change.name().into()),
+                            ("doc", s.doc.into()),
+                        ],
+                    )?);
+                    assert_eq!(made.nodes_created, 1, "commit {seq}: the ledger row");
+                    let id = [("id", Value::from(s.doc))];
+                    let both = [
+                        ("id", Value::from(s.doc)),
+                        ("body", body.into()),
+                        ("embedding", embedding.into()),
+                    ];
+                    match s.change {
+                        Change::Insert => {
+                            written(tx.cypher(
+                                "CREATE (:doc {id: $id, body: $body, embedding: $embedding})",
+                                &both,
+                            )?)
+                            .nodes_created
+                        }
+                        Change::Update => written(tx.cypher(
                             "MATCH (d:doc {id: $id}) SET d.body = $body, d.embedding = $embedding",
                             &both,
                         )?)
                         .properties_set
-                            / 2
+                            / 2,
+                        Change::Delete => {
+                            written(tx.cypher("MATCH (d:doc {id: $id}) DELETE d", &id)?)
+                                .nodes_deleted
+                        }
                     }
-                    Change::Delete => {
-                        written(tx.cypher("MATCH (d:doc {id: $id}) DELETE d", &id)?).nodes_deleted
-                    }
+                } else {
+                    tx.execute(
+                        "INSERT INTO ledger(seq, op, doc) VALUES (?1, ?2, ?3)",
+                        &[seq.into(), s.change.name().into(), s.doc.into()],
+                    )?;
+                    (match s.change {
+                        Change::Insert => tx.execute(
+                            "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, ?3)",
+                            &[s.doc.into(), body.into(), embedding.into()],
+                        )?,
+                        Change::Update => tx.execute(
+                            "UPDATE doc SET body = ?2, embedding = ?3 WHERE id = ?1",
+                            &[s.doc.into(), body.into(), embedding.into()],
+                        )?,
+                        Change::Delete => {
+                            tx.execute("DELETE FROM doc WHERE id = ?1", &[s.doc.into()])?
+                        }
+                    }) as u64
+                };
+                assert_eq!(
+                    changed,
+                    1,
+                    "commit {seq}: {} of row {}",
+                    s.change.name(),
+                    s.doc
+                );
+                if at("write.rows", seq) {
+                    park("write.rows", seq);
                 }
-            } else {
-                tx.execute(
-                    "INSERT INTO ledger(seq, op, doc) VALUES (?1, ?2, ?3)",
-                    &[seq.into(), s.change.name().into(), s.doc.into()],
-                )?;
-                (match s.change {
-                    Change::Insert => tx.execute(
-                        "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, ?3)",
-                        &[s.doc.into(), body.into(), embedding.into()],
-                    )?,
-                    Change::Update => tx.execute(
-                        "UPDATE doc SET body = ?2, embedding = ?3 WHERE id = ?1",
-                        &[s.doc.into(), body.into(), embedding.into()],
-                    )?,
-                    Change::Delete => {
-                        tx.execute("DELETE FROM doc WHERE id = ?1", &[s.doc.into()])?
-                    }
-                }) as u64
-            };
-            assert_eq!(
-                changed,
-                1,
-                "commit {seq}: {} of row {}",
-                s.change.name(),
-                s.doc
-            );
-            if at("write.rows", seq) {
-                park("write.rows", seq);
-            }
-            if cypher_commit(seq) {
-                let moved = tx
-                    .cypher(
-                        "MATCH (f:acct {id: $from}), (t:acct {id: $to}) \
+                if cypher_commit(seq) {
+                    let moved = tx
+                        .cypher(
+                            "MATCH (f:acct {id: $from}), (t:acct {id: $to}) \
                          SET f.balance = f.balance - $amount, t.balance = t.balance + $amount",
-                        &[
-                            ("from", s.from.into()),
-                            ("to", s.to.into()),
-                            ("amount", s.amount.into()),
-                        ],
-                    )?
-                    .counters
-                    .expect("a write has counters");
-                assert_eq!(moved.properties_set, 2, "commit {seq}: the transfer");
-            } else {
-                tx.execute(
-                    "UPDATE acct SET balance = balance - ?2 WHERE id = ?1",
-                    &[s.from.into(), s.amount.into()],
-                )?;
-                tx.execute(
-                    "UPDATE acct SET balance = balance + ?2 WHERE id = ?1",
-                    &[s.to.into(), s.amount.into()],
-                )?;
+                            &[
+                                ("from", s.from.into()),
+                                ("to", s.to.into()),
+                                ("amount", s.amount.into()),
+                            ],
+                        )?
+                        .counters
+                        .expect("a write has counters");
+                    assert_eq!(moved.properties_set, 2, "commit {seq}: the transfer");
+                } else {
+                    tx.execute(
+                        "UPDATE acct SET balance = balance - ?2 WHERE id = ?1",
+                        &[s.from.into(), s.amount.into()],
+                    )?;
+                    tx.execute(
+                        "UPDATE acct SET balance = balance + ?2 WHERE id = ?1",
+                        &[s.to.into(), s.amount.into()],
+                    )?;
+                }
+                mark(&format!("C {seq}"));
+                if at("write.before_commit", seq) {
+                    park("write.before_commit", seq);
+                }
+                Ok(())
+            })
+            .map_err(|e| format!("commit {seq}: {e}"));
+        if let Err(e) = committed {
+            if !a.keep_going {
+                return Err(e);
             }
-            mark(&format!("C {seq}"));
-            if at("write.before_commit", seq) {
-                park("write.before_commit", seq);
-            }
-            Ok(())
-        })
-        .map_err(|e| format!("commit {seq}: {e}"))?;
+            // the commit failed: it may be in the file or not (the in-flight commit), and the
+            // handle must say the same as the file does, so read it again
+            FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (last, live) = load()?;
+            continue;
+        }
         if at("write.after_commit", seq) {
             park("write.after_commit", seq);
         }
@@ -420,9 +445,16 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
             Change::Delete => live.remove(&s.doc),
             Change::Update => true,
         };
+        last = seq;
         if seq % CHECKPOINT_EVERY == 0 {
             mark(&format!("K {seq}"));
-            q("PRAGMA wal_checkpoint(TRUNCATE)")?;
+            match q("PRAGMA wal_checkpoint(TRUNCATE)") {
+                Ok(_) => {}
+                Err(_) if a.keep_going => {
+                    FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(e) => return Err(e),
+            }
             mark(&format!("k {seq}"));
         }
     }

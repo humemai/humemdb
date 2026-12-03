@@ -58,6 +58,7 @@ fn each_check_fails_on_the_damage_it_is_for() {
         seed,
         stop: None,
         max: 40,
+        keep_going: false,
     })
     .unwrap();
     let passes = || {

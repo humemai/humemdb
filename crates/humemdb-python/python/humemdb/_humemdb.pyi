@@ -1,4 +1,4 @@
-# Type stubs of the extension module, kept by hand (#19). Pre-release and unstable.
+# Type stubs of the extension module, kept by hand (#19). Early release and unstable.
 
 import datetime
 import os

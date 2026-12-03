@@ -7,7 +7,7 @@ build-backend = "maturin"
 
 [project]
 name = "humemdb"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "An embedded database for agent memory: one SQLite file, SQL and Cypher in the same transactions (pre-alpha, unstable API)"
 readme = "README.md"
 requires-python = ">=3.11"

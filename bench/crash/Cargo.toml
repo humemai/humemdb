@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-crash"
-version = "0.2.0-dev.0"
+version = "0.2.0"
 description = "Crash test of HumemDB (issue #18): a worker process writes through the crate, the driver kills it with SIGKILL and checks the invariants on reopen; test harness, not published"
 edition.workspace = true
 license.workspace = true

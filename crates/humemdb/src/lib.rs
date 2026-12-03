@@ -1,6 +1,6 @@
 //! HumemDB: an embedded database for agent memory, over one SQLite file.
 //!
-//! **Pre-release. Everything here is unstable and will change without notice**: the public API
+//! **Early release. Everything here is unstable and will change without notice**: the public API
 //! follows the connection model decided in [#19](https://github.com/humemai/humemdb/issues/19)
 //! (model A), on the minimal base of [#21](https://github.com/humemai/humemdb/issues/21).
 //!

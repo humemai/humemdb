@@ -68,7 +68,7 @@ Set by the build script of `libsqlite3-sys` 0.40.0 for every bundled build (more
 
 ## Every package in Cargo.lock
 
-Workspace members: `humemdb` 0.2.0-dev.0, `humemdb-conformance` 0.2.0-dev.0, `humemdb-crash` 0.2.0-dev.0, `humemdb-cypher` 0.2.0-dev.0, `humemdb-overhead` 0.2.0-dev.0, `humemdb-python` 0.2.0-dev.0. The other packages, each pinned by its version and checksum in Cargo.lock:
+Workspace members: `humemdb` 0.2.0, `humemdb-conformance` 0.2.0, `humemdb-crash` 0.2.0, `humemdb-cypher` 0.2.0, `humemdb-overhead` 0.2.0, `humemdb-python` 0.2.0. The other packages, each pinned by its version and checksum in Cargo.lock:
 
 | package | version | licence | checksum | used by |
 |---|---|---|---|---|

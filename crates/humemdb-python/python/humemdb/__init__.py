@@ -1,6 +1,6 @@
 """HumemDB: an embedded database for agent memory, over one SQLite file.
 
-Pre-release: everything here is unstable and will change.
+Early release: everything here is unstable and will change.
 
 ``humemdb.connect(path)`` returns a ``Connection`` that follows PEP 249 for SQL in SQLite's
 autocommit, runs ``with conn.transaction():`` blocks in one transaction, and answers Cypher with

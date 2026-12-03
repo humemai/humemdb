@@ -25,6 +25,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 
 use rusqlite::{Connection, Statement};
 
@@ -67,6 +68,10 @@ impl Hasher for Fx {
 struct Slot {
     key: Box<str>,
     st: Option<Statement<'static>>,
+    /// The names of the columns of the statement, as an `Arc` that every result shares, and the
+    /// count of times SQLite prepared the statement again when they were read. Taken out while
+    /// the statement is lent.
+    columns: Option<(i32, Arc<[String]>)>,
 }
 
 /// The slots, and which text is in which: a text is found with one hash, and a statement that
@@ -142,6 +147,8 @@ pub(crate) struct Held<'c> {
     from: Origin,
     st: Option<Statement<'static>>,
     keep: bool,
+    /// The slot's names of the columns while this is lent, see [`Slot`].
+    columns: Option<(i32, Arc<[String]>)>,
 }
 
 enum Origin {
@@ -175,16 +182,17 @@ impl Statements {
             inner.clear();
             self.anchor.set(here);
         }
+        let epoch = inner.epoch;
         if let Some(&i) = inner.index.get(sql)
             && let Some(slot) = &mut inner.slots[i]
             && let Some(st) = slot.st.take()
         {
-            let epoch = inner.epoch;
             return Ok(Held {
                 cache: self,
                 from: Origin::Slot(i, epoch),
                 st: Some(st),
                 keep: true,
+                columns: slot.columns.take(),
             });
         }
         drop(inner);
@@ -198,6 +206,7 @@ impl Statements {
             from: Origin::New(Box::from(sql)),
             st: Some(st),
             keep: true,
+            columns: None,
         })
     }
 
@@ -215,6 +224,26 @@ impl Statements {
 }
 
 impl Held<'_> {
+    /// The names of the columns, as one `Arc` that is made again only when SQLite has prepared
+    /// the statement again since (which is the one thing that changes them): a call that
+    /// collected them anew made an allocation, a copy of every name, and a free, and was 12
+    /// percent of the cycles of a trivial call (#347).
+    pub(crate) fn column_names(&mut self) -> Arc<[String]> {
+        let count = self.get_status(rusqlite::StatementStatus::RePrepare);
+        if let Some((at, names)) = &self.columns
+            && *at == count
+        {
+            return names.clone();
+        }
+        let names: Arc<[String]> = self.column_names_iter().map(str::to_owned).collect();
+        self.columns = Some((count, names.clone()));
+        names
+    }
+
+    fn column_names_iter(&self) -> impl Iterator<Item = &str> {
+        Statement::column_names(self.st.as_ref().expect("held until dropped"))
+    }
+
     /// Finalize the statement when this is dropped, instead of keeping it.
     pub(crate) fn discard(&mut self) {
         self.keep = false;
@@ -249,6 +278,7 @@ impl Drop for Held<'_> {
                     st.clear_bindings();
                     if let Some(slot) = &mut inner.slots[i] {
                         slot.st = Some(st);
+                        slot.columns = self.columns.take();
                     }
                 } else {
                     inner.remove(i);
@@ -271,6 +301,7 @@ impl Drop for Held<'_> {
                 let slot = Some(Slot {
                     key: key.clone(),
                     st: Some(st),
+                    columns: self.columns.take(),
                 });
                 let i = match inner.free.pop() {
                     Some(i) => {
@@ -394,6 +425,38 @@ mod tests {
         let mut rows = st.query([]).unwrap();
         let row = rows.next().unwrap().unwrap();
         assert_eq!(row.as_ref().column_count(), 3);
+    }
+
+    #[test]
+    fn the_names_of_the_columns_are_one_arc_until_sqlite_prepares_the_statement_again() {
+        let c = conn();
+        let cache = Statements::new(4);
+        let sql = "SELECT * FROM t";
+        let first = cache.take(&c, sql).unwrap().column_names();
+        assert_eq!(&*first, ["a", "b"]);
+        let again = cache.take(&c, sql).unwrap().column_names();
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "made anew for the same statement"
+        );
+        // a text that is not kept makes its own
+        let mut other = cache.take(&c, "SELECT b FROM t").unwrap();
+        assert_eq!(&*other.column_names(), ["b"]);
+        drop(other);
+        // a schema change: the names of `SELECT *` follow it, when the statement runs again
+        c.execute_batch("ALTER TABLE t ADD COLUMN c INTEGER")
+            .unwrap();
+        {
+            let mut st = cache.take(&c, sql).unwrap();
+            let mut rows = st.query([]).unwrap();
+            while rows.next().unwrap().is_some() {}
+        }
+        let after = cache.take(&c, sql).unwrap().column_names();
+        assert_eq!(&*after, ["a", "b", "c"]);
+        assert!(!Arc::ptr_eq(&first, &after));
+        // and the next call finds those names
+        let next = cache.take(&c, sql).unwrap().column_names();
+        assert!(Arc::ptr_eq(&after, &next));
     }
 
     #[test]

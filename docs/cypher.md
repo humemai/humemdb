@@ -13,6 +13,8 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name` |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
+| Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
+| Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
 | Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode` |
 
 Some functions take only some forms of their arguments. A form that is not supported is refused with the form to use.

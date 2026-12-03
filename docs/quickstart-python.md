@@ -65,6 +65,43 @@ Grace {'name': 'Grace'}
 
 A node comes back as a dict of its properties with `_labels`.
 
+## Search, with a filter
+
+A vector index covers a column that holds a vector as JSON text, and `SEARCH` ranks the rows by their distance to a vector. The filter goes inside the search, so the hits are the nearest of the rows that pass it, here the notes of one owner.
+
+```python
+conn.executescript(
+    """
+    CREATE TABLE note(id INTEGER PRIMARY KEY, owner TEXT, text TEXT, embedding TEXT);
+    INSERT INTO note VALUES
+        (1, 'ada', 'tea', '[1.0, 0.0]'),
+        (2, 'ada', 'trains', '[0.9, 0.1]'),
+        (3, 'bob', 'tea', '[0.99, 0.01]'),
+        (4, 'bob', 'jazz', '[0.0, 1.0]');
+    """
+)
+conn.cypher(
+    """
+    CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding
+    OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}
+    """
+)
+near = conn.cypher(
+    "MATCH (n:note) "
+    "SEARCH n IN (VECTOR INDEX note_embedding FOR $vector WHERE n.owner = $owner LIMIT 2) "
+    "SCORE AS score RETURN n.text AS text ORDER BY score DESC",
+    vector=[1.0, 0.0],
+    owner="bob",
+)
+print(near.data())
+```
+
+```text
+[{'text': 'tea'}, {'text': 'jazz'}]
+```
+
+[Search](cypher.md#keyword-and-vector-search) has the keyword form, the limits of the filter, and the two plans that HumemDB picks between.
+
 ## SQL again
 
 The same connection answers SQL.

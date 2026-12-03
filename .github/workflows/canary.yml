@@ -61,6 +61,10 @@ jobs:
       - name: Lift the exact pins and update the lock file to the newest releases
         id: update
         continue-on-error: true
+        env:
+          # without this, Cargo holds back a release that needs a newer Rust than the workspace's
+          # `rust-version` (1.94) and the canary would never see it
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
         run: |
           # `=0.43.0` becomes `0.43.0`: the same requirement as Cargo writes it, which takes any
           # compatible newer release. A requirement that Cargo cannot satisfy fails here.

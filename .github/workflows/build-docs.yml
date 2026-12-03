@@ -1,6 +1,6 @@
 # Builds the documentation site with `mkdocs build --strict`, so a link that points nowhere (a renamed
 # page, a missing heading) fails the pull request that did it. It checks the vendored design system
-# copy in docs/brand, that the "not released" banner is on every page, and that the shell commands the
+# copy in docs/brand, that the "pre-release" banner is on every page, and that the shell commands the
 # pages show run and print what the pages say. The Python blocks of the pages run in ci.yml, against the
 # wheel it builds, and the Rust blocks run as doctests in ci.yml's `cargo test`. Nothing is published
 # here: deploy-docs.yml publishes, and only from main.
@@ -50,7 +50,7 @@ jobs:
           test "$count" -ge 9
           missing=0
           for page in $pages; do
-            if ! grep -q '<strong>Not released\.</strong>' "$page"; then
+            if ! grep -q '<strong>Pre-release\.</strong>' "$page"; then
               echo "no banner: $page"
               missing=1
             fi

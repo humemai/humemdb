@@ -1493,7 +1493,7 @@ fn declared(st: &rusqlite::Statement<'_>) -> Vec<Option<String>> {
 
 /// The rows of a prepared query, as SQLite stored them.
 fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
-    let columns: Vec<String> = st.column_names().map(str::to_owned).collect();
+    let columns: Arc<[String]> = st.column_names().map(str::to_owned).collect();
     let n = columns.len();
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Rows::with_columns(columns);
@@ -2432,7 +2432,7 @@ impl Connection {
             }
         }
         let binds = |b: &[humemdb_cypher::plan::Bind]| bind_values(&given, b);
-        let mut rows = Rows::with_columns(program.columns.iter().map(|c| c.name.clone()).collect());
+        let mut rows = Rows::with_columns(program.column_names.clone());
         let mut counters = (program.access == Access::Write).then(Counters::default);
         let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
         let _writing =
@@ -2584,7 +2584,7 @@ impl Connection {
         }
         rows.notices = notices;
         rows.counters = counters;
-        rows.types = program.columns.iter().map(|c| c.ty.clone()).collect();
+        rows.types = program.column_types.clone();
         Ok(rows)
     }
 }

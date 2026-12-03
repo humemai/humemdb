@@ -81,11 +81,12 @@ fn a_cached_cypher_key_lookup_allocates_only_what_its_result_needs() {
         assert!(rows.len() == 1 && matches!(rows.row(0).get(2), CellRef::Text(_)));
     };
     let found = allocations(20, lookup);
-    // what is left is the result (its cells, the string and its box for the text, the names and
-    // types of the columns) and the parameter list that the call is given; before #347 the call also made
+    // what is left is the result (its cells and the string for the text; the names and types of the
+    // columns are shared with the program, not copied) and the parameter list that the call is given;
+    // before #347 the call also made
     // a key, a copy of the parameter, a vector of binds, and a vector of names
     assert!(
-        found <= 8,
+        found <= 3,
         "a cached Cypher key lookup made {found} allocations"
     );
 }

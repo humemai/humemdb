@@ -80,7 +80,7 @@ fn tag(v: Json) -> Json {
 fn response(r: &Result<Rows, Error>) -> Response {
     match r {
         Ok(rows) => Response::Rows {
-            columns: rows.columns.clone(),
+            columns: rows.columns.to_vec(),
             rows: rows
                 .to_values()
                 .iter()

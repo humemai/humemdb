@@ -363,9 +363,34 @@ pub struct Program {
     pub steps: Vec<Step>,
     pub parameters: Vec<Parameter>,
     pub columns: Vec<Column>,
+    /// The names of `columns`, made once with the program, so that every run shares them.
+    pub column_names: std::sync::Arc<[String]>,
+    /// The types of `columns`, made once with the program.
+    pub column_types: std::sync::Arc<[resolve::Type]>,
     pub access: Access,
     /// Labels, types, and properties the mapping does not have, as Neo4j notifies them.
     pub notes: Vec<resolve::Notice>,
+}
+
+impl Program {
+    /// A program with the shared names and types of its columns made.
+    pub(crate) fn new(
+        steps: Vec<Step>,
+        parameters: Vec<Parameter>,
+        columns: Vec<Column>,
+        access: Access,
+        notes: Vec<resolve::Notice>,
+    ) -> Program {
+        Program {
+            steps,
+            parameters,
+            column_names: columns.iter().map(|c| c.name.clone()).collect(),
+            column_types: columns.iter().map(|c| c.ty.clone()).collect(),
+            columns,
+            access,
+            notes,
+        }
+    }
 }
 
 /// Compile one Cypher read, one write (`CREATE`, `MERGE` of a node, `SET`, `REMOVE`,
@@ -461,10 +486,10 @@ pub fn compile_with_types(
             binds: planned.binds,
         }),
     }
-    Ok(Program {
+    Ok(Program::new(
         steps,
         parameters,
-        columns: {
+        {
             let mut entities = planned.entities.into_iter();
             planned
                 .columns
@@ -476,9 +501,9 @@ pub fn compile_with_types(
                 })
                 .collect()
         },
-        access: Access::ReadOnly,
-        notes: bound.notices,
-    })
+        Access::ReadOnly,
+        bound.notices,
+    ))
 }
 
 #[cfg(test)]

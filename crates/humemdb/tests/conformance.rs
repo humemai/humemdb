@@ -61,7 +61,7 @@ fn response(r: Result<humemdb::Rows, Error>) -> Response {
                 .iter()
                 .map(|r| r.iter().map(|v| tag(v.to_json())).collect())
                 .collect(),
-            columns: rows.columns,
+            columns: rows.columns.to_vec(),
         },
         Err(Error::Refused { feature, fix }) => Response::Refused { feature, fix },
         Err(Error::Statement { code, message }) => Response::Error {

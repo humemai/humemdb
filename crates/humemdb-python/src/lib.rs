@@ -1439,6 +1439,9 @@ impl Cursor {
     fn take<'py>(&mut self, py: Python<'py>, n: usize) -> PyResult<Bound<'py, PyList>> {
         self.open()?;
         let end = self.rows.len().min(self.next.saturating_add(n));
+        // many rows: the collector would walk the new tuples again and again, as for a Cypher
+        // result (`GcPause`); a few rows are not worth the two calls
+        let _gc = (end.saturating_sub(self.next) > 16).then(|| GcPause::new(py));
         let out = PyList::empty(py);
         for i in self.next..end {
             out.append(sql_row(py, self.rows.row(i))?)?;

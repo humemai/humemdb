@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-cypher"
-version = "0.0.0"
+version = "0.2.0-dev.0"
 description = "Cypher reads over your own SQLite tables, through a mapping, compiled to SQL (pre-alpha)"
 edition.workspace = true
 license.workspace = true

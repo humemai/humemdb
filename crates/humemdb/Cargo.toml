@@ -1,6 +1,6 @@
 [package]
 name = "humemdb"
-version = "0.0.0"
+version = "0.2.0-dev.0"
 description = "An embedded database for agent memory: one SQLite file, SQL and Cypher in the same transactions, keyword and vector search (pre-alpha, unstable API)"
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 # humemdb (Python)
 
-The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Pre-alpha: nothing is published yet, and the API will change ([#19](https://github.com/humemai/humemdb/issues/19)).
+The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Pre-alpha: the first release is prepared and not published yet, and the API will change ([#19](https://github.com/humemai/humemdb/issues/19)).
 
 ```python
 import humemdb
@@ -17,7 +17,7 @@ import pyarrow
 table = pyarrow.table(conn.execute("SELECT * FROM person"))
 ```
 
-Once it is published it installs with `uv add humemdb`. CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64 and x86-64), and Windows (x86-64).
+The first release is `0.2.0.dev0`, not published yet; from the release on it installs with `uv add --prerelease allow humemdb` (a pre-release is installed only when asked; once a version without `dev` is the newest, `uv add humemdb` is enough). CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64 and x86-64), and Windows (x86-64).
 
 See the top-level README for the API and `examples/quickstart.py` for a runnable example.
 

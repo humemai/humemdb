@@ -277,3 +277,15 @@ def test_a_file_written_by_pythons_sqlite3_is_refused_with_the_recipe_and_the_re
     assert again.execute("SELECT count(*) FROM fact").fetchone() == (400,)
     assert again.checksums is True
 
+
+def test_the_version_is_the_one_of_pyproject_and_a_name_the_release_job_takes():
+    import pathlib
+    import re
+    import tomllib
+
+    pyproject = pathlib.Path(__file__).resolve().parent.parent / "pyproject.toml"
+    version = tomllib.loads(pyproject.read_text())["project"]["version"]
+    assert humemdb.__version__ == version
+    # a tag is the version, bare: scripts/check-release-tag.sh holds the same rule
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+|\.post[1-9][0-9]*)?", version)
+

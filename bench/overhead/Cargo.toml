@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-overhead"
-version = "0.0.0"
+version = "0.2.0-dev.0"
 description = "Overhead of humemdb-cypher against hand-written SQL on the same SQLite tables (issue #96); research harness, not published"
 edition.workspace = true
 license.workspace = true

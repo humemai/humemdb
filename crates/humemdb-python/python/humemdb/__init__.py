@@ -7,6 +7,8 @@ autocommit, runs ``with conn.transaction():`` blocks in one transaction, and ans
 ``conn.cypher(query, params)``. Connections to one file in a process share one database.
 """
 
+from importlib.metadata import version as _version
+
 from ._humemdb import (
     Connection,
     Counters,
@@ -31,6 +33,9 @@ from ._humemdb import (
     threadsafety,
 )
 
+__version__ = _version("humemdb")
+"""The version of the installed package, the one in its metadata (PEP 440: `0.2.0.dev0`)."""
+
 __all__ = [
     "Connection",
     "Counters",
@@ -48,6 +53,7 @@ __all__ = [
     "Result",
     "Transaction",
     "Warning",
+    "__version__",
     "apilevel",
     "connect",
     "paramstyle",

@@ -241,7 +241,7 @@ impl Held<'_> {
     }
 
     fn column_names_iter(&self) -> impl Iterator<Item = &str> {
-        Statement::column_names(self.st.as_ref().expect("held until dropped")).into_iter()
+        Statement::column_names(self.st.as_ref().expect("held until dropped"))
     }
 
     /// Finalize the statement when this is dropped, instead of keeping it.

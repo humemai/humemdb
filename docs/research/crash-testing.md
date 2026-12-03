@@ -146,11 +146,23 @@ The 18 are values that SQLite cannot check: it keeps no checksum of a page of th
 
 A backup put back with the log of a newer state still in the directory is not covered: the results of three attempts did not agree with SQLite's description of the log, and the rule "delete the log and the shared memory when restoring" is the one to document.
 
+### A second process and an outside writer
+
+`bench/crash/tests/processes.rs` runs the worker of the crash test as a real second process beside a `Database` of the test: the worker parks inside its transaction block (`--stop write.begin`), or writes while the test holds a block.
+
+| situation | rule | result, 2026-12-03 |
+|---|---|---|
+| another process holds a block open | a read sees the last commit and does not wait; a write and a block of this process fail with an error that says busy after the busy timeout (5 s), and nothing of them is in the file; when the other process dies its block rolls back and the lock is free | as the rule says; the read took under 2 s, the writes waited 5 s |
+| this process holds a block for 1.5 s | the worker's first commit waits for it and then writes: 3 commits, acknowledged, present | as the rule says |
+| this process holds a block for 8 s | the worker fails with an error that says busy, acknowledges nothing, writes nothing | as the rule says |
+
+`crates/humemdb/tests/outside_writer.rs` uses a second `Database` on the file as the writer that is not the handle (to the first handle, a writer in another process arrives the same way, in the file only): after the other writer adds, renames, or drops a column, makes or drops a table, or writes rows under a full-text index, the first handle's next answer is the file's, not that of a program or a mapping it compiled before; an index that the other writer dropped is an error that names the index. 0 bugs found in either.
+
 ## Not done yet
 
 - **Named points inside the crate.** Subsumed for the file: the power-cut run ends the process at each of the roughly 410 writes, syncs, and truncations of 20 commits, among them the sync that makes a commit durable (`write.after_commit` as the file sees it) and every step of a checkpoint (`checkpoint.mid`). A build-time feature of `humemdb` that aborts at a named point would add only points between two file operations (after the last sync of `COMMIT` and the return of `transaction`), where the files are the same as at the sync, so a kill there leaves what the cut after that sync leaves.
 - **Disk full: done** (#158). `crates/humemdb/tests/faults.rs` caps the file with `PRAGMA max_page_count` (no root, no special file system) and writes until SQLite answers "database or disk is full": the failed block is rolled back whole (a total that the ledger must equal), the error says why, the writer goes on, `integrity_check` passes, and after the cap is lifted a full-text and a vector index hold exactly the documents of their table, also after a reopen. Two tests, 0 bugs found.
-- **The other faults** in the table above: an outside writer (a program that writes the file with the `sqlite3` shell), a second process, and Litestream beside the library. Damaged files and a restored backup are in the section above.
+- **The other faults** in the table above: Litestream beside the library, and a writer that writes the file with the `sqlite3` shell (it has no `vec1` and, by default, recursive triggers off: the second is the documented hazard of [#243](https://github.com/humemai/humemdb/issues/243), and the first makes a write to a table with a vector index fail by name). A restored backup with the log of a newer state still beside it is not tested.
 - **Derived state outside the transaction.** I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` points wait for the DuckDB copy of M5.
 - **More write paths.** The transaction handle of the Python binding joins the workload when it is a write path of its own. Cypher writes are in it (next list).
 - **Other platforms.** CI runs the test on Linux only; the plan has macOS and Windows run the named points.

@@ -1195,3 +1195,64 @@ fn a_statement_run_again_follows_the_rules_of_its_first_run() {
         }
     }
 }
+
+#[test]
+fn a_cached_read_runs_as_one_statement_and_never_on_a_stale_mapping() {
+    let f = TempFile::new("fast-read");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name";
+    let ask = |db: &Database, id: i64| db.cypher(q, &[("id", Value::Integer(id))]).unwrap();
+    // the first call compiles; the next ones find the program and run as one statement
+    assert_eq!(one(&ask(&db, 1)), Value::from("Ada"));
+    assert_eq!(db.cache_stats().fast_hits, 0);
+    assert_eq!(one(&ask(&db, 2)), Value::from("Grace"));
+    assert_eq!(one(&ask(&db, 1)), Value::from("Ada"));
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.hits, s.fast_hits), (1, 2, 2), "{s:?}");
+    // a write is not one read: it never takes this path
+    let add = "CREATE (:person {id: $id, name: 'Linus'})";
+    for id in [3, 4] {
+        db.cypher(add, &[("id", Value::Integer(id))]).unwrap();
+    }
+    assert_eq!(db.cache_stats().fast_hits, 2);
+
+    // another handle changes the schema under this one's cached program: the read that finds
+    // the old program must not return what it computed, and compiles the statement again
+    let other = Database::open(&f.0).unwrap();
+    other
+        .execute_batch("ALTER TABLE person RENAME COLUMN name TO full_name")
+        .unwrap();
+    let hits = db.cache_stats().fast_hits;
+    // the mapping follows the renamed column: `name` is no property now, so the read returns
+    // null, where the old program would have returned the name or an error from SQLite
+    assert_eq!(one(&ask(&db, 1)), Value::Null);
+    let s = db.cache_stats();
+    assert_eq!(s.fast_hits, hits, "{s:?}");
+    assert_eq!(s.misses, 3, "{s:?}");
+}
+
+#[test]
+fn a_cached_read_that_would_succeed_on_a_stale_mapping_is_run_again() {
+    let f = TempFile::new("fast-read-stale");
+    let db = Database::open(&f.0).unwrap();
+    let q = "MATCH (t:thing) RETURN count(t) AS c";
+    for _ in 0..3 {
+        assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(0));
+    }
+    assert_eq!(db.cache_stats().fast_hits, 2);
+    // the label has no table when the program is compiled, so the program counts nothing, and
+    // it runs without an error on any schema
+    Database::open(&f.0)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE thing(id INTEGER PRIMARY KEY); INSERT INTO thing VALUES (1), (2);",
+        )
+        .unwrap();
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.fast_hits), (2, 2), "{s:?}");
+    // and the new program is the one that runs as one statement from now on
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    assert_eq!(db.cache_stats().fast_hits, 3);
+}

@@ -1610,6 +1610,11 @@ impl Connection {
         let was_auto = self.conn.is_autocommit();
         if was_auto {
             self.txn_start.set(None);
+            if prior.is_none()
+                && let Some(rows) = self.cached_read(sh, query, params)?
+            {
+                return Ok(Ran::Rows(rows));
+            }
         }
         let ran = self.in_savepoint(sh, query, params, was_auto, reads_only, prior)?;
         match ran {
@@ -1620,6 +1625,46 @@ impl Connection {
             }
             ran => Ok(ran),
         }
+    }
+
+    /// A read that is one statement, run on the program that was compiled for this text and these
+    /// types of parameters, with no savepoint around it and no read of the schema version before
+    /// it (#347). The version is read after it, and the rows count only when it is the version
+    /// the program was compiled for: the schema version never goes down outside a transaction
+    /// of this connection's, so a program of version `v` that is found at `v` afterwards ran
+    /// under `v`. In every other case (no program yet, a program that is not one read, an error,
+    /// another version) nothing is kept and the call goes on as it always did, which compiles,
+    /// runs under a savepoint, and gives the error or the rows.
+    fn cached_read(
+        &self,
+        sh: &Shared,
+        query: &str,
+        params: &[(&str, Value)],
+    ) -> Result<Option<Rows>> {
+        for (name, v) in params {
+            value::check_parameter(name, v)?;
+        }
+        let mut buf = self.key_buf.take();
+        let key = cache_key(query, params, &mut buf);
+        let found = lock(&sh.programs).latest(key);
+        self.key_buf.replace(buf);
+        let Some((version, program)) = found else {
+            return Ok(None);
+        };
+        let one_read = program.access == Access::ReadOnly
+            && matches!(program.steps.as_slice(), [Step::Query { .. }]);
+        let rows = if one_read {
+            self.run(&program, params).ok()
+        } else {
+            None
+        };
+        if let Some(rows) = rows
+            && self.mapping_version().is_ok_and(|now| now == version)
+        {
+            return Ok(Some(rows));
+        }
+        lock(&sh.programs).retract_fast_hit();
+        Ok(None)
     }
 
     /// Run a write outside a block: its own transaction, which takes the write lock before it

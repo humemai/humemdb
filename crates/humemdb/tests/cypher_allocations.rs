@@ -6,7 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use humemdb::{Database, Value};
+use humemdb::{CellRef, Database, Value};
 
 thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
@@ -78,11 +78,11 @@ fn a_cached_cypher_key_lookup_allocates_only_what_its_result_needs() {
             )
             .unwrap();
         // checked without an allocation, since the count includes it
-        assert!(rows.rows.len() == 1 && matches!(rows.rows[0][2], Value::Text(_)));
+        assert!(rows.len() == 1 && matches!(rows.row(0).get(2), CellRef::Text(_)));
     };
     let found = allocations(20, lookup);
-    // what is left is the result (its rows, a row, the text, the names and types of the
-    // columns) and the parameter list that the call is given; before #347 the call also made
+    // what is left is the result (its cells, the string and its box for the text, the names and
+    // types of the columns) and the parameter list that the call is given; before #347 the call also made
     // a key, a copy of the parameter, a vector of binds, and a vector of names
     assert!(
         found <= 10,

@@ -24,7 +24,7 @@ fn two_handles(name: &str) -> (Database, Database, std::path::PathBuf) {
 fn col(db: &Database, query: &str) -> Vec<Value> {
     db.cypher(query, &[])
         .unwrap()
-        .rows
+        .to_values()
         .into_iter()
         .map(|mut r| r.remove(0))
         .collect()
@@ -36,7 +36,7 @@ fn a_column_added_by_another_writer_is_in_the_next_answer_of_a_cached_program() 
     let q = "MATCH (p:person) RETURN p";
     // the properties a node has, as its debug text names them
     let has = |db: &Database, p: &str| {
-        format!("{:?}", db.cypher(q, &[]).unwrap().rows[0][0]).contains(&format!("\"{p}\""))
+        format!("{:?}", db.cypher(q, &[]).unwrap().to_values()[0][0]).contains(&format!("\"{p}\""))
     };
     // the program is compiled and cached by this call
     assert!(has(&a, "name") && !has(&a, "age"));
@@ -74,7 +74,7 @@ fn a_table_made_or_dropped_by_another_writer_is_a_label_made_or_gone() {
     );
     b.execute_batch("DROP TABLE city").unwrap();
     let after = a.cypher("MATCH (c:city) RETURN c.name", &[]).unwrap();
-    assert!(after.rows.is_empty(), "{:?}", after.rows);
+    assert!(after.is_empty(), "{:?}", after.to_values());
     assert!(
         after.notices.iter().any(|n| n.contains("city")),
         "the notice that the label is unknown: {:?}",
@@ -98,7 +98,7 @@ fn rows_and_search_indexes_written_by_another_writer_are_found_at_once() {
             &[("w", word.into())],
         )
         .unwrap()
-        .rows
+        .to_values()
         .len()
     };
     assert_eq!(found(&a, "Cleo"), 0);

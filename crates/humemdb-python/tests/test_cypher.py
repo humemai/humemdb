@@ -1,4 +1,6 @@
 import datetime
+import sys
+import uuid
 import warnings
 
 import pytest
@@ -541,3 +543,21 @@ def test_data_is_the_same_before_and_after_the_records_are_read(people):
     assert result.data() == cold
     assert [r["name"] for r in result] == ["Ada", "Bob"]
     assert people.cypher("MATCH (p:person) WHERE p.id = 99 RETURN p").data() == []
+
+
+def test_reading_the_records_interns_no_column_name(people):
+    """Building the records of a result makes no interned `str` of its column names (#161).
+
+    Records that held them cost each Cypher lookup three interned strings and a shared
+    allocation that the caller never read, which the timed key lookup showed as 0.5 us (r12 on
+    humemdb#161); `data()` makes the strings itself, once for its call. A column name that no
+    other code can have interned shows it: after the records are built, interning an equal
+    string makes that string the canonical one.
+    """
+    unique = "k" + uuid.uuid4().hex
+    probe = "".join([unique[:5], unique[5:]])  # a `str` of its own, not a constant
+    result = people.cypher(f"MATCH (p:person) RETURN p.name AS {unique}, p.age AS age ORDER BY p.id")
+    records = list(result)
+    assert sys.intern(probe) is probe, "building the records interned a column name"
+    assert records[0][unique] == "Ada" and records[1].data() == {unique: "Bob", "age": 41}
+    assert result.data() == [{unique: "Ada", "age": 36}, {unique: "Bob", "age": 41}]

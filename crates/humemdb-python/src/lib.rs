@@ -1491,9 +1491,6 @@ impl Cursor {
 #[pyclass(frozen, module = "humemdb")]
 struct Record {
     keys: Arc<Vec<String>>,
-    /// The Python strings of `keys`, made once for the result and shared by its records, so that
-    /// `data()` makes no new `str` (and no new hash) for a key of each record (#161).
-    key_objects: Arc<Vec<Py<PyString>>>,
     values: Py<PyTuple>,
 }
 
@@ -1565,8 +1562,8 @@ impl Record {
     /// The record as a dict of key to value.
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
-        for (k, v) in self.key_objects.iter().zip(self.values.bind(py).iter()) {
-            out.set_item(k.bind(py), v)?;
+        for (k, v) in self.keys.iter().zip(self.values.bind(py).iter()) {
+            out.set_item(k, v)?;
         }
         Ok(out)
     }
@@ -1691,7 +1688,9 @@ impl CypherResult {
             .collect()
     }
 
-    /// The Python strings of the column names, made once for the result.
+    /// The Python strings of the column names, made once for a call of `data()`: the records
+    /// carry no such strings, since a `Record` that held them cost every lookup three interned
+    /// strings and a shared allocation that its caller never read (#161).
     fn key_objects(&self, py: Python<'_>) -> Arc<Vec<Py<PyString>>> {
         Arc::new(
             self.keys
@@ -1705,7 +1704,6 @@ impl CypherResult {
         let rows = &self.rows;
         let hints = self.hints();
         let keys = &self.keys;
-        let key_objects = self.key_objects(py);
         let mut records = Vec::with_capacity(rows.rows.len());
         let mut strings = Keys::default();
         for row in &rows.rows {
@@ -1719,7 +1717,6 @@ impl CypherResult {
                 .collect::<PyResult<Vec<_>>>()?;
             let record = Record {
                 keys: keys.clone(),
-                key_objects: key_objects.clone(),
                 values: PyTuple::new(py, items)?.unbind(),
             };
             records.push(Py::new(py, record)?);
@@ -1739,14 +1736,19 @@ impl CypherResult {
     /// objects each time, and a later read of the records makes its own.
     fn data<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let out = PyList::empty(py);
+        let key_objects = self.key_objects(py);
+        // the records exist: their values are the ones to use, under the strings of this call
         if let Some(records) = self.records.get(py) {
             for r in records {
-                out.append(r.get().data(py)?)?;
+                let dict = PyDict::new(py);
+                for (k, v) in key_objects.iter().zip(r.get().values.bind(py).iter()) {
+                    dict.set_item(k.bind(py), v)?;
+                }
+                out.append(dict)?;
             }
             return Ok(out);
         }
         let hints = self.hints();
-        let key_objects = self.key_objects(py);
         let mut strings = Keys::default();
         for row in &self.rows.rows {
             let dict = PyDict::new(py);

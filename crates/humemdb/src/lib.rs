@@ -1635,7 +1635,9 @@ impl Connection {
             return;
         }
         let ask = |sql: &str| -> rusqlite::Result<bool> {
-            self.conn.prepare_cached(sql)?.query_row([], |r| r.get(0))
+            self.statements
+                .take(&self.conn, sql)?
+                .query_row([], |r| r.get(0))
         };
         if self.seen.recheck.swap(false, Ordering::Relaxed) {
             // kept when the recheck fails: a read on the writer is right either way
@@ -1782,8 +1784,8 @@ impl Connection {
 
     fn mapping_version(&self) -> Result<MappingVersion> {
         let schema: i64 = self
-            .conn
-            .prepare_cached("PRAGMA schema_version")?
+            .statements
+            .take(&self.conn, "PRAGMA schema_version")?
             .query_row([], |r| r.get(0))?;
         // The setting is kept in `foreign_keys`: `after_write` reads it again after every
         // statement that sets it, so a `PRAGMA foreign_keys` here would answer what the cell
@@ -1916,7 +1918,10 @@ impl Connection {
         // run through the statement cache: parsing these two for every statement cost about as
         // much as a cached lookup (#161)
         let run = |sql: &str| -> rusqlite::Result<()> {
-            self.conn.prepare_cached(sql)?.execute([]).map(|_| ())
+            self.statements
+                .take(&self.conn, sql)?
+                .execute([])
+                .map(|_| ())
         };
         run("SAVEPOINT humemdb_program")?;
         let out = self.compile_and_run(sh, query, params, was_auto, reads_only, prior);
@@ -2064,7 +2069,7 @@ impl Connection {
                 Step::Notice { sql } => {
                     out.kind = "notice".into();
                     out.sql = Some(sql.clone());
-                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     while let Some(r) = found.next()? {
                         notices.push(r.get(0)?);
@@ -2226,8 +2231,8 @@ impl Connection {
         values: Vec<rusqlite::types::Value>,
     ) -> Result<i64> {
         Ok(self
-            .conn
-            .prepare_cached(&c.probe)?
+            .statements
+            .take(&self.conn, &c.probe)?
             .query_row(rusqlite::params_from_iter(values), |r| r.get(0))?)
     }
 
@@ -2270,7 +2275,7 @@ impl Connection {
         for step in &program.steps {
             match step {
                 Step::Check { sql, binds: b } => {
-                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     if let Some(r) = found.next()? {
                         let code: String = r.get(0)?;
@@ -2304,7 +2309,7 @@ impl Connection {
                         }
                         _ => unreachable!("matched as a query or a choice"),
                     };
-                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the
                     // same in every row, so it is parsed once
@@ -2379,7 +2384,7 @@ impl Connection {
                     }
                 }
                 Step::Guard { sql, feature, fix } => {
-                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     if let Some(r) = found.next()? {
                         // in a block of the caller's, a later statement could repair this
@@ -2394,7 +2399,7 @@ impl Connection {
                     }
                 }
                 Step::Notice { sql } => {
-                    let mut st = self.conn.prepare_cached(sql)?;
+                    let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     while let Some(r) = found.next()? {
                         notices.push(r.get(0)?);

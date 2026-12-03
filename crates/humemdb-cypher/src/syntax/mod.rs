@@ -39,11 +39,23 @@ pub struct Limits {
     /// Longest query text accepted, in bytes. The longest statement of the agent corpus has
     /// 7,511 bytes.
     pub max_bytes: usize,
+    /// Most clauses in one statement. The most in any statement of the conformance suites and
+    /// the TCK is 13.
+    pub max_clauses: usize,
+    /// Most relationship patterns (hops) in one statement, over all its patterns. The most in
+    /// any statement of the suites is 5. The memory and time that the compiler needs for a
+    /// chain of hops grow faster than the chain: 300 hops take 0.9 s and 290 MB, 1,000 hops
+    /// 9.6 s and 3.1 GB, 3,000 hops about 13 GB, all inside the byte limit.
+    pub max_hops: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_bytes: 65_536 }
+        Self {
+            max_bytes: 65_536,
+            max_clauses: 128,
+            max_hops: 64,
+        }
     }
 }
 
@@ -169,11 +181,11 @@ pub trait Frontend {
     fn name(&self) -> &'static str;
 
     /// Parse `text` into this crate's tree. The limits have been checked already.
-    fn parse(&self, text: &str) -> Result<ast::Query, Error>;
+    fn parse(&self, text: &str, limits: &Limits) -> Result<ast::Query, Error>;
 
     /// Parse a read or a schema command. A frontend without schema commands keeps this default.
-    fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
-        self.parse(text).map(ast::Statement::Query)
+    fn parse_statement(&self, text: &str, limits: &Limits) -> Result<ast::Statement, Error> {
+        self.parse(text, limits).map(ast::Statement::Query)
     }
 }
 
@@ -186,26 +198,112 @@ impl Frontend for Decypher {
         "decypher 0.5.0"
     }
 
-    fn parse(&self, text: &str) -> Result<ast::Query, Error> {
-        let tree = decypher_tree(text)?;
+    fn parse(&self, text: &str, limits: &Limits) -> Result<ast::Query, Error> {
+        let tree = decypher_tree(text, limits)?;
         from_decypher::lower(&tree).map_err(|r| from_decypher::to_error(text, r))
     }
 
-    fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
-        let tree = decypher_tree(text)?;
+    fn parse_statement(&self, text: &str, limits: &Limits) -> Result<ast::Statement, Error> {
+        let tree = decypher_tree(text, limits)?;
         from_decypher::lower_statement(text, &tree).map_err(|r| from_decypher::to_error(text, r))
     }
 }
 
-fn decypher_tree(text: &str) -> Result<decypher::Query, Error> {
-    decypher::parse(text).map_err(|e| {
+fn decypher_tree(text: &str, limits: &Limits) -> Result<decypher::Query, Error> {
+    let tree = decypher::parse(text).map_err(|e| {
         let span = e.span();
         Error::Syntax(SyntaxError::at(
             text,
             Span::new(span.start, span.end),
             e.kind().to_string(),
         ))
-    })
+    })?;
+    check_shape(text, &tree, limits)?;
+    Ok(tree)
+}
+
+/// Counts what grows the work of the compiler faster than the text: clauses and hops.
+#[derive(Default)]
+struct Shape {
+    clauses: usize,
+    hops: usize,
+}
+
+impl<'ast> decypher::ast::visit::Visit<'ast> for Shape {
+    fn visit_match(&mut self, node: &'ast decypher::ast::clause::Match) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_match(self, node);
+    }
+    fn visit_create(&mut self, node: &'ast decypher::ast::clause::Create) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_create(self, node);
+    }
+    fn visit_merge(&mut self, node: &'ast decypher::ast::clause::Merge) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_merge(self, node);
+    }
+    fn visit_delete(&mut self, node: &'ast decypher::ast::clause::Delete) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_delete(self, node);
+    }
+    fn visit_set(&mut self, node: &'ast decypher::ast::clause::Set) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_set(self, node);
+    }
+    fn visit_remove(&mut self, node: &'ast decypher::ast::clause::Remove) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_remove(self, node);
+    }
+    fn visit_with(&mut self, node: &'ast decypher::ast::clause::With) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_with(self, node);
+    }
+    fn visit_return(&mut self, node: &'ast decypher::ast::clause::Return) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_return(self, node);
+    }
+    fn visit_unwind(&mut self, node: &'ast decypher::ast::clause::Unwind) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_unwind(self, node);
+    }
+    fn visit_in_query_call(&mut self, node: &'ast decypher::ast::procedure::InQueryCall) {
+        self.clauses += 1;
+        decypher::ast::visit::walk_in_query_call(self, node);
+    }
+    fn visit_relationship_pattern(
+        &mut self,
+        node: &'ast decypher::ast::pattern::RelationshipPattern,
+    ) {
+        self.hops += 1;
+        decypher::ast::visit::walk_relationship_pattern(self, node);
+    }
+}
+
+fn check_shape(text: &str, tree: &decypher::Query, limits: &Limits) -> Result<(), Error> {
+    use decypher::ast::visit::Visit;
+    let mut shape = Shape::default();
+    shape.visit_query(tree);
+    let over = |what: &str, n: usize, max: usize, knob: &str| {
+        Err(Error::Syntax(SyntaxError::at(
+            text,
+            Span::new(0, text.len()),
+            format!(
+                "the statement has {n} {what}, over the limit of {max} ({knob}); split it into several statements"
+            ),
+        )))
+    };
+    if shape.hops > limits.max_hops {
+        return over("hops", shape.hops, limits.max_hops, "Limits::max_hops");
+    }
+    if shape.clauses > limits.max_clauses {
+        return over(
+            "clauses",
+            shape.clauses,
+            limits.max_clauses,
+            "Limits::max_clauses",
+        );
+    }
+    Ok(())
 }
 
 /// Parse a read or a schema command with `frontend`, after checking `limits`.
@@ -215,7 +313,7 @@ pub fn parse_statement_with(
     limits: &Limits,
 ) -> Result<ast::Statement, Error> {
     check_limits(text, limits)?;
-    frontend.parse_statement(text)
+    frontend.parse_statement(text, limits)
 }
 
 /// Parse a read or a schema command with the default parser and limits.
@@ -245,7 +343,7 @@ pub fn parse_with(
     limits: &Limits,
 ) -> Result<ast::Query, Error> {
     check_limits(text, limits)?;
-    frontend.parse(text)
+    frontend.parse(text, limits)
 }
 
 /// Parse `text` with the default parser and limits.
@@ -758,16 +856,47 @@ mod tests {
         let e = syntax_error(&q);
         assert!(e.message.contains("over the limit"), "{e}");
         assert_eq!(e.span.start, Limits::default().max_bytes);
-        let wide = Limits { max_bytes: q.len() };
+        let wide = Limits {
+            max_bytes: q.len(),
+            ..Limits::default()
+        };
         if let Err(e) = parse_with(&Decypher, &q, &wide) {
             assert!(!e.to_string().contains("over the limit"), "{e}");
         }
     }
 
     #[test]
+    fn a_long_chain_of_hops_or_clauses_is_refused_with_the_limit_and_a_fix() {
+        let hops = |n: usize| format!("MATCH (n){}RETURN n", "-[]->()".repeat(n));
+        let at = Limits::default().max_hops;
+        assert!(parse_with(&Decypher, &hops(at), &Limits::default()).is_ok());
+        let e = syntax_error(&hops(at + 1));
+        assert!(
+            e.message
+                .contains("over the limit of 64 (Limits::max_hops)"),
+            "{e}"
+        );
+        assert!(e.message.contains("split it"), "{e}");
+        let with = |n: usize| format!("WITH 1 AS x {}RETURN x", "WITH x ".repeat(n));
+        let at = Limits::default().max_clauses;
+        // the first WITH and the RETURN count too
+        assert!(parse_with(&Decypher, &with(at - 2), &Limits::default()).is_ok());
+        let e = syntax_error(&with(at - 1));
+        assert!(e.message.contains("Limits::max_clauses"), "{e}");
+        let loose = Limits {
+            max_hops: 1_000,
+            ..Limits::default()
+        };
+        assert!(parse_with(&Decypher, &hops(at + 1), &loose).is_ok());
+    }
+
+    #[test]
     fn deep_nesting_is_an_error_and_not_a_crash() {
         let q = format!("RETURN {}1{}", "(".repeat(20_000), ")".repeat(20_000));
-        let wide = Limits { max_bytes: q.len() };
+        let wide = Limits {
+            max_bytes: q.len(),
+            ..Limits::default()
+        };
         assert!(parse_with(&Decypher, &q, &wide).is_err());
     }
 
@@ -777,7 +906,7 @@ mod tests {
         fn name(&self) -> &'static str {
             "reject-all"
         }
-        fn parse(&self, text: &str) -> Result<Query, Error> {
+        fn parse(&self, text: &str, _limits: &Limits) -> Result<Query, Error> {
             Err(Error::Syntax(SyntaxError::at(
                 text,
                 Span::new(0, 0),

@@ -10,7 +10,7 @@
 
 - Reads, search, schema commands, `CREATE` of [nodes](cypher.md#creating-nodes) and [relationships](cypher.md#creating-relationships), [`MERGE` of a node](cypher.md#merge-of-a-node) and [of a relationship](cypher.md#merge-of-a-relationship), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete). [Every other write is refused](cypher.md#what-is-refused): write with SQL.
 - A variable-length pattern needs an upper bound.
-- A statement is at most 65,536 bytes.
+- A statement is at most 65,536 bytes, 128 clauses, and 64 relationship patterns (hops). A longer chain costs the compiler more than its length: 300 hops took 0.9 s and 290 MB, and 3,000 hops about 13 GB. The error names the limit (`Limits::max_hops`, `Limits::max_clauses`, `Limits::max_bytes`) and asks for several statements.
 - A `MATCH` is expanded into one branch for each way it can match: each length of a variable-length path and each combination of relationship types, directions, and tables. More than 64 branches are refused, so [a large upper bound](cypher.md#what-is-refused) is refused too. A path that needs more than SQLite's 64 joined tables is refused as well; 31 hops always fit.
 - Point values are not supported.
 

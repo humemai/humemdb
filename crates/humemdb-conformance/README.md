@@ -24,6 +24,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
 | `tools/vec1.sh` | build SQLite's `vec1` extension from the pinned 3.54.1 release, checked by hash, into `target/vec1/vec1.so` (CI runs it; `HUMEMDB_VEC1` names another path) |
 | `tools/record_search.sh`, `tools/record_search.py` | write the search fixture and record its answers once from a throwaway Neo4j; `--check` records into a temporary folder and exits 1 on a difference (scores by the order they sort), and the nightly job runs it (#244) |
+| `tests/mutations.rs` | fuzzing without a fuzzer (#107): every statement of the suites and the TCK mutated in seeded ways (about 25 per statement; `HUMEMDB_MUTATIONS` and `HUMEMDB_SEED` look further), and statements of a hostile shape (nesting 10 to 20,000 deep, 20,000 terms, hops, clauses); the compiler may refuse any of them but must not panic, overflow the stack, or take 2 s |
 | `tests/search.rs` | Chinese, Japanese, and Korean text, a search inside an open transaction, the errors that name the fix, and the recall of `vec1` after data drift |
 | `tools/tck_scope.py` | write the TCK listing from an openCypher checkout |
 | `tools/tck_record.sh`, `tools/tck_cases.py` | build the TCK cases from an openCypher checkout, with a throwaway Neo4j that only builds each scenario's graph |

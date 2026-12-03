@@ -1159,8 +1159,8 @@ impl Connection {
         parameters: Option<&Bound<'_, PyDict>>,
         kwparameters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<CypherResult> {
-        let (names, values) = named_parameters(parameters, kwparameters)?;
-        let params: Vec<(&str, Value)> = names.iter().map(String::as_str).zip(values).collect();
+        let mut pairs = named_parameters(parameters, kwparameters)?;
+        let params = borrowed_parameters(&mut pairs)?;
         let rows = self.run(py, |t| match t {
             Target::Db(db) => db.cypher(query, &params),
             Target::Tx(tx) => tx.cypher(query, &params),
@@ -1204,8 +1204,8 @@ impl Connection {
         parameters: Option<&Bound<'py, PyDict>>,
         kwparameters: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let (names, values) = named_parameters(parameters, kwparameters)?;
-        let params: Vec<(&str, Value)> = names.iter().map(String::as_str).zip(values).collect();
+        let mut pairs = named_parameters(parameters, kwparameters)?;
+        let params = borrowed_parameters(&mut pairs)?;
         let found = self.run(py, |t| match t {
             Target::Db(db) => db.explain(query, &params),
             Target::Tx(tx) => tx.explain(query, &params),
@@ -1609,23 +1609,35 @@ impl Record {
     }
 }
 
-/// The parameters of a call, by name: the dict, then the keyword arguments.
-fn named_parameters(
-    parameters: Option<&Bound<'_, PyDict>>,
-    kwparameters: Option<&Bound<'_, PyDict>>,
-) -> PyResult<(Vec<String>, Vec<Value>)> {
-    let mut names = Vec::new();
-    let mut values = Vec::new();
+/// The parameters of a call, by name: the dict, then the keyword arguments. The names stay the
+/// Python strings that hold them, which the dict may drop while the statement runs without the
+/// interpreter lock, so [`borrowed_parameters`] lends their text.
+fn named_parameters<'py>(
+    parameters: Option<&Bound<'py, PyDict>>,
+    kwparameters: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Vec<(Bound<'py, PyString>, Value)>> {
+    let n = parameters.map_or(0, |d| d.len()) + kwparameters.map_or(0, |d| d.len());
+    let mut pairs = Vec::with_capacity(n);
     for d in [parameters, kwparameters].into_iter().flatten() {
         for (k, v) in d.iter() {
             let k = k
-                .cast::<PyString>()
+                .cast_into::<PyString>()
                 .map_err(|_| ProgrammingError::new_err("parameter names are strings"))?;
-            names.push(k.to_str()?.to_owned());
-            values.push(value(&v)?);
+            pairs.push((k, value(&v)?));
         }
     }
-    Ok((names, values))
+    Ok(pairs)
+}
+
+/// The parameters as the engine takes them: the text of each name borrowed from `pairs`, which
+/// must outlive the call, and the values moved out of it.
+fn borrowed_parameters<'a>(
+    pairs: &'a mut [(Bound<'_, PyString>, Value)],
+) -> PyResult<Vec<(&'a str, Value)>> {
+    pairs
+        .iter_mut()
+        .map(|(k, v)| Ok((k.to_str()?, std::mem::replace(v, Value::Null))))
+        .collect()
 }
 
 /// What a Cypher write changed, as Neo4j counts it: the nodes and relationships created and

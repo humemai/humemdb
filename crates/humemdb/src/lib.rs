@@ -290,27 +290,37 @@ fn check_floor() -> Result<()> {
     Ok(())
 }
 
-/// Whether the text is a query that a read-only connection can answer: it starts with
-/// `SELECT`, `WITH`, or `VALUES`, and SQLite says the statement does not write
-/// ([`rusqlite::Statement::readonly`]). A `PRAGMA` is not one: it may set the connection.
-fn starts_as_read(sql: &str) -> bool {
-    starts_with_word(sql, &["select", "with", "values"])
+/// What the first word of a SQL text says about the statement, read once per call: every call
+/// asks, and the text of a trivial one is a few bytes (#161).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// `SELECT`, `WITH`, or `VALUES`: a query that a read-only connection can answer when SQLite
+    /// says the statement does not write ([`rusqlite::Statement::readonly`]). A `PRAGMA` is not
+    /// one: it may set the connection.
+    Read,
+    /// `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`, the statements whose changed rows
+    /// [`Rows::changes`] counts (as Python's `sqlite3` counts them).
+    Change,
+    Other,
 }
 
-/// Whether the first word of the text (ASCII letters, after white space) is one of `words`,
-/// ignoring case. It allocates nothing, since every SQL call asks it.
-fn starts_with_word(sql: &str, words: &[&str]) -> bool {
+/// The [`Kind`] of a text: its first word (ASCII letters, after white space), ignoring case. It
+/// allocates nothing and looks at the word once.
+fn sql_kind(sql: &str) -> Kind {
     let sql = sql.trim_start().as_bytes();
     let len = sql.iter().take_while(|c| c.is_ascii_alphabetic()).count();
-    words
-        .iter()
-        .any(|w| sql[..len].eq_ignore_ascii_case(w.as_bytes()))
-}
-
-/// Whether the text starts with `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`, the statements
-/// whose changed rows [`Rows::changes`] counts (as Python's `sqlite3` counts them).
-fn starts_as_change(sql: &str) -> bool {
-    starts_with_word(sql, &["insert", "update", "delete", "replace"])
+    if !(4..=7).contains(&len) {
+        return Kind::Other;
+    }
+    let mut word = [0u8; 7];
+    for (to, from) in word.iter_mut().zip(&sql[..len]) {
+        *to = from.to_ascii_lowercase();
+    }
+    match &word[..len] {
+        b"select" | b"with" | b"values" => Kind::Read,
+        b"insert" | b"update" | b"delete" | b"replace" => Kind::Change,
+        _ => Kind::Other,
+    }
 }
 
 impl Database {
@@ -422,12 +432,13 @@ impl Database {
     /// answers on a file as it does in memory, where every call runs on the writer. From the
     /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        if starts_as_read(sql)
+        let kind = sql_kind(sql);
+        if kind == Kind::Read
             && !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
             reader.seen.state.store(false, Ordering::Relaxed);
-            let mut st = reader.prepare(sql)?;
+            let mut st = reader.prepare_as(sql, kind)?;
             // the authorizer saw a function that reads the connection's own state
             if st.readonly() && !reader.seen.state.load(Ordering::Relaxed) {
                 return rows(&mut st, params);
@@ -435,7 +446,7 @@ impl Database {
             // not a read after all: the writer runs it, and this statement is not kept
             st.keep = false;
         }
-        self.on_writer(|c| c.query(sql, params))
+        self.on_writer(|c| c.query_as(sql, kind, params))
     }
 
     /// The declared type of each column of a SQL statement in its table (SQLite's
@@ -443,7 +454,7 @@ impl Database {
     /// run. [`Rows`] does not carry them, since reading them took more than the rest of a
     /// lookup (#161).
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
-        if starts_as_read(sql)
+        if sql_kind(sql) == Kind::Read
             && !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
@@ -1481,21 +1492,30 @@ impl Connection {
     /// is every statement that is not a query or a change (the refusal of `BEGIN`, `COMMIT`,
     /// and `SAVEPOINT` in a block is the authorizer's too).
     fn prepare(&self, sql: &str) -> Result<Prepared<'_>> {
+        self.prepare_as(sql, sql_kind(sql))
+    }
+
+    /// [`Connection::prepare`] for a text whose [`Kind`] is known.
+    fn prepare_as(&self, sql: &str, kind: Kind) -> Result<Prepared<'_>> {
         self.seen.touched.store(false, Ordering::Relaxed);
         let st = self
             .conn
             .prepare_cached(sql)
             .map_err(|e| self.sql_error(e))?;
-        let keep = !self.seen.touched.load(Ordering::Relaxed)
-            && (starts_as_read(sql) || starts_as_change(sql));
+        let keep = !self.seen.touched.load(Ordering::Relaxed) && kind != Kind::Other;
         Ok(Prepared { st: Some(st), keep })
     }
 
     fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        let mut st = self.prepare(sql)?;
+        self.query_as(sql, sql_kind(sql), params)
+    }
+
+    /// [`Connection::query`] for a text whose [`Kind`] is known.
+    fn query_as(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Rows> {
+        let mut st = self.prepare_as(sql, kind)?;
         let mut out = rows(&mut st, params)?;
         drop(st);
-        if starts_as_change(sql) {
+        if kind == Kind::Change {
             out.changes = Some(self.conn.changes());
             out.last_insert_rowid = Some(self.conn.last_insert_rowid());
         }
@@ -2446,5 +2466,91 @@ fn notice(n: &Notice) -> String {
             column,
             default,
         } => write::default_notice(table, column, default),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, sql_kind};
+
+    /// The first word of the text, as it was read before `sql_kind` (#161): one scan for each
+    /// list of words.
+    fn first_word_in(sql: &str, words: &[&str]) -> bool {
+        let sql = sql.trim_start().as_bytes();
+        let len = sql.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        words
+            .iter()
+            .any(|w| sql[..len].eq_ignore_ascii_case(w.as_bytes()))
+    }
+
+    fn reference(sql: &str) -> Kind {
+        if first_word_in(sql, &["select", "with", "values"]) {
+            Kind::Read
+        } else if first_word_in(sql, &["insert", "update", "delete", "replace"]) {
+            Kind::Change
+        } else {
+            Kind::Other
+        }
+    }
+
+    #[test]
+    fn the_kind_of_a_text_is_what_its_first_word_says() {
+        let mut texts: Vec<String> = Vec::new();
+        for word in [
+            "select",
+            "with",
+            "values",
+            "insert",
+            "update",
+            "delete",
+            "replace",
+            "pragma",
+            "create",
+            "begin",
+            "savepoint",
+            "release",
+            "drop",
+            "alter",
+            "explain",
+            "attach",
+            "vacuum",
+            "",
+            "selec",
+            "selects",
+            "withx",
+            "valuess",
+            "inserts",
+            "replac",
+            "deletee",
+            "updat",
+            "SELECT",
+            "WiTh",
+            "VaLuEs",
+            "InSeRt",
+            "UPDATE",
+            "dElEtE",
+            "REPLACE",
+            "sélect",
+            "ｓelect",
+        ] {
+            for lead in ["", " ", "\n\t ", "\u{a0}", "\u{2003}", "-- c\n", "/* c */ "] {
+                for tail in ["", " ?", "(1)", ";", "*", "_x", "1"] {
+                    texts.push(format!("{lead}{word}{tail}"));
+                }
+            }
+        }
+        texts.extend([
+            "   ".into(),
+            "(select 1)".into(),
+            "1".into(),
+            "select".into(),
+        ]);
+        for t in &texts {
+            assert_eq!(sql_kind(t), reference(t), "{t:?}");
+        }
+        assert_eq!(sql_kind("  SELECT 1"), Kind::Read);
+        assert_eq!(sql_kind("insert into t values (1)"), Kind::Change);
+        assert_eq!(sql_kind("PRAGMA user_version"), Kind::Other);
+        assert_eq!(sql_kind("-- select\nselect 1"), Kind::Other);
     }
 }

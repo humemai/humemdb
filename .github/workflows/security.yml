@@ -11,7 +11,8 @@ name: security
 #   pip-audit    the pins of the documentation build, with what they pull in (OSV)
 #
 # A finding fails the run. On the schedule and by hand it also opens an issue, or comments on the one
-# that is open, through scripts/open-check-issue.sh and not through a model; a pull request only fails.
+# that is open, through scripts/open-check-issue.sh and not through a model, and a green run closes that
+# issue again; a pull request only fails or passes.
 # `simulate` makes the run fail on purpose, to try the issue path. The schedule runs in
 # humemai/humemdb only.
 
@@ -131,8 +132,13 @@ jobs:
             fi
           done
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
-          if [ "$failed" = 1 ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            scripts/open-check-issue.sh "Weekly check failed: advisories" "$body" bug area:safety
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            if [ "$failed" = 1 ]; then
+              scripts/open-check-issue.sh "Weekly check failed: advisories" "$body" bug area:safety
+            else
+              echo "The advisory check is green again: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$body"
+              scripts/open-check-issue.sh --resolve "Weekly check failed: advisories" "$body"
+            fi
           fi
       - name: Fail the run when a check found something
         if: always() && steps.report.outputs.failed == '1'

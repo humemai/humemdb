@@ -177,33 +177,22 @@ pub trait Frontend {
     }
 }
 
-/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.4.1.
+/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.5.0.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decypher;
 
 impl Frontend for Decypher {
     fn name(&self) -> &'static str {
-        "decypher 0.4.1"
+        "decypher 0.5.0"
     }
 
     fn parse(&self, text: &str) -> Result<ast::Query, Error> {
-        let tree = match decypher_tree(text) {
-            Ok(tree) => tree,
-            Err(e) => return Err(from_decypher::unparsed_call(text).unwrap_or(e)),
-        };
+        let tree = decypher_tree(text)?;
         from_decypher::lower(&tree).map_err(|r| from_decypher::to_error(text, r))
     }
 
     fn parse_statement(&self, text: &str) -> Result<ast::Statement, Error> {
-        let tree = match decypher_tree(text) {
-            Ok(tree) => tree,
-            Err(e) => {
-                if let Some(parsed) = from_decypher::unparsed(text) {
-                    return parsed;
-                }
-                return Err(from_decypher::unparsed_call(text).unwrap_or(e));
-            }
-        };
+        let tree = decypher_tree(text)?;
         from_decypher::lower_statement(text, &tree).map_err(|r| from_decypher::to_error(text, r))
     }
 }
@@ -447,7 +436,6 @@ mod tests {
                 "ext.call_subquery",
             ),
             (
-                // the scope clause is newer Neo4j syntax that decypher 0.4.1 rejects (#246)
                 "MATCH (a) CALL (a) { RETURN a.x AS one } RETURN one",
                 "ext.call_subquery",
             ),
@@ -626,6 +614,43 @@ mod tests {
             parse_statement("MATCH (n) RETURN n"),
             Ok(Statement::Query(_))
         ));
+    }
+
+    /// decypher 0.5.0 parses Cypher 25, which 0.4.1 answered with a syntax error at the first
+    /// word it did not know. Each construct that is not built is now a syntax error that says
+    /// what it is and what to write instead, and none is read as something else.
+    #[test]
+    fn cypher_25_constructs_are_named_and_not_built() {
+        for (q, said) in [
+            (
+                "MATCH (n) RETURN n AS x NEXT MATCH (m) RETURN m AS y",
+                "NEXT is Cypher 25",
+            ),
+            (
+                "WHEN $x THEN RETURN 1 AS a ELSE RETURN 2 AS a",
+                "WHEN is Cypher 25",
+            ),
+            (
+                "MATCH (n) RETURN n.x AS x GROUP BY n.x",
+                "GROUP BY is Cypher 25",
+            ),
+            ("MATCH (n) FINISH", "FINISH is not openCypher"),
+            (
+                "MATCH (n) RETURN s'hi {n.x}' AS s",
+                "interpolated strings are Cypher 25",
+            ),
+            (
+                "MATCH DIFFERENT RELATIONSHIPS (a)-->(b) RETURN a",
+                "match modes",
+            ),
+        ] {
+            match parse(q) {
+                Err(Error::Syntax(e)) => {
+                    assert!(e.to_string().contains(said), "{q}: {e}");
+                }
+                other => panic!("{q}: expected a syntax error naming Cypher 25, got {other:?}"),
+            }
+        }
     }
 
     #[test]

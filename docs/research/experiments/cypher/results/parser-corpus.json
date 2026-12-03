@@ -9,9 +9,9 @@
   "missing_bracket_total": 96,
   "other_agent-written_ok": 22,
   "other_agent-written_total": 22,
-  "other_framework_ok": 255,
+  "other_framework_ok": 274,
   "other_framework_total": 286,
-  "other_ok": 278,
+  "other_ok": 297,
   "other_prompt-example_ok": 1,
   "other_prompt-example_total": 2,
   "other_total": 310,
@@ -26,8 +26,8 @@
   "v0_prompt-example_total": 8,
   "v0_total": 158,
   "broken_median_distance": 0.0,
-  "median_us": 30,
-  "max_ms": 0.4,
+  "median_us": 17,
+  "max_ms": 0.6,
   "v0_failures": []
  },
  "open-cypher": {
@@ -57,8 +57,8 @@
   "v0_prompt-example_total": 8,
   "v0_total": 158,
   "broken_median_distance": 0.0,
-  "median_us": 47,
-  "max_ms": 1.9,
+  "median_us": 25,
+  "max_ms": 1.4,
   "v0_failures": []
  },
  "opencypher": {
@@ -88,8 +88,8 @@
   "v0_prompt-example_total": 8,
   "v0_total": 158,
   "broken_median_distance": 0.0,
-  "median_us": 3,
-  "max_ms": 0.1,
+  "median_us": 2,
+  "max_ms": 0.0,
   "v0_failures": []
  },
  "relate-parser": {
@@ -119,8 +119,8 @@
   "v0_prompt-example_total": 8,
   "v0_total": 158,
   "broken_median_distance": 0.0,
-  "median_us": 7,
-  "max_ms": 0.2,
+  "median_us": 4,
+  "max_ms": 0.1,
   "v0_failures": []
  }
 }

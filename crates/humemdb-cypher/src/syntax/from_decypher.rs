@@ -14,6 +14,7 @@ use decypher::ast::names as dn;
 use decypher::ast::pattern as dp;
 use decypher::ast::procedure as dpr;
 use decypher::ast::query as dq;
+use decypher::ast::schema as dsc;
 
 /// Why a construct was not lowered.
 pub(super) enum Refusal {
@@ -48,11 +49,11 @@ fn var(v: &dn::Variable) -> Name {
 pub(super) fn lower(q: &decypher::Query) -> R<Query> {
     let mut clauses = Vec::new();
     match q.statements.as_slice() {
-        [one] => body(one, &mut clauses)?,
+        [one] => body(&one.body, &mut clauses)?,
         [_, second, ..] => {
             return Err(Refusal::Feature(
                 "read.union",
-                body_span(second),
+                body_span(&second.body),
                 Some("send one statement at a time"),
             ));
         }
@@ -64,99 +65,19 @@ pub(super) fn lower(q: &decypher::Query) -> R<Query> {
     })
 }
 
-/// decypher 0.4.1 does not parse `CREATE VECTOR INDEX` or `SHOW VECTOR INDEXES`, which Neo4j
-/// takes. A statement that does not parse and starts so is refused with its matrix row instead of
-/// a syntax error, read from the tokens of the lexer (which the parse error does not stop).
-pub(super) fn unparsed(text: &str) -> Option<Result<Statement, super::Error>> {
-    let toks = tokens(text);
-    let first = toks.first()?;
-    if first.is("SHOW") {
-        return Some(Err(to_error(
-            text,
-            Refusal::Feature(
-                "schema.show",
-                first.span,
-                Some("read the SQLite catalog (sqlite_schema) instead"),
-            ),
-        )));
-    }
-    let index_kind = toks
-        .get(1)
-        .is_some_and(|t| t.is("VECTOR") || t.is("FULLTEXT"))
-        && toks.get(2).is_some_and(|t| t.is("INDEX"));
-    if (first.is("CREATE") && index_kind) || first.is("DROP") {
-        return Some(
-            schema(text)
-                .map(Statement::Schema)
-                .map_err(|r| to_error(text, r)),
-        );
-    }
-    None
-}
-
-/// decypher 0.4.1 does not read the variable scope clause of a subquery, `CALL (x) { ... }`, which
-/// Neo4j takes (#246). A statement that does not parse and holds one is refused as the older
-/// `CALL { ... }` is: with `ext.in_transactions` when `IN TRANSACTIONS` follows the braces, else
-/// with `ext.call_subquery`. The scope clause holds variable names only, so it ends at the first
-/// `)`. Read from the tokens of the lexer, which the parse error does not stop.
-pub(super) fn unparsed_call(text: &str) -> Option<super::Error> {
-    let toks = tokens(text);
-    for (i, call) in toks.iter().enumerate() {
-        if !call.is("CALL") || !toks.get(i + 1).is_some_and(|t| t.is("(")) {
-            continue;
-        }
-        let Some(close) = toks[i + 2..].iter().position(|t| t.is(")")) else {
-            continue;
-        };
-        let open = i + 2 + close + 1;
-        if !toks.get(open).is_some_and(|t| t.is("{")) {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut end = None;
-        for (j, t) in toks.iter().enumerate().skip(open) {
-            if t.is("{") {
-                depth += 1;
-            } else if t.is("}") {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(j);
-                    break;
-                }
-            }
-        }
-        let batched = end.and_then(|j| {
-            let (a, b) = (toks.get(j + 1)?, toks.get(j + 2)?);
-            (a.is("IN") && b.is("TRANSACTIONS")).then_some(a.span)
-        });
-        let refusal = match batched {
-            Some(span) => Refusal::Feature(
-                "ext.in_transactions",
-                span,
-                Some("send the batches from the host, one transaction each"),
-            ),
-            None => Refusal::Feature(
-                "ext.call_subquery",
-                Span::new(call.span.start, toks[open].span.end),
-                Some("write the subquery as MATCH and WITH clauses"),
-            ),
-        };
-        return Some(to_error(text, refusal));
-    }
-    None
-}
-
 /// A read, or one of the schema commands that version 0 builds.
 pub(super) fn lower_statement(text: &str, q: &decypher::Query) -> R<Statement> {
     match q.statements.as_slice() {
-        [dq::QueryBody::SchemaCommand(_)] => schema(text).map(Statement::Schema),
+        [s] if matches!(&s.body, dq::QueryBody::SchemaCommand(c) if !is_administration(c)) => {
+            schema(text).map(Statement::Schema)
+        }
         _ => lower(q).map(Statement::Query),
     }
 }
 
 // -- schema commands ---------------------------------------------------------------------------
 //
-// decypher 0.4.1 keeps neither the label nor the property keys of a schema command in its tree
+// decypher keeps neither the label nor the property keys of a schema command in its tree
 // (`CreateIndex::target` is the variable, `kind` is always `None`), so the command is read from
 // its tokens, which come from decypher's own lexer: comments, quoting and case are handled there.
 
@@ -593,10 +514,14 @@ fn schema(text: &str) -> R<Schema> {
     })
 }
 
+/// A command of the server (`SHOW`, users, databases), not an index or a constraint.
+fn is_administration(c: &dsc::SchemaCommand) -> bool {
+    matches!(c, dsc::SchemaCommand::Administration(_))
+}
+
 fn body_span(b: &dq::QueryBody) -> Span {
     match b {
         dq::QueryBody::SingleQuery(s) => single_span(s),
-        dq::QueryBody::Regular(r) => single_span(&r.single_query),
         _ => Span::default(),
     }
 }
@@ -608,6 +533,7 @@ fn single_span(s: &dq::SingleQuery) -> Span {
             .parts
             .first()
             .map_or_else(|| part_span(&m.final_part), |p| sp(p.with.span)),
+        dq::SingleQueryKind::Block(_) => Span::default(),
     }
 }
 
@@ -621,14 +547,7 @@ fn part_span(p: &dq::SinglePartQuery) -> Span {
 fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
     match b {
         dq::QueryBody::SingleQuery(s) => single(s, out),
-        dq::QueryBody::Regular(r) => match r.unions.first() {
-            None => single(&r.single_query, out),
-            Some(u) => Err(Refusal::Feature(
-                "read.union",
-                sp(u.span),
-                Some("run each part as its own query"),
-            )),
-        },
+        dq::QueryBody::Composite(n) => composite(n, out),
         dq::QueryBody::Standalone(c) => {
             let items = match &c.yield_items {
                 Some(dpr::YieldSpec::Items(i)) => Some(i),
@@ -673,6 +592,15 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
             }));
             Ok(())
         }
+        dq::QueryBody::SchemaCommand(dsc::SchemaCommand::Administration(a))
+            if a.text.trim_start().to_ascii_uppercase().starts_with("SHOW") =>
+        {
+            Err(Refusal::Feature(
+                "schema.show",
+                sp(a.span),
+                Some("read the SQLite catalog (sqlite_schema) instead"),
+            ))
+        }
         dq::QueryBody::SchemaCommand(_) => Err(Refusal::Feature(
             "ext.schema",
             Span::default(),
@@ -690,6 +618,34 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
     }
 }
 
+/// `UNION`, `NEXT`, and `WHEN` around queries: only a lone query with none of them is built.
+fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
+    if let Some(d) = n.definitions.first() {
+        return Err(Refusal::NotOpenCypher(
+            "DEFINE FUNCTION and DEFINE PROCEDURE are Cypher 25, not openCypher",
+            sp(d.span()),
+        ));
+    }
+    match n.parts.as_slice() {
+        [dq::RegularQuery::Union(u)] => match u.unions.first() {
+            None => single(&u.single_query, out),
+            Some(first) => Err(Refusal::Feature(
+                "read.union",
+                sp(first.span),
+                Some("run each part as its own query"),
+            )),
+        },
+        [dq::RegularQuery::When(w)] => Err(Refusal::NotOpenCypher(
+            "WHEN is Cypher 25, not openCypher; run the branch you want as its own query",
+            sp(w.span),
+        )),
+        _ => Err(Refusal::NotOpenCypher(
+            "NEXT is Cypher 25, not openCypher; send one statement at a time",
+            Span::default(),
+        )),
+    }
+}
+
 fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
     if s.use_clause.is_some() {
         return Err(Refusal::NotOpenCypher(
@@ -699,34 +655,53 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
     }
     match &s.kind {
         dq::SingleQueryKind::SinglePart(p) => single_part(p, out),
+        dq::SingleQueryKind::Block(_) => Err(Refusal::NotOpenCypher(
+            "a braced query is Cypher 25, not openCypher",
+            Span::default(),
+        )),
         dq::SingleQueryKind::MultiPart(m) => {
             for (i, part) in m.parts.iter().enumerate() {
-                for r in &part.reading_clauses {
-                    out.push(reading(r)?);
-                }
-                if let Some(u) = part.updating_clauses.first() {
-                    // the clause's own refusal where it is not built, else what follows it;
-                    // only a CREATE that opens the statement goes on to its `WITH`, and the
-                    // writer says what it cannot do with the rest
-                    match write(u) {
-                        Err(refusal) => return Err(refusal),
-                        Ok(clause @ Clause::Create(_))
-                            if i == 0
-                                && part.reading_clauses.is_empty()
-                                && part.updating_clauses.len() == 1 =>
-                        {
-                            out.push(clause)
+                let reads = part
+                    .clauses
+                    .iter()
+                    .filter(|c| matches!(c, dq::QueryClause::Reading(_)))
+                    .count();
+                let updates = part.clauses.len() - reads;
+                let mut written = false;
+                for c in &part.clauses {
+                    match c {
+                        dq::QueryClause::Reading(r) => out.push(reading(r)?),
+                        dq::QueryClause::Updating(u) if !written => {
+                            written = true;
+                            // the clause's own refusal where it is not built, else what follows
+                            // it; only a CREATE that opens the statement goes on to its `WITH`,
+                            // and the writer says what it cannot do with the rest
+                            match write(u) {
+                                Err(refusal) => return Err(refusal),
+                                Ok(clause @ Clause::Create(_))
+                                    if i == 0 && reads == 0 && updates == 1 =>
+                                {
+                                    out.push(clause)
+                                }
+                                Ok(clause) => {
+                                    return Err(Refusal::Feature(
+                                        "write.multipart",
+                                        writes_at(&clause).unwrap_or_default(),
+                                        Some(MULTIPART_FIX),
+                                    ));
+                                }
+                            }
                         }
-                        Ok(clause) => {
-                            return Err(Refusal::Feature(
-                                "write.multipart",
-                                writes_at(&clause).unwrap_or_default(),
-                                Some(MULTIPART_FIX),
-                            ));
-                        }
+                        dq::QueryClause::Updating(_) => {}
                     }
                 }
                 let w = &part.with;
+                if w.group_by.is_some() {
+                    return Err(Refusal::NotOpenCypher(
+                        "GROUP BY is Cypher 25, not openCypher; group by what you project",
+                        sp(w.span),
+                    ));
+                }
                 out.push(Clause::With(projection(
                     w.distinct,
                     w.star,
@@ -744,11 +719,36 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
 }
 
 fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
-    for r in &p.reading_clauses {
-        out.push(reading(r)?);
+    let mut first_write: Option<usize> = None;
+    for c in &p.clauses {
+        match c {
+            dq::QueryClause::Reading(r) => {
+                let clause = reading(r)?;
+                // Cypher 25 lets a read follow a write; the older grammar filed it with the
+                // reads before the write, which would run it first. Neither is built.
+                if let Some(first) = first_write.and_then(|at| out.get(at)).and_then(writes_at) {
+                    return Err(Refusal::Feature(
+                        "write.multipart",
+                        first,
+                        Some(MULTIPART_FIX),
+                    ));
+                }
+                out.push(clause);
+            }
+            dq::QueryClause::Updating(u) => {
+                first_write.get_or_insert(out.len());
+                out.push(write(u)?);
+            }
+        }
     }
     match &p.body {
         dq::SinglePartBody::Return(r) => {
+            if r.group_by.is_some() {
+                return Err(Refusal::NotOpenCypher(
+                    "GROUP BY is Cypher 25, not openCypher; group by what you return",
+                    sp(r.span),
+                ));
+            }
             out.push(Clause::Return(projection(
                 r.distinct,
                 r.star,
@@ -761,42 +761,12 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             )?));
             Ok(())
         }
-        dq::SinglePartBody::Updating {
-            updating: u,
-            return_clause,
-        } => {
-            if u.is_empty() {
+        dq::SinglePartBody::None => {
+            if first_write.is_none() {
                 return Err(Refusal::NotOpenCypher(
                     "a query without RETURN",
                     Span::default(),
                 ));
-            }
-            let reads = out.len();
-            for clause in u {
-                out.push(write(clause)?);
-            }
-            // the parser may file a reading clause written after a write with the ones before
-            // it, which would run it before the write
-            if let Some(first) = out.get(reads).and_then(writes_at)
-                && out[..reads].iter().any(|c| starts(c) > first.start)
-            {
-                return Err(Refusal::Feature(
-                    "write.multipart",
-                    first,
-                    Some(MULTIPART_FIX),
-                ));
-            }
-            if let Some(r) = return_clause {
-                out.push(Clause::Return(projection(
-                    r.distinct,
-                    r.star,
-                    &r.items,
-                    r.order.as_ref(),
-                    r.skip.as_ref(),
-                    r.limit.as_ref(),
-                    None,
-                    r.span,
-                )?));
             }
             Ok(())
         }
@@ -804,16 +774,6 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             "FINISH is not openCypher; end the read with RETURN",
             Span::default(),
         )),
-    }
-}
-
-/// Where a reading clause starts; 0 for the others.
-fn starts(c: &Clause) -> usize {
-    match c {
-        Clause::Match(m) => m.span.start,
-        Clause::Unwind(u) => u.expression.span.start,
-        Clause::Call(c) => c.span.start,
-        _ => 0,
     }
 }
 
@@ -1098,6 +1058,18 @@ fn has_chain(e: &dp::PatternElement) -> bool {
 fn reading(r: &dq::ReadingClause) -> R<Clause> {
     match r {
         dq::ReadingClause::Match(m) => {
+            if m.mode.is_some() {
+                return Err(Refusal::NotOpenCypher(
+                    "match modes (DIFFERENT RELATIONSHIPS, REPEATABLE ELEMENTS) are Cypher 25, not openCypher",
+                    sp(m.span),
+                ));
+            }
+            if let Some(search) = &m.search {
+                return Err(Refusal::NotOpenCypher(
+                    "the SEARCH subclause is Cypher 25 and is not built yet: use CALL db.index.vector.queryNodes",
+                    sp(search.span),
+                ));
+            }
             let patterns = m
                 .pattern
                 .parts
@@ -1445,6 +1417,15 @@ fn expr(e: &de::Expression) -> R<Expr> {
             negated: *negated,
             operand: boxed(operand)?,
         },
+        E::Normalize { .. }
+        | E::CaseOperand { .. }
+        | E::MapComprehension(_)
+        | E::InterpolatedString(_) => {
+            return Err(Refusal::NotOpenCypher(
+                "NORMALIZE, map comprehensions, and interpolated strings are Cypher 25, not openCypher",
+                span,
+            ));
+        }
         E::IsNormalized { .. } | E::IsTyped { .. } => {
             return Err(Refusal::NotOpenCypher(
                 "IS NORMALIZED and IS :: are not openCypher",

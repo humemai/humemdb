@@ -3,8 +3,11 @@
 //! A result used to be a `Vec<Vec<Value>>`: one allocation for each row and one `String` for each
 //! text value. A [`Rows`] holds every value of the result in one `Vec` of 16-byte cells, row after
 //! row, and every text value in one string, so a read allocates a handful of times however many
-//! rows it has. A cell is a number, a null, a boolean, or the offset and length of a text, a blob,
-//! a date, or a datetime in those buffers; a list, a map, or an entity stays a boxed [`Value`].
+//! rows it has. A cell is a number, a null, a boolean, or the offset and length of a text, a date,
+//! or a datetime in that string; a blob, a list, a map, or an entity stays a boxed [`Value`]. A
+//! `Rows` is moved by value through every layer of a call (a memmove each), so it is kept near the
+//! size the old one had: the string is boxed, made when the first text arrives, and the counts are
+//! 32 bits.
 
 use std::fmt;
 
@@ -13,12 +16,12 @@ use rusqlite::types::ValueRef;
 use crate::value::Value;
 use crate::{Counters, Error, Result, Type};
 
-/// The most text, and the most bytes of blobs, that one result holds: cells keep a 32-bit offset
-/// and length (a cell stays 16 bytes). SQLite's own limit for one value is 1 GB by default.
+/// The most text that one result holds, and the most rows: cells keep a 32-bit offset and length
+/// (a cell stays 16 bytes). SQLite's own limit for one value is 1 GB by default.
 const ARENA_LIMIT: usize = u32::MAX as usize;
 
-/// One value of a result: a number or a null in the cell itself, text or bytes as a range of the
-/// result's buffers, and a value that has parts (list, map, entity) boxed.
+/// One value of a result: a number or a null in the cell itself, text as a range of the result's
+/// string, and a value that has parts (list, map, entity) or bytes boxed.
 #[derive(Debug, Clone)]
 enum Cell {
     Null,
@@ -26,7 +29,6 @@ enum Cell {
     Integer(i64),
     Real(f64),
     Text(u32, u32),
-    Blob(u32, u32),
     Date(u32, u32),
     DateTime(u32, u32),
     Boxed(Box<Value>),
@@ -125,12 +127,13 @@ pub struct Rows {
     pub last_insert_rowid: Option<i64>,
     /// The values, row after row, `width` of each.
     cells: Vec<Cell>,
-    /// Every text, date, and datetime of the result, one after the other.
-    text: String,
-    /// Every blob of the result.
-    bytes: Vec<u8>,
-    width: usize,
-    count: usize,
+    /// Every text, date, and datetime of the result, one after the other; `None` until the
+    /// first text that is not empty.
+    #[allow(clippy::box_collection)]
+    // a `String` inline is 16 bytes more in every move of a `Rows`
+    text: Option<Box<String>>,
+    width: u32,
+    count: u32,
 }
 
 /// One row of a [`Rows`], borrowed from it.
@@ -143,8 +146,12 @@ pub struct Row<'a> {
 impl Rows {
     /// An empty result with these columns.
     pub(crate) fn with_columns(columns: Vec<String>) -> Rows {
+        let width = columns.len();
         Rows {
-            width: columns.len(),
+            // room for the first row, so that a result of one row (an agent's usual) allocates
+            // once for its values
+            cells: Vec::with_capacity(width),
+            width: u32::try_from(width).unwrap_or(u32::MAX),
             columns,
             ..Rows::default()
         }
@@ -152,7 +159,7 @@ impl Rows {
 
     /// How many rows there are.
     pub fn len(&self) -> usize {
-        self.count
+        self.count as usize
     }
 
     /// Whether there are no rows.
@@ -165,31 +172,35 @@ impl Rows {
     pub fn row(&self, i: usize) -> Row<'_> {
         match self.get(i) {
             Some(row) => row,
-            None => panic!("row {i} of a result of {} rows", self.count),
+            None => panic!("row {i} of a result of {} rows", self.len()),
         }
     }
 
     /// Row `i`, or `None` past the last.
     pub fn get(&self, i: usize) -> Option<Row<'_>> {
-        (i < self.count).then_some(Row {
+        (i < self.len()).then_some(Row {
             rows: self,
-            at: i * self.width,
+            at: i * self.width(),
         })
     }
 
     /// Every row, in order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Row<'_>> + '_ {
-        (0..self.count).map(|i| self.row(i))
+        (0..self.len()).map(|i| self.row(i))
     }
 
     /// The value in column `column` of every row from row `from` on.
     pub fn column(&self, column: usize, from: usize) -> impl Iterator<Item = CellRef<'_>> + '_ {
-        (from.min(self.count)..self.count).map(move |i| self.cell(i * self.width + column))
+        (from.min(self.len())..self.len()).map(move |i| self.cell(i * self.width() + column))
     }
 
     /// The rows as owned values, one `Vec` for each row.
     pub fn to_values(&self) -> Vec<Vec<Value>> {
         self.iter().map(|r| r.to_values()).collect()
+    }
+
+    fn width(&self) -> usize {
+        self.width as usize
     }
 
     fn cell(&self, at: usize) -> CellRef<'_> {
@@ -199,15 +210,17 @@ impl Rows {
             Cell::Integer(i) => CellRef::Integer(*i),
             Cell::Real(f) => CellRef::Real(*f),
             Cell::Text(o, l) => CellRef::Text(self.str(*o, *l)),
-            Cell::Blob(o, l) => CellRef::Blob(&self.bytes[*o as usize..(*o + *l) as usize]),
             Cell::Date(o, l) => CellRef::Date(self.str(*o, *l)),
             Cell::DateTime(o, l) => CellRef::DateTime(self.str(*o, *l)),
-            Cell::Boxed(v) => CellRef::Other(v),
+            Cell::Boxed(v) => CellRef::from(&**v),
         }
     }
 
     fn str(&self, offset: u32, len: u32) -> &str {
-        &self.text[offset as usize..(offset + len) as usize]
+        match &self.text {
+            Some(text) => &text[offset as usize..(offset + len) as usize],
+            None => "",
+        }
     }
 
     /// Where `add` more bytes go in a buffer that holds `used`, or the error that names the fix.
@@ -222,38 +235,38 @@ impl Rows {
     }
 
     fn push_text(&mut self, s: &str) -> Result<(u32, u32)> {
-        let span = Rows::span(self.text.len(), s.len())?;
-        self.text.push_str(s);
-        Ok(span)
-    }
-
-    fn push_bytes(&mut self, b: &[u8]) -> Result<(u32, u32)> {
-        let span = Rows::span(self.bytes.len(), b.len())?;
-        self.bytes.extend_from_slice(b);
+        if s.is_empty() {
+            return Ok((0, 0));
+        }
+        let text = self.text.get_or_insert_with(Default::default);
+        let span = Rows::span(text.len(), s.len())?;
+        text.push_str(s);
         Ok(span)
     }
 
     /// Add the next value of the row being built, as SQLite stored it. Text that is not valid
     /// UTF-8 is read with U+FFFD for its invalid bytes (as `String::from_utf8_lossy` does).
+    #[inline]
     pub(crate) fn push_sql(&mut self, v: ValueRef<'_>) -> Result<()> {
         let cell = match v {
             ValueRef::Null => Cell::Null,
             ValueRef::Integer(i) => Cell::Integer(i),
             ValueRef::Real(f) => Cell::Real(f),
             ValueRef::Text(t) => {
-                let (o, l) = match std::str::from_utf8(t) {
-                    Ok(s) => self.push_text(s)?,
-                    Err(_) => self.push_text(&String::from_utf8_lossy(t))?,
-                };
+                let (o, l) = self.push_sql_text(t)?;
                 Cell::Text(o, l)
             }
-            ValueRef::Blob(b) => {
-                let (o, l) = self.push_bytes(b)?;
-                Cell::Blob(o, l)
-            }
+            ValueRef::Blob(b) => Cell::Boxed(Box::new(Value::Blob(b.to_vec()))),
         };
         self.cells.push(cell);
         Ok(())
+    }
+
+    fn push_sql_text(&mut self, t: &[u8]) -> Result<(u32, u32)> {
+        match std::str::from_utf8(t) {
+            Ok(s) => self.push_text(s),
+            Err(_) => self.push_text(&String::from_utf8_lossy(t)),
+        }
     }
 
     /// Add the next value of the row being built: what has parts is boxed, the rest goes in a
@@ -276,10 +289,6 @@ impl Rows {
                 let (o, l) = self.push_text(&s)?;
                 Cell::DateTime(o, l)
             }
-            Value::Blob(b) => {
-                let (o, l) = self.push_bytes(&b)?;
-                Cell::Blob(o, l)
-            }
             other => Cell::Boxed(Box::new(other)),
         };
         self.cells.push(cell);
@@ -287,9 +296,18 @@ impl Rows {
     }
 
     /// End the row being built: it must have one value for each column.
-    pub(crate) fn end_row(&mut self) {
-        self.count += 1;
-        debug_assert_eq!(self.cells.len(), self.count * self.width);
+    #[inline]
+    pub(crate) fn end_row(&mut self) -> Result<()> {
+        debug_assert_eq!(self.cells.len(), (self.count as usize + 1) * self.width());
+        match self.count.checked_add(1) {
+            Some(count) => {
+                self.count = count;
+                Ok(())
+            }
+            None => Err(Error::ResultTooLarge(
+                "the result has more than 4 billion rows: add LIMIT, or read it in ranges".into(),
+            )),
+        }
     }
 }
 
@@ -306,7 +324,7 @@ impl PartialEq for Rows {
             && self.types == other.types
             && self.changes == other.changes
             && self.last_insert_rowid == other.last_insert_rowid
-            && self.count == other.count
+            && self.len() == other.len()
             && self.iter().zip(other.iter()).all(|(a, b)| a == b)
     }
 }
@@ -323,7 +341,7 @@ impl<'a> IntoIterator for &'a Rows {
 impl<'a> Row<'a> {
     /// How many values the row has: one for each column.
     pub fn len(&self) -> usize {
-        self.rows.width
+        self.rows.width()
     }
 
     /// Whether the row has no values.
@@ -334,9 +352,9 @@ impl<'a> Row<'a> {
     /// The value in column `i`. Panics past the last column, as indexing a slice does.
     pub fn get(&self, i: usize) -> CellRef<'a> {
         assert!(
-            i < self.rows.width,
+            i < self.rows.width(),
             "column {i} of a row of {} values",
-            self.rows.width
+            self.rows.width()
         );
         self.rows.cell(self.at + i)
     }
@@ -344,7 +362,7 @@ impl<'a> Row<'a> {
     /// The values, in column order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = CellRef<'a>> + use<'a> {
         let (rows, at) = (self.rows, self.at);
-        (0..rows.width).map(move |i| rows.cell(at + i))
+        (0..rows.width()).map(move |i| rows.cell(at + i))
     }
 
     /// The row as owned values.
@@ -380,11 +398,11 @@ mod tests {
         r.push_sql(ValueRef::Integer(7)).unwrap();
         r.push_sql(ValueRef::Text(b"hello")).unwrap();
         r.push_sql(ValueRef::Null).unwrap();
-        r.end_row();
+        r.end_row().unwrap();
         r.push_sql(ValueRef::Real(1.5)).unwrap();
         r.push_sql(ValueRef::Text(b"")).unwrap();
         r.push_sql(ValueRef::Blob(&[0, 255, 1])).unwrap();
-        r.end_row();
+        r.end_row().unwrap();
         r.push_value(Value::Date("2026-01-31".into())).unwrap();
         r.push_value(Value::DateTime("2026-01-31T09:30:00".into()))
             .unwrap();
@@ -393,7 +411,7 @@ mod tests {
             Value::Text("x".into()),
         ]))
         .unwrap();
-        r.end_row();
+        r.end_row().unwrap();
         r
     }
 
@@ -422,20 +440,29 @@ mod tests {
         assert_eq!(r.row(0).get(1), CellRef::Text("hello"));
         assert_eq!(r.row(1).get(1), CellRef::Text(""));
         assert_eq!(r.row(0).get(2), CellRef::Null);
-        assert_eq!(r.text, "hello2026-01-312026-01-31T09:30:00");
-        assert_eq!(r.bytes, vec![0, 255, 1]);
+        assert_eq!(
+            r.text.as_deref().map(String::as_str),
+            Some("hello2026-01-312026-01-31T09:30:00")
+        );
     }
 
     #[test]
-    fn a_cell_is_16_bytes() {
+    fn a_cell_is_16_bytes_and_rows_stay_small() {
         assert_eq!(std::mem::size_of::<Cell>(), 16);
+        // moved by value through each layer of a call: the size the old `Rows` had, 176, plus the
+        // boxed string and the two counts
+        assert!(
+            std::mem::size_of::<Rows>() <= 192,
+            "{}",
+            std::mem::size_of::<Rows>()
+        );
     }
 
     #[test]
     fn invalid_utf8_reads_as_replacement_characters() {
         let mut r = Rows::with_columns(vec!["t".into()]);
         r.push_sql(ValueRef::Text(&[b'a', 0xff, b'b'])).unwrap();
-        r.end_row();
+        r.end_row().unwrap();
         assert_eq!(r.row(0).get(0), CellRef::Text("a\u{fffd}b"));
         assert_eq!(
             r.row(0).get(0).to_value(),
@@ -458,13 +485,13 @@ mod tests {
     fn equality_is_by_value_not_by_how_a_text_was_stored() {
         let mut a = Rows::with_columns(vec!["t".into()]);
         a.push_sql(ValueRef::Text(b"x")).unwrap();
-        a.end_row();
+        a.end_row().unwrap();
         let mut b = Rows::with_columns(vec!["t".into()]);
         b.push_value(Value::Text("x".into())).unwrap();
-        b.end_row();
+        b.end_row().unwrap();
         assert_eq!(a, b);
         b.push_value(Value::Null).unwrap();
-        b.end_row();
+        b.end_row().unwrap();
         assert_ne!(a, b);
     }
 

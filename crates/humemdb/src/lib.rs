@@ -1352,7 +1352,7 @@ fn rows(st: &mut rusqlite::Statement<'_>, params: &[Value]) -> Result<Rows> {
         for i in 0..n {
             out.push_sql(r.get_ref(i)?)?;
         }
-        out.end_row();
+        out.end_row()?;
     }
     Ok(out)
 }
@@ -2320,7 +2320,7 @@ impl Connection {
                                 }
                             }
                         }
-                        rows.end_row();
+                        rows.end_row()?;
                     }
                 }
                 Step::Create(create) => {

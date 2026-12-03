@@ -516,6 +516,73 @@ mod tests {
         assert_eq!(keys(&s), ["a", "b"]);
     }
 
+    /// Read from the tree (#139): comments, case, quoting, and a trailing semicolon do not change
+    /// what a command means, and a vector index covers one property.
+    #[test]
+    fn a_schema_command_reads_the_same_whatever_its_spelling() {
+        let plain = schema("CREATE VECTOR INDEX v IF NOT EXISTS FOR (m:Memory) ON m.embedding");
+        for spelled in [
+            "create vector index v if not exists for (m:Memory) on (m.embedding);",
+            "CREATE /* kind */ VECTOR INDEX `v` IF NOT EXISTS FOR (m:`Memory`) ON m.embedding // end",
+            "CREATE VECTOR INDEX v\nIF NOT EXISTS\nFOR (m:Memory)\nON m.embedding",
+        ] {
+            let got = schema(spelled);
+            let label = |s: &Schema| match &s.target {
+                SchemaTarget::Label(n) => n.text.clone(),
+                SchemaTarget::RelationshipType(n) => format!("[{}]", n.text),
+            };
+            assert_eq!(
+                (
+                    got.kind,
+                    got.name.as_ref().map(|n| n.text.clone()),
+                    label(&got)
+                ),
+                (
+                    plain.kind,
+                    plain.name.as_ref().map(|n| n.text.clone()),
+                    label(&plain)
+                ),
+                "{spelled}"
+            );
+            assert_eq!(got.properties.len(), 1, "{spelled}");
+        }
+        for (q, row) in [
+            (
+                "CREATE VECTOR INDEX v IF NOT EXISTS FOR (m:Memory) ON (m.a, m.b)",
+                "ext.schema",
+            ),
+            (
+                "CREATE INDEX i IF NOT EXISTS FOR (m:A|B) ON (m.a)",
+                "ext.schema",
+            ),
+            (
+                "CREATE FULLTEXT INDEX i IF NOT EXISTS FOR (m:Memory) ON EACH [m.a] OPTIONS $o",
+                "ext.schema",
+            ),
+            (
+                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS NOT NULL",
+                "ext.schema",
+            ),
+            (
+                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS :: STRING",
+                "ext.schema",
+            ),
+            (
+                "CREATE FULLTEXT INDEX i IF NOT EXISTS FOR (m:Memory) ON EACH [x.a]",
+                "",
+            ),
+        ] {
+            if row.is_empty() {
+                assert!(matches!(parse_statement(q), Err(Error::Syntax(_))), "{q}");
+            } else {
+                match parse_statement(q) {
+                    Err(Error::Unsupported(u)) => assert_eq!(u.feature, row, "{q}"),
+                    other => panic!("{q}: {other:?}"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn schema_commands_outside_version_0_name_their_row() {
         let refused = |q: &str| match parse_statement(q) {

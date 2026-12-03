@@ -9,6 +9,7 @@ use std::path::Path;
 
 fn main() {
     println!("cargo:rerun-if-changed=vec1/vec1.c");
+    println!("cargo:rerun-if-changed=cksumvfs/cksumvfs.c");
     println!("cargo:rerun-if-changed=vec1/PIN");
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -26,6 +27,14 @@ fn main() {
     assert_eq!(
         got, want,
         "vec1/vec1.c has SHA-256 {got} where vec1/PIN says {want}: fetch it again with \
+         bash crates/humemdb/vec1/update.sh"
+    );
+    let source = fs::read("cksumvfs/cksumvfs.c").expect("read cksumvfs/cksumvfs.c");
+    let got = hex(&sha256(&source));
+    let want = field("cksumvfs_sha256");
+    assert_eq!(
+        got, want,
+        "cksumvfs/cksumvfs.c has SHA-256 {got} where vec1/PIN says {want}: fetch it again with \
          bash crates/humemdb/vec1/update.sh"
     );
 
@@ -66,6 +75,15 @@ fn main() {
         .define("sqlite3_extension_init", Some("humemdb_vec1_init"))
         .warnings(false)
         .compile("humemdb_vec1");
+    // the page checksum VFS (#343), built in as well: `sqlite3_register_cksumvfs` makes it the
+    // default VFS of the process, wrapping the one that was
+    cc::Build::new()
+        .file("cksumvfs/cksumvfs.c")
+        .include(&include)
+        .define("SQLITE_CKSUMVFS_STATIC", None)
+        .define("NDEBUG", None)
+        .warnings(false)
+        .compile("humemdb_cksumvfs");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") && os != "macos" && os != "ios"
     {

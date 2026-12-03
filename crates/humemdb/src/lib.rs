@@ -146,6 +146,11 @@ pub struct Options {
     /// of the index otherwise. Both give the same rows in the same order; 0 always ranks the
     /// index, and a very large number always the selected rows (#160).
     pub search_scan_up_to: i64,
+    /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
+    /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
+    /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
+    /// [`Database::enable_checksums`].
+    pub checksums: bool,
 }
 
 impl Default for Options {
@@ -156,6 +161,7 @@ impl Default for Options {
             readers: 4,
             progress: None,
             search_scan_up_to: humemdb_cypher::Options::default().search_scan_up_to,
+            checksums: true,
         }
     }
 }
@@ -166,6 +172,13 @@ impl Options {
     #[must_use]
     pub fn with_search_scan_up_to(mut self, rows: i64) -> Options {
         self.search_scan_up_to = rows;
+        self
+    }
+
+    /// These options, with page checksums on or off for a file that HumemDB creates.
+    #[must_use]
+    pub fn with_checksums(mut self, on: bool) -> Options {
+        self.checksums = on;
         self
     }
 
@@ -355,6 +368,55 @@ impl Database {
         Ok(db)
     }
 
+    /// Whether the file keeps and verifies a checksum on each page (#343): true for a file that
+    /// HumemDB created with the default [`Options`]. A database in memory has none.
+    pub fn checksums(&self) -> Result<bool> {
+        let conn = self.writer()?;
+        // no row at all: the checksum VFS is not under this connection
+        let on: rusqlite::Result<String> =
+            conn.conn
+                .query_row("PRAGMA checksum_verification", [], |r| r.get(0));
+        match on {
+            Ok(v) => Ok(v == "1"),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Give a file that has no page checksums (created before them, or with
+    /// [`Options::with_checksums`] off) a checksum on every page, as the file of a new
+    /// database has: set the reserved bytes of each page to 8 and `VACUUM`, which rewrites the
+    /// file, so it needs room for a second copy, and the call takes a while on a large file. Run
+    /// it with no other statement running on this `Database`: every connection is closed and
+    /// opened again afterwards. Other programs that write the file must keep the checksums too (see
+    /// the page "Other SQLite programs" of the documentation). A file that already has them is
+    /// left alone.
+    pub fn enable_checksums(&self) -> Result<()> {
+        if self.shared.path.is_none() {
+            return Err(Error::Misuse(
+                "a database in memory has no file to put checksums in".into(),
+            ));
+        }
+        if self.checksums()? {
+            return Ok(());
+        }
+        {
+            let conn = self.writer()?;
+            set_reserve_bytes(&conn.conn, 8)?;
+            conn.conn.execute_batch("VACUUM")?;
+        }
+        self.shared.writer.drain();
+        self.shared.readers.drain();
+        if !self.checksums()? {
+            return Err(Error::Open(
+                "the file has no checksums after VACUUM: it was rewritten with another page \
+                 size or its reserved bytes did not change"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn open_in_memory_with(options: Options) -> Result<Database> {
         check_floor()?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -365,7 +427,7 @@ impl Database {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let keep = open_sqlite(&target, false)?;
+        let keep = open_sqlite(&target, false, false)?;
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer()?);
         Ok(db)
@@ -387,8 +449,8 @@ impl Database {
                 search_scan_up_to: options.search_scan_up_to,
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
-                writer: Pool::new(1, false, options.progress.clone()),
-                readers: Pool::new(readers, true, options.progress),
+                writer: Pool::new(1, false, options.progress.clone(), options.checksums),
+                readers: Pool::new(readers, true, options.progress, options.checksums),
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
                 foreign_keys: AtomicBool::new(true),
@@ -873,6 +935,8 @@ struct Pool {
     /// For the writer: what its authorizer saw, kept across a reopen.
     seen: Option<Arc<Seen>>,
     progress: Option<Progress>,
+    /// A new file gets page checksums.
+    checksums: bool,
 }
 
 struct Idle {
@@ -887,7 +951,7 @@ struct Idle {
 }
 
 impl Pool {
-    fn new(max: usize, readonly: bool, progress: Option<Progress>) -> Pool {
+    fn new(max: usize, readonly: bool, progress: Option<Progress>, checksums: bool) -> Pool {
         Pool {
             idle: Mutex::new(Idle {
                 conns: Vec::new(),
@@ -899,7 +963,17 @@ impl Pool {
             readonly,
             seen: (!readonly).then(Arc::default),
             progress,
+            checksums,
         }
+    }
+
+    /// Close the connections that are idle: after the file's page layout changed, a connection
+    /// that was open before reads it wrongly.
+    fn drain(&self) {
+        let mut idle = lock(&self.idle);
+        let n = idle.conns.len();
+        idle.conns.clear();
+        idle.open -= n;
     }
 
     /// A connection, opened when none is idle and fewer than `max` are open, or the next one
@@ -918,6 +992,7 @@ impl Pool {
         let mut waited: Option<(u64, Instant)> = None;
         loop {
             if let Some(conn) = idle.conns.pop() {
+                clear_checksum_fault();
                 return Ok(Lease {
                     pool: self,
                     slot: Some(conn),
@@ -926,12 +1001,14 @@ impl Pool {
             if idle.open < self.max {
                 idle.open += 1;
                 drop(idle);
+                clear_checksum_fault();
                 return match Connection::open(
                     target,
                     file,
                     self.readonly,
                     self.seen.clone(),
                     self.progress.as_ref(),
+                    self.checksums,
                 ) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
@@ -1036,6 +1113,93 @@ impl Drop for Lease<'_> {
     }
 }
 
+thread_local! {
+    /// A page failed its checksum on this thread since the last call began: SQLite logs it as
+    /// result code `SQLITE_IOERR_DATA`, and some layers above it (the virtual tables) turn the
+    /// code into a plain error, which [`Error`] then names for what it is.
+    static CHECKSUM_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a page failed its checksum on this thread since the last call began.
+pub(crate) fn checksum_fault_seen() -> bool {
+    CHECKSUM_FAULT.with(std::cell::Cell::get)
+}
+
+fn clear_checksum_fault() {
+    CHECKSUM_FAULT.with(|f| f.set(false));
+}
+
+/// The log callback of SQLite, set before the first connection: notes a checksum fault.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+unsafe extern "C" fn note_log(
+    _arg: *mut std::ffi::c_void,
+    code: std::ffi::c_int,
+    _message: *const std::ffi::c_char,
+) {
+    if code == rusqlite::ffi::SQLITE_IOERR_DATA {
+        CHECKSUM_FAULT.with(|f| f.set(true));
+    }
+}
+
+/// Make the checksum VFS (`cksumvfs/cksumvfs.c`, built in by build.rs) the default VFS of the
+/// process, once. It wraps the VFS that was the default, passes every file but a database file
+/// through, and keeps and verifies the checksum of each page of a database file whose header says
+/// that 8 bytes of each page are reserved (#343).
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+fn register_cksumvfs() -> Result<()> {
+    use std::ffi::{c_char, c_int};
+    use std::sync::OnceLock;
+    unsafe extern "C" {
+        fn sqlite3_register_cksumvfs(unused: *const c_char) -> c_int;
+    }
+    static REGISTERED: OnceLock<c_int> = OnceLock::new();
+    // SAFETY: the function registers a VFS and an auto extension with SQLite, which is
+    // initialised by the first connection; called once, before the first file is opened. The log
+    // callback is set before SQLite is initialised, or not at all (a process whose SQLite is
+    // already running keeps its own: the checksum fault is then named by its result code only).
+    let rc = *REGISTERED.get_or_init(|| unsafe {
+        let _ = rusqlite::ffi::sqlite3_config(
+            rusqlite::ffi::SQLITE_CONFIG_LOG,
+            note_log as unsafe extern "C" fn(*mut std::ffi::c_void, c_int, *const c_char),
+            std::ptr::null_mut::<std::ffi::c_void>(),
+        );
+        sqlite3_register_cksumvfs(std::ptr::null())
+    });
+    if rc != rusqlite::ffi::SQLITE_OK {
+        return Err(Error::Open(format!(
+            "the checksum VFS did not register (SQLite result code {rc})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+fn register_cksumvfs() -> Result<()> {
+    Ok(())
+}
+
+/// Set the bytes that SQLite reserves at the end of each page of the main database (the header's
+/// byte 20): 8 is the checksum. On a file with data, `VACUUM` rewrites the pages to match.
+fn set_reserve_bytes(conn: &rusqlite::Connection, n: i32) -> Result<()> {
+    let mut n = n;
+    // SAFETY: the handle is open and owned by `conn` on this thread; the argument is an int that
+    // the call reads and writes.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            conn.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_RESERVE_BYTES,
+            (&raw mut n).cast(),
+        )
+    };
+    if rc != rusqlite::ffi::SQLITE_OK {
+        return Err(Error::Open(format!(
+            "SQLite did not set the reserve bytes of the file (result code {rc})"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn register_vec1(conn: &rusqlite::Connection) -> Result<()> {
     use std::ffi::{CStr, c_char, c_int, c_void};
@@ -1118,8 +1282,11 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
-fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
+fn open_sqlite(target: &str, file: bool, checksums: bool) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
+    if file {
+        register_cksumvfs()?;
+    }
     // A file is a path: the URI flag is left out. The bundled SQLite is built with
     // SQLITE_USE_URI, which reads a `file:` name as a URI whatever the flag says, so
     // `refuse_uri` is what keeps a name a path. A database in memory is a `memdb` URI.
@@ -1146,6 +1313,13 @@ fn open_sqlite(target: &str, file: bool) -> Result<rusqlite::Connection> {
     // on, and the triggers of a search index need them to take the old row out (#243)
     conn.execute_batch("PRAGMA recursive_triggers = ON")?;
     if file {
+        // a file that does not exist yet keeps a checksum on each page from its first write
+        if checksums {
+            let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            if pages == 0 {
+                set_reserve_bytes(&conn, 8)?;
+            }
+        }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(Error::Open(format!(
@@ -1378,8 +1552,9 @@ impl Connection {
         readonly: bool,
         seen: Option<Arc<Seen>>,
         progress: Option<&Progress>,
+        checksums: bool,
     ) -> Result<Connection> {
-        let mut conn = open_sqlite(target, file)?;
+        let mut conn = open_sqlite(target, file, checksums)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
@@ -1454,7 +1629,7 @@ impl Connection {
     fn sql_error(&self, e: rusqlite::Error) -> Error {
         match lock(&self.seen.refused).take() {
             Some(fix) => Error::Misuse(fix),
-            None => Error::Sqlite(e),
+            None => Error::from(e),
         }
     }
 

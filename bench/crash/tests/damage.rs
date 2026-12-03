@@ -8,10 +8,10 @@
 //! - the log (any cut, any flipped byte, a wrong header): the database opens at the last commit
 //!   whose frames are whole, a consistent prefix of the workload;
 //! - the database file cut short or with a wrong header: refused, with SQLite's error;
-//! - the database file with a byte flipped in a page: refused or caught by `PRAGMA integrity_check`
-//!   when the flip breaks the structure, and a wrong answer with a clean `integrity_check` when it
-//!   changes a value (no page checksum). The last is counted, and the test fails when it stops
-//!   being so, so that a checksum added later is noticed.
+//! - the database file with a byte flipped in a page: SQLite alone keeps no checksum of a page, and
+//!   18 of 300 flips gave a wrong answer with a clean `integrity_check` (#343). A file that HumemDB
+//!   creates keeps an 8-byte checksum on each page (SQLite's `cksumvfs`), so every flip is refused,
+//!   with an error that says to restore a backup, and the test requires it;
 //! - a backup restored over the file: the database is the backup, a consistent prefix.
 
 use std::fs;
@@ -83,6 +83,8 @@ fn outcome(path: &Path) -> Outcome {
         Err(e) if e.contains("readonly database") => Outcome::Refused(e),
         // SQLite found the structure broken while it read it, and said so
         Err(e) if e.contains("malformed") || e.contains("corrupt") => Outcome::Refused(e),
+        // a page that failed its checksum: the database says the file is damaged, and why
+        Err(e) if e.contains("damaged file") => Outcome::Refused(e),
         Err(e) => Outcome::Wrong { present: n, why: e },
     }
 }
@@ -204,22 +206,41 @@ fn a_database_file_cut_short_or_with_a_wrong_header_is_refused() {
     let good = fs::read(&path).unwrap();
     assert_eq!(good.len() % PAGE, 0);
     // a file that ends inside a page, or loses pages: SQLite reads a short file as damaged
-    for len in [
+    let mut lens: Vec<usize> = vec![
         good.len() - 1,
+        good.len() - 2,
+        good.len() - 8,
+        good.len() - 9,
+        good.len() - 100,
+        good.len() - PAGE / 2,
         good.len() - PAGE + 1,
         good.len() - PAGE,
+        good.len() - PAGE - 1,
         good.len() / 2,
         PAGE,
         100,
-    ] {
+    ];
+    // and every cut that ends inside the last page of a file whose pages all hold data
+    lens.extend((1..PAGE).step_by(37).map(|k| good.len() - k));
+    let mut silent = Vec::new();
+    for len in lens {
         fs::write(&path, &good[..len]).unwrap();
         match outcome(&path) {
             Outcome::Refused(_) => {}
-            Outcome::Consistent(n) => {
-                panic!("cut to {len} of {}: opened with {n} commits", good.len())
-            }
-            Outcome::Wrong { why, .. } => panic!("cut to {len} of {}: {why}", good.len()),
+            Outcome::Consistent(60) => silent.push((len, "consistent with all commits")),
+            Outcome::Consistent(_) => silent.push((len, "consistent with fewer commits")),
+            Outcome::Wrong { .. } => silent.push((len, "wrong")),
         }
+    }
+    println!("cuts that were not refused: {silent:?}");
+    // a cut that takes only the checksum of the last page (its last 8 bytes) leaves every byte of
+    // data: SQLite reads the short page as zero-filled and does not verify it, and nothing is lost
+    for (len, what) in &silent {
+        assert!(
+            *len + 8 >= good.len() && *what == "consistent with all commits",
+            "a cut file of {len} bytes of {} opened: {what}",
+            good.len()
+        );
     }
     // an empty file is a new database: its tables are gone, which the first query says
     fs::write(&path, []).unwrap();
@@ -243,14 +264,14 @@ fn a_database_file_cut_short_or_with_a_wrong_header_is_refused() {
 }
 
 #[test]
-fn a_flipped_byte_in_a_page_is_caught_or_it_is_a_value_that_sqlite_cannot_check() {
+fn a_flipped_byte_in_a_page_is_refused_by_name() {
     let d = dir("flip");
     setup(&d.join(FILE)).unwrap();
     run(&d, 60);
     let path = d.join(FILE);
     let good = fs::read(&path).unwrap();
     let mut rng = Rng::new(SEED);
-    let (mut same, mut refused, mut caught, mut silent) = (0, 0, 0, 0);
+    let (mut named, mut other, mut silent) = (0, 0, 0);
     let flips = 300;
     for _ in 0..flips {
         let mut b = good.clone();
@@ -258,29 +279,26 @@ fn a_flipped_byte_in_a_page_is_caught_or_it_is_a_value_that_sqlite_cannot_check(
         b[at] ^= 1 << rng.below(8);
         fs::write(&path, &b).unwrap();
         match outcome(&path) {
-            Outcome::Consistent(60) => same += 1,
+            // every page is checksummed, so every flip is a refusal that says what to do: a flip in
+            // the unused part of a page is refused too, since the page is damaged
+            Outcome::Refused(e) if e.contains("Restore a backup") => named += 1,
+            Outcome::Refused(e) => {
+                println!("refused without the fix, flip at {at}: {e}");
+                other += 1
+            }
             Outcome::Consistent(n) => {
                 panic!("a flipped byte at {at} gave {n} commits and a clean check")
             }
-            Outcome::Refused(_) => refused += 1,
-            // a structural fault is what `integrity_check` is for: `check` ran it first
-            Outcome::Wrong { why, .. }
-                if why.starts_with("I1:") || why.contains("integrity-check") =>
-            {
-                caught += 1
+            Outcome::Wrong { why, .. } => {
+                println!("wrong answer, flip at {at}: {}", &why[..why.len().min(200)]);
+                silent += 1
             }
-            Outcome::Wrong { .. } => silent += 1,
         }
     }
     println!(
-        "{flips} flipped bytes: {same} unchanged, {refused} refused, {caught} caught by integrity_check, {silent} wrong with a clean integrity_check"
+        "{flips} flipped bytes: {named} refused with the fix, {other} refused without it, {silent} wrong"
     );
-    assert_eq!(same + refused + caught + silent, flips);
-    assert!(refused + caught > 0, "no flip was caught");
-    assert!(
-        silent > 0,
-        "every flip was caught or harmless: a page checksum now exists, so this test and the note of #158 change"
-    );
+    assert_eq!((silent, other, named), (0, 0, flips), "see the lines above");
     fs::remove_dir_all(&d).unwrap();
 }
 

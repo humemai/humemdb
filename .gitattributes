@@ -1,3 +1,4 @@
-# crates/humemdb/build.rs checks vec1.c by its SHA-256, so a checkout keeps its bytes (a Windows
+# crates/humemdb/build.rs checks vec1.c and cksumvfs.c by their SHA-256, so a checkout keeps its bytes (a Windows
 # checkout with core.autocrlf would turn its line endings into CRLF and fail the check).
 crates/humemdb/vec1/vec1.c -text
+crates/humemdb/cksumvfs/cksumvfs.c -text

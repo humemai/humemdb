@@ -25,6 +25,9 @@ conn.executemany("INSERT INTO person(name) VALUES (?)", [("Ada",), ("Grace",)])
 
 SQL follows [PEP 249](https://peps.python.org/pep-0249/) in SQLite's autocommit: outside a transaction block, each statement commits on its own. Parameters are `?` placeholders.
 
+!!! note "The file is a SQLite file, with a checksum on each page"
+    Other SQLite programs can read the file `memory.db`. A program that writes it makes HumemDB refuse it as damaged, since every page keeps a [checksum](transactions.md#page-checksums); [Writing a HumemDB file with another SQLite program](limits.md#writing-a-humemdb-file-with-another-sqlite-program) says why and gives the three statements that repair it.
+
 ## Write in a transaction and read with Cypher
 
 A block commits when it ends and rolls back when it raises. Cypher reads the same tables as a graph, and inside the block it sees the block's own writes.

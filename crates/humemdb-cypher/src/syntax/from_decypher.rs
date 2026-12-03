@@ -68,18 +68,21 @@ pub(super) fn lower(q: &decypher::Query) -> R<Query> {
 /// A read, or one of the schema commands that version 0 builds.
 pub(super) fn lower_statement(text: &str, q: &decypher::Query) -> R<Statement> {
     match q.statements.as_slice() {
-        [s] if matches!(&s.body, dq::QueryBody::SchemaCommand(c) if !is_administration(c)) => {
-            schema(text).map(Statement::Schema)
-        }
+        [s] => match &s.body {
+            dq::QueryBody::SchemaCommand(c) if !is_administration(c) => {
+                schema_command(text, c).map(Statement::Schema)
+            }
+            _ => lower(q).map(Statement::Query),
+        },
         _ => lower(q).map(Statement::Query),
     }
 }
 
 // -- schema commands ---------------------------------------------------------------------------
 //
-// decypher keeps neither the label nor the property keys of a schema command in its tree
-// (`CreateIndex::target` is the variable, `kind` is always `None`), so the command is read from
-// its tokens, which come from decypher's own lexer: comments, quoting and case are handled there.
+// Read from decypher's tree: the label or type, the property keys, the name, `IF NOT EXISTS`, and
+// the options are all there since 0.5.0 (0.4.1 kept neither the label nor the keys, so the command
+// was read from its tokens, #139). What version 0 does not build is refused with its fix.
 
 const SCHEMA_FIX: Option<&str> = Some(
     "version 0 builds CREATE [FULLTEXT | VECTOR] INDEX ... IF NOT EXISTS FOR (n:Label) ON ..., \
@@ -90,427 +93,266 @@ const SCHEMA_FIX: Option<&str> = Some(
 const NAME_FIX: &str = "write the name: a schema command takes no parameters, since SQLite \
                         cannot bind a name in a CREATE or a DROP";
 
-/// A token of a schema command: its text (unquoted for a quoted name), whether it was quoted,
-/// and where it is.
-struct Tok {
-    text: String,
-    quoted: bool,
-    span: Span,
+const OPTION_FIX: &str = "write each option as a literal: a schema command takes no parameters or \
+                          expressions, since SQLite cannot bind them in a CREATE";
+
+fn ext_schema(span: decypher::Span) -> Refusal {
+    Refusal::Feature("ext.schema", sp(span), SCHEMA_FIX)
 }
 
-impl Tok {
-    fn is(&self, word: &str) -> bool {
-        !self.quoted && self.text.eq_ignore_ascii_case(word)
-    }
-}
-
-fn tokens(text: &str) -> Vec<Tok> {
-    use decypher::cst::AstNode;
-    use decypher::syntax::SyntaxKind as K;
-    let parse = decypher::parse_cst(text);
-    let mut out: Vec<Tok> = parse
-        .tree()
-        .syntax()
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| !matches!(t.kind(), K::WHITESPACE | K::COMMENT))
-        .map(|t| {
-            let r = t.text_range();
-            let span = Span::new(usize::from(r.start()), usize::from(r.end()));
-            let raw = t.text();
-            match raw.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
-                Some(inner) => Tok {
-                    text: inner.replace("``", "`"),
-                    quoted: true,
-                    span,
-                },
-                None => Tok {
-                    text: raw.to_owned(),
-                    quoted: false,
-                    span,
-                },
-            }
-        })
-        .collect();
-    if out.last().is_some_and(|t| t.is(";")) {
-        out.pop();
-    }
-    out
-}
-
-struct Cursor<'a> {
-    toks: &'a [Tok],
-    at: usize,
-    end: Span,
-}
-
-impl Cursor<'_> {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.at)
-    }
-
-    fn here(&self) -> Span {
-        self.peek().map_or(self.end, |t| t.span)
-    }
-
-    fn eat(&mut self, word: &str) -> bool {
-        if self.peek().is_some_and(|t| t.is(word)) {
-            self.at += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect(&mut self, word: &str) -> R<()> {
-        if self.eat(word) {
-            Ok(())
-        } else {
-            Err(Refusal::Feature("ext.schema", self.here(), SCHEMA_FIX))
-        }
-    }
-
-    /// A name: quoted, or a word that is not one of the command's keywords.
-    fn name(&mut self) -> R<Name> {
-        match self.peek() {
-            Some(t)
-                if t.quoted
-                    || t.text
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_alphabetic() || c == '_') =>
-            {
-                let n = Name {
-                    text: t.text.clone(),
-                    span: t.span,
-                };
-                self.at += 1;
-                Ok(n)
-            }
-            _ => Err(Refusal::Feature("ext.schema", self.here(), SCHEMA_FIX)),
-        }
-    }
-
-    /// A literal value of `OPTIONS`: an integer, a string, or a boolean.
-    fn value(&mut self, row: &'static str) -> R<SchemaValue> {
-        let Some(t) = self.peek() else {
-            return Err(Refusal::Feature("ext.schema", self.here(), SCHEMA_FIX));
-        };
-        let raw = t.text.as_str();
-        let v = if let Ok(i) = raw.parse::<i64>() {
-            SchemaValue::Integer(i)
-        } else if !t.quoted
-            && raw.len() >= 2
-            && (raw.starts_with('\'') && raw.ends_with('\'')
-                || raw.starts_with('"') && raw.ends_with('"'))
-        {
-            SchemaValue::String(
-                raw[1..raw.len() - 1]
-                    .replace("\\'", "'")
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\"),
-            )
-        } else if t.is("true") || t.is("false") {
-            SchemaValue::Boolean(t.is("true"))
-        } else {
-            return Err(Refusal::Feature(
-                row,
-                t.span,
-                Some(
-                    "write each option as a literal: a schema command takes no parameters or \
-                     expressions, since SQLite cannot bind them in a CREATE",
-                ),
-            ));
-        };
-        self.at += 1;
-        Ok(v)
-    }
-
-    /// `v.key`, with `v` the variable of the `FOR` pattern.
-    fn property(&mut self, var: &Name) -> R<Name> {
-        let v = self.name()?;
-        if v.text != var.text {
-            return Err(Refusal::NotOpenCypher(
+/// A property key of the command: `v.key`, with `v` the variable of the `FOR` pattern.
+fn schema_property(e: &de::Expression, var: &str) -> R<Name> {
+    match e {
+        de::Expression::PropertyLookup { base, property, .. } => match base.as_ref() {
+            de::Expression::Variable(v) if v.name.name == var => Ok(name(&property.name)),
+            de::Expression::Variable(v) => Err(Refusal::NotOpenCypher(
                 "the property must belong to the variable of the FOR pattern",
-                v.span,
-            ));
-        }
-        self.expect(".")?;
-        self.name()
+                sp(v.name.span),
+            )),
+            other => Err(ext_schema(other.span())),
+        },
+        other => Err(ext_schema(other.span())),
     }
 }
 
-fn schema(text: &str) -> R<Schema> {
-    let toks = tokens(text);
-    let end = Span::new(text.len(), text.len());
-    let span = match (toks.first(), toks.last()) {
-        (Some(a), Some(b)) => Span::new(a.span.start, b.span.end),
-        _ => end,
-    };
-    let mut c = Cursor {
-        toks: &toks,
-        at: 0,
-        end,
-    };
-    if c.eat("DROP") {
-        let constraint = if c.eat("INDEX") {
-            false
-        } else if c.eat("CONSTRAINT") {
-            true
-        } else {
-            return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
-        };
-        if c.peek().is_some_and(|t| t.is("$")) {
-            return Err(Refusal::Feature(
-                "schema.drop.own",
-                c.here(),
-                Some(NAME_FIX),
-            ));
+/// A literal value of `OPTIONS`: an integer, a string, or a boolean.
+fn schema_value(e: &de::Expression, row: &'static str) -> R<SchemaValue> {
+    match e {
+        de::Expression::Literal(de::Literal::Number {
+            value: de::NumberLiteral::Integer(i),
+            ..
+        }) => Ok(SchemaValue::Integer(*i)),
+        de::Expression::Literal(de::Literal::String(s)) => Ok(SchemaValue::String(s.value.clone())),
+        de::Expression::Literal(de::Literal::Boolean { value, .. }) => {
+            Ok(SchemaValue::Boolean(*value))
         }
-        let name = c.name()?;
-        let if_exists = c.eat("IF");
-        if if_exists {
-            c.expect("EXISTS")?;
-        }
-        if c.peek().is_some() {
-            return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
-        }
-        return Ok(Schema {
-            kind: if constraint {
-                SchemaKind::DropConstraint { if_exists }
-            } else {
-                SchemaKind::DropIndex { if_exists }
-            },
-            name: Some(name.clone()),
-            target: SchemaTarget::Label(name),
-            properties: Vec::new(),
-            options: Vec::new(),
-            span,
-        });
+        other => Err(Refusal::Feature(row, sp(other.span()), Some(OPTION_FIX))),
     }
-    c.expect("CREATE")?;
-    let kind_word = c.here();
-    let search_kind = if c.eat("FULLTEXT") {
-        Some(SchemaKind::FullText)
-    } else if c.eat("VECTOR") {
-        Some(SchemaKind::Vector)
-    } else {
-        None
+}
+
+/// The entries of `OPTIONS {indexConfig: {...}}`, keys as written; `indexProvider` is read and
+/// ignored, and any other key is refused.
+fn schema_options(options: &de::Expression, row: &'static str) -> R<Vec<(Name, SchemaValue)>> {
+    let de::Expression::Literal(de::Literal::Map(map)) = options else {
+        return Err(ext_schema(options.span()));
     };
-    for (word, id, fix) in [
-        (
-            "TEXT",
-            "ext.schema",
-            "SQLite has one index kind; send CREATE INDEX (a range index)",
-        ),
-        (
-            "POINT",
-            "ext.schema",
-            "point values are later; send CREATE INDEX on other properties",
-        ),
-        (
-            "LOOKUP",
-            "ext.schema",
-            "label and type lookups need no index here: a label is a table",
-        ),
-    ] {
-        if c.eat(word) {
-            return Err(Refusal::Feature(id, kind_word, Some(fix)));
-        }
-    }
-    if search_kind.is_none() {
-        c.eat("RANGE");
-    }
-    let kind = if c.eat("INDEX") {
-        search_kind.unwrap_or(SchemaKind::Index)
-    } else if search_kind.is_none() && c.eat("CONSTRAINT") {
-        SchemaKind::Unique
-    } else {
-        return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
-    };
-    let row = match kind {
-        SchemaKind::Index => "schema.index.create",
-        SchemaKind::Unique => "schema.constraint.unique",
-        _ => "schema.index.vector_fulltext",
-    };
-    if c.peek().is_some_and(|t| t.is("$")) {
-        return Err(Refusal::Feature(row, c.here(), Some(NAME_FIX)));
-    }
-    let name = match c.peek() {
-        Some(t) if t.is("IF") || t.is("FOR") || t.is("ON") => None,
-        _ => Some(c.name()?),
-    };
-    let if_not_exists = c.eat("IF");
-    if if_not_exists {
-        c.expect("NOT")?;
-        c.expect("EXISTS")?;
-    }
-    if c.peek().is_some_and(|t| t.is("ON")) && kind == SchemaKind::Unique {
-        return Err(Refusal::NotOpenCypher(
-            "CREATE CONSTRAINT ... ON ... ASSERT is the Neo4j 4 form; write FOR ... REQUIRE",
-            c.here(),
-        ));
-    }
-    if !if_not_exists {
-        return Err(Refusal::Feature(
-            row,
-            span,
-            Some(
-                "add IF NOT EXISTS: without it Neo4j's error depends on what exists already, \
-                 which compile() cannot see",
-            ),
-        ));
-    }
-    c.expect("FOR")?;
-    c.expect("(")?;
-    let (var, target) = if c.eat(")") {
-        // ()-[r:TYPE]-() with any arrow heads
-        while !c.eat("[") {
-            if c.peek().is_none() {
-                return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
-            }
-            c.at += 1;
-        }
-        let var = c.name()?;
-        c.expect(":")?;
-        let t = c.name()?;
-        c.expect("]")?;
-        while !c.eat("(") {
-            if c.peek().is_none() {
-                return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
-            }
-            c.at += 1;
-        }
-        c.expect(")")?;
-        (var, SchemaTarget::RelationshipType(t))
-    } else {
-        let var = c.name()?;
-        c.expect(":")?;
-        let l = c.name()?;
-        c.expect(")")?;
-        (var, SchemaTarget::Label(l))
-    };
-    let mut properties = Vec::new();
-    match kind {
-        SchemaKind::Index => {
-            c.expect("ON")?;
-            c.expect("(")?;
-            loop {
-                properties.push(c.property(&var)?);
-                if !c.eat(",") {
-                    break;
+    let mut out = Vec::new();
+    for (key, value) in &map.entries {
+        match key.name.name.as_str() {
+            "indexConfig" => {
+                let de::Expression::Literal(de::Literal::Map(config)) = value else {
+                    return Err(ext_schema(value.span()));
+                };
+                for (k, v) in &config.entries {
+                    out.push((name(&k.name), schema_value(v, row)?));
                 }
             }
-            c.expect(")")?;
-        }
-        SchemaKind::Unique => {
-            c.expect("REQUIRE")?;
-            if c.eat("(") {
-                loop {
-                    properties.push(c.property(&var)?);
-                    if !c.eat(",") {
-                        break;
-                    }
-                }
-                c.expect(")")?;
-            } else {
-                properties.push(c.property(&var)?);
+            // the version of Neo4j's index; SQLite has one kind of each
+            "indexProvider" => {
+                schema_value(value, row)?;
             }
-            c.expect("IS")?;
-            let _ = c.eat("NODE") || c.eat("REL") || c.eat("RELATIONSHIP");
-            if !c.eat("UNIQUE") {
+            _ => {
+                return Err(Refusal::Feature(
+                    row,
+                    sp(key.name.span),
+                    Some(
+                        "OPTIONS reads indexConfig (and ignores indexProvider); send the command without the rest",
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn schema_target(p: &dsc::SchemaPattern) -> R<(String, SchemaTarget)> {
+    let [label] = p.labels.as_slice() else {
+        return Err(ext_schema(p.span));
+    };
+    let var = p.variable.name.name.clone();
+    Ok(match p.entity {
+        dsc::SchemaEntity::Node => (var, SchemaTarget::Label(name(label))),
+        dsc::SchemaEntity::Relationship => (var, SchemaTarget::RelationshipType(name(label))),
+    })
+}
+
+/// The word after `CREATE`, which the tree does not keep a span for.
+fn word_after_create(text: &str, span: decypher::Span) -> Span {
+    let from = span.start.min(text.len());
+    let rest = &text[from..];
+    let create = rest
+        .to_ascii_uppercase()
+        .find("CREATE")
+        .map_or(0, |i| i + 6);
+    let skipped = rest[create..].len() - rest[create..].trim_start().len();
+    let start = from + create + skipped;
+    let len = text[start..]
+        .find(|c: char| c.is_whitespace())
+        .unwrap_or(text.len() - start);
+    Span::new(start, start + len)
+}
+
+fn schema_command(text: &str, cmd: &dsc::SchemaCommand) -> R<Schema> {
+    match cmd {
+        dsc::SchemaCommand::DropIndex(d) => schema_drop(false, d.if_exists, &d.name, d.span),
+        dsc::SchemaCommand::DropConstraint(d) => schema_drop(true, d.if_exists, &d.name, d.span),
+        dsc::SchemaCommand::CreateIndex(c) => {
+            use dsc::IndexKind as K;
+            let kind = match c.kind {
+                Some(K::Fulltext) => SchemaKind::FullText,
+                Some(K::Vector) => SchemaKind::Vector,
+                None | Some(K::Range) => SchemaKind::Index,
+                Some(other) => {
+                    let (id, fix) = match other {
+                        K::Text => (
+                            "ext.schema",
+                            "SQLite has one index kind; send CREATE INDEX (a range index)",
+                        ),
+                        K::Point => (
+                            "ext.schema",
+                            "point values are later; send CREATE INDEX on other properties",
+                        ),
+                        K::Lookup => (
+                            "ext.schema",
+                            "label and type lookups need no index here: a label is a table",
+                        ),
+                        _ => ("ext.schema", SCHEMA_FIX.unwrap_or_default()),
+                    };
+                    return Err(Refusal::Feature(
+                        id,
+                        word_after_create(text, c.span),
+                        Some(fix),
+                    ));
+                }
+            };
+            let row = match kind {
+                SchemaKind::Index => "schema.index.create",
+                _ => "schema.index.vector_fulltext",
+            };
+            let (var, target) = schema_target(&c.pattern)?;
+            schema_create(
+                kind,
+                row,
+                c.name.as_ref(),
+                c.if_not_exists,
+                (&var, target),
+                &c.properties,
+                c.options.as_ref(),
+                c.span,
+            )
+        }
+        dsc::SchemaCommand::CreateConstraint(c) => {
+            let row = "schema.constraint.unique";
+            if !matches!(c.kind, dsc::ConstraintKind::Unique { .. }) {
                 return Err(Refusal::Feature(
                     "ext.schema",
-                    c.here(),
+                    sp(c.span),
                     Some(
                         "only uniqueness constraints are built; keep NOT NULL, keys and types \
                          in the table definition",
                     ),
                 ));
             }
+            let (var, target) = schema_target(&c.pattern)?;
+            schema_create(
+                SchemaKind::Unique,
+                row,
+                c.name.as_ref(),
+                c.if_not_exists,
+                (&var, target),
+                &c.properties,
+                c.options.as_ref(),
+                c.span,
+            )
         }
-        SchemaKind::FullText => {
-            c.expect("ON")?;
-            c.expect("EACH")?;
-            c.expect("[")?;
-            loop {
-                properties.push(c.property(&var)?);
-                if !c.eat(",") {
-                    break;
-                }
-            }
-            c.expect("]")?;
-        }
-        SchemaKind::Vector => {
-            c.expect("ON")?;
-            if c.eat("(") {
-                properties.push(c.property(&var)?);
-                c.expect(")")?;
-            } else {
-                properties.push(c.property(&var)?);
-            }
-        }
-        SchemaKind::DropIndex { .. } | SchemaKind::DropConstraint { .. } => {
-            unreachable!("a DROP returned above")
-        }
+        dsc::SchemaCommand::Administration(a) => Err(ext_schema(a.span)),
     }
-    let mut options = Vec::new();
-    if c.peek().is_some_and(|t| t.is("OPTIONS")) {
-        if !matches!(kind, SchemaKind::FullText | SchemaKind::Vector) {
+}
+
+fn schema_drop(
+    constraint: bool,
+    if_exists: bool,
+    n: &dsc::CommandName,
+    span: decypher::Span,
+) -> R<Schema> {
+    let name = match n {
+        dsc::CommandName::Name(n) => name(n),
+        dsc::CommandName::Parameter(p) => {
+            return Err(Refusal::Feature(
+                "schema.drop.own",
+                sp(p.span),
+                Some(NAME_FIX),
+            ));
+        }
+    };
+    Ok(Schema {
+        kind: if constraint {
+            SchemaKind::DropConstraint { if_exists }
+        } else {
+            SchemaKind::DropIndex { if_exists }
+        },
+        name: Some(name.clone()),
+        target: SchemaTarget::Label(name),
+        properties: Vec::new(),
+        options: Vec::new(),
+        span: sp(span),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn schema_create(
+    kind: SchemaKind,
+    row: &'static str,
+    command_name: Option<&dsc::CommandName>,
+    if_not_exists: bool,
+    (var, target): (&str, SchemaTarget),
+    properties: &[de::Expression],
+    options: Option<&de::Expression>,
+    span: decypher::Span,
+) -> R<Schema> {
+    let name = match command_name {
+        None => None,
+        Some(dsc::CommandName::Name(n)) => Some(name(n)),
+        Some(dsc::CommandName::Parameter(p)) => {
+            return Err(Refusal::Feature(row, sp(p.span), Some(NAME_FIX)));
+        }
+    };
+    if !if_not_exists {
+        return Err(Refusal::Feature(
+            row,
+            sp(span),
+            Some(
+                "add IF NOT EXISTS: without it Neo4j's error depends on what exists already, \
+                 which compile() cannot see",
+            ),
+        ));
+    }
+    let properties = properties
+        .iter()
+        .map(|e| schema_property(e, var))
+        .collect::<R<Vec<_>>>()?;
+    // a vector index covers one property
+    if kind == SchemaKind::Vector && properties.len() != 1 {
+        return Err(ext_schema(span));
+    }
+    let options = match options {
+        None => Vec::new(),
+        Some(_) if !matches!(kind, SchemaKind::FullText | SchemaKind::Vector) => {
             return Err(Refusal::Feature(
                 row,
-                c.here(),
+                sp(span),
                 Some("OPTIONS are not built; send the command without them"),
             ));
         }
-        c.at += 1;
-        c.expect("{")?;
-        if !c.eat("}") {
-            loop {
-                let key = c.name()?;
-                c.expect(":")?;
-                if key.text == "indexConfig" {
-                    c.expect("{")?;
-                    if !c.eat("}") {
-                        loop {
-                            let k = c.name()?;
-                            c.expect(":")?;
-                            options.push((k, c.value(row)?));
-                            if !c.eat(",") {
-                                break;
-                            }
-                        }
-                        c.expect("}")?;
-                    }
-                } else if key.text == "indexProvider" {
-                    // the version of Neo4j's index; SQLite has one kind of each
-                    c.value(row)?;
-                } else {
-                    return Err(Refusal::Feature(
-                        row,
-                        key.span,
-                        Some(
-                            "OPTIONS reads indexConfig (and ignores indexProvider); send the command without the rest",
-                        ),
-                    ));
-                }
-                if !c.eat(",") {
-                    break;
-                }
-            }
-            c.expect("}")?;
-        }
-    }
-    if c.peek().is_some() {
-        return Err(Refusal::Feature("ext.schema", c.here(), SCHEMA_FIX));
-    }
+        Some(o) => schema_options(o, row)?,
+    };
     Ok(Schema {
         kind,
         name,
         target,
         properties,
         options,
-        span,
+        span: sp(span),
     })
 }
 

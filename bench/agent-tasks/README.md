@@ -15,7 +15,7 @@
 | `run_humemdb.py` | runs model-written statements through the installed HumemDB package |
 | `ask_model.py` | asks a model for the statements, one first try per task, and counts the cost; the first run is [pre-registered](preregistration-2026-12-03.md) |
 | `make_heldout.py`, `heldout/` | the held-out set, written by a model that saw neither the code nor the first 100 tasks; use it with `AGENT_TASKS_SET=heldout` ([how it was made](heldout/README.md), [pre-registration](heldout/preregistration.md)) |
-| `gate.sh`, `estimate.py` | the tasks gate in one command (`gate.sh WHEEL COMMIT OUTDIR`: Sonnet 5.5 at high effort, cached documentation, the prose rule, three runs on both sets, the checkers) and the cost estimate it takes its limits from; the [pre-registration of the run on `4fbd1c1`](preregistration-gate-0.2.0.dev0.md) |
+| `gate.sh`, `estimate.py` | the tasks gate in one command (`gate.sh WHEEL COMMIT OUTDIR`: Sonnet 5.5 at high effort, cached documentation, the prose rule, three runs on both sets, the checkers) and the cost estimate it takes its limits from; the pre-registrations of the runs on `4fbd1c1` ([0.2.0.dev0](preregistration-gate-0.2.0.dev0.md)) and `34595a3` ([0.2.0](preregistration-gate-0.2.0.md)) |
 | `run_neo4j.py` | checks the reference Cypher on Neo4j, and runs model-written Cypher there; it wipes that database |
 | `score.py`, `common.py` | the verdicts and the comparison rules |
 

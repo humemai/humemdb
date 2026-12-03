@@ -61,6 +61,10 @@ struct State {
     ops: u64,
     cut_at: Option<u64>,
     failed: u64,
+    /// Reads of watched files since `arm`, and the read errors to inject (`fail_reads`).
+    reads: u64,
+    fail_reads: Option<(u64, u64)>,
+    reads_failed: u64,
     /// An error and not a cut: the operations from the `at`th on, `count` of them, fail with an
     /// I/O error, and the process lives on. `partial`: a write that fails has written its first
     /// half.
@@ -160,6 +164,23 @@ pub fn fail(at: u64, count: u64, partial: bool) {
     if let Some(st) = state().as_mut() {
         st.fail = Some(Fail { at, count, partial });
     }
+}
+
+/// Make the `count` reads of watched files from the `at`th on (since [`arm`]) fail with an I/O
+/// error. Reads are counted apart from the writes, syncs, and truncations that [`fail`] and the
+/// cut count.
+pub fn fail_reads(at: u64, count: u64) {
+    install();
+    if let Some(st) = state().as_mut() {
+        st.fail_reads = Some((at, count));
+    }
+}
+
+/// Reads of watched files since [`arm`], and how many of them failed by [`fail_reads`].
+pub fn reads() -> (u64, u64) {
+    state()
+        .as_ref()
+        .map_or((0, 0), |s| (s.reads, s.reads_failed))
 }
 
 /// Operations that failed so far, by [`fail`].
@@ -493,7 +514,22 @@ unsafe extern "C" fn f_read(
     n: c_int,
     off: i64,
 ) -> c_int {
-    unsafe { (rm(f).xRead.unwrap())(real(f), buf, n, off) }
+    unsafe {
+        if watched(f).is_some()
+            && let Some(st) = state().as_mut()
+            && !st.dead
+        {
+            st.reads += 1;
+            if let Some((at, count)) = st.fail_reads
+                && st.reads >= at
+                && st.reads < at + count
+            {
+                st.reads_failed += 1;
+                return ffi::SQLITE_IOERR_READ;
+            }
+        }
+        (rm(f).xRead.unwrap())(real(f), buf, n, off)
+    }
 }
 
 /// The size of the file now, through the default VFS.

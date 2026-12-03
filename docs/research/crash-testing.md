@@ -118,6 +118,8 @@ The same shim can fail an operation and let the process live (`cut::fail`): from
 
 Result, 2026-12-03: 3 seeds of 2,000 runs, each with an error somewhere in 20 commits (10,798 commits or checkpoints reported failed, 3,000 runs followed by a power cut), 0 broken invariants. 0 bugs found. The test is `bench/crash/tests/errors.rs`; the nightly job runs it with the power cuts.
 
+Read errors are the other half: `bench/crash/tests/reads.rs` makes each read of the database file or the log fail in turn (1, or 4 in a row), while a fresh `Database` opens the file and answers nine queries (SQL, Cypher, full-text search through the FTS5 table and through `db.index.fulltext.queryNodes`, vector search through `vec1` and through `db.index.vector.queryNodes`). Each answer must be an error or exactly the answer of the run without a fault, so that an empty result for a read that failed would show. A fresh handle on this file makes 41 reads (after 1,500 commits); every one failed in turn gave an error to some caller (41 errors at width 1, 135 at width 4), the other answers matched (288 and 194), and 0 were wrong. 0 bugs found.
+
 ## Not done yet
 
 - **Named points inside the crate.** `write.after_commit` as the crate sees it (after `COMMIT`, before `transaction` returns) and `checkpoint.mid` are reached by timing only (`kill.commit` and `kill.checkpoint` above). A build-time feature of `humemdb` that aborts at a named point, as planned, would make them exact.

@@ -211,6 +211,8 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
             DataError::new_err(message)
         }
         E::Statement { .. } => ProgrammingError::new_err(message),
+        // a result of more than 4 GiB of text (#331): the fix is in the message
+        E::ResultTooLarge(_) => DataError::new_err(message),
         // a block whose transaction SQLite rolled back by itself (#175)
         // and a wait for the writer that a block held for too long
         E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) => {

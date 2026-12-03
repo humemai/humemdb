@@ -1,0 +1,47 @@
+# cargo-deny for humemdb (.github/workflows/security.yml runs it weekly and on a pull request that
+# changes Cargo.lock or this file; docs/components.md says what to do with a finding).
+#
+#   cargo deny check advisories licenses bans sources
+
+[graph]
+# every feature of every crate, so that the optional ones (Arrow, the Python binding) are checked too
+all-features = true
+
+[advisories]
+# a security advisory or an unmaintained crate (RustSec) on anything in Cargo.lock fails the check,
+# and so does a yanked version. An advisory that does not apply is named here with the reason,
+# `{ id = "RUSTSEC-0000-0000", reason = "..." }`, and removed when the crate moves on.
+yanked = "deny"
+unmaintained = "workspace"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and has no fixed version; arrow-array needs it, and humemdb-python reads Arrow dates and datetimes with it (src/arrow.rs). It moves when arrow drops it, or when that file moves to jiff or time" },
+]
+
+[licenses]
+# what the crates in the lock file are under, and nothing else: a new crate under another licence
+# fails until a person reads it and adds the licence here. `A OR B` passes when either is listed
+# (decypher is EUPL-1.2 OR MIT OR Apache-2.0, r-efi has LGPL-2.1-or-later as a third choice).
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+# two versions of one crate (syn 2 and 3, hashbrown 0.14 and 0.17) are only a warning: they follow
+# from what the exact pins of Cargo.toml allow, and a person looks at them when one grows
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

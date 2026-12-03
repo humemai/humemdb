@@ -1,7 +1,8 @@
 name: crash
 
 # The long crash run of #18 (docs/research/crash-testing.md): a release build of the harness in
-# bench/crash and 3000 SIGKILLs with a new seed each night, the seed in the report. The short
+# bench/crash and 3000 SIGKILLs with a new seed each night, the seed in the report, then 3000
+# power cuts (the test `power` of the same crate, #158) with the clock as the seed. The short
 # run with a fixed seed is a test of `cargo test --workspace` in ci.yml. The schedule runs in
 # humemai/humemdb only; anyone can run it by hand (workflow_dispatch) with another count or seed.
 # A failing run keeps its directory (the database, the side log, the worker's last error) as an
@@ -54,4 +55,20 @@ jobs:
         with:
           name: crash-run
           path: ${{ runner.temp }}/crash
+          if-no-files-found: ignore
+      - name: Power cuts and check
+        env:
+          CUTS: ${{ inputs.kills || '3000' }}
+          SEED: ${{ inputs.seed }}
+          TMPDIR: ${{ runner.temp }}/power
+        run: |
+          mkdir -p "$TMPDIR"
+          seed="${SEED:-$(date +%s)}"
+          echo "power cuts: $CUTS, seed $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+          HUMEMDB_POWER_CUTS="$CUTS" HUMEMDB_POWER_SEED="$seed" cargo test --release --locked -p humemdb-crash --test power -- --nocapture --test-threads 1 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: power-run
+          path: ${{ runner.temp }}/power
           if-no-files-found: ignore

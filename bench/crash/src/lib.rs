@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use humemdb::{Database, Value};
 
+pub mod cut;
+
 /// The database file in the run's directory.
 pub const FILE: &str = "crash.db";
 /// The side log of acknowledged commits: one number per line, appended after `Ok`.
@@ -251,7 +253,13 @@ pub struct WorkerArgs {
     pub max: i64,
 }
 
+/// Silence the markers: a worker run inside a test process has no driver reading them.
+pub static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn mark(line: &str) {
+    if QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mut out = std::io::stdout().lock();
     // the driver gone: nothing is watching, stop
     if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
@@ -721,7 +729,7 @@ impl Report {
 }
 
 /// The last acknowledged commit in the side log; a line without its newline does not count.
-fn last_ack(dir: &Path) -> Result<i64, String> {
+pub fn last_ack(dir: &Path) -> Result<i64, String> {
     let text = match fs::read_to_string(dir.join(ACKS)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),

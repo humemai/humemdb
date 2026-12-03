@@ -35,7 +35,7 @@ mkdir -p "$out"
 uv run --no-project --python 3.12 --with "$wheel" python -c "import humemdb; print('wheel', humemdb.__version__)"
 
 docker rm -f agent-tasks-gate >/dev/null 2>&1 || true
-docker run -d --rm --name agent-tasks-gate --memory 3g -p 127.0.0.1:7687:7687 \
+docker run -d --rm --name agent-tasks-gate --memory 3g --cpus "${NEO4J_CPUS:-2}" -p 127.0.0.1:7687:7687 \
   -e NEO4J_AUTH="neo4j/$password" "$image" >/dev/null
 trap 'docker stop agent-tasks-gate >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 1 90); do

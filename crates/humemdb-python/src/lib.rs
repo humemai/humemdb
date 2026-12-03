@@ -1787,7 +1787,7 @@ impl CypherResult {
 
     /// How the text of column `i` reads, and how the text items of a list in it read.
     fn hint_at(&self, i: usize) -> (Hint, Hint) {
-        match self.rows.types.get(i) {
+        match self.rows.types().get(i) {
             Some(Type::List(item)) => (Hint::Text, hint(item)),
             Some(t) => (hint(t), Hint::Text),
             None => (Hint::Text, Hint::Text),
@@ -1937,7 +1937,7 @@ impl CypherResult {
         let _ = requested_schema;
         let rows = &self.rows;
         let table = py
-            .detach(|| arrow::cypher(&self.keys, &rows.types, rows))
+            .detach(|| arrow::cypher(&self.keys, rows.types(), rows))
             .map_err(|e| InternalError::new_err(e.to_string()))?;
         arrow::capsule(py, table)
     }

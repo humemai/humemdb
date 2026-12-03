@@ -559,6 +559,34 @@ fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
     }
 }
 
+/// Keeps the cyclic garbage collector off while a result is turned into Python objects, and puts
+/// it back as it was. The collector counts the containers (tuples, lists, dicts) that a call
+/// makes and runs after every few thousand, each run walking the ones made so far; a result of a
+/// few hundred thousand rows made that cost an eighth of the instructions of the whole read, for
+/// objects that hold no cycle (#347). The count stays, so the first allocation after the guard
+/// runs one collection of what was made.
+struct GcPause {
+    was_on: bool,
+}
+
+impl GcPause {
+    fn new(_py: Python<'_>) -> GcPause {
+        // SAFETY: the `Python` token says the thread holds the GIL, which these two calls need;
+        // they flip a flag of the interpreter and return the state it had
+        let was_on = unsafe { pyo3::ffi::PyGC_Disable() } != 0;
+        GcPause { was_on }
+    }
+}
+
+impl Drop for GcPause {
+    fn drop(&mut self) {
+        if self.was_on {
+            // SAFETY: the guard lives inside one call that holds the GIL, see `new`
+            unsafe { pyo3::ffi::PyGC_Enable() };
+        }
+    }
+}
+
 /// How a text value of a Cypher column reads: as text, a date, or a datetime.
 #[derive(Clone, Copy, PartialEq)]
 enum Hint {
@@ -1757,13 +1785,13 @@ impl CypherResult {
         self.records.get_or_try_init(py, || self.build(py))
     }
 
-    /// How the text of each column reads, and how the text items of a list in it read.
-    fn hints(&self) -> Vec<(Hint, Hint)> {
-        self.rows
-            .types
-            .iter()
-            .map(|t| (hint(t), hint(&t.element())))
-            .collect()
+    /// How the text of column `i` reads, and how the text items of a list in it read.
+    fn hint_at(&self, i: usize) -> (Hint, Hint) {
+        match self.rows.types.get(i) {
+            Some(Type::List(item)) => (Hint::Text, hint(item)),
+            Some(t) => (hint(t), Hint::Text),
+            None => (Hint::Text, Hint::Text),
+        }
     }
 
     /// The Python strings of the column names, made once for a call of `data()`: the records
@@ -1778,26 +1806,33 @@ impl CypherResult {
         )
     }
 
-    fn build(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
-        let rows = &self.rows;
-        let hints = self.hints();
-        let keys = &self.keys;
-        let mut records = Vec::with_capacity(rows.len());
-        let mut strings = Keys::default();
-        for row in rows.iter() {
-            let items = row
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
-                    to_py_cell(py, v, h, each, &mut strings)
-                })
-                .collect::<PyResult<Vec<_>>>()?;
-            let record = Record {
-                keys: keys.clone(),
+    /// The record of row `at`, its values made with `strings` for the keys of maps.
+    fn record(&self, py: Python<'_>, at: usize, strings: &mut Keys) -> PyResult<Py<Record>> {
+        let items = self
+            .rows
+            .row(at)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let (h, each) = self.hint_at(i);
+                to_py_cell(py, v, h, each, strings)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Py::new(
+            py,
+            Record {
+                keys: self.keys.clone(),
                 values: PyTuple::new(py, items)?.unbind(),
-            };
-            records.push(Py::new(py, record)?);
+            },
+        )
+    }
+
+    fn build(&self, py: Python<'_>) -> PyResult<Vec<Py<Record>>> {
+        let _gc = GcPause::new(py);
+        let mut records = Vec::with_capacity(self.rows.len());
+        let mut strings = Keys::default();
+        for at in 0..self.rows.len() {
+            records.push(self.record(py, at, &mut strings)?);
         }
         Ok(records)
     }
@@ -1826,12 +1861,12 @@ impl CypherResult {
             }
             return Ok(out);
         }
-        let hints = self.hints();
+        let _gc = GcPause::new(py);
         let mut strings = Keys::default();
         for row in self.rows.iter() {
             let dict = PyDict::new(py);
             for (i, v) in row.iter().enumerate() {
-                let (h, each) = hints.get(i).copied().unwrap_or((Hint::Text, Hint::Text));
+                let (h, each) = self.hint_at(i);
                 dict.set_item(
                     key_objects[i].bind(py),
                     to_py_cell(py, v, h, each, &mut strings)?,

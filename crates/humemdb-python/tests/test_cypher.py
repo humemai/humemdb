@@ -1,4 +1,5 @@
 import datetime
+import gc
 import sys
 import uuid
 import warnings
@@ -574,3 +575,37 @@ def test_parameters_come_from_the_dict_and_the_keywords_and_names_are_strings(pe
         people.cypher(query, {1: 30})
     with pytest.raises(humemdb.ProgrammingError, match="parameter names are strings"):
         people.explain(query, {None: 30})
+
+
+def test_building_the_records_does_not_run_the_garbage_collector_and_leaves_it_as_it_was(people):
+    """The collector is off while a result becomes Python objects, and back as the caller had it (#347).
+
+    On Python 3.11 a result of 30,000 rows made the collector walk the new tuples 85 times, one
+    run for every 700 containers; on 3.14 it makes one walk of all of them. The tuples hold
+    no cycle, and the walks were an eighth of the instructions of the read.
+    """
+    people.executemany(
+        "INSERT INTO person VALUES (?, ?, ?, ?)", ((i, f"p{i}", i % 90, 1) for i in range(3, 30003))
+    )
+
+    def collections():
+        return sum(s["collections"] for s in gc.get_stats())
+
+    query = "MATCH (p:person) RETURN p.id, p.name, p.age"
+    try:
+        for state in (True, False):
+            gc.enable() if state else gc.disable()
+            result = people.cypher(query)
+            gc.collect()
+            before = collections()
+            records = result.records
+            assert len(records) == 30002 and records[5].data() == {"p.id": 6, "p.name": "p6", "p.age": 6}
+            assert gc.isenabled() is state
+            # the collector is back after the build, and the containers that were counted may ask
+            # for one run of it
+            assert collections() - before <= 1, "the collector ran while the records were built"
+            before = collections()
+            assert len(people.cypher(query).data()) == 30002 and gc.isenabled() is state
+            assert collections() - before <= 1, "the collector ran while the dicts were built"
+    finally:
+        gc.enable()

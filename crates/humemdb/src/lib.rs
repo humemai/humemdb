@@ -1550,6 +1550,10 @@ struct Connection {
     /// The text of the last program-cache key made here, kept so that a call makes its key in
     /// memory that is already there (#347).
     key_buf: RefCell<String>,
+    /// The statement that the last `Step::Query` of `run` used: what [`statements::Statements::mark`]
+    /// had written down for it, and its count of times SQLite prepared it again, read after the
+    /// rows were read (#347).
+    last_query: Cell<Option<(Option<statements::Checked>, i32)>>,
 }
 
 /// The most statements that a connection keeps prepared: the size of the cache of Python's
@@ -1735,6 +1739,7 @@ impl Connection {
             foreign_keys: Cell::new(true),
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
+            last_query: Cell::new(None),
         })
     }
 
@@ -2021,15 +2026,39 @@ impl Connection {
         };
         let one_read = program.access == Access::ReadOnly
             && matches!(program.steps.as_slice(), [Step::Query { .. }]);
+        self.last_query.set(None);
         let rows = if one_read {
             self.run(&program, params).ok()
         } else {
             None
         };
-        if let Some(rows) = rows
-            && self.mapping_version().is_ok_and(|now| now == version)
-        {
-            return Ok(Some(rows));
+        if let Some(rows) = rows {
+            let last = self.last_query.take();
+            // The statement itself says that the schema did not change. SQLite compares the
+            // schema cookie it was prepared under with the file's when a run starts, and
+            // prepares it again, counting that, when they differ. The statement was checked
+            // against this program's version (below) when it was marked, and the count has not
+            // moved since, so this run had that cookie: the version of the program. The
+            // `foreign_keys` setting is the other part of the version, and is a cell.
+            if let Some((Some(checked), count)) = last
+                && checked.schema == version.schema
+                && checked.reprepares == count
+                && self.foreign_keys.get() == version.foreign_keys
+            {
+                return Ok(Some(rows));
+            }
+            // Not marked, or not under this version: read the cookie, as the first run of a
+            // statement and the first after a change of schema do. The cookie never goes down
+            // outside a transaction, and the program was compiled under `version`, so a cookie
+            // that is `version` now is the one the run had; then the statement is marked.
+            if self.mapping_version().is_ok_and(|now| now == version) {
+                if let (Some(Step::Query { sql, .. }), Some((_, count))) =
+                    (program.steps.first(), last)
+                {
+                    self.statements.mark(&self.conn, sql, version.schema, count);
+                }
+                return Ok(Some(rows));
+            }
         }
         lock(&sh.programs).retract_fast_hit();
         Ok(None)
@@ -2517,6 +2546,11 @@ impl Connection {
                         }
                         rows.end_row()?;
                     }
+                    drop(found);
+                    self.last_query.set(Some((
+                        st.checked(),
+                        st.get_status(rusqlite::StatementStatus::RePrepare),
+                    )));
                 }
                 Step::Create(create) => {
                     let done =

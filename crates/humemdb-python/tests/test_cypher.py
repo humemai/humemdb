@@ -609,3 +609,29 @@ def test_building_the_records_does_not_run_the_garbage_collector_and_leaves_it_a
             assert collections() - before <= 1, "the collector ran while the dicts were built"
     finally:
         gc.enable()
+
+
+def test_a_cached_read_sees_a_schema_change_made_by_another_process(tmp_path):
+    """The cached read does not read the schema cookie each call: SQLite's own check must show it (#347)."""
+    import subprocess
+
+    path = tmp_path / "cached.db"
+    c = humemdb.connect(str(path))
+    try:
+        c.executescript(
+            "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO person VALUES (1, 'Ada');"
+        )
+        query = "MATCH (p:person) WHERE p.id = $id RETURN p.age AS age"
+        for _ in range(4):
+            assert c.cypher(query, id=1).single()["age"] is None
+        # a column that the compiled program did not have: its SQL still runs, and says null
+        script = (
+            "import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); "
+            "d.execute('ALTER TABLE person ADD COLUMN age INTEGER'); "
+            "d.execute('UPDATE person SET age = 36 WHERE id = 1'); d.commit(); d.close()"
+        )
+        subprocess.run([sys.executable, "-I", "-c", script, str(path)], check=True)
+        for _ in range(3):
+            assert c.cypher(query, id=1).single()["age"] == 36
+    finally:
+        c.close()

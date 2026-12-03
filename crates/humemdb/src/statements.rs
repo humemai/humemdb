@@ -64,6 +64,18 @@ impl Hasher for Fx {
     }
 }
 
+/// What a caller found out about a statement and wrote down with [`Statements::mark`]: the
+/// statement was prepared (or prepared again by SQLite) when the schema cookie of the database
+/// was `schema`, and had been prepared again `reprepares` times then, by SQLite's own counter.
+/// SQLite compares the cookie of the statement with the file's at the start of every run and
+/// prepares the statement again when they differ, so a run that ends with the same count ran
+/// under the cookie `schema`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub(crate) schema: i64,
+    pub(crate) reprepares: i32,
+}
+
 /// One text and its statement. The statement is `None` while it is lent.
 struct Slot {
     key: Box<str>,
@@ -72,6 +84,12 @@ struct Slot {
     /// count of times SQLite prepared the statement again when they were read. Taken out while
     /// the statement is lent.
     columns: Option<(i32, Arc<[String]>)>,
+    /// See [`Checked`]; gone with the slot, so a statement that is prepared anew has none.
+    checked: Option<Checked>,
+    /// Whether the statement reads a table, which makes SQLite compare the schema cookie when
+    /// it runs (a statement over no table, such as `SELECT NULL WHERE 0`, does not). Found
+    /// once, by `EXPLAIN`, the first time the text is marked.
+    reads_a_table: Option<bool>,
 }
 
 /// The slots, and which text is in which: a text is found with one hash, and a statement that
@@ -149,6 +167,8 @@ pub(crate) struct Held<'c> {
     keep: bool,
     /// The slot's names of the columns while this is lent, see [`Slot`].
     columns: Option<(i32, Arc<[String]>)>,
+    /// What the slot had written down when this was lent.
+    checked: Option<Checked>,
 }
 
 enum Origin {
@@ -193,6 +213,7 @@ impl Statements {
                 st: Some(st),
                 keep: true,
                 columns: slot.columns.take(),
+                checked: slot.checked,
             });
         }
         drop(inner);
@@ -207,7 +228,31 @@ impl Statements {
             st: Some(st),
             keep: true,
             columns: None,
+            checked: None,
         })
+    }
+
+    /// Write down for the statement of `sql`, when it is held and not lent, that a run which
+    /// ended with `reprepares` ran under the schema cookie `schema`, which the caller has
+    /// checked. Nothing is written for a statement that reads no table: SQLite does not compare
+    /// the cookie for it, so a later run would say nothing.
+    pub(crate) fn mark(&self, conn: &Connection, sql: &str, schema: i64, reprepares: i32) {
+        let mut inner = self.inner.borrow_mut();
+        let Some(&i) = inner.index.get(sql) else {
+            return;
+        };
+        let Some(slot) = &mut inner.slots[i] else {
+            return;
+        };
+        if slot.st.is_none() {
+            return;
+        }
+        let reads = *slot
+            .reads_a_table
+            .get_or_insert_with(|| reads_a_table(conn, sql));
+        if reads {
+            slot.checked = Some(Checked { schema, reprepares });
+        }
     }
 
     /// The statements held now (not the ones lent).
@@ -221,6 +266,24 @@ impl Statements {
             .filter(|s| s.st.is_some())
             .count()
     }
+}
+
+/// Whether `sql` opens a transaction on the main database that checks its schema cookie: SQLite
+/// writes a `Transaction` instruction with its fifth operand set for every statement that opens
+/// a table of that database.
+fn reads_a_table(conn: &Connection, sql: &str) -> bool {
+    let Ok(mut st) = conn.prepare(&format!("EXPLAIN {sql}")) else {
+        return false;
+    };
+    // the placeholders of `sql` stay unbound, which `EXPLAIN` does not mind
+    let mut rows = st.raw_query();
+    while let Ok(Some(r)) = rows.next() {
+        let op: rusqlite::Result<(String, i64, i64)> = (|| Ok((r.get(1)?, r.get(2)?, r.get(6)?)))();
+        if matches!(op, Ok((ref name, 0, p5)) if name == "Transaction" && p5 != 0) {
+            return true;
+        }
+    }
+    false
 }
 
 impl Held<'_> {
@@ -242,6 +305,11 @@ impl Held<'_> {
 
     fn column_names_iter(&self) -> impl Iterator<Item = &str> {
         Statement::column_names(self.st.as_ref().expect("held until dropped"))
+    }
+
+    /// What was written down for this statement by [`Statements::mark`] before it was lent.
+    pub(crate) fn checked(&self) -> Option<Checked> {
+        self.checked
     }
 
     /// Finalize the statement when this is dropped, instead of keeping it.
@@ -302,6 +370,8 @@ impl Drop for Held<'_> {
                     key: key.clone(),
                     st: Some(st),
                     columns: self.columns.take(),
+                    checked: None,
+                    reads_a_table: None,
                 });
                 let i = match inner.free.pop() {
                     Some(i) => {
@@ -425,6 +495,72 @@ mod tests {
         let mut rows = st.query([]).unwrap();
         let row = rows.next().unwrap().unwrap();
         assert_eq!(row.as_ref().column_count(), 3);
+    }
+
+    fn reprepares(cache: &Statements, c: &Connection, sql: &str) -> (Option<Checked>, i32) {
+        let mut st = cache.take(c, sql).unwrap();
+        let mut rows = st.query([]).unwrap();
+        while rows.next().unwrap().is_some() {}
+        drop(rows);
+        (
+            st.checked(),
+            st.get_status(rusqlite::StatementStatus::RePrepare),
+        )
+    }
+
+    #[test]
+    fn a_marked_statement_shows_when_sqlite_prepared_it_again() {
+        let c = conn();
+        let cache = Statements::new(4);
+        let sql = "SELECT count(*) FROM t";
+        assert_eq!(reprepares(&cache, &c, sql), (None, 0));
+        // marked with what the caller found: the cookie, and the count after the run
+        cache.mark(&c, sql, 7, 0);
+        let (checked, n) = reprepares(&cache, &c, sql);
+        assert_eq!(
+            checked,
+            Some(Checked {
+                schema: 7,
+                reprepares: 0
+            })
+        );
+        assert_eq!(n, 0);
+        // a change of schema, from this handle: the next run prepares the statement again
+        c.execute_batch("ALTER TABLE t ADD COLUMN c INTEGER")
+            .unwrap();
+        let (checked, n) = reprepares(&cache, &c, sql);
+        assert_eq!(n, 1, "SQLite counts its own reprepare");
+        assert_ne!(checked.unwrap().reprepares, n);
+    }
+
+    #[test]
+    fn a_statement_over_no_table_is_never_marked() {
+        let c = conn();
+        let cache = Statements::new(4);
+        for sql in ["SELECT NULL WHERE 0", "SELECT 1"] {
+            reprepares(&cache, &c, sql);
+            cache.mark(&c, sql, 7, 0);
+            assert_eq!(reprepares(&cache, &c, sql).0, None, "{sql}");
+        }
+        // a lent statement and a text that is not held are left alone
+        let held = cache.take(&c, "SELECT count(*) FROM t").unwrap();
+        cache.mark(&c, "SELECT count(*) FROM t", 7, 0);
+        cache.mark(&c, "SELECT count(*) FROM never_held", 7, 0);
+        drop(held);
+        assert_eq!(reprepares(&cache, &c, "SELECT count(*) FROM t").0, None);
+    }
+
+    #[test]
+    fn a_statement_prepared_anew_has_no_mark() {
+        let c = conn();
+        let cache = Statements::new(1);
+        let sql = "SELECT count(*) FROM t";
+        reprepares(&cache, &c, sql);
+        cache.mark(&c, sql, 7, 0);
+        assert!(reprepares(&cache, &c, sql).0.is_some());
+        // another text takes its slot (capacity 1), and the text comes back as a new statement
+        reprepares(&cache, &c, "SELECT count(a) FROM t");
+        assert_eq!(reprepares(&cache, &c, sql).0, None);
     }
 
     #[test]

@@ -561,3 +561,16 @@ def test_reading_the_records_interns_no_column_name(people):
     assert sys.intern(probe) is probe, "building the records interned a column name"
     assert records[0][unique] == "Ada" and records[1].data() == {unique: "Bob", "age": 41}
     assert result.data() == [{unique: "Ada", "age": 36}, {unique: "Bob", "age": 41}]
+
+
+def test_parameters_come_from_the_dict_and_the_keywords_and_names_are_strings(people):
+    query = "MATCH (p:person) WHERE p.age > $min AND p.age < $max RETURN p.name AS name"
+    assert people.cypher(query, {"min": 30}, max=40).data() == [{"name": "Ada"}]
+    assert people.cypher(query, min=30, max=50).data() == [{"name": "Ada"}, {"name": "Bob"}]
+    # the keys are strings that live in a dict that may change while the statement runs
+    params = {"min": 30, "max": 40}
+    assert people.explain(query, params)["parameters"] == ["max", "min"]
+    with pytest.raises(humemdb.ProgrammingError, match="parameter names are strings"):
+        people.cypher(query, {1: 30})
+    with pytest.raises(humemdb.ProgrammingError, match="parameter names are strings"):
+        people.explain(query, {None: 30})

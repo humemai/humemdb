@@ -2458,8 +2458,13 @@ impl Planner<'_> {
             }
             Expr::Unary(UnaryOp::Not, x) => SExpr::Not(Box::new(self.value(x)?)),
             Expr::Unary(UnaryOp::Negate, x) => match &**x {
-                // a literal is positive, so its negation cannot overflow
-                Expr::Int(n) => SExpr::Int(-*n),
+                // the literal -9223372036854775808 is one integer (the parser keeps a sign it can
+                // fold), and its negation does not fit: the checked negation raises `long overflow`
+                // at run time, as `0 - -9223372036854775808` does (#391)
+                Expr::Int(n) => match n.checked_neg() {
+                    Some(v) => SExpr::Int(v),
+                    None => SExpr::Call(SqlFn::CheckedNeg, vec![SExpr::Int(*n)]),
+                },
                 _ if self.b.type_of(self.m, x) == Type::Float => {
                     SExpr::Neg(Box::new(self.value(x)?))
                 }

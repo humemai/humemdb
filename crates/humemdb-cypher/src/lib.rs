@@ -544,6 +544,44 @@ mod tests {
         assert_eq!(p.access, Access::ReadOnly);
     }
 
+    fn sql(q: &str) -> String {
+        let m = resolve::tests::sample();
+        let p = compile(q, &m, Dialect::Sqlite, &Options::default()).unwrap();
+        let Step::Query { sql, .. } = &p.steps[0] else {
+            panic!("{:?}", p.steps)
+        };
+        sql.clone()
+    }
+
+    #[test]
+    fn negating_the_smallest_integer_is_checked_at_run_time_not_folded() {
+        // the literal -9223372036854775808 is one integer, so its negation does not fit (#391)
+        for q in [
+            "RETURN - -9223372036854775808 AS x",
+            "RETURN -(-9223372036854775808) AS x",
+            "RETURN -(- -9223372036854775808) AS x",
+        ] {
+            let s = sql(q);
+            assert!(s.contains("humemdb_neg(-9223372036854775808)"), "{q}: {s}");
+        }
+    }
+
+    #[test]
+    fn negating_the_integer_next_to_the_smallest_compiles_and_the_smallest_literal_is_kept() {
+        let s = sql("RETURN -9223372036854775808 AS x");
+        assert!(
+            s.contains("-9223372036854775808") && !s.contains("humemdb_neg"),
+            "{s}"
+        );
+        for q in [
+            "RETURN -(-9223372036854775807) AS x",
+            "RETURN - -9223372036854775807 AS x",
+        ] {
+            assert!(sql(q).contains("humemdb_neg("), "{q}");
+        }
+        assert!(sql("RETURN -(9223372036854775807) AS x").contains("-9223372036854775807"));
+    }
+
     #[test]
     fn a_skip_or_limit_parameter_carries_its_check() {
         let m = resolve::tests::sample();

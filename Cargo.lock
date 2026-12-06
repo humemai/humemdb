@@ -320,6 +320,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "humemdb-fuzz"
+version = "0.2.0"
+dependencies = [
+ "humemdb-conformance",
+ "serde_json",
+]
+
+[[package]]
 name = "humemdb-overhead"
 version = "0.2.0"
 dependencies = [

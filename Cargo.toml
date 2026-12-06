@@ -6,6 +6,7 @@ members = [
     "crates/humemdb-python",
     "bench/overhead",
     "bench/crash",
+    "bench/fuzz",
 ]
 resolver = "3"
 
@@ -25,3 +26,12 @@ publish = false
 [profile.release]
 codegen-units = 1
 lto = "fat"
+
+# Fuzzing (bench/fuzz): the release code with the checks that a user's build leaves out (integer
+# overflow, debug assertions), without fat LTO so it builds in minutes.
+[profile.fuzz]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug-assertions = true
+overflow-checks = true

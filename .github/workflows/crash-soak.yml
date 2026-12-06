@@ -1,0 +1,178 @@
+name: crash-soak
+
+# The crash tests of #18 and #158 (docs/research/crash-testing.md) at many times the size of
+# crash.yml, as a matrix of shards that run side by side instead of one run of hours. A shard runs
+# rounds, one new seed per round, and each round runs four tests side by side: the SIGKILL loop
+# (`humemdb-crash run`), power cuts, I/O errors, and write patterns (the tests `power`, `errors`,
+# and `writes` of bench/crash). A shard stops at its first failing round and keeps the output and the
+# directory of the kill run as an artifact; the other shards go on. The seeds of a shard are
+# its first seed plus the round, and a shard owns 1000 of them.
+
+# Slow tier (#384): never on the pull-request check list, never on a schedule (crash.yml is that).
+# It runs by hand, and on a pull request only when the label `run-slow` is put on it, then with
+# the defaults of the inputs below.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: shards (jobs in parallel, 1 to 40)
+        default: "16"
+      minutes:
+        description: minutes of rounds per shard (1 to 30, a round that has begun is finished)
+        default: "15"
+      seed:
+        description: first seed (empty for one made from the run number)
+        default: ""
+      kills:
+        description: SIGKILLs per round
+        default: "3000"
+      cuts:
+        description: power cuts per round
+        default: "6000"
+      errors:
+        description: runs with an I/O error per round
+        default: "4000"
+      writes:
+        description: statements of the write patterns per round
+        default: "20000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crash-soak
+  cancel-in-progress: false
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      minutes: ${{ steps.plan.outputs.minutes }}
+      seed: ${{ steps.plan.outputs.seed }}
+      sizes: ${{ steps.plan.outputs.sizes }}
+    steps:
+      - id: plan
+        env:
+          SHARDS: ${{ inputs.shards || '4' }}
+          MINUTES: ${{ inputs.minutes || '10' }}
+          SEED: ${{ inputs.seed }}
+          KILLS: ${{ inputs.kills || '3000' }}
+          CUTS: ${{ inputs.cuts || '6000' }}
+          ERRORS: ${{ inputs.errors || '4000' }}
+          WRITES: ${{ inputs.writes || '20000' }}
+        run: |
+          for v in "$SHARDS" "$MINUTES" "${SEED:-0}" "$KILLS" "$CUTS" "$ERRORS" "$WRITES"; do
+            case "$v" in '' | *[!0-9]*) echo "every input must be a number" >&2; exit 1 ;; esac
+          done
+          [ "$SHARDS" -ge 1 ] && [ "$SHARDS" -le 40 ] && [ "$MINUTES" -ge 1 ] && [ "$MINUTES" -le 30 ] || { echo "shards 1 to 40, minutes 1 to 30" >&2; exit 1; }
+          seed="${SEED:-$((GITHUB_RUN_ID % 100000000 * 1000000))}"
+          echo "matrix=$(jq -cn --argjson n "$SHARDS" '{shard: [range(0; $n)]}')" >> "$GITHUB_OUTPUT"
+          echo "minutes=$MINUTES" >> "$GITHUB_OUTPUT"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "sizes=$KILLS $CUTS $ERRORS $WRITES" >> "$GITHUB_OUTPUT"
+          echo "crash soak: $SHARDS shards of $MINUTES minutes, first seed $seed, per round $KILLS kills, $CUTS power cuts, $ERRORS I/O error runs, $WRITES statements" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: Build the harness and the test executables
+        run: |
+          cargo build --release --locked -p humemdb-crash
+          mkdir -p target/soak
+          cargo test --release --locked --no-run -p humemdb-crash --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test"))) | "\(.target.name) \(.executable)"' > "$RUNNER_TEMP/tests.txt"
+          for t in power errors writes; do
+            exe=$(awk -v t="$t" '$1 == t {print $2}' "$RUNNER_TEMP/tests.txt")
+            [ -n "$exe" ] && cp "$exe" "target/soak/$t"
+          done
+          cp target/release/humemdb-crash target/soak/humemdb-crash
+          ls -l target/soak
+          tar -cf "$RUNNER_TEMP/crash-bin.tar" target/soak target/release/humemdb-crash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-bin
+          path: ${{ runner.temp }}/crash-bin.tar
+          retention-days: 1
+
+  shard:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crash-bin
+          path: ${{ runner.temp }}
+      - run: tar -xf "$RUNNER_TEMP/crash-bin.tar"
+      - name: Rounds
+        env:
+          MINUTES: ${{ needs.plan.outputs.minutes }}
+          SEED: ${{ needs.plan.outputs.seed }}
+          SIZES: ${{ needs.plan.outputs.sizes }}
+          SHARD: ${{ matrix.shard }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          export CRASH_BIN="$PWD/target/soak/humemdb-crash" POWER_BIN="$PWD/target/soak/power" ERRORS_BIN="$PWD/target/soak/errors" WRITES_BIN="$PWD/target/soak/writes"
+          read -r kills cuts errs writes <<< "$SIZES"
+          bench/crash/soak.sh "$RUNNER_TEMP/soak" "$((MINUTES * 60))" "$((SEED + SHARD * 1000))" "$kills" "$cuts" "$errs" "$writes"
+      - if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/keep"
+          cp "$RUNNER_TEMP/soak/shard.json" "$RUNNER_TEMP/soak/results.tsv" "$RUNNER_TEMP/keep" || true
+          # a failing round keeps its output and the directory of the kill run
+          cd "$RUNNER_TEMP/soak" && for d in round-*; do [ -d "$d/kill" ] && cp -r --parents "$d" "$RUNNER_TEMP/keep"; done || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/keep
+          if-no-files-found: ignore
+
+  report:
+    needs: [plan, shard]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crash-shard-*
+          path: shards
+      - name: Summary
+        run: |
+          {
+            echo "| shard | first seed | rounds | failing | SIGKILLs | power cuts | I/O error runs | write statements |"
+            echo "|---:|---:|---:|---:|---:|---:|---:|---:|"
+            for d in $(ls -d shards/crash-shard-* | sort -t- -k3 -n); do
+              if [ -f "$d/shard.json" ]; then
+                jq -r --arg s "${d##*-}" '"| \($s) | \(.seed) | \(.rounds) | \(.failing) | \(.kills) | \(.cuts) | \(.error_runs) | \(.write_statements) |"' "$d/shard.json"
+              else
+                echo "| ${d##*-} | | | | | | | no result |"
+              fi
+            done
+            jq -s -r '"| all | | \(map(.rounds) | add) | \(map(.failing) | add) | \(map(.kills) | add) | \(map(.cuts) | add) | \(map(.error_runs) | add) | \(map(.write_statements) | add) |"' shards/*/shard.json || true
+            failed=$(find shards -name results.tsv -exec awk -F'\t' '$4 != 0 {print "- shard " FILENAME ": round " $1 ", seed " $2 ", step " $3 ", exit " $4}' {} + | sed 's#shards/crash-shard-##; s#/results.tsv##')
+            if [ -n "$failed" ]; then printf '\nFailing steps (the artifact `crash-shard-N` has the output and the kill directory):\n\n%s\n' "$failed"; fi
+          } >> "$GITHUB_STEP_SUMMARY"

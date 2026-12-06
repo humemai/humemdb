@@ -347,8 +347,9 @@ fn check(condition: &str, message: &str) -> String {
     )
 }
 
-/// The check that refuses a `MATCH` whose unread, unconnected node patterns over `tables` would
-/// repeat each row more than [`MAX_UNREAD_PRODUCT`] times (#389). The product is of exact row
+/// The check that refuses a statement whose unread, unconnected node patterns over `tables`, in
+/// one `MATCH` or in several, would repeat each row more than [`MAX_UNREAD_PRODUCT`] times (#389,
+/// #404). The product is of exact row
 /// counts, since a pattern with no property, no name, and no relationship has no other test.
 fn unread_product_check(tables: &[String]) -> String {
     let product = tables
@@ -357,7 +358,7 @@ fn unread_product_check(tables: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(" * ");
     let before = format!(
-        "{} node patterns of one MATCH have no relationship, no name, and no property, so each only repeats every row once for every row of its table, here ",
+        "{} node patterns of this statement have no relationship, no name, and no property, so each only repeats every row once for every row of its table, here ",
         tables.len()
     );
     let after = format!(
@@ -491,7 +492,7 @@ impl<'a> Planner<'a> {
             node_columns: false,
             entities: Vec::new(),
             search_method: SearchMethod::Scan,
-            unread_products: Vec::new(),
+            unread_tables: Vec::new(),
         }
     }
 
@@ -608,8 +609,10 @@ impl<'a> Planner<'a> {
                 }
             }
         }
-        for tables in &self.unread_products {
-            checks.push(unread_product_check(tables));
+        if self.unread_tables.len() >= 2 {
+            let mut tables = self.unread_tables.clone();
+            tables.sort();
+            checks.push(unread_product_check(&tables));
         }
         checks
     }
@@ -970,9 +973,10 @@ struct Planner<'a> {
     entities: Vec<Option<crate::EntityColumns>>,
     /// How a vector search with a filter inside it finds its rows.
     search_method: SearchMethod,
-    /// For each way to match a `MATCH` that has two or more unread, unconnected node patterns
-    /// that it keeps as joins, their node tables (see [`MAX_UNREAD_PRODUCT`]).
-    unread_products: Vec<Vec<String>>,
+    /// The node tables of the unread, unconnected node patterns that the `MATCH` clauses of the
+    /// statement keep as joins, one for each pattern (of the first way to match its clause),
+    /// whose row counts the statement checks before it runs (see [`MAX_UNREAD_PRODUCT`], #404).
+    unread_tables: Vec<String>,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -1614,18 +1618,16 @@ impl Planner<'_> {
         // a relation with no column has the one column of a constant, for SQL's sake
         let filler = shapes.is_empty().then(|| self.name("c"));
         let mut selects = Vec::new();
-        for a in &alts {
+        for (i, a) in alts.iter().enumerate() {
             let mut select = self.alt_select(paths, a, &shapes, &tests);
-            if !set_only {
-                let mut tables: Vec<String> = unread
+            // the first way to match is a real one, so the rows of the clause are at least the
+            // product of its tables
+            if !set_only && i == 0 {
+                let tables = unread
                     .iter()
                     .filter_map(|v| a.labels.get(v))
-                    .map(|&l| self.m.nodes[l].table.clone())
-                    .collect();
-                tables.sort();
-                if tables.len() >= 2 && !self.unread_products.contains(&tables) {
-                    self.unread_products.push(tables);
-                }
+                    .map(|&l| self.m.nodes[l].table.clone());
+                self.unread_tables.extend(tables);
             }
             if let (Some(name), Plan::Project { items, .. }) = (&filler, &mut select) {
                 items.push((SExpr::Int(1), name.clone()));

@@ -1,7 +1,7 @@
 name: crash
 
 # The long crash run of #18 (docs/research/crash-testing.md): a release build of the harness in
-# bench/crash and 3000 SIGKILLs with a new seed each night, the seed in the report, then 3000
+# bench/crash and 3000 SIGKILLs with a new seed every six hours, the seed in the report, then 3000
 # power cuts and 3000 runs with an I/O error (the tests `power` and `errors` of the same crate,
 # #158) with the clock as the seed. The short
 # run with a fixed seed is a test of `cargo test --workspace` in ci.yml. The schedule runs in
@@ -11,7 +11,7 @@ name: crash
 
 on:
   schedule:
-    - cron: "41 3 * * *"
+    - cron: "41 3,9,15,21 * * *"
   workflow_dispatch:
     inputs:
       kills:

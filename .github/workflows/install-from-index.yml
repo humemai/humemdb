@@ -9,8 +9,7 @@ name: install from the index
 #
 # It reads the index, not the code of the commit, so a pull request runs it only when it changes
 # this file or its script. Otherwise it runs by hand (`version` pins one release, empty takes the
-# newest the index offers, as `uv add humemdb` resolves it) and once a week. The organization's runners are
-# shared, so six jobs a week is the whole load.
+# newest the index offers, as `uv add humemdb` resolves it) and once a day: six jobs a day (two of them on macOS).
 
 on:
   pull_request:
@@ -24,7 +23,7 @@ on:
         required: false
         default: ""
   schedule:
-    - cron: "17 4 * * 1"
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read

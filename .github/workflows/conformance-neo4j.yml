@@ -1,6 +1,6 @@
 name: conformance-neo4j
 
-# Nightly comparison with a pinned Neo4j (docs/research/cypher-conformance-and-testing.md).
+# Comparison with a pinned Neo4j every six hours (docs/research/cypher-conformance-and-testing.md).
 # The schedule runs in humemai/humemdb only (decided on 2026-11-30: on once the compiler answers
 # cases); a fork's schedule skips the job. Anyone can still run it by hand (workflow_dispatch).
 # One job, no matrix: it takes one CI slot of the organization at a time.
@@ -13,7 +13,7 @@ name: conformance-neo4j
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 1,7,13,19 * * *"
   workflow_dispatch:
 
 permissions:

@@ -1,10 +1,10 @@
 name: canary
 
-# Every week, the latest of everything that the project is built from, not what it pins: the newest
+# Every day, the latest of everything that the project is built from, not what it pins: the newest
 # stable Rust, the newest release of every crate that Cargo.toml allows once its exact `=` pins are
 # lifted, and the newest build tool and test dependencies of the Python binding. It builds, runs the
 # tests of the workspace (the conformance cases and the TCK among them, but not the Neo4j comparison,
-# which has its own nightly job), builds the wheel, and runs the Python tests and the docs snippets
+# which has its own job every six hours), builds the wheel, and runs the Python tests and the docs snippets
 # on it. Nothing here is committed: it is a scratch copy of main, and what it learns is a failing run
 # and an issue, so that a breaking release is known before Dependabot's pull request for it is read
 # (docs/components.md, "How versions are kept current").
@@ -15,7 +15,7 @@ name: canary
 
 on:
   schedule:
-    - cron: "37 4 * * 3"
+    - cron: "37 2 * * *"
   workflow_dispatch:
   pull_request:
     paths:
@@ -105,7 +105,7 @@ jobs:
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           failed=0
           {
-            echo "The weekly canary failed: $url"
+            echo "The daily canary failed: $url"
             echo
             echo "It builds main with the newest of everything (docs/components.md, 'How versions are kept current'): $(cat "$RUNNER_TEMP/rustc.txt")."
             echo "Read the changelog of the crate or tool named below, run the conformance on a branch with that release, fix, and merge; Dependabot's pull request for it comes next."
@@ -138,10 +138,10 @@ jobs:
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             if [ "$failed" = 1 ]; then
-              scripts/open-check-issue.sh "Weekly canary failed: the latest versions" "$body" bug area:testing
+              scripts/open-check-issue.sh "Daily canary failed: the latest versions" "$body" bug area:testing
             else
               echo "The canary is green again: $url" > "$body"
-              scripts/open-check-issue.sh --resolve "Weekly canary failed: the latest versions" "$body"
+              scripts/open-check-issue.sh --resolve "Daily canary failed: the latest versions" "$body"
             fi
           fi
           {

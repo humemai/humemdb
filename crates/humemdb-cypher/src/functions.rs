@@ -62,6 +62,9 @@ pub const TYPE_ERROR: &str = "Neo.ClientError.Statement.TypeError";
 /// The code of a refusal that a function raises: [`crate::REFUSAL_PREFIX`] and the support matrix
 /// id.
 pub const SCALAR_REFUSED: &str = "HumemDB.Unsupported.read.functions.scalar";
+/// The fix of an exponent that is not a literal from 1 to 16.
+pub const POW_FIX: &str =
+    "use a literal integer exponent from 0 to 16, or compute the power in the host";
 /// The fix of a result that is NaN.
 pub const NAN_FIX: &str = "a result here is NaN (as 0.0 / 0.0 and Infinity - Infinity are), which SQLite stores as null: test the operands first, as in CASE WHEN d = 0 THEN null ELSE x / d END, or compute it in the host";
 /// The fix of an `avg()` that is not finite.
@@ -118,6 +121,10 @@ pub const ADD: &str = "humemdb_add";
 pub const SUB: &str = "humemdb_sub";
 /// `*`, as [`ADD`].
 pub const MUL: &str = "humemdb_mul";
+/// `^` with a literal exponent from 1 to 16: the base times itself that many times, from the
+/// left. The SQL names the base once, where `*` repeated would write it once for each factor,
+/// and a chain of `^` would then grow with the product of its exponents (#390).
+pub const POW: &str = "humemdb_pow";
 /// Beside a `sum()` that is null: refuses when values were added, since their sum is NaN.
 pub const SUM_NAN: &str = "humemdb_sum_nan";
 /// Over an `avg()` and its `count()`: refuses a mean that is NaN or infinite.
@@ -221,6 +228,25 @@ pub const FUNCTIONS: &[Function] = &[
         name: MUL,
         arity: 2,
         call: |a| arith(a[0], a[1], i64::checked_mul, |x, y| x * y),
+    },
+    Function {
+        name: POW,
+        arity: 2,
+        call: |a| match (a[0], a[1]) {
+            (Arg::Null, _) => Ok(Out::Null),
+            (x @ (Arg::Integer(_) | Arg::Real(_)), Arg::Integer(n @ 1..=16)) => {
+                let x = match x {
+                    Arg::Integer(i) => i as f64,
+                    Arg::Real(f) => f,
+                    _ => unreachable!(),
+                };
+                // the same products, in the same order, as `x * x * x`: the float that comes
+                // out is the one that a chain of `*` gives, an infinity where it overflows
+                Ok(Out::Real((1..n).fold(x, |acc, _| acc * x)))
+            }
+            (Arg::Integer(_) | Arg::Real(_), _) => Err(refused(POW_FIX)),
+            _ => Err(type_error("^ takes numbers")),
+        },
     },
     Function {
         name: NEG,
@@ -607,6 +633,28 @@ mod tests {
             raised("integer overflow"),
             Some((ARITHMETIC_ERROR, "long overflow"))
         );
+    }
+
+    #[test]
+    fn a_power_is_the_base_multiplied_from_the_left() {
+        let pow = |x: Arg<'_>, n: i64| call(POW, &[x, Arg::Integer(n)]);
+        assert_eq!(pow(Arg::Real(3.0), 3), Out::Real(27.0));
+        assert_eq!(pow(Arg::Integer(2), 1), Out::Real(2.0));
+        assert_eq!(pow(Arg::Null, 2), Out::Null);
+        // the same bits as a left fold of `*`, which is what the SQL of a chain of `*` gives
+        for x in [0.1, 1.1, -2.5, 1e100, 1e-200, 3.0] {
+            for n in 1..=16 {
+                let want = (1..n).fold(x, |acc, _| acc * x);
+                assert_eq!(pow(Arg::Real(x), n), Out::Real(want), "{x} ^ {n}");
+            }
+        }
+        // an overflow is an infinity, as with `*`
+        assert_eq!(pow(Arg::Real(1e200), 2), Out::Real(f64::INFINITY));
+        let refused = (FUNCTIONS.iter().find(|f| f.name == POW).unwrap().call)(&[
+            Arg::Real(2.0),
+            Arg::Integer(17),
+        ]);
+        assert_eq!(refused.unwrap_err().code, SCALAR_REFUSED);
     }
 
     #[test]

@@ -880,6 +880,7 @@ impl Renderer {
             SqlFn::CheckedAdd => named(functions::ADD),
             SqlFn::CheckedSub => named(functions::SUB),
             SqlFn::CheckedMul => named(functions::MUL),
+            SqlFn::Pow => named(functions::POW),
             SqlFn::CheckedDiv => named(functions::DIV),
             SqlFn::NumberOnly => named(functions::NUMBER_ONLY),
             SqlFn::DaysBetween => format!(

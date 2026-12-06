@@ -4,10 +4,12 @@ name: wheels
 # and tested on the lowest Python (3.11) and the newest, with the Arrow tests on pyarrow where
 # pyarrow has a wheel. The wheels are uploaded as artifacts only: nothing is published.
 #
-# Pull requests that touch the crates, the lock file, the toolchain, or this file run the
-# platforms that ci.yml's python job does not (it builds and tests Linux x86-64 on every pull
-# request), and not Intel macOS. Pushes to main that touch the same paths, and workflow_dispatch,
-# run every platform; a docs-only push builds no wheel (the organization's runners are shared).
+# Pull requests that touch the crates, the lock file, the toolchain, or this file run every
+# platform that ci.yml's python job does not (it builds and tests Linux x86-64 on every pull
+# request). Pushes to main that touch the same paths, workflow_dispatch, and a schedule every 12
+# hours run every platform, so that a change of a runner image is seen without a code change; a
+# docs-only push builds no wheel. The organization is on GitHub Team (60 concurrent jobs, 5 on
+# macOS), so the legs run in parallel (#384).
 
 on:
   push:
@@ -26,6 +28,8 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/wheels.yml"
   workflow_dispatch:
+  schedule:
+    - cron: "23 5,17 * * *"
 
 permissions:
   contents: read
@@ -44,6 +48,8 @@ defaults:
 
 jobs:
   plan:
+    # a fork's schedule builds nothing
+    if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -62,7 +68,7 @@ jobs:
             {"name": "manylinux-aarch64", "os": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu", "manylinux": "2_28", "pr": true, "arrow": true},
             {"name": "musllinux-x86_64", "os": "ubuntu-24.04", "target": "x86_64-unknown-linux-musl", "manylinux": "musllinux_1_2", "pr": true, "arrow": false},
             {"name": "macos-arm64", "os": "macos-15", "target": "aarch64-apple-darwin", "manylinux": "", "pr": true, "arrow": true},
-            {"name": "macos-x86_64", "os": "macos-15-intel", "target": "x86_64-apple-darwin", "manylinux": "", "pr": false, "arrow": true},
+            {"name": "macos-x86_64", "os": "macos-15-intel", "target": "x86_64-apple-darwin", "manylinux": "", "pr": true, "arrow": true},
             {"name": "windows-x86_64", "os": "windows-2025", "target": "x86_64-pc-windows-msvc", "manylinux": "", "pr": true, "arrow": true}
           ]'
           matrix=$(jq -c --arg event "$EVENT" '[.[] | select($event != "pull_request" or .pr)]' <<<"$all")
@@ -76,8 +82,8 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      # the organisation's runners are shared
-      max-parallel: 4
+      # one leg per platform at once (the organization has 60 concurrent jobs, 5 of them macOS)
+      max-parallel: 6
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:

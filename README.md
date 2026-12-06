@@ -20,7 +20,7 @@ The idea behind it: an embedded database for agent memory in one process, writte
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
 | `crates/humemdb-python` | The Python binding (`humemdb` on PyPI), built with PyO3 and maturin; see [Python](#python). |
-| `bench/crash` | The crash test of HumemDB ([#18](https://github.com/humemai/humemdb/issues/18)): a worker writes through the crate, a driver kills it with `SIGKILL` and checks the invariants on reopen. A short run is part of `cargo test`; the long run is nightly ([crash testing](docs/research/crash-testing.md#against-the-crate)). Never published. |
+| `bench/crash` | The crash test of HumemDB ([#18](https://github.com/humemai/humemdb/issues/18)): a worker writes through the crate, a driver kills it with `SIGKILL` and checks the invariants on reopen. A short run is part of `cargo test`; the long run is every six hours ([crash testing](docs/research/crash-testing.md#against-the-crate)). Never published. |
 | `bench/agent-tasks` | A draft set of 100 agent memory tasks with expected results, runners for HumemDB and Neo4j, and a scorer, for the release bar ([#226](https://github.com/humemai/humemdb/issues/226)). Nothing is scored yet ([its README](bench/agent-tasks/README.md)). |
 | `docs` | The pages of the [documentation site](https://docs.humem.ai/humemdb/) ([its sources](#documentation-site)), the [state of the research](docs/README.md), and in `research` the notes for both crates, listed below. [`docs/components.md`](docs/components.md) lists every bundled component (the parser, SQLite and its compile options, and the rest of Cargo.lock) with its version, licence, and pin; `scripts/components.py` writes it and CI fails when it drifts. |
 
@@ -82,6 +82,10 @@ for _ in range(3):
 Parameters need no preparation. As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset: `2026-01-01T10:30:00+01:00` is not equal to `2026-01-01T09:30:00+00:00` and comes after it. A naive datetime is a local datetime: it equals no value of a `datetime` column, and ordering the two is refused. `toString()` of a date or datetime is refused.
 
 The index uses plain SQL, so other SQLite programs can keep writing the table; each write checks the new value against the index's condition.
+
+## Continuous integration
+
+Two tiers. The fast tier is the list of checks on a pull request: it blocks the merge, every check runs in parallel (the wheel legs and the documentation parts are shards), and the wait is 10 to 15 minutes at most. The slow tier (`conformance-neo4j`, `crash`, `canary`, `install-from-index`, up to about an hour) is never on that list: it runs on a push to main that touches the code it checks, on a schedule every 4 to 6 hours (daily for `canary` and `install-from-index`), by hand, and on a pull request only when the label `run-slow` is put on it or the change is to the workflow itself. A failed slow run on main or on the schedule opens one issue, `slow CI: <workflow> failed`, which a later failure comments on and a green run closes. Nothing in the slow tier is a required check.
 
 ## Documentation site
 

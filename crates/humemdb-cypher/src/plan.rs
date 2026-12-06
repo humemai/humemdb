@@ -347,6 +347,33 @@ fn check(condition: &str, message: &str) -> String {
     )
 }
 
+/// The check that refuses a `MATCH` whose unread, unconnected node patterns over `tables` would
+/// repeat each row more than [`MAX_UNREAD_PRODUCT`] times (#389). The product is of exact row
+/// counts, since a pattern with no property, no name, and no relationship has no other test.
+fn unread_product_check(tables: &[String]) -> String {
+    let product = tables
+        .iter()
+        .map(|t| format!("(SELECT count(*) FROM {})", crate::render::quote(t)))
+        .collect::<Vec<_>>()
+        .join(" * ");
+    let before = format!(
+        "{} node patterns of one MATCH have no relationship, no name, and no property, so each only repeats every row once for every row of its table, here ",
+        tables.len()
+    );
+    let after = format!(
+        " times in all, over the limit of {MAX_UNREAD_PRODUCT} (MAX_UNREAD_PRODUCT): delete the patterns you do not read, or write RETURN DISTINCT (or WITH DISTINCT) so that each pattern is tested for a row and the product is not built, or give a pattern a name and connect it with a relationship or a WHERE"
+    );
+    format!(
+        "SELECT {}, {} || CAST({product} AS TEXT) || {} WHERE {product} > {MAX_UNREAD_PRODUCT}",
+        sql_text(&format!(
+            "{}{UNREAD_PRODUCT_FEATURE}",
+            crate::REFUSAL_PREFIX
+        )),
+        sql_text(&before),
+        sql_text(&after)
+    )
+}
+
 /// What must hold before a search reads its index: the extension and the table.
 pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
     let table = |using: &str| {
@@ -425,6 +452,16 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
 /// The most ways one `MATCH` may be matched before it is refused.
 pub const MAX_ALTERNATIVES: usize = 64;
 
+/// The most rows that the unread, unconnected node patterns of one `MATCH` may multiply each row
+/// by (the product of the row counts of their tables), which the statement checks before it runs
+/// (#389). `MATCH (g:Genre), (:Genre), (:Genre), ... RETURN g.name` repeats each row once for
+/// every combination of rows of the `(:Genre)` patterns, so 19 patterns over 3 rows repeat it
+/// 3^18 times, minutes of work for an answer that the patterns do not change.
+pub const MAX_UNREAD_PRODUCT: u64 = 1_000_000;
+
+/// The code of the check that refuses it, a row of the matrix (`docs/research/cypher-support-matrix.csv`).
+const UNREAD_PRODUCT_FEATURE: &str = "read.match.unread_product";
+
 /// The most tables SQLite joins in one `SELECT`.
 const MAX_JOINED_TABLES: usize = 64;
 
@@ -454,6 +491,7 @@ impl<'a> Planner<'a> {
             node_columns: false,
             entities: Vec::new(),
             search_method: SearchMethod::Scan,
+            unread_products: Vec::new(),
         }
     }
 
@@ -569,6 +607,9 @@ impl<'a> Planner<'a> {
                     }
                 }
             }
+        }
+        for tables in &self.unread_products {
+            checks.push(unread_product_check(tables));
         }
         checks
     }
@@ -922,6 +963,9 @@ struct Planner<'a> {
     entities: Vec<Option<crate::EntityColumns>>,
     /// How a vector search with a filter inside it finds its rows.
     search_method: SearchMethod,
+    /// For each way to match a `MATCH` that has two or more unread, unconnected node patterns
+    /// that it keeps as joins, their node tables (see [`MAX_UNREAD_PRODUCT`]).
+    unread_products: Vec<Vec<String>>,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -1329,13 +1373,16 @@ impl Planner<'_> {
 
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
         let mut rel = Plan::Unit;
-        for c in clauses {
+        for (i, c) in clauses.iter().enumerate() {
             rel = match c {
                 Clause::Match {
                     optional,
                     paths,
                     filter,
-                } => self.match_clause(rel, *optional, paths, filter.as_ref())?,
+                } => {
+                    let set_only = !*optional && rows_only_as_a_set(&clauses[i + 1..]);
+                    self.match_clause(rel, *optional, paths, filter.as_ref(), set_only)?
+                }
                 Clause::Unwind { list, var } => {
                     if self.tagged_inside(list) {
                         self.tagged.insert(*var);
@@ -1474,8 +1521,10 @@ impl Planner<'_> {
         optional: bool,
         paths: &[Path],
         filter: Option<&Expr>,
+        set_only: bool,
     ) -> Result<Plan, Error> {
-        let (m, lays) = self.match_relation(paths)?;
+        let unread = unread_patterns(self.b, paths, filter);
+        let (m, lays) = self.match_relation(paths, &unread, set_only)?;
         let mut on = Vec::new();
         for (v, lay) in &lays {
             if let Some(old) = self.cols.get(v) {
@@ -1517,10 +1566,29 @@ impl Planner<'_> {
 
     /// The relation of a set of patterns, as a derived table, and the layout of each variable
     /// it exports.
-    fn match_relation(&mut self, paths: &[Path]) -> Result<(Plan, Vec<(VarId, Layout)>), Error> {
+    ///
+    /// `unread` holds the node patterns that nothing reads and nothing connects (see
+    /// [`unread_patterns`]). Each only repeats every row once for every row of its table, so
+    /// when the rows are used as a set (`set_only`) a pattern is an existence test, and the
+    /// product of the rows is never built. Otherwise it stays a join, and the statement checks
+    /// the size of the product before it runs ([`MAX_UNREAD_PRODUCT`]).
+    fn match_relation(
+        &mut self,
+        paths: &[Path],
+        unread: &BTreeSet<VarId>,
+        set_only: bool,
+    ) -> Result<(Plan, Vec<(VarId, Layout)>), Error> {
         let alts = self.alternatives(paths)?;
+        let tests: BTreeSet<VarId> = if set_only {
+            unread.clone()
+        } else {
+            BTreeSet::new()
+        };
         let mut shapes = Vec::new();
         for v in self.exports(paths) {
+            if tests.contains(&v) {
+                continue;
+            }
             let props: Vec<String> = self
                 .b
                 .properties(self.m, v)
@@ -1536,9 +1604,26 @@ impl Planner<'_> {
                 props,
             });
         }
+        // a relation with no column has the one column of a constant, for SQL's sake
+        let filler = shapes.is_empty().then(|| self.name("c"));
         let mut selects = Vec::new();
         for a in &alts {
-            selects.push(self.alt_select(paths, a, &shapes));
+            let mut select = self.alt_select(paths, a, &shapes, &tests);
+            if !set_only {
+                let mut tables: Vec<String> = unread
+                    .iter()
+                    .filter_map(|v| a.labels.get(v))
+                    .map(|&l| self.m.nodes[l].table.clone())
+                    .collect();
+                tables.sort();
+                if tables.len() >= 2 && !self.unread_products.contains(&tables) {
+                    self.unread_products.push(tables);
+                }
+            }
+            if let (Some(name), Plan::Project { items, .. }) = (&filler, &mut select) {
+                items.push((SExpr::Int(1), name.clone()));
+            }
+            selects.push(select);
         }
         let m = match selects.len() {
             0 => Plan::Project {
@@ -1553,6 +1638,7 @@ impl Planner<'_> {
                             .into_iter()
                             .chain(s.props.iter().map(|(_, c)| c.clone()))
                     })
+                    .chain(filler.clone())
                     .map(|n| (SExpr::Null, n))
                     .collect(),
                 distinct: false,
@@ -1973,12 +2059,27 @@ impl Planner<'_> {
         (holder, key)
     }
 
-    fn alt_select(&mut self, paths: &[Path], alt: &Alt, shapes: &[Shape]) -> Plan {
+    fn alt_select(
+        &mut self,
+        paths: &[Path],
+        alt: &Alt,
+        shapes: &[Shape],
+        tests: &BTreeSet<VarId>,
+    ) -> Plan {
         let mut tables: Vec<(String, String)> = Vec::new();
         let mut preds: Vec<SExpr> = Vec::new();
         let mut node_at: BTreeMap<VarId, (String, usize)> = BTreeMap::new();
+        let mut tested: BTreeSet<String> = BTreeSet::new();
         for (&v, &label) in &alt.labels {
             let a = self.name("n");
+            if tests.contains(&v) {
+                // the pattern only needs a row to exist, and one test of a table serves them all
+                let table = self.m.nodes[label].table.clone();
+                if tested.insert(table.clone()) {
+                    preds.push(SExpr::Exists(Box::new(Plan::Scan { table, alias: a })));
+                }
+                continue;
+            }
             tables.push((self.m.nodes[label].table.clone(), a.clone()));
             node_at.insert(v, (a, label));
         }
@@ -2956,7 +3057,7 @@ impl Planner<'_> {
 
     fn exists(&mut self, paths: &[Path], filter: Option<&Expr>) -> Result<SExpr, Error> {
         let saved = self.cols.clone();
-        let (m, lays) = self.match_relation(paths)?;
+        let (m, lays) = self.match_relation(paths, &BTreeSet::new(), false)?;
         let mut preds = Vec::new();
         for (v, lay) in &lays {
             if let Some(old) = saved.get(v) {
@@ -2985,6 +3086,43 @@ impl Planner<'_> {
 /// that SQLite and Neo4j would disagree on: NaN, an integer divided by zero, or `i64::MIN / -1`.
 /// NaN needs two infinities under `+` and `-`, an infinity and a zero under `*`, and two
 /// infinities or two zeros under `/`.
+/// Whether the rows that the clauses before `rest` give are used only as a set: the next
+/// projection is `DISTINCT` and has no aggregate, and only reads (`MATCH`, `UNWIND`) come
+/// between. Then a row that repeats changes nothing, so a pattern that only repeats rows is a
+/// test that a row exists.
+fn rows_only_as_a_set(rest: &[Clause]) -> bool {
+    for c in rest {
+        match c {
+            Clause::Match { .. } | Clause::Unwind { .. } => {}
+            Clause::Project(p) => return p.distinct && !p.aggregating,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The anonymous node patterns of a `MATCH` that stand alone, `(:Genre)`: no name, no property
+/// map or `WHERE` that reads them, and no relationship, so the only thing each does is to
+/// repeat every row once for every row of its table.
+fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet<VarId> {
+    let joined: BTreeSet<VarId> = paths
+        .iter()
+        .filter(|p| !p.steps.is_empty())
+        .flat_map(|p| std::iter::once(p.start).chain(p.steps.iter().map(|s| s.node)))
+        .collect();
+    paths
+        .iter()
+        .filter(|p| p.steps.is_empty())
+        .map(|p| p.start)
+        .filter(|v| {
+            b.vars[*v].hidden
+                && matches!(b.vars[*v].kind, VarKind::Node { .. })
+                && !joined.contains(v)
+                && !filter.is_some_and(|f| crate::resolve::mentions(f, *v))
+        })
+        .collect()
+}
+
 fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
     let (negated, e) = match e {
         Expr::Unary(UnaryOp::Negate, x) => (true, x.as_ref()),

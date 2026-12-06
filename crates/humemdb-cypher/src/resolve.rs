@@ -540,10 +540,15 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             .into_iter()
             .find(|(n, _)| n == name)
             .map_or(Type::Null, |(_, t)| t),
-        Expr::Index(base, key) => match key.as_ref() {
-            Expr::Str(k) if t(base) == Type::Map => key_type(m, vars, base, k),
-            _ => t(base).element(),
-        },
+        // the type of the base once: asking for it in the guard and again in the arm made a chain
+        // of n subscripts cost 2^n (#406)
+        Expr::Index(base, key) => {
+            let tb = t(base);
+            match key.as_ref() {
+                Expr::Str(k) if tb == Type::Map => key_type(m, vars, base, k),
+                _ => tb.element(),
+            }
+        }
         Expr::Unary(UnaryOp::Not, _) => Type::Boolean,
         Expr::Unary(_, x) => t(x),
         Expr::Binary(op, a, b) => {

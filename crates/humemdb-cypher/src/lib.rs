@@ -554,6 +554,16 @@ mod tests {
     }
 
     #[test]
+    fn the_start_of_a_substring_does_not_overflow_at_the_largest_integer() {
+        // substr counts from 1, so the start is one more than the literal (#394)
+        assert!(
+            sql("RETURN substring('abc', 9223372036854775807) AS x")
+                .contains("9223372036854775807")
+        );
+        assert!(sql("RETURN substring('abc', 4, 2) AS x").contains(", 5, 2)"));
+    }
+
+    #[test]
     fn negating_the_smallest_integer_is_checked_at_run_time_not_folded() {
         // the literal -9223372036854775808 is one integer, so its negation does not fit (#391)
         for q in [

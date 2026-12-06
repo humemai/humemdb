@@ -859,14 +859,15 @@ impl Renderer {
             SqlFn::JsonSet => named("json_set"),
             SqlFn::JsonLength => named("json_array_length"),
             SqlFn::JsonDropNulls => format!("json_patch('{{}}', {})", a(0)),
-            // a double of 2^52 or more is whole already, and CAST truncates towards zero
+            // a double of 2^52 or more is whole already, and CAST truncates towards zero; abs of the
+            // smallest integer raises in SQLite, so the test reads the number as a double first (#395)
             SqlFn::Floor => format!(
-                "CAST(CASE WHEN abs({0}) >= 4503599627370496 OR {0} = CAST({0} AS INTEGER) THEN {0} ELSE CAST({0} AS INTEGER) - ({0} < 0) END AS REAL)",
+                "CAST(CASE WHEN abs({0} + 0.0) >= 4503599627370496 OR {0} = CAST({0} AS INTEGER) THEN {0} ELSE CAST({0} AS INTEGER) - ({0} < 0) END AS REAL)",
                 a(0)
             ),
             // x - floor(x) is exact below 2^52, so a half is seen as a half
             SqlFn::Round => format!(
-                "CAST(CASE WHEN abs({0}) >= 4503599627370496 OR {0} = CAST({0} AS INTEGER) THEN {0} ELSE CAST({0} AS INTEGER) - ({0} < 0) + ({0} - (CAST({0} AS INTEGER) - ({0} < 0)) >= 0.5) END AS REAL)",
+                "CAST(CASE WHEN abs({0} + 0.0) >= 4503599627370496 OR {0} = CAST({0} AS INTEGER) THEN {0} ELSE CAST({0} AS INTEGER) - ({0} < 0) + ({0} - (CAST({0} AS INTEGER) - ({0} < 0)) >= 0.5) END AS REAL)",
                 a(0)
             ),
             SqlFn::Substr => named("substr"),

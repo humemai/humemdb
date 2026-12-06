@@ -75,6 +75,23 @@ fn floor_and_round_return_floats_as_neo4j_does() {
 }
 
 #[test]
+fn floor_and_round_of_the_smallest_integer_are_the_float_of_it() {
+    // SQLite raises for abs() of the smallest integer, which the test for a double of 2^52 or
+    // more used to call on the number itself (#395)
+    let min = json!(-9223372036854775808.0);
+    for q in [
+        "RETURN floor(-9223372036854775808) AS f, round(-9223372036854775808) AS r",
+        "UNWIND [-9223372036854775808] AS i RETURN floor(i) AS f, round(i) AS r",
+    ] {
+        assert_eq!(rows(q), [vec![min.clone(), min.clone()]], "{q}");
+    }
+    assert_eq!(
+        rows("RETURN floor(-9223372036854775807) AS f, round(9223372036854775807) AS r"),
+        [vec![min.clone(), json!(9223372036854775808.0)]]
+    );
+}
+
+#[test]
 fn substring_counts_characters_from_zero() {
     assert_eq!(
         rows(

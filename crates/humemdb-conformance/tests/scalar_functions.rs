@@ -91,6 +91,18 @@ fn substring_counts_characters_from_zero() {
 }
 
 #[test]
+fn a_start_of_the_largest_integer_is_past_the_end_of_any_text() {
+    // the start is counted from 1 for SQLite, and 9223372036854775807 + 1 wrapped to a start
+    // from the end of the text, or panicked in a build with overflow checks (#394)
+    assert_eq!(
+        rows(
+            "RETURN substring('abc', 9223372036854775806) AS a, substring('abc', 9223372036854775807) AS b, substring('abc', 9223372036854775807, 1) AS c, substring('abc', 9223372036854775807, 9223372036854775807) AS d, substring('abc', 0, 9223372036854775807) AS e"
+        ),
+        [["", "", "", "", "abc"].map(|s| json!(s)).to_vec()]
+    );
+}
+
+#[test]
 fn replace_and_split_keep_every_part() {
     assert_eq!(
         rows(

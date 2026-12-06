@@ -2800,7 +2800,9 @@ impl Planner<'_> {
                     let Expr::Int(n) = x else {
                         unreachable!("checked by the resolver")
                     };
-                    a.push(SExpr::Int(if i == 0 { n + 1 } else { *n }));
+                    // the 1-based start of substr; the largest integer is past the end of any text, and
+                    // saturating keeps it there instead of wrapping to a start from the end (#394)
+                    a.push(SExpr::Int(if i == 0 { n.saturating_add(1) } else { *n }));
                 }
                 SExpr::Call(SqlFn::Substr, a)
             }

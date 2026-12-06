@@ -80,7 +80,7 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM
 
 -- case num.arithmetic (fixture toy)
 -- query
-SELECT (7 / 2) AS "c1", (-7 / 2) AS "c2", humemdb_mod(-7, 3) AS "c3", (7.0 / 2) AS "c4", ((CAST(2 AS REAL) * 2) * 2) AS "c5";
+SELECT (7 / 2) AS "c1", (-7 / 2) AS "c2", humemdb_mod(-7, 3) AS "c3", (7.0 / 2) AS "c4", humemdb_pow(CAST(2 AS REAL), 3) AS "c5";
 
 -- case num.div_zero (fixture toy)
 -- error: ArithmeticError

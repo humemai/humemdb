@@ -280,6 +280,8 @@ pub enum SqlFn {
     CheckedAdd,
     CheckedSub,
     CheckedMul,
+    /// `^` with a literal exponent from 1 to 16 (`functions::POW`).
+    Pow,
     CheckedNeg,
     /// `/` as Neo4j computes it (`functions::DIV`).
     CheckedDiv,
@@ -2705,8 +2707,13 @@ impl Planner<'_> {
                         otherwise: Some(Box::new(SExpr::Float(1.0))),
                     }
                 } else {
-                    let base = SExpr::Call(SqlFn::CastReal, vec![x.clone()]);
-                    (1..n).fold(base, |acc, _| bin(SqlOp::Mul, acc, x.clone()))
+                    // one call that multiplies from the left, as a chain of `*` would: the base
+                    // is written once, so the SQL of a chain of `^` grows with the chain and
+                    // not with the product of its exponents (#390)
+                    SExpr::Call(
+                        SqlFn::Pow,
+                        vec![SExpr::Call(SqlFn::CastReal, vec![x]), SExpr::Int(n)],
+                    )
                 }
             }
             B::In => unreachable!("handled above"),

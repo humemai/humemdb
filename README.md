@@ -83,6 +83,10 @@ Parameters need no preparation. As in Neo4j, two datetimes are equal only when b
 
 The index uses plain SQL, so other SQLite programs can keep writing the table; each write checks the new value against the index's condition.
 
+## Continuous integration
+
+Two tiers. The fast tier is the list of checks on a pull request: it blocks the merge, every check runs in parallel (the wheel legs and the documentation parts are shards), and the wait is 10 to 15 minutes at most. The slow tier (`conformance-neo4j`, `crash`, `canary`, `install-from-index`, up to about an hour) is never on that list: it runs on a push to main that touches the code it checks, on a schedule every 4 to 6 hours (daily for `canary` and `install-from-index`), by hand, and on a pull request only when the label `run-slow` is put on it or the change is to the workflow itself. A failed slow run on main or on the schedule opens one issue, `slow CI: <workflow> failed`, which a later failure comments on and a green run closes. Nothing in the slow tier is a required check.
+
 ## Documentation site
 
 The pages of <https://docs.humem.ai/humemdb/> are `docs/*.md` (all but `docs/README.md` and `docs/components.md`), listed in [`mkdocs.yml`](mkdocs.yml). They are built with MkDocs Material and the HumemAI theme vendored in `docs/brand` from [humemai/design-system](https://github.com/humemai/design-system) (never edit that copy). Build them with `uv run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict`.

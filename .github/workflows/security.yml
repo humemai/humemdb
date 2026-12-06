@@ -134,7 +134,7 @@ jobs:
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             if [ "$failed" = 1 ]; then
-              scripts/open-check-issue.sh "Daily check failed: advisories" "$body" bug area:safety
+              scripts/open-check-issue.sh "Daily check failed: advisories" "$body" bug area:testing
             else
               echo "The advisory check is green again: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$body"
               scripts/open-check-issue.sh --resolve "Daily check failed: advisories" "$body"

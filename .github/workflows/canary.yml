@@ -138,10 +138,10 @@ jobs:
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             if [ "$failed" = 1 ]; then
-              scripts/open-check-issue.sh "Daily canary failed: the latest versions" "$body" bug area:testing
+              scripts/open-check-issue.sh "slow CI: canary failed" "$body" bug area:testing
             else
               echo "The canary is green again: $url" > "$body"
-              scripts/open-check-issue.sh --resolve "Daily canary failed: the latest versions" "$body"
+              scripts/open-check-issue.sh --resolve "slow CI: canary failed" "$body"
             fi
           fi
           {

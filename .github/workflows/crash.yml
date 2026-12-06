@@ -9,9 +9,22 @@ name: crash
 # A failing run keeps its directory (the database, the side log, the worker's last error) as an
 # artifact.
 
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
+# code it kills, on the schedule, by hand, and on a pull request only when the label `run-slow` is put on it.
 on:
   schedule:
     - cron: "41 3,9,15,21 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "bench/crash/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/crash.yml"
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       kills:
@@ -36,9 +49,14 @@ defaults:
 
 jobs:
   long:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb'
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -74,3 +92,20 @@ jobs:
           name: power-run
           path: ${{ runner.temp }}/power
           if-no-files-found: ignore
+      # a failed run on main or on the schedule opens one issue "slow CI: crash failed" (a later failure
+      # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+      - name: The issue of this workflow
+        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$JOB_STATUS" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: crash failed" "$body" bug area:durability
+          elif [ "$JOB_STATUS" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: crash failed" "$body"
+          fi

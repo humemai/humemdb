@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
         include:
           - {name: manylinux-x86_64, os: ubuntu-24.04, alpine: false}
@@ -88,3 +88,32 @@ jobs:
             apk add --no-cache bash curl >/dev/null
             curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
             scripts/install-from-index.sh /opt/uv/uv /tmp/probe "$VERSION"'
+
+  # a failed run on the schedule opens one issue "slow CI: install-from-index failed" (a later failure
+  # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+  report:
+    needs: install
+    if: ${{ always() && github.event_name == 'schedule' && github.repository == 'humemai/humemdb' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.install.result }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$RESULT" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: install-from-index failed" "$body" bug area:packaging
+          elif [ "$RESULT" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: install-from-index failed" "$body"
+          fi

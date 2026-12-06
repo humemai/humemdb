@@ -11,9 +11,21 @@ name: conformance-neo4j
 #    fails on a wrong answer. This half runs even when the first one failed.
 # Later: random graphs and random queries from the supported grammar, compared the same way.
 
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
+# code it checks, on the schedule, by hand, and on a pull request only when the label `run-slow` is put on it.
 on:
   schedule:
     - cron: "17 1,7,13,19 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/conformance-neo4j.yml"
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
 
 permissions:
@@ -35,9 +47,14 @@ defaults:
 
 jobs:
   neo4j:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb'
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
     services:
       neo4j:
         # Neo4j 2026.10.2 community, the image the answers were recorded with (fixtures/neo4j.json).
@@ -73,3 +90,20 @@ jobs:
       - name: Cases on the compiler
         if: ${{ !cancelled() }}
         run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"
+      # a failed run on main or on the schedule opens one issue "slow CI: conformance-neo4j failed" (a later failure
+      # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+      - name: The issue of this workflow
+        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$JOB_STATUS" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: conformance-neo4j failed" "$body" bug area:testing
+          elif [ "$JOB_STATUS" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: conformance-neo4j failed" "$body"
+          fi

@@ -1762,7 +1762,8 @@ impl Planner<'_> {
             labels: BTreeMap::new(),
             picks: Vec::new(),
         };
-        self.enumerate(steps, 0, nodes, &mut alt, &mut out);
+        let mut dead = BTreeSet::new();
+        self.enumerate(steps, 0, nodes, &mut alt, &mut out, &mut dead);
         out
     }
 
@@ -1777,6 +1778,10 @@ impl Planner<'_> {
         }
     }
 
+    /// `dead` holds the states, a step and the labels given to the variables so far, from which
+    /// no way to match exists: what the later steps can do depends on nothing else, so such a
+    /// state is walked once. Without it a chain of `n` untyped hops whose last hop cannot match
+    /// visits all `2^n` prefixes before it gives up (#399).
     fn enumerate(
         &self,
         steps: &[(VarId, &Step)],
@@ -1784,19 +1789,28 @@ impl Planner<'_> {
         nodes: &[VarId],
         alt: &mut Alt,
         out: &mut Vec<Alt>,
+        dead: &mut BTreeSet<(usize, Vec<(VarId, usize)>)>,
     ) {
         if out.len() > MAX_ALTERNATIVES {
             return;
         }
+        let state = (i, alt.labels.iter().map(|(&v, &l)| (v, l)).collect());
+        if dead.contains(&state) {
+            return;
+        }
+        let found = out.len();
         if i == steps.len() {
             if let Some(&v) = nodes.iter().find(|v| !alt.labels.contains_key(v)) {
                 for &l in self.labels(v) {
                     alt.labels.insert(v, l);
-                    self.enumerate(steps, i, nodes, alt, out);
+                    self.enumerate(steps, i, nodes, alt, out, dead);
                     alt.labels.remove(&v);
                 }
             } else {
                 out.push(alt.clone());
+            }
+            if out.len() == found {
+                dead.insert(state);
             }
             return;
         }
@@ -1860,11 +1874,14 @@ impl Planner<'_> {
                 let saved = alt.labels.clone();
                 if self.assign(alt, left, ends.0) && self.assign(alt, step.node, ends.1) {
                     alt.picks.push(picks.clone());
-                    self.enumerate(steps, i + 1, nodes, alt, out);
+                    self.enumerate(steps, i + 1, nodes, alt, out, dead);
                     alt.picks.pop();
                 }
                 alt.labels = saved;
             }
+        }
+        if out.len() == found {
+            dead.insert(state);
         }
     }
 

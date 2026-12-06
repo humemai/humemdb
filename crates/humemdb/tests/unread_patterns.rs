@@ -197,3 +197,42 @@ fn the_fuzz_statement_of_the_issue_runs_at_once() {
     );
     assert_eq!(names(&db, &q), ["Ann"]);
 }
+
+#[test]
+fn the_patterns_of_several_match_clauses_are_counted_together() {
+    // each clause on its own multiplied the rows by 3 and was under the limit (#404)
+    let db = database();
+    let clauses = |n: usize| "MATCH (:Genre) ".repeat(n);
+    let q = format!("MATCH (g:Genre) {}RETURN g.name AS name", clauses(13));
+    let (feature, fix) = refusal(&db, &q);
+    assert_eq!(feature, "read.match.unread_product");
+    for part in [
+        "13 node patterns of this statement",
+        "1594323 times in all",
+        "MAX_UNREAD_PRODUCT",
+        "RETURN DISTINCT",
+    ] {
+        assert!(fix.contains(part), "{part}: {fix}");
+    }
+    // clauses and the patterns of one MATCH are counted together
+    let mixed = format!(
+        "MATCH (g:Genre){} {}RETURN g.name AS name",
+        patterns("Genre", 7),
+        clauses(6)
+    );
+    assert!(matches!(db.cypher(&mixed, &[]), Err(Error::Refused { .. })));
+    // under the limit it runs: 3 rows times 3^6
+    let ok = format!("MATCH (g:Genre) {}RETURN g.name AS name", clauses(6));
+    assert_eq!(names(&db, &ok).len(), 3usize.pow(7));
+    // under DISTINCT each clause is a test for a row, however many there are
+    let distinct = format!(
+        "MATCH (g:Genre) {}RETURN DISTINCT g.name AS name",
+        clauses(40)
+    );
+    assert_eq!(names(&db, &distinct), ["Action", "Comedy", "Drama"]);
+    let empty = format!(
+        "MATCH (g:Genre) {}MATCH (:Nobody) RETURN DISTINCT g.name AS name",
+        clauses(5)
+    );
+    assert!(names(&db, &empty).is_empty());
+}

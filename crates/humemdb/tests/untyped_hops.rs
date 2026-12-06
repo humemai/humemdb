@@ -5,11 +5,10 @@ use humemdb::{Database, Error, Options};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// The `toy` fixture of the conformance suites, with its declared mapping (`Person`, `City`, and
-/// `KNOWS` from a person to a person).
-fn toy() -> Database {
+/// A fixture of the conformance suites, with its declared mapping.
+fn fixture(path: &str) -> Database {
     let dir = format!(
-        "{}/../humemdb-conformance/fixtures/graph-ab/toy",
+        "{}/../humemdb-conformance/fixtures/{path}",
         env!("CARGO_MANIFEST_DIR")
     );
     let read = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
@@ -24,9 +23,17 @@ fn toy() -> Database {
 /// The rows of `query`, or the refusal, on a thread that is given 30 seconds: 36 hops took
 /// longer than the age of the machine before the fix.
 fn run(query: String) -> Result<usize, Error> {
+    run_on("graph-ab/toy", query)
+}
+
+fn run_on(path: &'static str, query: String) -> Result<usize, Error> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(toy().cypher(&query, &[]).map(|r| r.to_values().len()));
+        let _ = tx.send(
+            fixture(path)
+                .cypher(&query, &[("message_id", "m1".into())])
+                .map(|r| r.to_values().len()),
+        );
     });
     rx.recv_timeout(Duration::from_secs(30))
         .expect("the statement did not finish in 30 seconds")
@@ -58,5 +65,20 @@ fn a_long_chain_that_can_match_is_still_refused_with_the_fix() {
             assert!(fix.contains("name the relationship types"), "{fix}");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_long_chain_that_ends_in_a_labelled_node_takes_time_and_memory_linear_in_its_hops() {
+    // the statement of the soak finding `agent.thread_after`: each hop has its own anonymous node,
+    // so the labels behind the walk differ for every prefix (#402). 16 groups took 11 seconds and
+    // 520 MiB before the fix, 18 aborted the process
+    for groups in [4, 16, 34, 60] {
+        let q = format!(
+            "MATCH (:Message {{id: $message_id}}){}-[:NEXT*1..5]->(later:Message{}) RETURN later.content AS content ORDER BY later.ts",
+            "-})".repeat(groups),
+            "later:Message".repeat(6)
+        );
+        run_on("agent-corpus/agent", q).unwrap_or_else(|e| panic!("{groups} groups: {e}"));
     }
 }

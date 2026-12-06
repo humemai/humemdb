@@ -926,6 +926,13 @@ struct Shape {
     props: Vec<(String, String)>,
 }
 
+/// What the enumeration of the ways to match knows about states that have none (#399, #401).
+struct Dead {
+    /// For each step, the variables used by it and the steps after it.
+    later: Vec<BTreeSet<VarId>>,
+    states: BTreeSet<(usize, Vec<(VarId, usize)>)>,
+}
+
 /// One way to match the patterns of a `MATCH`: a label for each node variable and, for each
 /// step, the relationship choice of each hop.
 #[derive(Debug, Clone)]
@@ -1762,7 +1769,16 @@ impl Planner<'_> {
             labels: BTreeMap::new(),
             picks: Vec::new(),
         };
-        let mut dead = BTreeSet::new();
+        // the variables that the steps from each one on use: all that decides what is left to do
+        let mut later: Vec<BTreeSet<VarId>> = vec![BTreeSet::new(); steps.len() + 1];
+        for (i, &(left, step)) in steps.iter().enumerate().rev() {
+            later[i] = later[i + 1].clone();
+            later[i].extend([left, step.node]);
+        }
+        let mut dead = Dead {
+            later,
+            states: BTreeSet::new(),
+        };
         self.enumerate(steps, 0, nodes, &mut alt, &mut out, &mut dead);
         out
     }
@@ -1778,10 +1794,11 @@ impl Planner<'_> {
         }
     }
 
-    /// `dead` holds the states, a step and the labels given to the variables so far, from which
-    /// no way to match exists: what the later steps can do depends on nothing else, so such a
-    /// state is walked once. Without it a chain of `n` untyped hops whose last hop cannot match
-    /// visits all `2^n` prefixes before it gives up (#399).
+    /// `dead` holds the states, a step and the labels of the variables that this step and the
+    /// ones after it use, from which no way to match exists: what the later steps can do depends
+    /// on nothing else, so such a state is walked once. Without it a chain of `n` untyped hops
+    /// whose last hop cannot match visits all `2^n` prefixes before it gives up (#399), and a
+    /// chain of anonymous nodes, each with its own labels, does the same (#402).
     fn enumerate(
         &self,
         steps: &[(VarId, &Step)],
@@ -1789,13 +1806,20 @@ impl Planner<'_> {
         nodes: &[VarId],
         alt: &mut Alt,
         out: &mut Vec<Alt>,
-        dead: &mut BTreeSet<(usize, Vec<(VarId, usize)>)>,
+        dead: &mut Dead,
     ) {
         if out.len() > MAX_ALTERNATIVES {
             return;
         }
-        let state = (i, alt.labels.iter().map(|(&v, &l)| (v, l)).collect());
-        if dead.contains(&state) {
+        let state: (usize, Vec<(VarId, usize)>) = (
+            i,
+            alt.labels
+                .iter()
+                .filter(|(v, _)| dead.later[i].contains(v))
+                .map(|(&v, &l)| (v, l))
+                .collect(),
+        );
+        if dead.states.contains(&state) {
             return;
         }
         let found = out.len();
@@ -1808,9 +1832,6 @@ impl Planner<'_> {
                 }
             } else {
                 out.push(alt.clone());
-            }
-            if out.len() == found {
-                dead.insert(state);
             }
             return;
         }
@@ -1881,7 +1902,7 @@ impl Planner<'_> {
             }
         }
         if out.len() == found {
-            dead.insert(state);
+            dead.states.insert(state);
         }
     }
 

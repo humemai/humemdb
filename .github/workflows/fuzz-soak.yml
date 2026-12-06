@@ -1,0 +1,198 @@
+name: fuzz-soak
+
+# The fuzz soak of #107: bench/fuzz mutates the statements of the conformance suites (481 of them,
+# the seeds) and runs each through Compiler::answer on the seed's fixture database, in a build with
+# overflow checks and debug assertions. A panic, a hang, a slow input (2 s or more) and an abort
+# (out of memory at 3 GiB, a stack overflow) are findings. The soak is a matrix of shards, each shard
+# with its own seeds, so that the same hours of fuzzing take minutes of waiting. Every shard runs
+# four workers (the four cores of the runner) in chunks of five minutes with a new seed per chunk.
+# The short, fixed-seed test of the same idea is crates/humemdb-conformance/tests/mutations.rs in
+# ci.yml.
+
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
+# code it fuzzes, on the schedule, by hand, and on a pull request only when the label `run-slow` is
+# put on it. Without inputs it is 4 shards of 10 minutes; by hand the default is 16 shards of 15.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "bench/fuzz/**"
+      - "crates/humemdb-cypher/**"
+      - "crates/humemdb-conformance/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/fuzz-soak.yml"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: shards (jobs in parallel, 1 to 40)
+        default: "16"
+      minutes:
+        description: minutes of fuzzing per shard (1 to 30)
+        default: "15"
+      seed:
+        description: first seed (empty for one made from the run number)
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-soak
+  cancel-in-progress: false
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      minutes: ${{ steps.plan.outputs.minutes }}
+      seed: ${{ steps.plan.outputs.seed }}
+    steps:
+      - id: plan
+        env:
+          SHARDS: ${{ inputs.shards || '4' }}
+          MINUTES: ${{ inputs.minutes || '10' }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          case "$SHARDS" in '' | *[!0-9]*) echo "shards must be a number" >&2; exit 1 ;; esac
+          case "$MINUTES" in '' | *[!0-9]*) echo "minutes must be a number" >&2; exit 1 ;; esac
+          case "${SEED:-0}" in *[!0-9]*) echo "seed must be a number" >&2; exit 1 ;; esac
+          [ "$SHARDS" -ge 1 ] && [ "$SHARDS" -le 40 ] && [ "$MINUTES" -ge 1 ] && [ "$MINUTES" -le 30 ] || { echo "shards 1 to 40, minutes 1 to 30" >&2; exit 1; }
+          # a shard has 4 workers and 100 chunks of seeds each, a shard owns 10000 seeds
+          seed="${SEED:-$((GITHUB_RUN_ID % 100000000 * 1000000))}"
+          echo "matrix=$(jq -cn --argjson n "$SHARDS" '{shard: [range(0; $n)]}')" >> "$GITHUB_OUTPUT"
+          echo "minutes=$MINUTES" >> "$GITHUB_OUTPUT"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "fuzz soak: $SHARDS shards of $MINUTES minutes, first seed $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: vec1, the SQLite extension that the vector search cases load (#85)
+        run: bash crates/humemdb-conformance/tools/vec1.sh
+      - name: Build, the fuzz profile
+        run: cargo build --profile fuzz --locked -p humemdb-fuzz
+      - name: The self test, a planted panic and a planted hang must be found
+        run: |
+          FUZZ_CANARY=1 ./target/fuzz/humemdb-fuzz --out "$RUNNER_TEMP/canary" --seed 5 --iters 3000 --timeout-ms 1500 || true
+          grep -q '"kind":"panic"' "$RUNNER_TEMP/canary/findings.jsonl"
+          grep -q '"kind":"hang"' "$RUNNER_TEMP/canary/findings.jsonl"
+      - run: tar -C target -cf "$RUNNER_TEMP/fuzz-bin.tar" fuzz/humemdb-fuzz vec1/vec1.so vec1/version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-bin
+          path: ${{ runner.temp }}/fuzz-bin.tar
+          retention-days: 1
+
+  shard:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fuzz-bin
+          path: ${{ runner.temp }}
+      - run: mkdir -p target && tar -C target -xf "$RUNNER_TEMP/fuzz-bin.tar"
+      - name: Fuzz
+        env:
+          MINUTES: ${{ needs.plan.outputs.minutes }}
+          SEED: ${{ needs.plan.outputs.seed }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          bench/fuzz/soak.sh "$RUNNER_TEMP/fuzz" "$((MINUTES * 60))" 4 300 "$((SEED + SHARD * 10000))"
+      # the totals of every shard (the report job reads them), and what a failing shard found
+      - if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/keep"
+          [ -f "$RUNNER_TEMP/fuzz/shard.json" ] && cp "$RUNNER_TEMP/fuzz/shard.json" "$RUNNER_TEMP/keep/shard.json"
+          # the findings, the aborts with the statement that was running, and the tail of stderr; not the whole tree
+          cd "$RUNNER_TEMP/fuzz" 2>/dev/null && find . \( -name findings.jsonl -size +0 -o -name ABORT.txt \) -exec cp --parents {} "$RUNNER_TEMP/keep" \; || true
+          cd "$RUNNER_TEMP/fuzz" 2>/dev/null && for f in $(find . -name ABORT.txt); do tail -n 20 "$(dirname "$f")/stderr.txt" > "$RUNNER_TEMP/keep/$(dirname "$f")/stderr-tail.txt"; done || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/keep
+          if-no-files-found: ignore
+
+  report:
+    needs: [plan, shard]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-shard-*
+          path: shards
+      - name: Summary
+        run: |
+          table="$RUNNER_TEMP/table.md"
+          {
+            echo "| shard | first seed | chunks | statements run | panics | hangs | slow (2 s or more) | aborts |"
+            echo "|---:|---:|---:|---:|---:|---:|---:|---:|"
+            for d in $(ls -d shards/fuzz-shard-* | sort -t- -k3 -n); do
+              if [ -f "$d/shard.json" ]; then
+                jq -r --arg s "${d##*-}" '"| \($s) | \(.seed) | \(.chunks) | \(.iters) | \(.panics) | \(.hangs) | \(.slow) | \(.aborts) |"' "$d/shard.json"
+              else
+                echo "| ${d##*-} | | | | | | | no result |"
+              fi
+            done
+          } > "$table"
+          jq -s -r '"| all | | \(map(.chunks) | add) | \(map(.iters) | add) | \(map(.panics) | add) | \(map(.hangs) | add) | \(map(.slow) | add) | \(map(.aborts) | add) |"' shards/*/shard.json >> "$table" || true
+          cat "$table" >> "$GITHUB_STEP_SUMMARY"
+          # the distinct findings: the kind, the key (the panic location or the word hang), the seed statement, the shortest statement
+          found="$RUNNER_TEMP/found.md"
+          find shards -name findings.jsonl -size +0 -exec cat {} + | jq -s -r 'group_by(.kind + .key + .seed_id)[] | sort_by(.bytes)[0] | "- \(.kind) `\(.key)` from `\(.seed_id)` (\(.suite)): `\((if .shrunk != "" then .shrunk else .statement end) | .[0:300])`"' > "$found" || true
+          for f in $(find shards -name ABORT.txt); do printf -- '- abort, `%s`\n' "$(sed -n '1p;4p' "$f" | tr '\n' ' ' | cut -c1-300)"; done >> "$found"
+          if [ -s "$found" ]; then
+            { echo; echo "Findings (one per kind, location and seed statement; the artifacts \`fuzz-shard-N\` have all of them):"; echo; cat "$found"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cp "$table" "$RUNNER_TEMP/table-keep.md"
+      # a failed run on main or on the schedule opens one issue "slow CI: fuzz-soak failed" (a later
+      # failure comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+      - name: The issue of this workflow
+        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARD_RESULT: ${{ needs.shard.result }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$SHARD_RESULT" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: fuzz-soak failed" "$body"
+          else
+            { printf 'The run found something or failed: %s\n\nEvent: %s, commit %s.\n\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA"; cat "$RUNNER_TEMP/table-keep.md" "$RUNNER_TEMP/found.md"; } > "$body"
+            scripts/open-check-issue.sh "slow CI: fuzz-soak failed" "$body" bug area:conformance
+          fi

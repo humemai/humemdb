@@ -34,6 +34,7 @@
 
 - A file is opened in WAL mode.
 - A file that HumemDB creates keeps an 8-byte checksum on each page and verifies every page it reads, so a flipped bit is an error and not an answer. A program that writes the file without the checksums breaks them, and HumemDB then refuses the file as damaged ([page checksums](transactions.md#page-checksums)). A file made before the checksums keeps none until `enable_checksums()` is run on it.
+- A checksum cannot tell a page that is old from a page that is new: a page put back from an older state, with nothing newer in the log, opens without an error, and in 105 of 300 test cases with a clean `integrity_check` and wrong rows. Restore a database as a whole, never single pages ([what to do](transactions.md#a-page-from-an-older-state)).
 - Open one file in one process through one library: [a second SQLite library in the same process can lose commits](transactions.md#other-sqlite-programs).
 - A block that holds the writer makes other writes wait, and fail after 5 seconds.
 

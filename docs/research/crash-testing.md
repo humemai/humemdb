@@ -145,7 +145,7 @@ The cargo feature `failpoints` of `humemdb` (off by default, so the library that
 
 Result, 2026-12-07, seed 9, 3,000 cases of those ten kinds: 0 failures (the log kinds all open at commits 32 to 39; the file cut at a page is refused 319 of 319 times; a zeroed or garbage sector of the file is refused or consistent every time, and a page put back with the newer log still there is consistent 304 of 304 times).
 
-A tenth kind is the finding. A page put back from an older state with no newer log keeps a good checksum, and 105 of 300 such cases (seed 158) open with a clean `integrity_check` and wrong rows or balances; 104 more are caught by `integrity_check`, 61 are refused, and 30 are consistent. It is the lost write that page checksums cannot see. [#415](https://github.com/humemai/humemdb/issues/415) asks whether to stamp pages with a version; until it is decided the test `a_page_put_back_from_an_older_state_is_not_yet_found` is an expected failure.
+A tenth kind is the finding. A page put back from an older state with no newer log keeps a good checksum, and 105 of 300 such cases (seed 158) open with a clean `integrity_check` and wrong rows or balances; 104 more are caught by `integrity_check`, 61 are refused, and 30 are consistent. It is the lost write that page checksums cannot see. The limit is documented for users in [transactions](../transactions.md#a-page-from-an-older-state), and [#415](https://github.com/humemai/humemdb/issues/415) holds the design of the fix; until it is built the test `a_page_put_back_from_an_older_state_is_not_yet_found` is an expected failure.
 
 ### Damaged files and a restored backup
 

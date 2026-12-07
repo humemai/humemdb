@@ -149,3 +149,27 @@ What it costs, counted as user instructions per call on one core, against the sa
 ### A program that wrote without them
 
 A program that writes the file without the checksum VFS (the `sqlite3` shell, Python's `sqlite3` in another process) leaves the old checksum on each page it changed, and HumemDB then raises the damaged-file error although the data is fine. The [limits page](limits.md#writing-a-humemdb-file-with-another-sqlite-program) has the three statements that put the checksums right, with a run of them.
+
+### A page from an older state
+
+A checksum covers the bytes of its own page. It finds a page that was damaged, and it cannot find a page that is whole but old. A disk or a file system that drops one page write while the later writes survive (a lost write), or a restore of single pages from a copy of another time, leaves a page with a good checksum and old data. HumemDB opens the file and answers from it. `PRAGMA integrity_check` finds the page only when it disagrees with another page, for example an index row whose table row is not there.
+
+A test ([#415](https://github.com/humemai/humemdb/issues/415), `bench/crash/tests/torn.rs`, seed 158) takes a file after a checkpoint at commit 32 with an empty log, puts back one page from the same file as it was at commit 16 (a page that the commits since then changed), and opens it. 300 cases:
+
+| outcome | cases |
+|---|---:|
+| opens, and the rows are those of commit 32 (the old page held nothing that mattered) | 30 |
+| refused by SQLite or by the checksum | 61 |
+| `integrity_check` reports it | 104 |
+| opens, `integrity_check` is `ok`, and rows or balances are wrong | 105 |
+
+With the log of the newer commits still beside the file, the same kind of damage is consistent in 304 of 304 cases (seed 9), because the log holds the newer page and SQLite reads it first. The limit is a file with nothing newer than the page.
+
+What to do:
+
+- Restore a database as a whole. Never put back single pages, or a database file from one time and a log (`-wal`) from another.
+- Back up with `VACUUM INTO 'backup.db'`: it writes one file of one committed state, with its checksums and no log ([tested](https://github.com/humemai/humemdb/blob/main/crates/humemdb/tests/consistency.rs)). To restore it, put the file where the database was, and delete the `-wal` and `-shm` files that are beside it. A log of a newer state beside an older file is not covered: the tests did not give one answer for it.
+- Do not read a clean `integrity_check` as "this is the newest state". HumemDB has no `check` command of its own: `PRAGMA integrity_check` and `PRAGMA quick_check` (for example `humemdb FILE "PRAGMA integrity_check"`) read the pages and test their structure and indexes, and 105 of the 300 files above pass them. After a restore, look for a row that you know was written last.
+- A file and a log that are both from one older time are a valid database of that time, and nothing detects it, here or in SQLite. Only a record kept elsewhere can: the number of commits, or the time of the newest row.
+
+A fix is open: [#415](https://github.com/humemai/humemdb/issues/415) has the design.

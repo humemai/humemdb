@@ -71,6 +71,17 @@ struct State {
     fail: Option<Fail>,
     /// A disk that reports a sync done and keeps the data in its cache.
     lying: bool,
+    /// Syncs of watched files since `arm`, and the syncs to fail (`fail_syncs`): from the `at`th
+    /// sync on, `count` of them. With `forget`, a failed sync is the one Linux reports after
+    /// it dropped the dirty pages (fsyncgate): the writes it was to flush stay in the page cache,
+    /// so the process reads them, and a later sync reports success, but they never reach the
+    /// disk, and a power cut loses them (`lost`: the file, the offset, the bytes, the bytes
+    /// they replaced).
+    syncs: u64,
+    fail_syncs: Option<(u64, u64)>,
+    syncs_failed: u64,
+    forget: bool,
+    lost: Vec<(String, u64, Vec<u8>, Vec<u8>)>,
     files: HashMap<String, Unsynced>,
 }
 
@@ -90,6 +101,8 @@ pub struct Cut {
     pub kept: usize,
     /// Sectors (and truncations) that went back to the synced image.
     pub dropped: usize,
+    /// Writes of a failed sync (`fail_syncs` with `forget`) taken back, which the process had read.
+    pub forgotten: usize,
 }
 
 /// Register the shim as the default VFS. Once per process; later calls do nothing.
@@ -183,6 +196,26 @@ pub fn reads() -> (u64, u64) {
         .map_or((0, 0), |s| (s.reads, s.reads_failed))
 }
 
+/// Make the `count` syncs of watched files from the `at`th on (since [`arm`], counting syncs
+/// only) fail with an I/O error, the process living on. With `forget`, the writes that a failed
+/// sync was to flush are lost for good even if a later sync reports success: what Linux does
+/// after a failed `fsync` (the dirty pages are marked clean), which PostgreSQL met as
+/// "fsyncgate". Set it after [`arm`], which clears it.
+pub fn fail_syncs(at: u64, count: u64, forget: bool) {
+    install();
+    if let Some(st) = state().as_mut() {
+        st.fail_syncs = Some((at, count));
+        st.forget = forget;
+    }
+}
+
+/// Syncs of watched files since [`arm`], and how many of them failed by [`fail_syncs`].
+pub fn syncs() -> (u64, u64) {
+    state()
+        .as_ref()
+        .map_or((0, 0), |s| (s.syncs, s.syncs_failed))
+}
+
 /// Operations that failed so far, by [`fail`].
 pub fn failed() -> u64 {
     state().as_ref().map_or(0, |s| s.failed)
@@ -210,14 +243,17 @@ pub fn power_cut(seed: u64) -> Result<Cut, String> {
         st.dead = false;
         st.cut_at = None;
         st.fail = None;
-        std::mem::take(&mut st.files)
+        st.fail_syncs = None;
+        (std::mem::take(&mut st.files), std::mem::take(&mut st.lost))
     };
+    let (files, lost) = files;
     let mode = rng.below(4);
     let mut cut = Cut {
         mode: ["drop all", "keep all", "random sectors", "prefix"][mode as usize],
         unsynced: 0,
         kept: 0,
         dropped: 0,
+        forgotten: 0,
     };
     for (path, un) in files {
         cut.unsynced += un.ops.len();
@@ -295,6 +331,28 @@ pub fn power_cut(seed: u64) -> Result<Cut, String> {
         f.sync_all().map_err(io)?;
         // the shared-memory index does not survive a power cut
         let _ = std::fs::remove_file(format!("{path}-shm"));
+    }
+    // the writes of a failed sync never reached the disk: back to the bytes they replaced, unless
+    // a later write made those bytes something else
+    for (path, off, data, pre) in lost.iter().rev() {
+        let io = |e: std::io::Error| format!("{path}: {e}");
+        if !Path::new(path).exists() {
+            continue;
+        }
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(io)?;
+        let mut now = vec![0u8; data.len()];
+        f.seek(SeekFrom::Start(*off)).map_err(io)?;
+        let read = std::io::Read::read(&mut f, &mut now).map_err(io)?;
+        if read == data.len() && now == *data {
+            f.seek(SeekFrom::Start(*off)).map_err(io)?;
+            f.write_all(pre).map_err(io)?;
+            f.sync_all().map_err(io)?;
+            cut.forgotten += 1;
+        }
     }
     Ok(cut)
 }
@@ -602,7 +660,22 @@ unsafe extern "C" fn f_write(
         };
         let (o, len) = (off as u64, n as u64);
         let before = size_of_file(f);
-        let pre = bytes_at(f, o, len);
+        let mut pre = bytes_at(f, o, len);
+        // a page that a failed sync dropped is dirty again with this write: the disk still holds
+        // its old bytes, which this write replaces, and the page is flushed whole by the next
+        // sync (a write over part of it makes the whole entry current)
+        st.lost.retain(|(p, lo, ld, lpre)| {
+            let (a, b) = (*lo.max(&o), (lo + ld.len() as u64).min(o + len));
+            if p != path || a >= b {
+                return true;
+            }
+            for i in a..b {
+                if let Some(x) = pre.get_mut((i - o) as usize) {
+                    *x = lpre[(i - lo) as usize];
+                }
+            }
+            false
+        });
         let rc = (rm(f).xWrite.unwrap())(real(f), buf, n, off);
         if rc == ffi::SQLITE_OK {
             let data = std::slice::from_raw_parts(buf.cast::<u8>(), n as usize).to_vec();
@@ -646,6 +719,19 @@ unsafe extern "C" fn f_truncate(f: *mut ffi::sqlite3_file, size: i64) -> c_int {
     }
 }
 
+/// The writes since the last sync of `path` stay in the page cache and never reach the disk.
+fn forget_pending(st: &mut State, path: &str) {
+    if let Some(un) = st.files.remove(path) {
+        for op in un.ops {
+            if let Op::Write { off, data, mut pre } = op {
+                // past the old end of the file the disk holds zeros
+                pre.resize(data.len(), 0);
+                st.lost.push((path.to_string(), off, data, pre));
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn f_sync(f: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
     unsafe {
         let Some(path) = watched(f) else {
@@ -655,7 +741,23 @@ unsafe extern "C" fn f_sync(f: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
         let Some(st) = s.as_mut() else {
             return (rm(f).xSync.unwrap())(real(f), flags);
         };
-        if !matches!(count(st), Verdict::Go) {
+        match count(st) {
+            Verdict::Go => {}
+            Verdict::Fail(_) if st.forget => {
+                forget_pending(st, path);
+                return ffi::SQLITE_IOERR_FSYNC;
+            }
+            _ => return ffi::SQLITE_IOERR_FSYNC,
+        }
+        st.syncs += 1;
+        if let Some((at, n)) = st.fail_syncs
+            && st.syncs >= at
+            && st.syncs < at + n
+        {
+            st.syncs_failed += 1;
+            if st.forget {
+                forget_pending(st, path);
+            }
             return ffi::SQLITE_IOERR_FSYNC;
         }
         if st.lying {

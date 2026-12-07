@@ -86,6 +86,7 @@ jobs:
           echo "power cuts and I/O error runs: $CUTS each, seed $seed" | tee -a "$GITHUB_STEP_SUMMARY"
           HUMEMDB_POWER_CUTS="$CUTS" HUMEMDB_POWER_SEED="$seed" cargo test --release --locked -p humemdb-crash --test power -- --nocapture --test-threads 1 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           HUMEMDB_ERROR_RUNS="$CUTS" HUMEMDB_ERROR_SEED="$seed" cargo test --release --locked -p humemdb-crash --test errors -- --nocapture --test-threads 1 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          HUMEMDB_FSYNC_RUNS="$CUTS" HUMEMDB_FSYNC_SEED="$seed" HUMEMDB_FSYNC_KEEP="$TMPDIR/fsyncgate" cargo test --release --locked -p humemdb-crash --test fsyncgate -- --nocapture --test-threads 1 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

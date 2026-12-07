@@ -108,6 +108,21 @@ jobs:
           name: points-run
           path: ${{ runner.temp }}/points
           if-no-files-found: ignore
+      - name: Torn, lost, and stale writes at random places, a new seed, 3000 cases (#158)
+        env:
+          SEED: ${{ inputs.seed }}
+          HUMEMDB_TORN_CASES: "3000"
+          HUMEMDB_TORN_KEEP: ${{ runner.temp }}/torn
+        run: |
+          seed="${SEED:-$(date +%s)}"
+          echo "torn writes: seed $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+          HUMEMDB_TORN_SEED="$seed" cargo test --release --locked -p humemdb-crash --test torn damage_at_random -- --nocapture 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: torn-run
+          path: ${{ runner.temp }}/torn
+          if-no-files-found: ignore
       # a failed run on main or on the schedule opens one issue "slow CI: crash failed" (a later failure
       # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
       - name: The issue of this workflow

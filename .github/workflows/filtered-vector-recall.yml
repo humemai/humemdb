@@ -1,0 +1,47 @@
+name: filtered-vector-recall
+
+# The recall half of filtered vector search (#160): on 20,000 generated vectors of 768 dimensions
+# with a `vec1` IVF index, an exact scan of the rows that a filter selects and `SEARCH ... WHERE`
+# find every row of the exact ranking at 1% and 0.1% of the rows passing, and the same IVF search
+# with the filter in a join after it finds about a tenth (the vector note measured 1.000, 0.103,
+# and 0.009 on 99,000 dbpedia vectors). Only recall is read, no time, so a shared runner is
+# enough; the timing of the two plans stays on a timed lane (the open part of #160). By hand, or
+# when the test or this file changes. By hand: gh workflow run filtered-vector-recall.yml -f rows=99000
+
+on:
+  pull_request:
+    paths:
+      - "crates/humemdb/tests/filtered_vector_recall.rs"
+      - ".github/workflows/filtered-vector-recall.yml"
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: "Rows to generate (the note used 99000)"
+        default: "20000"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: filtered-vector-recall-${{ github.ref }}
+  cancel-in-progress: true
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  recall:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: Recall of the filtered search arms (the table goes to the job summary)
+        env:
+          HUMEMDB_FILTERED_RECALL_ROWS: ${{ inputs.rows || '20000' }}
+        run: cargo test --release --locked -p humemdb --test filtered_vector_recall -- --ignored --nocapture

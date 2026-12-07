@@ -15,6 +15,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `tck/cases.jsonl`, `tck/fixtures.jsonl` | the other TCK scenarios as cases: each scenario's graph as tables and a mapping, and its own expected rows or error |
 | `tck/exported-not-representable.txt` | scenarios whose graph, once built, turned out not representable after all |
 | `src/tck.rs` | the TCK runner: the listing, the cases, the TCK's comparison, the counts per group |
+| `--tck-report FILE`, `--tck-baseline FILE` | options of `cargo run -p humemdb-conformance`: the first writes every scenario as JSON (`status` `PASS`, `FAIL`, or `SKIP`, its `outcome`, and its `reason`: for a `SKIP` the refusal or the graph that a table cannot hold), the second fails the run on a scenario that is `passed` in the given `tests/tck-outcomes.tsv` and does not pass now (#107). `ci.yml` runs both on every pull request and uploads the report as the artifact `tck-report`; `conformance-nightly.yml` does the same on the schedule |
 | `src/lib.rs` | loading, the `Subject` trait, the judge, the runner, and the tables |
 | `src/cypher.rs` | the adapter for `humemdb-cypher`: `mapping.json` to its mapping, `compile`, run, decode |
 | `src/stub.rs` | the stub compiler, `RefuseAll` |
@@ -95,6 +96,8 @@ What Neo4j 2026.10.2 answered to the edge cases of the design (the `record` grou
 Not in these cases yet: the write scenarios of the openCypher TCK, and each corpus statement with a failure forced on its last row (the runner tests in `crates/humemdb/tests/writes.rs` force failures on chosen writes).
 
 ## The TCK runner
+
+The scenarios come from [openCypher](https://github.com/opencypher/openCypher) at commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23` (`tck/summary.json`), which is licensed under Apache 2.0 like this repository; `tck/cases.jsonl` and `tck/fixtures.jsonl` hold their queries, graphs, and expected results in a form of our own.
 
 `src/tck.rs` runs every scenario of the listing that a table per label set can hold through the subject, on SQLite, and judges it against the scenario's own expected rows or error, never against Neo4j's answer. `tools/tck_record.sh` built the cases once: a throwaway Neo4j runs each scenario's setup (the named graph, then every `having executed` block, as `CYPHER 5`, since Cypher 25 refuses some of the TCK's older setups) on an empty database, and the graph is exported into tables by the rules of the agent corpus (one table per label set, one per relationship type and pair of end tables, a hidden key `_key`). Scenarios with the same setup share one fixture. The scenario's parameters and result table are read from the feature file, in the README's tagged JSON. A table cell is read as Gherkin reads it (`\\` is one backslash, `\|` a bar), and comment lines outside a query block are skipped (the census parser of `tools/tck_scope.py` skips them too, since #124, so the commented-out [15] of `Literals3.feature` and `Literals7.feature` no longer hides their [16]). Before any step, the runner applies the parameter checks of the program, as the crate docs of `humemdb-cypher` ask of every runner: a `SKIP` or `LIMIT` parameter that is negative or not an integer raises `ArgumentError` (`TypeError` for null), as Neo4j 2026.10.2 does, and its message starts with the TCK's detail (`NegativeIntegerArgument`, `InvalidArgumentType`).
 

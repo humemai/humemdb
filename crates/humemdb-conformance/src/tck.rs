@@ -279,6 +279,64 @@ pub fn run(subject: &mut dyn Subject) -> Result<Vec<ScenarioResult>, String> {
     Ok(out)
 }
 
+/// The report of one run as JSON, one entry per scenario of the listing: `status` is `PASS`,
+/// `FAIL`, or `SKIP`; a `SKIP` is a scenario that was refused (`unsupported`) or that a table per
+/// label set cannot hold (`not representable`), and its `reason` says why. Nothing is left out.
+pub fn report(l: &Listing, results: &[ScenarioResult]) -> serde_json::Value {
+    let status = |o: &str| match o {
+        "passed" => "PASS",
+        "failed" => "FAIL",
+        _ => "SKIP",
+    };
+    let mut totals = serde_json::Map::new();
+    for st in ["PASS", "FAIL", "SKIP"] {
+        let n = results.iter().filter(|r| status(r.outcome) == st).count();
+        totals.insert(st.into(), n.into());
+    }
+    let scenarios: Vec<serde_json::Value> = results
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id,
+                "group": r.group,
+                "status": status(r.outcome),
+                "outcome": r.outcome,
+                "reason": r.detail,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "tck": "https://github.com/opencypher/openCypher",
+        "commit": l.commit,
+        "scenarios_in_tck": l.scenarios_in_tck,
+        "scenarios": scenarios.len(),
+        "totals": totals,
+        "results": scenarios,
+    })
+}
+
+/// The scenarios that passed in the baseline (the `id`, `outcome`, `detail` lines of
+/// `tests/tck-outcomes.tsv`) and do not pass now, or no longer exist: the regressions.
+pub fn regressions(baseline: &str, results: &[ScenarioResult]) -> Vec<String> {
+    let now: BTreeMap<&str, &ScenarioResult> = results.iter().map(|r| (r.id.as_str(), r)).collect();
+    baseline
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let (id, outcome) = (f.next()?, f.next()?);
+            (outcome == "passed").then_some(id)
+        })
+        .filter_map(|id| match now.get(id) {
+            Some(r) if r.outcome == "passed" => None,
+            Some(r) => Some(format!(
+                "{id}: passed in the baseline, now {}: {}",
+                r.outcome, r.detail
+            )),
+            None => Some(format!("{id}: passed in the baseline, now missing")),
+        })
+        .collect()
+}
+
 /// Counts per TCK group, in the order of [`OUTCOMES`].
 pub fn counts(results: &[ScenarioResult]) -> BTreeMap<String, [usize; 4]> {
     let mut t: BTreeMap<String, [usize; 4]> = BTreeMap::new();
@@ -336,7 +394,31 @@ pub fn markdown(l: &Listing, results: &[ScenarioResult]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::tck_detail;
+    use super::{ScenarioResult, regressions, tck_detail};
+
+    fn r(id: &str, outcome: &'static str) -> ScenarioResult {
+        ScenarioResult {
+            id: id.into(),
+            group: "g".into(),
+            outcome,
+            detail: "why".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_scenario_that_passed_and_does_not_pass_now_is_a_regression() {
+        let baseline = "a\tpassed\t1 rows\nb\tpassed\tx\nc\tunsupported\ty\nd\tpassed\tz\n";
+        let now = [
+            r("a", "passed"),
+            r("b", "failed"),
+            r("c", "passed"),
+            r("e", "failed"),
+        ];
+        let got = regressions(baseline, &now);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].starts_with("b: passed in the baseline, now failed"));
+        assert!(got[1].starts_with("d: passed in the baseline, now missing"));
+    }
 
     #[test]
     fn the_detail_is_the_part_after_the_phase() {

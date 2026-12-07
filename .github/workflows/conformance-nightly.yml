@@ -1,0 +1,83 @@
+name: conformance-nightly
+
+# The slow tier of the conformance layers of #107 (docs/research/cypher-conformance-and-testing.md).
+# The fast tier is in ci.yml: every pull request runs the TCK scenarios and holds each to its outcome.
+#
+# tck: the openCypher TCK scenarios of the version 0 subset on the compiler, with the report of every
+#      scenario (PASS, FAIL, or SKIP with its reason) uploaded. The job fails on a scenario that passes
+#      in crates/humemdb-conformance/tests/tck-outcomes.tsv and does not pass now.
+
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
+# code it checks, on the schedule, by hand, and on a pull request only when the label `run-slow` is put on it.
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "crates/humemdb-cypher/**"
+      - "crates/humemdb-conformance/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/conformance-nightly.yml"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+# every `run` step is `bash -eo pipefail` (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tck:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: vec1, the SQLite extension that the vector search cases load (#85)
+        run: bash crates/humemdb-conformance/tools/vec1.sh
+      - name: TCK scenarios, with the report
+        run: |
+          cargo run -p humemdb-conformance --locked -- --tck-report "$RUNNER_TEMP/tck-report.json" \
+            --tck-baseline crates/humemdb-conformance/tests/tck-outcomes.tsv | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: TCK report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tck-report
+          path: ${{ runner.temp }}/tck-report.json
+          if-no-files-found: ignore
+      # a failed run on main or on the schedule opens one issue "slow CI: conformance-nightly failed" (a later failure
+      # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+      - name: The issue of this workflow
+        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$JOB_STATUS" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: conformance-nightly failed" "$body" bug area:testing
+          elif [ "$JOB_STATUS" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: conformance-nightly failed" "$body"
+          fi

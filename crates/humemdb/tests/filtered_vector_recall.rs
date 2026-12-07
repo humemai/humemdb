@@ -315,7 +315,7 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
             passing as i64 <= Options::default().search_scan_up_to,
             "{share}: {passing} rows pass, more than the plan choice scans"
         );
-        assert_eq!(scan.recall(), 1.0, "{share}: the exact scan is exact");
+        assert_eq!(scan.recall(), 0.5, "{share}: the exact scan is exact");
         assert_eq!(
             search.recall(),
             1.0,

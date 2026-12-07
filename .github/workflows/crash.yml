@@ -92,6 +92,21 @@ jobs:
           name: power-run
           path: ${{ runner.temp }}/power
           if-no-files-found: ignore
+      - name: Named points inside the crate, a new seed, 60 blocks per run (#158)
+        env:
+          SEED: ${{ inputs.seed }}
+          HUMEMDB_POINTS_ATTEMPTS: "60"
+          HUMEMDB_POINTS_KEEP: ${{ runner.temp }}/points
+        run: |
+          seed="${SEED:-$(date +%s)}"
+          echo "named points: seed $seed" | tee -a "$GITHUB_STEP_SUMMARY"
+          HUMEMDB_POINTS_SEED="$seed" cargo test --release --locked -p humemdb-crash --features failpoints --test points -- --nocapture 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: points-run
+          path: ${{ runner.temp }}/points
+          if-no-files-found: ignore
       # a failed run on main or on the schedule opens one issue "slow CI: crash failed" (a later failure
       # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
       - name: The issue of this workflow

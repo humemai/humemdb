@@ -13,8 +13,9 @@ const USAGE: &str = "usage:
       JSON report and exits 1 when an invariant fails, keeping the directory. The seed defaults
       to the clock and is in the report; --dir defaults to a new directory under the system
       temporary directory, removed after a passing run unless --keep.
-  humemdb-crash worker --dir PATH --seed N [--stop POINT --at COMMIT] [--max N]
-      the process the driver starts and kills";
+  humemdb-crash worker --dir PATH --seed N [--stop POINT --at COMMIT] [--max N] [--keep-going] [--rollback-every N]
+      the process the driver starts and kills; --keep-going counts a failed commit and goes on,
+      --rollback-every makes every Nth block end in a rollback (the failpoints test, #158)";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -38,12 +39,14 @@ fn worker_main(args: &[String]) -> Result<ExitCode, String> {
         _ => return Err("--stop and --at go together".into()),
     };
     let max = number(args, "--max")?.unwrap_or(1_000_000);
+    let rollback_every = number(args, "--rollback-every")?.unwrap_or(0);
     worker(&WorkerArgs {
         dir: dir.into(),
         seed,
         stop,
         max,
-        keep_going: false,
+        keep_going: args.iter().any(|a| a == "--keep-going"),
+        rollback_every,
     })?;
     Ok(ExitCode::SUCCESS)
 }

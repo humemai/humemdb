@@ -255,6 +255,9 @@ pub struct WorkerArgs {
     /// the failure in [`FAILED`], reads the ledger and the rows again through the same handle,
     /// and goes on with the next commit. For the error-injection run, where the process lives.
     pub keep_going: bool,
+    /// Every Nth block of the worker ends in a deliberate rollback (an `Err` from the block), a
+    /// write path with no commit; 0 for none. It needs `keep_going`.
+    pub rollback_every: i64,
 }
 
 /// Commits and checkpoints that failed in a worker with `keep_going`.
@@ -420,6 +423,11 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
                 if at("write.before_commit", seq) {
                     park("write.before_commit", seq);
                 }
+                if a.rollback_every > 0 && attempts % a.rollback_every == 0 {
+                    return Err(humemdb::Error::Rollback(
+                        "the worker rolls this block back".into(),
+                    ));
+                }
                 Ok(())
             })
             .map_err(|e| format!("commit {seq}: {e}"));
@@ -430,6 +438,7 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
             // the commit failed: it may be in the file or not (the in-flight commit), and the
             // handle must say the same as the file does, so read it again
             FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            mark(&format!("F {seq}"));
             (last, live) = load()?;
             continue;
         }
@@ -452,12 +461,15 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
                 Ok(_) => {}
                 Err(_) if a.keep_going => {
                     FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    mark(&format!("F checkpoint {seq}"));
                 }
                 Err(e) => return Err(e),
             }
             mark(&format!("k {seq}"));
         }
     }
+    #[cfg(feature = "failpoints")]
+    mark(&format!("H {}", humemdb::failpoints::hits()));
     mark("E");
     Ok(())
 }

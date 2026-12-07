@@ -76,6 +76,7 @@ fn a_read_error_is_an_error_and_never_a_wrong_answer() {
         stop: None,
         max: 1500,
         keep_going: false,
+        rollback_every: 0,
     })
     .unwrap();
 

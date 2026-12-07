@@ -1,0 +1,37 @@
+You are writing a small Python function for an agent-memory application. Read this whole brief.
+
+HumemDB key-value convention (documentation)
+
+HumemDB is an embedded database built on SQLite. A key-value store needs no new API: it is a
+convention of one table, used with plain SQL. A `WITHOUT ROWID` table with a composite primary key
+gives get, upsert, expiry and prefix scan in plain SQL (SQLite 3.53.1; the output below is from a real run):
+
+    CREATE TABLE kv (ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, expires REAL,
+                     PRIMARY KEY (ns, k)) WITHOUT ROWID
+    put = "INSERT INTO kv VALUES (?,?,?,?) ON CONFLICT (ns,k) DO UPDATE SET v=excluded.v, expires=excluded.expires"
+
+`ns` is the namespace, `k` the key, `v` the value, `expires` a Unix time in seconds (or NULL for no expiry).
+
+    Call                                        Result
+    get user:7 after two puts                   b'{"name":"Ada L."}' (the second put replaced the first)
+    get user:9, expired one second ago          None
+    scan prefix user:                           [b'user:7', b'user:9']
+    plan of get                                 SEARCH kv USING PRIMARY KEY (ns=? AND k=?)
+
+Missing without an API: an expiry sweep (a delete of expired rows), atomic counters (an upsert with
+`v = v + 1` on an integer column), and a key listing call. All are plain SQL.
+
+
+The connection object `c` you get from `connect()` is a HumemDB connection (Python DB-API style): `c.execute(sql, params)` takes `?` placeholders and returns a cursor with `.fetchall()`; every `execute` commits on its own (autocommit).
+
+TASK
+In namespace 'agent1', store every key of this list, each with the value 'x': ['user:', 'user:1', 'user:a%b', 'user:~z', 'user:\xff', 'user:\U0010ffff', 'user;1', 'User:1', 'user_1', 'usr:1', 'user9', 'use', 'a;b', 'a;b1', 'a;b%x', 'a;b\U0010ffff', 'a;c', 'a:b', 'a;']. Then list all keys that start with the prefix 'user:' and, separately, all keys that start with the prefix 'a;b'. The match is literal and case-sensitive (no wildcards: a key like 'user_1' or 'User:1' does not match 'user:'). A key equal to the prefix itself counts as a match. Each list is in ascending order of the UTF-8 bytes of the key. Return [keys for 'user:', keys for 'a;b'] as two lists of str.
+
+CONTRACT
+- Write a Python file that defines `solve(connect)`. `connect()` returns a new connection to the
+  database (an empty database file; call it again for a second connection, for example one per thread).
+  `solve` must return the value the task asks for. Standard library imports are allowed. Do not use any
+  other library, and do not open files yourself.
+- The file must contain only code (comments are fine). Do not run, test or search anything, and do not
+  read any file other than this brief. Use the Write tool exactly once, to save the file at the path given
+  in your instruction, and then reply with the single word: done.

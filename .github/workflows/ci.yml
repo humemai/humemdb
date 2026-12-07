@@ -46,8 +46,19 @@ jobs:
             cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/warm-1/$part.jsonl" --warm 1
           done
           "$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/overhead/report.py --check "$out"
-      - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer)
-        run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"
+      # the TCK report has PASS, FAIL, or SKIP with its reason for each scenario; the run fails on a
+      # scenario that passes in tests/tck-outcomes.tsv and does not pass now (#107)
+      - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer), and the TCK report
+        run: |
+          cargo run -p humemdb-conformance --locked -- --tck-report "$RUNNER_TEMP/tck-report.json" \
+            --tck-baseline crates/humemdb-conformance/tests/tck-outcomes.tsv | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: TCK report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tck-report
+          path: ${{ runner.temp }}/tck-report.json
+          if-no-files-found: ignore
       - name: humemdb-cypher packages on its own
         run: cargo package -p humemdb-cypher
 

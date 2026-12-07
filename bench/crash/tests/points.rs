@@ -16,6 +16,12 @@
 //!   acknowledged (the next block takes `n + 1`, and the side log has no `n`). The worker runs to
 //!   its end, every later commit passes the worker's own asserts, and the file passes `check`.
 //!
+//! The points `map.entry`, `map.before_sync` and `map.after_sync` are inside the checkpoint, in the
+//! page map of the checksum VFS (#418): before an entry of a page is written, before the map is
+//! synced (ahead of the sync of the database file), and after. An abort at each leaves a file that
+//! opens with no false refusal and every acknowledged commit; an error fails the checkpoint, and
+//! the log still holds what it did not write.
+//!
 //! The worker rolls back every 5th block on purpose, so that the rollback points are reached.
 //! Run with `cargo test -p humemdb-crash --features failpoints --test points`.
 //! `HUMEMDB_POINTS_SEED` (workload and sample), `HUMEMDB_POINTS_ATTEMPTS` (blocks per run, 22), `HUMEMDB_POINTS_SAMPLE` (hits tried per point and
@@ -28,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use humemdb::failpoints::POINTS;
-use humemdb_crash::{ACKS, FILE, Model, Rng, check, last_ack, setup};
+use humemdb_crash::{ACKS, FILE, MAP, Model, Rng, check, last_ack, setup};
 
 fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -97,6 +103,7 @@ fn fresh(root: &Path, name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(template.join(FILE), dir.join(FILE)).unwrap();
+    std::fs::copy(template.join(MAP), dir.join(MAP)).unwrap();
     dir
 }
 
@@ -205,7 +212,10 @@ fn one(
     // fails, except at the rollback points (it fails inside the rollback of a failed block) and
     // where it falls in a block that rolls back on purpose
     let deliberate = attempts() / ROLLBACK_EVERY;
-    let spare = i64::from(!point.ends_with("rollback") && !point.starts_with("checkpoint"));
+    // the points of the page map are inside a checkpoint, which an error fails like the points
+    // around it
+    let in_checkpoint = point.starts_with("checkpoint") || point.starts_with("map.");
+    let spare = i64::from(!point.ends_with("rollback") && !in_checkpoint);
     let bad = if point == "tx.after_commit" {
         failed != deliberate + 1
     } else {
@@ -217,6 +227,8 @@ fn one(
             ran.lines
         ));
     }
+    // (a map point can also be hit by the checkpoint that closing the database makes, whose
+    // failure nothing reports: the log stays, and the next open does it again)
     if point.starts_with("checkpoint") && !ran.lines.iter().any(|l| l.starts_with("F checkpoint")) {
         return Err(format!(
             "the failed checkpoint was not reported: {:?}",

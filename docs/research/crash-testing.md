@@ -145,7 +145,38 @@ The cargo feature `failpoints` of `humemdb` (off by default, so the library that
 
 Result, 2026-12-07, seed 9, 3,000 cases of those ten kinds: 0 failures (the log kinds all open at commits 32 to 39; the file cut at a page is refused 319 of 319 times; a zeroed or garbage sector of the file is refused or consistent every time, and a page put back with the newer log still there is consistent 304 of 304 times).
 
-A tenth kind is the finding. A page put back from an older state with no newer log keeps a good checksum, and 105 of 300 such cases (seed 158) open with a clean `integrity_check` and wrong rows or balances; 104 more are caught by `integrity_check`, 61 are refused, and 30 are consistent. It is the lost write that page checksums cannot see. The limit is documented for users in [transactions](../transactions.md#a-page-from-an-older-state), and [#415](https://github.com/humemai/humemdb/issues/415) holds the design of the fix; until it is built the test `a_page_put_back_from_an_older_state_is_not_yet_found` is an expected failure.
+A tenth kind was the finding. A page put back from an older state with no newer log keeps a good checksum, and 105 of 300 such cases (seed 158) opened with a clean `integrity_check` and wrong rows or balances; 104 more were caught by `integrity_check`, 61 were refused, and 30 were consistent. It is the lost write that page checksums cannot see ([#415](https://github.com/humemai/humemdb/issues/415)). The fix is the page map ([#418](https://github.com/humemai/humemdb/issues/418), [transactions](../transactions.md#a-page-from-an-older-state)): the limit is fixed, and the test is now `a_page_put_back_from_an_older_state_is_refused`, the same 300 cases, all refused with the map's own text. Three more tests hold the map to its rules: damage to the map itself (entries zeroed or garbage, the map cut, gone, or of another time) is a refusal or a consistent prefix, a database file beside the map of another time is refused, and an abort or an error at each step of the map update (`map.entry`, `map.before_sync`, `map.after_sync` in `points.rs`) leaves a file that opens with every acknowledged commit and no false refusal.
+
+What the page map costs (2026-12-07, `bench/overhead/pagemap.sh` and `pagemap.py`, the laptop on cores 0-3 at nice 10, `perf stat`, the same tree with and without the map, five runs per case in alternating order). Reproduce with `bash bench/overhead/pagemap.sh OLD_BIN NEW_BIN WORKDIR OUTDIR 5` and `uv run --no-project python bench/overhead/pagemap.py OUTDIR`; the cases are in `bench/overhead/src/pagemap.rs`. The table is the script's output.
+
+file: 5560 pages of 4096 bytes; 5 repetitions, order alternating, medians
+
+| case | measure | without the map | with the map | change |
+|---|---|---:|---:|---:|
+| scan | user instructions per scan | 191,594,583 | 191,824,718 | +0.1 percent |
+| scan | kernel instructions per scan | 13,129,628 | 13,149,051 | +0.1 percent |
+| scan | wall time per scan (ns) | 27,823,540 | 26,886,046 | -3.4 percent |
+| lookup | user instructions per lookup | 10,522 | 10,559 | +0.4 percent |
+| lookup | kernel instructions per lookup | 6,844 | 6,848 | +0.1 percent |
+| lookup | wall time per lookup (ns) | 3,876 | 4,084 | +5.4 percent |
+| commit | user instructions per commit | 124,674 | 125,329 | +0.5 percent |
+| commit | kernel instructions per commit | 148,921 | 158,049 | +6.1 percent |
+| commit | wall time per commit (ns) | 5,625,297 | 5,552,517 | -1.3 percent |
+| checkpoint | user instructions per run | 624,532,688 | 627,110,209 | +0.4 percent |
+| checkpoint | kernel instructions per run | 578,849,379 | 621,885,897 | +7.4 percent |
+| checkpoint | wall time per run (ns) | 466,789,891 | 498,598,632 | +6.8 percent |
+| checkpoint | wal_checkpoint(TRUNCATE) alone (ns) | 28,635,266 | 33,900,046 | +18.4 percent |
+
+Each timed checkpoint wrote 3,253 to 3,331 frames of the log (median 3,308) to the database file.
+
+| workload | rows | file with checksums (bytes) | without (bytes) | larger | rows per page, with / without |
+|---|---:|---:|---:|---:|---:|
+| small rows | 200,000 | 20,516,864 | 20,516,864 | 0.000 percent | 39.93 / 39.93 |
+| rows of 1 KB | 20,000 | 23,957,504 | 20,533,248 | 16.677 percent | 3.42 / 3.99 |
+
+The bound: 8 / 4088 = 0.196 percent more pages; the map is 8 / 4096 = 0.195 percent of the file.
+
+The instruction counts are the measure: the wall times of the scan and the lookup differ by -3.4 and +5.4 percent in opposite directions for the same added work, which is the scale of the difference between runs. A page read from the file costs the map about 45 instructions (user and kernel; a compare against the cached block of the map), against about 4,150 for the checksum of the page. A checkpoint pays one 8-byte write for each page, about 1.6 microseconds (8,656 to 10,248 ns for each page, 18.4 percent of the checkpoint, one system call each), and one more sync of the map; a commit pays its share of that through the automatic checkpoint (+6.1 percent kernel instructions, -1.3 percent time in this run: the time is within the difference between runs).
 
 ### Damaged files and a restored backup
 

@@ -30,6 +30,8 @@ pub mod cut;
 
 /// The database file in the run's directory.
 pub const FILE: &str = "crash.db";
+/// The page map beside the database file (#418): the checksum that each page must have.
+pub const MAP: &str = "crash.db-pages";
 /// The side log of acknowledged commits: one number per line, appended after `Ok`.
 pub const ACKS: &str = "acks.log";
 /// The standard error of the last worker, kept for a failure.

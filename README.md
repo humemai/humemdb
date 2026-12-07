@@ -52,6 +52,89 @@ print(record["name"], record.data())
 - `connect()` takes a path, never a SQLite URI: a name that starts with `file:` raises `OperationalError`, so pass the plain path.
 - Every call into the engine releases the interpreter lock. A connection opened before `os.fork()` raises `InterfaceError` in the child: connect again there.
 
+### Key-value storage
+
+HumemDB has no key-value API: a key-value store is a documented SQL convention, a `WITHOUT ROWID` table with a composite primary key ([#383](https://github.com/humemai/humemdb/issues/383)). A measurement of agent-written code found the convention and a `kv(namespace)` handle equal ([results](https://github.com/humemai/humemdb/issues/383#issuecomment-7474104802)). The block below ran on HumemDB 0.2.0 and printed what follows it.
+
+```python
+import time
+
+import humemdb
+
+conn = humemdb.connect("kv.db")
+conn.execute(
+    "CREATE TABLE IF NOT EXISTS kv ("
+    "ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, expires REAL, "
+    "PRIMARY KEY (ns, k)) WITHOUT ROWID"
+)
+
+# upsert: the second put replaces the first
+put = (
+    "INSERT INTO kv(ns, k, v, expires) VALUES (?, ?, ?, ?) "
+    "ON CONFLICT (ns, k) DO UPDATE SET v = excluded.v, expires = excluded.expires"
+)
+with conn.transaction():  # many writes: one transaction, one sync
+    conn.execute(put, ("app", b"user:7", b"Ada", None))
+    conn.execute(put, ("app", b"user:7", b"Ada L.", None))
+    conn.execute(put, ("app", b"user:9", b"Grace", None))
+    conn.execute(put, ("app", b"user;1", b"not a user: key", None))  # the trap
+
+# get: an expired row is invisible to the read, whether or not it was swept
+live = "(expires IS NULL OR expires > ?)"
+get = f"SELECT v FROM kv WHERE ns = ? AND k = ? AND {live}"
+print(conn.execute(get, ("app", b"user:7", time.time())).fetchone())
+
+# prefix scan: k >= prefix AND k < the prefix with its last byte incremented
+def upper_bound(prefix: bytes) -> bytes | None:
+    p = bytearray(prefix)
+    while p and p[-1] == 0xFF:  # 0xFF cannot be incremented: drop it, carry
+        p.pop()
+    if not p:
+        return None  # every key from the prefix on matches
+    p[-1] += 1
+    return bytes(p)
+
+prefix = b"user:"
+hi = upper_bound(prefix)  # b"user;", since ";" follows ":" in ASCII
+scan = f"SELECT k FROM kv WHERE ns = ? AND k >= ? AND k < ? AND {live} ORDER BY k"
+print(hi)
+print(conn.execute(scan, ("app", prefix, hi, time.time())).fetchall())
+
+# expiry: an `expires` column (epoch seconds), the filter above, a sweep delete
+conn.execute(put, ("app", b"session:1", b"tok", time.time() + 1))
+print(conn.execute(get, ("app", b"session:1", time.time())).fetchone())
+time.sleep(1.1)
+print(conn.execute(get, ("app", b"session:1", time.time())).fetchone())
+print(conn.execute("DELETE FROM kv WHERE expires <= ?", (time.time(),)).rowcount)
+
+# atomic counter: one upsert, so two writers never lose an update
+bump = (
+    "INSERT INTO kv(ns, k, v) VALUES (?, ?, 1) "
+    "ON CONFLICT (ns, k) DO UPDATE SET v = v + 1 RETURNING v"
+)
+for _ in range(3):
+    n = conn.execute(bump, ("app", b"hits")).fetchone()
+print(n)
+
+# delete a namespace
+print(conn.execute("DELETE FROM kv WHERE ns = ?", ("app",)).rowcount)
+```
+
+```text
+(b'Ada L.',)
+b'user;'
+[(b'user:7',), (b'user:9',)]
+(b'tok',)
+None
+1
+(3,)
+4
+```
+
+- Do not scan a prefix with `LIKE`: `_` and `%` in the prefix are wildcards, and ASCII letters match in either case, so `k LIKE 'a_b%'` also returns `axb` and `A_b`. A range on the primary key returns exactly the keys that start with the prefix.
+- The upper bound is the prefix with its last byte incremented, which is `user;` for `user:`. The key `user;1` sorts just after every `user:` key and is not in the range; a bound written by hand (`user:~`, say) leaves out keys such as `user:\xff`.
+- Each commit under the default strict durability costs one sync, about 5 ms per single-row write on the author's laptop ([measurement](https://github.com/humemai/humemdb/issues/383#issuecomment-7414225343)). When there are many writes, put them in one `with conn.transaction():` block.
+
 ### Dates and datetimes
 
 SQLite does not check what a column holds, and text compares character by character. So a mapped `date`, `datetime`, or `localdatetime` column holds one standard form:

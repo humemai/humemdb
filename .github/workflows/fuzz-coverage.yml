@@ -1,0 +1,97 @@
+name: fuzz-coverage
+
+# The coverage-guided fuzzer of #107 (bench/coverage-fuzz): libFuzzer runs arbitrary text through
+# Compiler::answer on a fixture database, starting from the 481 statements of the conformance suites.
+# A panic, an abort, a stack overflow, a hang of 10 s, and 3 GiB of memory are findings; each crash is
+# minimized with `cargo fuzz tmin` and kept, with the original, in the artifact `fuzz-coverage`.
+# libFuzzer needs a nightly compiler, so this is the one place that does not use rust-toolchain.toml:
+# the nightly is pinned by date below, and the fuzz crate is outside the workspace. The mutation
+# fuzzer of fuzz-soak.yml (no coverage feedback, hours of CPU) and the fixed-seed test of ci.yml stay.
+
+# Slow tier (#384): never on the pull-request check list. It runs on the schedule, by hand, and on a
+# pull request only when the label `run-slow` is put on it.
+on:
+  schedule:
+    - cron: "47 4 * * *"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: minutes of fuzzing (1 to 30)
+        default: "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+# every `run` step is `bash -eo pipefail` (#241)
+defaults:
+  run:
+    shell: bash
+
+env:
+  # a nightly of a fixed date, so that a run is repeatable; Dependabot does not move it
+  FUZZ_TOOLCHAIN: nightly-2026-12-01
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  fuzz:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Nightly toolchain, pinned by date
+        run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal && rustc +"$FUZZ_TOOLCHAIN" --version
+      - name: cargo-fuzz
+        run: cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      - name: vec1, the SQLite extension that the fixtures of the search suite load (#85)
+        run: bash crates/humemdb-conformance/tools/vec1.sh
+      # the self test: a planted panic (FUZZ_CANARY) must be found and minimized, or the run proves nothing
+      - name: Self test, a planted panic must be found and minimized
+        run: |
+          if FUZZ_CANARY=1 bench/coverage-fuzz/run.sh 1 "$RUNNER_TEMP/canary"; then echo "the planted panic was not found"; exit 1; fi
+          ls "$RUNNER_TEMP"/canary/crashes/minimized-from-*
+      - name: Fuzz, then minimize each crash
+        env:
+          MINUTES: ${{ inputs.minutes || '10' }}
+        run: bench/coverage-fuzz/run.sh "$MINUTES" "$RUNNER_TEMP/fuzz-coverage"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          out="$RUNNER_TEMP/fuzz-coverage"
+          { echo "Coverage-guided fuzzing, last lines of the libFuzzer log:"; echo; echo '```'; tail -n 8 "$out/fuzz.log" || true; echo '```'
+            echo; echo "Crash files: $(ls "$out"/crashes 2>/dev/null | wc -l)"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Crashes, minimized, and the log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-coverage
+          path: |
+            ${{ runner.temp }}/fuzz-coverage/crashes
+            ${{ runner.temp }}/fuzz-coverage/fuzz.log
+          if-no-files-found: ignore
+      - name: The issue of this workflow
+        if: ${{ always() && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$JOB_STATUS" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s. The artifact `fuzz-coverage` has the crashing inputs (`minimized-from-*` is the minimized one).\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: fuzz-coverage failed" "$body" bug area:testing
+          elif [ "$JOB_STATUS" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: fuzz-coverage failed" "$body"
+          fi

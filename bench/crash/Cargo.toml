@@ -8,6 +8,15 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# The named points inside the crate (#158): the test `points` aborts the worker or fails a call
+# at each, and needs this feature (cargo test -p humemdb-crash --features failpoints).
+failpoints = ["humemdb/failpoints"]
+
+[[test]]
+name = "points"
+required-features = ["failpoints"]
+
 [dependencies]
 humemdb = { path = "../../crates/humemdb" }
 serde_json = "1.0.154"

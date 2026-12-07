@@ -34,6 +34,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      # the feature is off in every build above (a library has none of it); this builds it, lints
+      # it, and runs each named point of the crate with an abort and with an I/O error (#158)
+      - name: Named points inside the crate (feature failpoints)
+        run: |
+          cargo clippy -p humemdb -p humemdb-crash --features humemdb-crash/failpoints --all-targets --locked -- -D warnings
+          cargo test -p humemdb-crash --features failpoints --test points --locked -- --nocapture
       - name: uv
         run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
       # the speed gate R3 reads these pairs (#96): a pair the harness no longer compares fails here (#224)

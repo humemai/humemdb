@@ -59,6 +59,7 @@ fn each_check_fails_on_the_damage_it_is_for() {
         stop: None,
         max: 40,
         keep_going: false,
+        rollback_every: 0,
     })
     .unwrap();
     let passes = || {

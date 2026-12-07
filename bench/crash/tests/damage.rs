@@ -43,6 +43,7 @@ fn run(d: &Path, max: i64) {
         stop: None,
         max,
         keep_going: false,
+        rollback_every: 0,
     })
     .unwrap();
 }

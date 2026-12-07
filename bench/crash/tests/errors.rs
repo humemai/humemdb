@@ -30,6 +30,7 @@ fn run_worker(dir: &std::path::Path, seed: u64) -> Result<(), String> {
         stop: None,
         max: COMMITS,
         keep_going: true,
+        rollback_every: 0,
     };
     std::thread::spawn(move || worker(&args))
         .join()

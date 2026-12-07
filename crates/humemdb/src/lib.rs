@@ -53,6 +53,10 @@
 mod cache;
 mod catalog;
 mod error;
+#[cfg(feature = "failpoints")]
+pub mod failpoints;
+#[cfg(not(feature = "failpoints"))]
+mod failpoints;
 mod rows;
 mod statements;
 mod value;
@@ -787,6 +791,7 @@ impl Transaction<'_> {
     /// the transaction.
     fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.block_open()?;
+        failpoints::hit("tx.statement")?;
         let out = run();
         self.conn.after_write(self.shared);
         if self.conn.in_transaction() {
@@ -1871,9 +1876,22 @@ impl Connection {
 
     /// [`Connection::query`] for a text whose [`Kind`] is known.
     fn query_as(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Rows> {
+        #[cfg(feature = "failpoints")]
+        let checkpoint = sql
+            .trim_start()
+            .get(..21)
+            .is_some_and(|p| p.eq_ignore_ascii_case("pragma wal_checkpoint"));
+        #[cfg(feature = "failpoints")]
+        if checkpoint {
+            failpoints::hit("checkpoint.before")?;
+        }
         let mut st = self.prepare_as(sql, kind)?;
         let mut out = rows(&mut st, params)?;
         drop(st);
+        #[cfg(feature = "failpoints")]
+        if checkpoint {
+            failpoints::hit("checkpoint.after")?;
+        }
         if kind == Kind::Change {
             out.changes = Some(self.conn.changes());
             out.last_insert_rowid = Some(self.conn.last_insert_rowid());
@@ -1894,6 +1912,7 @@ impl Connection {
     fn begin(&self) -> Result<()> {
         self.ended.replace(None);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        failpoints::hit("tx.begin")?;
         self.txn_start.set(Some(self.mapping_version()?));
         Ok(())
     }
@@ -1937,14 +1956,18 @@ impl Connection {
     }
 
     fn commit(&self) -> Result<()> {
+        failpoints::hit("tx.before_commit")?;
         self.conn.execute_batch("COMMIT")?;
         self.txn_start.set(None);
+        failpoints::hit("tx.after_commit")?;
         Ok(())
     }
 
     fn rollback(&self) -> Result<()> {
+        failpoints::hit("tx.before_rollback")?;
         self.conn.execute_batch("ROLLBACK")?;
         self.txn_start.set(None);
+        failpoints::hit("tx.after_rollback")?;
         Ok(())
     }
 
@@ -2467,6 +2490,9 @@ impl Connection {
         let _writing =
             (program.access == Access::Write).then(|| CallerSql::mark(&self.seen.writing));
         for step in &program.steps {
+            if program.access == Access::Write {
+                failpoints::hit("program.step")?;
+            }
             match step {
                 Step::Check { sql, binds: b } => {
                     let mut st = self.statements.take(&self.conn, sql)?;

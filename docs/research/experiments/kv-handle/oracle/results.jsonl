@@ -1,0 +1,14 @@
+{"task": "T1_session", "arm": "handle", "sol": "T1_session_handle_1.py", "ok": true, "detail": "got ['{\"cart\":3}', None]", "ops": 5, "sql_stmts": 0, "handle_calls": 5, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T1_session", "arm": "sql", "sol": "T1_session_sql_1.py", "ok": true, "detail": "got ['{\"cart\":3}', None]", "ops": 5, "sql_stmts": 5, "handle_calls": 0, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T2_upsert", "arm": "handle", "sol": "T2_upsert_handle_1.py", "ok": true, "detail": "got ['Ada L.', None], rows 1", "ops": 5, "sql_stmts": 0, "handle_calls": 5, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T2_upsert", "arm": "sql", "sol": "T2_upsert_sql_1.py", "ok": true, "detail": "got ['Ada L.', None], rows 1", "ops": 5, "sql_stmts": 5, "handle_calls": 0, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T3_prefix", "arm": "handle", "sol": "T3_prefix_handle_1.py", "ok": true, "detail": "user: ok; a;b ok", "ops": 22, "sql_stmts": 0, "handle_calls": 22, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T3_prefix", "arm": "sql", "sol": "T3_prefix_sql_1.py", "ok": true, "detail": "user: ok; a;b ok", "ops": 22, "sql_stmts": 22, "handle_calls": 0, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T3_prefix", "arm": "sql", "sol": "T3_prefix_sql_2.py", "ok": false, "detail": "user: WRONG missing=[] extra=['User:1']; a;b ok", "ops": 22, "sql_stmts": 22, "handle_calls": 0, "errors": [], "seconds": 0.0, "rep": 2}
+{"task": "T4_expiry", "arm": "handle", "sol": "T4_expiry_handle_1.py", "ok": true, "detail": "got ['abc', None, ['tok:2']], rows left 1", "ops": 7, "sql_stmts": 0, "handle_calls": 7, "errors": [], "seconds": 3.0, "rep": 1}
+{"task": "T4_expiry", "arm": "sql", "sol": "T4_expiry_sql_1.py", "ok": true, "detail": "got ['abc', None, ['tok:2']], rows left 1", "ops": 7, "sql_stmts": 7, "handle_calls": 0, "errors": [], "seconds": 3.0, "rep": 1}
+{"task": "T5_counter", "arm": "handle", "sol": "T5_counter_handle_1.py", "ok": true, "detail": "got '200'", "ops": 204, "sql_stmts": 0, "handle_calls": 204, "errors": [], "seconds": 0.01, "rep": 1}
+{"task": "T5_counter", "arm": "sql", "sol": "T5_counter_sql_1.py", "ok": true, "detail": "got 200", "ops": 202, "sql_stmts": 202, "handle_calls": 0, "errors": [], "seconds": 0.01, "rep": 1}
+{"task": "T5_counter", "arm": "sql", "sol": "T5_counter_sql_2.py", "ok": false, "detail": "got 110", "ops": 403, "sql_stmts": 403, "handle_calls": 0, "errors": [], "seconds": 0.01, "rep": 2}
+{"task": "T6_namespace", "arm": "handle", "sol": "T6_namespace_handle_1.py", "ok": true, "detail": "got [[], ['k1']], rows a=0 b=1", "ops": 10, "sql_stmts": 0, "handle_calls": 10, "errors": [], "seconds": 0.0, "rep": 1}
+{"task": "T6_namespace", "arm": "sql", "sol": "T6_namespace_sql_1.py", "ok": true, "detail": "got [[], ['k1']], rows a=0 b=1", "ops": 7, "sql_stmts": 7, "handle_calls": 0, "errors": [], "seconds": 0.0, "rep": 1}

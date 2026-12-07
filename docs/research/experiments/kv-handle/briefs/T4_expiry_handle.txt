@@ -1,0 +1,66 @@
+You are writing a small Python function for an agent-memory application. Read this whole brief.
+
+Key-value handle `kv(namespace)` (documentation)
+
+Key-value handle over a HumemDB (SQLite) connection.
+
+Keys and values are
+`str` or `bytes`. A namespace is a plain string; handles with different namespaces
+share one table and never see each other's keys.
+
+    from kvhandle import kv
+    h = kv(conn, "agent1")          # conn: a humemdb connection or a path
+    h.put("user:7", "Ada")          # insert or replace
+    h.get("user:7")                 # b'Ada'   (None if missing or expired)
+    h.put("tok", "x", ttl=60)       # expires after 60 seconds
+    h.scan("user:")                 # [b'user:7', ...] sorted, only live keys
+    h.incr("hits")                  # atomic counter, returns the new int
+    h.sweep()                       # physically delete expired keys, returns count
+    h.delete("user:7")              # returns True if a live key was removed
+
+Each thread should open its own connection and its own handle.
+
+kv(conn, namespace): Open the handle of `namespace` on `conn` (a humemdb connection or a database path).
+
+class KV: Key-value handle for one namespace. Create it with `kv(conn, namespace)`.
+
+KV.get(key):
+    Return the value of `key` as bytes, or None if the key is missing or expired.
+
+KV.put(key, value, ttl=None):
+    Store `value` under `key`, replacing any old value and expiry.
+    
+    `ttl` is the lifetime in seconds (a positive number); None means never expires.
+
+KV.delete(key):
+    Delete `key`. Return True if a live key was removed, False if there was none.
+
+KV.scan(prefix=''):
+    Return the live keys that start with `prefix`, as a sorted list of bytes.
+    
+    The prefix is matched literally (no wildcards). `scan("")` lists every live key
+    of the namespace.
+
+KV.sweep():
+    Physically delete the expired keys of this namespace. Return how many.
+
+KV.incr(key, by=1):
+    Add `by` (default 1) to the integer at `key` and return the new value.
+    
+    A missing or expired key counts as 0. The update is atomic, also across threads
+    and connections. If the value at `key` is not an integer, raise ValueError.
+
+
+The connection object you get from `connect()` is a HumemDB connection. Use the handle documented above; import it with `from kvhandle import kv`.
+
+TASK
+In namespace 'agent1', store the key 'tok:1' with the value 'abc' so that it expires 2 seconds after it is stored, and store the key 'tok:2' with the value 'keep' with no expiry. Read 'tok:1' at once (it must be there). Then wait 3 seconds (time.sleep(3)), read 'tok:1' again (it must now read as missing, None), and list the keys of the namespace that are still alive, in ascending order. Finally make sure the expired data is physically removed from the database. Return [first read of tok:1, second read of tok:1, list of live keys].
+
+CONTRACT
+- Write a Python file that defines `solve(connect)`. `connect()` returns a new connection to the
+  database (an empty database file; call it again for a second connection, for example one per thread).
+  `solve` must return the value the task asks for. Standard library imports are allowed. Do not use any
+  other library, and do not open files yourself.
+- The file must contain only code (comments are fine). Do not run, test or search anything, and do not
+  read any file other than this brief. Use the Write tool exactly once, to save the file at the path given
+  in your instruction, and then reply with the single word: done.

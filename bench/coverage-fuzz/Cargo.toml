@@ -1,0 +1,39 @@
+[package]
+name = "humemdb-coverage-fuzz"
+version = "0.2.0"
+description = "Coverage-guided fuzzing (libFuzzer) of the Cypher path (issue #107): arbitrary text through Compiler::answer on a fixture database; test harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: libFuzzer needs a nightly compiler (see .github/workflows/fuzz-coverage.yml,
+# which pins one), and the workspace builds on the stable release of rust-toolchain.toml.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+humemdb-conformance = { path = "../../crates/humemdb-conformance" }
+libfuzzer-sys = "0.4.13"
+serde_json = "1.0.154"
+
+# the seed corpus: every statement of the conformance suites, in the form the target reads
+[[bin]]
+name = "seed-corpus"
+path = "src/seed_corpus.rs"
+
+[[bin]]
+name = "compile"
+path = "fuzz_targets/compile.rs"
+test = false
+doc = false
+bench = false
+
+# the release code with the checks that a user's build leaves out, as bench/fuzz builds it
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true

@@ -5,16 +5,13 @@
 //! followed by garbage, zeroed or garbage sectors anywhere in it, a sector copied over another,
 //! the last frame torn at a sector, and, in the database file, a zeroed or garbage sector, the
 //! file cut at a page, and a page put back from an older state (a lost write: its checksum is
-//! good), and in the page map beside the database file (#418), zeroed or garbage entries, the
-//! map cut, the map gone, and the map of another time. The rules, defined first:
+//! good). The rules, defined first:
 //!
 //! - damage to the log: the database opens at the last commit whose frames are whole, a consistent
 //!   prefix of the workload (I1 to I4, both indexes, the commits from the last checkpoint up),
 //!   never a refusal and never a wrong answer;
-//! - damage to the database file or to its page map: refused, with an error, or opened at a
-//!   consistent prefix; a wrong answer is a failure;
-//! - a page put back from an older state (the file as a checkpoint left it, no log to hide it):
-//!   refused by the page map, with its own text, never a wrong answer (#415, #418).
+//! - damage to the database file: refused, with an error, or opened at a consistent prefix; a
+//!   wrong answer is a failure.
 //!
 //! `HUMEMDB_TORN_CASES` (default 300), `HUMEMDB_TORN_SEED`, and `HUMEMDB_TORN_KEEP` (where a failing
 //! case keeps its files) change the run. A failure prints the seed, the case, and the damage.
@@ -25,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use humemdb::{CellRef, Database};
-use humemdb_crash::{FILE, MAP, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
+use humemdb_crash::{FILE, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
 
 const PAGE: usize = 4096;
 const SECTOR: usize = 512;
@@ -94,23 +91,12 @@ fn outcome(path: &Path) -> Outcome {
     }
 }
 
-/// What the worker left, and the older state: the files of one moment.
-struct Killed {
-    file: Vec<u8>,
-    log: Vec<u8>,
-    map: Vec<u8>,
-    /// The file and its page map as they were at the checkpoint of commit 16.
-    old: Vec<u8>,
-    old_map: Vec<u8>,
-}
-
 /// The worker is killed at the start of commit 40: its file at checkpoint 32, and its log holding
-/// commits 33 to 39.
-fn killed_with_a_log(d: &Path) -> Killed {
+/// commits 33 to 39. `old` is the file as it was at the checkpoint of commit 16.
+fn killed_with_a_log(d: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     setup(&d.join(FILE)).unwrap();
     run(d, 16);
     let old = fs::read(d.join(FILE)).unwrap();
-    let old_map = fs::read(d.join(MAP)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_humemdb-crash"))
         .args(["worker", "--dir", d.to_str().unwrap()])
         .args(["--seed", &WORKLOAD.to_string()])
@@ -137,102 +123,43 @@ fn killed_with_a_log(d: &Path) -> Killed {
     child.kill().unwrap();
     child.wait().unwrap();
     let log = fs::read(d.join(format!("{FILE}-wal"))).expect("a killed worker leaves its log");
-    Killed {
-        file: fs::read(d.join(FILE)).unwrap(),
-        log,
-        map: fs::read(d.join(MAP)).unwrap(),
-        old,
-        old_map,
-    }
+    (fs::read(d.join(FILE)).unwrap(), log, old)
 }
 
 fn garbage(rng: &mut Rng, n: usize) -> Vec<u8> {
     (0..n).map(|_| rng.next_u64() as u8).collect()
 }
 
-/// What a sweep damages.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// The log or the database file, at a place picked from the seed.
-    Random,
-    /// One page of the file put back from the older state, with no log.
-    StalePage,
-    /// The page map beside the file.
-    Map,
-}
-
-/// One damage: the kind (also whether it is to the log), what it did in words, the new log, the
-/// new file, and the new page map.
-struct Damaged {
-    kind: &'static str,
-    to_log: bool,
-    what: String,
-    file: Vec<u8>,
-    log: Vec<u8>,
-    map: Vec<u8>,
-}
-
-fn damage(rng: &mut Rng, k: &Killed, mode: Mode) -> Damaged {
-    let (file, log, old) = (&k.file, &k.log, &k.old);
-    let (mut f, mut l, mut m) = (file.to_vec(), log.to_vec(), k.map.clone());
+/// One damage: the kind (also whether it is to the log), what it did in words, the new log and
+/// the new file.
+fn damage(
+    rng: &mut Rng,
+    file: &[u8],
+    log: &[u8],
+    old: &[u8],
+    stale_page_without_log: bool,
+) -> (&'static str, bool, String, Vec<u8>, Vec<u8>) {
+    let (mut f, mut l) = (file.to_vec(), log.to_vec());
     let sectors = |len: usize| len / SECTOR;
     let frame = 24 + PAGE;
-    let kind = if mode == Mode::Map {
-        [
-            "map entries zeroed",
-            "map entries garbage",
-            "map cut at a byte",
-            "map gone",
-            "map of another time",
-        ][rng.below(5) as usize]
+    let kind = [
+        "log cut at a byte",
+        "log cut, then garbage",
+        "log sectors zeroed",
+        "log sectors garbage",
+        "log sector copied over another",
+        "log last frame torn at a sector",
+        "file sector zeroed",
+        "file sector garbage",
+        "file cut at a page",
+        "file page put back from an older state",
+        "file page put back, log empty",
+    ][if stale_page_without_log {
+        10
     } else {
-        [
-            "log cut at a byte",
-            "log cut, then garbage",
-            "log sectors zeroed",
-            "log sectors garbage",
-            "log sector copied over another",
-            "log last frame torn at a sector",
-            "file sector zeroed",
-            "file sector garbage",
-            "file cut at a page",
-            "file page put back from an older state",
-            "file page put back, log empty",
-        ][if mode == Mode::StalePage {
-            10
-        } else {
-            rng.below(10) as usize
-        }]
-    };
+        rng.below(10) as usize
+    }];
     let what = match kind {
-        "map entries zeroed" | "map entries garbage" => {
-            let (first, n) = (
-                rng.below(m.len() as u64 / 8) as usize,
-                1 + rng.below(6) as usize,
-            );
-            for e in first..(first + n).min(m.len() / 8) {
-                let bytes = if kind.ends_with("zeroed") {
-                    vec![0; 8]
-                } else {
-                    garbage(rng, 8)
-                };
-                m[e * 8..e * 8 + 8].copy_from_slice(&bytes);
-            }
-            format!("{n} entries from entry {first} of {}", m.len() / 8)
-        }
-        "map cut at a byte" => {
-            let at = rng.below(m.len() as u64) as usize;
-            m.truncate(at);
-            format!("cut at byte {at} of {}", k.map.len())
-        }
-        "map gone" => {
-            m.clear();
-            "the file is not there".to_owned()
-        }
-        "map of another time" => {
-            m = k.old_map.clone();
-            "the map as it was at the checkpoint of commit 16".to_owned()
-        }
         "log cut at a byte" => {
             let at = rng.below(l.len() as u64) as usize;
             l.truncate(at);
@@ -313,17 +240,10 @@ fn damage(rng: &mut Rng, k: &Killed, mode: Mode) -> Damaged {
             )
         }
     };
-    Damaged {
-        kind,
-        to_log: kind.starts_with("log"),
-        what,
-        file: f,
-        log: l,
-        map: m,
-    }
+    (kind, kind.starts_with("log"), what, f, l)
 }
 
-fn sweep(mode: Mode) {
+fn sweep(stale_page_without_log: bool) {
     let cases: u64 = env("HUMEMDB_TORN_CASES", 300);
     let seed: u64 = env("HUMEMDB_TORN_SEED", 158);
     let root = std::env::var_os("HUMEMDB_TORN_KEEP")
@@ -332,29 +252,23 @@ fn sweep(mode: Mode) {
             std::env::temp_dir().join(format!(
                 "humemdb-torn-{}-{}",
                 std::process::id(),
-                mode as u8
+                stale_page_without_log
             ))
         });
     let _ = fs::remove_dir_all(&root);
     let d = root.join("work");
     fs::create_dir_all(&d).unwrap();
-    let killed = killed_with_a_log(&d);
+    let (file, log, old) = killed_with_a_log(&d);
     let path = d.join(FILE);
-    let map = d.join(MAP);
     let mut rng = Rng::new(seed);
     let mut failures = Vec::new();
     let mut tally = std::collections::BTreeMap::<&str, [u32; 3]>::new();
     for case in 0..cases {
-        let x = damage(&mut rng, &killed, mode);
-        let (kind, to_log) = (x.kind, x.to_log);
+        let (kind, to_log, what, f, l) =
+            damage(&mut rng, &file, &log, &old, stale_page_without_log);
         let _ = fs::remove_file(d.join(format!("{FILE}-shm")));
-        fs::write(&path, &x.file).unwrap();
-        fs::write(d.join(format!("{FILE}-wal")), &x.log).unwrap();
-        if kind == "map gone" {
-            let _ = fs::remove_file(&map);
-        } else {
-            fs::write(&map, &x.map).unwrap();
-        }
+        fs::write(&path, &f).unwrap();
+        fs::write(d.join(format!("{FILE}-wal")), &l).unwrap();
         let t = tally.entry(kind).or_default();
         let verdict = match outcome(&path) {
             Outcome::Consistent(n) if !to_log || (CHECKPOINTED..=KILLED_AT).contains(&n) => {
@@ -364,10 +278,6 @@ fn sweep(mode: Mode) {
             Outcome::Consistent(n) => Some(format!(
                 "{n} commits, not between {CHECKPOINTED} and {KILLED_AT}"
             )),
-            // a page that is whole and old is refused by the page map with its own text
-            Outcome::Refused(e) if mode == Mode::StalePage && !e.contains(NOT_THE_LAST_WRITE) => {
-                Some(format!("refused, but not by the page map: {e}"))
-            }
             Outcome::Refused(e) if !to_log => {
                 t[1] += 1;
                 let _ = e;
@@ -380,12 +290,10 @@ fn sweep(mode: Mode) {
             t[2] += 1;
             let keep = root.join(format!("fail-{seed}-{case}"));
             fs::create_dir_all(&keep).unwrap();
-            fs::write(keep.join(FILE), &x.file).unwrap();
-            fs::write(keep.join(format!("{FILE}-wal")), &x.log).unwrap();
-            fs::write(keep.join(MAP), &x.map).unwrap();
+            fs::write(keep.join(FILE), &f).unwrap();
+            fs::write(keep.join(format!("{FILE}-wal")), &l).unwrap();
             failures.push(format!(
-                "seed {seed}, case {case}, {kind} ({}): {why} (kept {})",
-                x.what,
+                "seed {seed}, case {case}, {kind} ({what}): {why} (kept {})",
                 keep.display()
             ));
         }
@@ -399,63 +307,21 @@ fn sweep(mode: Mode) {
         "{} of {cases} cases failed: {failures:#?}",
         failures.len()
     );
-    if mode == Mode::StalePage {
-        // the page map refuses every one of them: integrity_check reads every page
-        let refused: u32 = tally.values().map(|t| t[1]).sum();
-        assert_eq!(u64::from(refused), cases, "every stale page is refused");
-    }
     fs::remove_dir_all(&root).unwrap();
 }
-
-/// What the refusal by the page map says (`Error::Corrupt`, shown as "damaged file: ...").
-const NOT_THE_LAST_WRITE: &str = "is not the one that the last write left";
 
 #[test]
 fn damage_at_random_places_is_a_consistent_prefix_or_a_refusal_never_a_wrong_answer() {
-    sweep(Mode::Random);
+    sweep(false);
 }
 
 /// A page put back from an older state keeps its checksum (the checksum is of the page, not of
-/// its version), and with no log newer than it, nothing in the page says it is old. The page map
-/// beside the file holds the checksum that the last checkpoint wrote for the page, so the page is
-/// refused, with the map's own text (#415, #418). 300 cases of seed 158: all refused.
+/// its version), and with no log newer than it, nothing in the file says it is old: the database
+/// answers from it, sometimes with a clean `integrity_check`. The rule above is broken, so the
+/// test is an expected failure and a documented limit (#415, #422): SQLite and its `cksumvfs` do not
+/// detect it, and HumemDB does not add a check.
 #[test]
-fn a_page_put_back_from_an_older_state_is_refused() {
-    sweep(Mode::StalePage);
-}
-
-/// Damage to the page map is a refusal or a consistent prefix, never a wrong answer: an entry
-/// that is zero, garbage, cut off, gone, or from another time does not match its page.
-#[test]
-fn damage_to_the_page_map_is_a_refusal_or_a_consistent_prefix_never_a_wrong_answer() {
-    sweep(Mode::Map);
-}
-
-/// A database file beside the page map of another time (the map of checkpoint 16 beside the file
-/// of checkpoint 32, no log) is refused wherever the two differ, and `integrity_check` reads
-/// every page; a file beside its own map opens.
-#[test]
-fn a_database_beside_a_page_map_of_another_time_is_refused() {
-    let root = std::env::temp_dir().join(format!("humemdb-torn-map-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let d = root.join("work");
-    fs::create_dir_all(&d).unwrap();
-    let killed = killed_with_a_log(&d);
-    let path = d.join(FILE);
-    let _ = fs::remove_file(d.join(format!("{FILE}-shm")));
-    fs::write(&path, &killed.file).unwrap();
-    fs::write(d.join(format!("{FILE}-wal")), []).unwrap();
-    fs::write(d.join(MAP), &killed.old_map).unwrap();
-    match outcome(&path) {
-        Outcome::Refused(e) => assert!(e.contains(NOT_THE_LAST_WRITE), "{e}"),
-        Outcome::Consistent(n) => panic!("opened with {n} commits"),
-        Outcome::Wrong(e) => panic!("{e}"),
-    }
-    // its own map: the file opens, and the log is gone, so it holds the commits to 32
-    let _ = fs::remove_file(d.join(format!("{FILE}-shm")));
-    fs::write(&path, &killed.file).unwrap();
-    fs::write(d.join(format!("{FILE}-wal")), []).unwrap();
-    fs::write(d.join(MAP), &killed.map).unwrap();
-    assert!(matches!(outcome(&path), Outcome::Consistent(CHECKPOINTED)));
-    fs::remove_dir_all(&root).unwrap();
+#[should_panic(expected = "cases failed")]
+fn a_page_put_back_from_an_older_state_is_not_yet_found() {
+    sweep(true);
 }

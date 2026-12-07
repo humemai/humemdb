@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use humemdb::{CellRef, Database};
-use humemdb_crash::{FILE, MAP, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
+use humemdb_crash::{FILE, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
 
 const SEED: u64 = 7;
 const PAGE: usize = 4096;
@@ -92,7 +92,7 @@ fn outcome(path: &Path) -> Outcome {
 
 /// A database killed with commits 33 to 39 in its log: the file, the log, and the number of acked
 /// commits. The worker is a process that parks at the start of commit 40 and is killed there.
-fn killed_with_a_log(name: &str) -> (PathBuf, Vec<u8>, Vec<u8>, Vec<u8>) {
+fn killed_with_a_log(name: &str) -> (PathBuf, Vec<u8>, Vec<u8>) {
     let d = dir(name);
     setup(&d.join(FILE)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_humemdb-crash"))
@@ -127,14 +127,12 @@ fn killed_with_a_log(name: &str) -> (PathBuf, Vec<u8>, Vec<u8>, Vec<u8>) {
     child.wait().unwrap();
     let log = fs::read(d.join(format!("{FILE}-wal"))).expect("a killed worker leaves its log");
     let file = fs::read(d.join(FILE)).unwrap();
-    // the page map goes with the file: a file put back without it is not the file it was
-    let map = fs::read(d.join(MAP)).unwrap();
-    (d, file, log, map)
+    (d, file, log)
 }
 
 #[test]
 fn a_damaged_log_gives_a_consistent_prefix_and_never_a_wrong_answer() {
-    let (d, file, log, map) = killed_with_a_log("log");
+    let (d, file, log) = killed_with_a_log("log");
     let path = d.join(FILE);
     let frame = 24 + PAGE;
     let frames = (log.len() - 32) / frame;
@@ -142,7 +140,6 @@ fn a_damaged_log_gives_a_consistent_prefix_and_never_a_wrong_answer() {
     let try_log = |what: &str, damaged: &[u8], at_least: i64| {
         let _ = fs::remove_file(d.join(format!("{FILE}-shm")));
         fs::write(&path, &file).unwrap();
-        fs::write(d.join(MAP), &map).unwrap();
         fs::write(d.join(format!("{FILE}-wal")), damaged).unwrap();
         match outcome(&path) {
             Outcome::Consistent(n) => {
@@ -312,7 +309,6 @@ fn a_backup_put_back_is_a_consistent_prefix() {
     setup(&d.join(FILE)).unwrap();
     run(&d, 8);
     let backup = fs::read(d.join(FILE)).unwrap();
-    let backup_map = fs::read(d.join(MAP)).unwrap();
     assert!(
         !d.join(format!("{FILE}-wal")).exists(),
         "a closed database has no log"
@@ -321,7 +317,6 @@ fn a_backup_put_back_is_a_consistent_prefix() {
     assert_eq!(present(&d.join(FILE)), Ok(38));
     // the file as the backup was, with no log and no shared memory of the newer state
     fs::write(d.join(FILE), &backup).unwrap();
-    fs::write(d.join(MAP), &backup_map).unwrap();
     for ext in ["-wal", "-shm"] {
         let _ = fs::remove_file(d.join(format!("{FILE}{ext}")));
     }

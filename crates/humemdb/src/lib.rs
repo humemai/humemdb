@@ -447,34 +447,6 @@ impl Database {
         Ok(())
     }
 
-    /// Build the page map of a file that has page checksums and no map (#418): a file that was
-    /// made before the map, or one that was copied without the file beside it that ends in
-    /// `-pages`. Every page is read and must pass its checksum, so the map then holds what the
-    /// file holds now: it trusts the file as it is, which is why this is a call of its own and
-    /// not something that `open` does. No other connection may be open on the file (close every
-    /// handle first, in this process and in others), and the file must not be in use. Returns the
-    /// number of pages. A file that has no checksums gets them first with
-    /// [`Database::enable_checksums`].
-    pub fn build_page_map(path: impl AsRef<Path>) -> Result<u64> {
-        use rusqlite::OpenFlags;
-        check_floor()?;
-        let path = path.as_ref();
-        let target = path
-            .to_str()
-            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?;
-        refuse_uri(target)?;
-        register_cksumvfs()?;
-        // no read happens before the pragma: the checksum VFS answers it from the file itself
-        let conn = rusqlite::Connection::open_with_flags(
-            target,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let pages: String = conn.query_row("PRAGMA page_map_build", [], |r| r.get(0))?;
-        pages
-            .parse()
-            .map_err(|_| Error::Open(format!("the page map build answered {pages:?}")))
-    }
-
     pub fn open_in_memory_with(options: Options) -> Result<Database> {
         check_floor()?;
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1193,31 +1165,20 @@ impl Drop for Lease<'_> {
     }
 }
 
-/// What a page read raised since the last call began (`SQLITE_IOERR_DATA` in the log of SQLite).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PageFault {
-    /// The page failed its own checksum.
-    Checksum,
-    /// The page is whole but is not the one the page map holds (#418).
-    NotTheLastWrite,
-    /// The file has checksums and the page map has no file or no entry (#418).
-    NoPageMap,
-}
-
 thread_local! {
-    /// A page failed a check on this thread since the last call began: SQLite logs it as result
-    /// code `SQLITE_IOERR_DATA`, and some layers above it (the virtual tables) turn the code into
-    /// a plain error, which [`Error`] then names for what it is.
-    static CHECKSUM_FAULT: std::cell::Cell<Option<PageFault>> = const { std::cell::Cell::new(None) };
+    /// A page failed its checksum on this thread since the last call began: SQLite logs it as
+    /// result code `SQLITE_IOERR_DATA`, and some layers above it (the virtual tables) turn the
+    /// code into a plain error, which [`Error`] then names for what it is.
+    static CHECKSUM_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What a page read raised on this thread since the last call began, if anything.
-pub(crate) fn checksum_fault_seen() -> Option<PageFault> {
+/// Whether a page failed its checksum on this thread since the last call began.
+pub(crate) fn checksum_fault_seen() -> bool {
     CHECKSUM_FAULT.with(std::cell::Cell::get)
 }
 
 fn clear_checksum_fault() {
-    CHECKSUM_FAULT.with(|f| f.set(None));
+    CHECKSUM_FAULT.with(|f| f.set(false));
 }
 
 /// The log callback of SQLite, set before the first connection: notes a checksum fault.
@@ -1225,23 +1186,10 @@ fn clear_checksum_fault() {
 unsafe extern "C" fn note_log(
     _arg: *mut std::ffi::c_void,
     code: std::ffi::c_int,
-    message: *const std::ffi::c_char,
+    _message: *const std::ffi::c_char,
 ) {
     if code == rusqlite::ffi::SQLITE_IOERR_DATA {
-        // SAFETY: SQLite passes a NUL-terminated message, valid for the call
-        let text = if message.is_null() {
-            None
-        } else {
-            unsafe { std::ffi::CStr::from_ptr(message) }.to_str().ok()
-        };
-        // SQLite logs the code again for the statement that it aborts ("statement aborts at ..."):
-        // that later line must not hide what the VFS said first
-        CHECKSUM_FAULT.with(|f| match text {
-            Some(t) if t.starts_with("pagemap:missing") => f.set(Some(PageFault::NoPageMap)),
-            Some(t) if t.starts_with("pagemap:mismatch") => f.set(Some(PageFault::NotTheLastWrite)),
-            _ if f.get().is_none() => f.set(Some(PageFault::Checksum)),
-            _ => {}
-        });
+        CHECKSUM_FAULT.with(|f| f.set(true));
     }
 }
 
@@ -1261,12 +1209,6 @@ fn register_cksumvfs() -> Result<()> {
     // initialised by the first connection; called once, before the first file is opened. The log
     // callback is set before SQLite is initialised, or not at all (a process whose SQLite is
     // already running keeps its own: the checksum fault is then named by its result code only).
-    // the C code of the page map calls this one when built with the feature: refer to it, so that
-    // the linker keeps it
-    #[cfg(feature = "failpoints")]
-    std::hint::black_box(
-        failpoints::humemdb_failpoint as unsafe extern "C" fn(*const c_char) -> c_int,
-    );
     let rc = *REGISTERED.get_or_init(|| unsafe {
         let _ = rusqlite::ffi::sqlite3_config(
             rusqlite::ffi::SQLITE_CONFIG_LOG,

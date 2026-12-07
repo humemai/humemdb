@@ -58,12 +58,6 @@ class InternalError(DatabaseError): ...
 class ProgrammingError(DatabaseError): ...
 class NotSupportedError(DatabaseError): ...
 
-def build_page_map(database: str | os.PathLike[str]) -> int:
-    """Build the page map of a file that has page checksums and no map, and return the number of
-    pages. A file made before the map has none, and HumemDB refuses it with the fix; a file copied
-    without the file beside it that ends in `-pages` is the same. Every page is read and must pass
-    its checksum, so the map trusts the file as it is. Close every connection to the file first."""
-
 def connect(
     database: str | os.PathLike[str],
     *,

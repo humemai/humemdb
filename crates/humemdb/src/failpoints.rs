@@ -22,7 +22,7 @@ pub(crate) fn hit(_name: &'static str) -> Result<()> {
 #[cfg(feature = "failpoints")]
 pub(crate) use on::hit;
 #[cfg(feature = "failpoints")]
-pub use on::{Action, POINTS, arm, disarm, hits, humemdb_failpoint};
+pub use on::{Action, POINTS, arm, disarm, hits};
 
 #[cfg(feature = "failpoints")]
 mod on {
@@ -31,7 +31,7 @@ mod on {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Every point, in the order the write path reaches them.
-    pub const POINTS: [&str; 12] = [
+    pub const POINTS: [&str; 9] = [
         "tx.begin",
         "tx.statement",
         "program.step",
@@ -41,12 +41,6 @@ mod on {
         "tx.after_rollback",
         "checkpoint.before",
         "checkpoint.after",
-        // inside the checkpoint, from the page map of the checksum VFS (#418): before the entry
-        // of a page is written to the map, before the map is synced (ahead of the database
-        // file's sync), and after it
-        "map.entry",
-        "map.before_sync",
-        "map.after_sync",
     ];
 
     /// What happens at the armed hit.
@@ -136,23 +130,6 @@ mod on {
     #[cfg(not(unix))]
     fn die() -> ! {
         std::process::abort()
-    }
-
-    /// The call of the page map in `cksumvfs.c` (compiled with `HUMEMDB_FAILPOINTS`): non-zero
-    /// is an injected I/O error for the VFS to return. An abort ends the process here.
-    #[unsafe(no_mangle)]
-    ///
-    /// # Safety
-    /// `name` is a NUL-terminated string.
-    pub unsafe extern "C" fn humemdb_failpoint(name: *const std::ffi::c_char) -> std::ffi::c_int {
-        // SAFETY: the C code passes one of its own string literals
-        let name = unsafe { std::ffi::CStr::from_ptr(name) }
-            .to_str()
-            .unwrap_or("");
-        let Some(point) = POINTS.iter().copied().find(|p| *p == name) else {
-            return 0;
-        };
-        std::ffi::c_int::from(hit(point).is_err())
     }
 
     pub(crate) fn hit(name: &'static str) -> Result<()> {

@@ -55,21 +55,6 @@ file (the data is then fine), run PRAGMA checksum_verification = OFF; VACUUM; PR
 checksum_verification = ON; on a HumemDB connection (one statement at a time) to write the \
 checksums again";
 
-/// What a page that is not the one the page map holds says to do (#418).
-const NOT_THE_LAST_WRITE_FIX: &str = "a page of the database file is not the one that the last \
-write left: it is a page from an older state (a disk or a restore of single pages lost a write), \
-or it was written to another place. Restore a backup, as a whole file with the page map beside it \
-(the file that ends in -pages). If the database file is right and the page map is the one that is \
-wrong (copied from another time), build it again with Database::build_page_map in Rust or \
-humemdb.build_page_map in Python, which reads every page and checks its checksum";
-
-/// What a file with checksums and no page map, or with no entry for a page, says to do (#418).
-const NO_PAGE_MAP_FIX: &str = "the database file has page checksums and no page map (the file \
-beside it that ends in -pages) or the map has no entry for a page, so a page from an older state \
-could not be found out. Back up and restore the database file with its page map, or build the map \
-once with Database::build_page_map in Rust or humemdb.build_page_map in Python (close every other \
-connection first: it reads every page and checks its checksum)";
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -115,22 +100,13 @@ impl From<rusqlite::Error> for Error {
     /// An error that a function of `humemdb_cypher::functions` raised is Neo4j's error, or a
     /// refusal.
     fn from(e: rusqlite::Error) -> Self {
-        if let rusqlite::Error::SqliteFailure(f, _) = &e {
-            let seen = crate::checksum_fault_seen();
-            if f.extended_code == rusqlite::ffi::SQLITE_IOERR_DATA
+        if let rusqlite::Error::SqliteFailure(f, _) = &e
+            && (f.extended_code == rusqlite::ffi::SQLITE_IOERR_DATA
                 // a virtual table that read a page that failed its checksum while it was being
                 // made reports only that it could not be made (full-text and vector indexes)
-                || (f.code == rusqlite::ErrorCode::Unknown && seen.is_some())
-            {
-                return Error::Corrupt(
-                    match seen {
-                        Some(crate::PageFault::NotTheLastWrite) => NOT_THE_LAST_WRITE_FIX,
-                        Some(crate::PageFault::NoPageMap) => NO_PAGE_MAP_FIX,
-                        _ => CHECKSUM_FIX,
-                    }
-                    .to_owned(),
-                );
-            }
+                || (f.code == rusqlite::ErrorCode::Unknown && crate::checksum_fault_seen()))
+        {
+            return Error::Corrupt(CHECKSUM_FIX.to_owned());
         }
         if let rusqlite::Error::SqliteFailure(_, Some(m)) = &e
             && let Some((code, message)) = humemdb_cypher::functions::raised(m)

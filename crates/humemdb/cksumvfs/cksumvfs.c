@@ -14,42 +14,6 @@
 ** of an SQLite database file.  When reading pages, the checksum is verified
 ** and an error is raised if the checksum is incorrect.
 **
-** HUMEMDB CHANGES (#418)
-**
-** This is ext/misc/cksumvfs.c of the SQLite release in vec1/PIN, with one
-** addition: the PAGE MAP.  The checksum of a page covers the page's own
-** bytes, so it cannot tell a page that is whole but old (a lost write, a
-** page put back from a copy of another time) from the current one.  The page
-** map is a second file beside the database, "FILE-pages", that holds for each
-** page 8 bytes at (pgno-1)*8: the checksum that this VFS wrote into the page
-** at its last write.  A read compares the checksum in the page with the one
-** in the map and raises SQLITE_IOERR_DATA when they differ, or when the map
-** has no entry or no file.  The page layout is not changed.
-**
-** The map is updated by xWrite of the database file (the entry first, the
-** page second) and synced by xSync of the database file before the database
-** file itself is synced.  In WAL mode only a checkpoint writes the database
-** file, and it holds the checkpoint lock of the WAL index; a database that
-** is not in WAL mode is written under the exclusive lock of the file.  Those
-** are the locks for map writes: no other lock is taken.  A crash at any step
-** leaves the pages in doubt (the ones that a checkpoint did not finish) in
-** the log, or in the rollback journal, which SQLite replays through xWrite
-** before it reads them, so they get their entries again.
-**
-** Each connection keeps a copy of the blocks of the map that it has read
-** (4096 bytes, 512 pages).  A read that finds a difference reads the block
-** again before it refuses, since another connection or process may have
-** moved the page on.
-**
-** PRAGMA page_map_build reads every page of a file that has checksums and no
-** map, checks the checksum of each, and writes the map.  It needs the file to
-** itself (no other connection).  It is the one-time fix for a file that was
-** made before the map.
-**
-** Compiled with HUMEMDB_FAILPOINTS, the shim calls humemdb_failpoint() at
-** three steps (map.entry, map.before_sync, map.after_sync), so that a test
-** can end the process or fail the call at each.
-**
 ** COMPILING
 **
 ** This extension requires SQLite 3.32.0 or later.  It uses the
@@ -234,28 +198,7 @@ struct CksmFile {
                         ** Always true if reserve size is 8. */
   char verifyCksm;      /* True to verify checksums */
   CksmFile *pPartner;   /* Ptr from WAL to main-db, or from main-db to WAL */
-  /* The page map (#418) */
-  sqlite3_vfs *pSubVfs; /* The VFS below, which opens the map file */
-  char bReadOnly;       /* The database was opened read-only */
-  char mapOpen;         /* True when pMap is open */
-  char mapDirty;        /* Entries written since the last sync of pMap */
-  sqlite3_file *pMap;   /* The map file, "FILE-pages" */
-  const char *zMapName; /* Its name, made by sqlite3_create_filename() */
-  u8 *aMap;             /* Copy of the blocks of the map that were read */
-  u8 *aLoaded;          /* One byte per block: 1 when aMap holds it */
-  u32 nMapBlk;          /* Blocks that aMap and aLoaded have room for */
 };
-
-/* The map: 8 bytes per page, read and cached in blocks of 512 entries */
-#define PMAP_BLOCK    4096
-#define PMAP_PER_BLK  (PMAP_BLOCK/8)
-
-#ifdef HUMEMDB_FAILPOINTS
-extern int humemdb_failpoint(const char *zName);
-# define PMAP_POINT(z) humemdb_failpoint(z)
-#else
-# define PMAP_POINT(z) 0
-#endif
 
 /*
 ** Methods for CksmFile
@@ -447,276 +390,6 @@ static void cksmInitFunc(
 #endif /* SQLITE_CKSUMBFS_INIT_FUNCNAME */
 
 /*
-** THE PAGE MAP (#418)
-*/
-
-/* Open the map file.  With bCreate it is made when it does not exist. */
-static int pmapOpen(CksmFile *p, int bCreate){
-  sqlite3_file *pm;
-  int flags;
-  int rc;
-  if( p->mapOpen ) return SQLITE_OK;
-  if( p->zFName==0 || p->pSubVfs==0 ) return SQLITE_CANTOPEN;
-  if( p->zMapName==0 ){
-    char *zPath = sqlite3_mprintf("%s-pages", p->zFName);
-    if( zPath==0 ) return SQLITE_NOMEM;
-    p->zMapName = sqlite3_create_filename(zPath, zPath, zPath, 0, 0);
-    sqlite3_free(zPath);
-    if( p->zMapName==0 ) return SQLITE_NOMEM;
-  }
-  pm = (sqlite3_file*)sqlite3_malloc64(p->pSubVfs->szOsFile);
-  if( pm==0 ) return SQLITE_NOMEM;
-  memset(pm, 0, p->pSubVfs->szOsFile);
-  flags = SQLITE_OPEN_MAIN_DB;
-  if( p->bReadOnly ){
-    flags |= SQLITE_OPEN_READONLY;
-  }else{
-    flags |= SQLITE_OPEN_READWRITE;
-    if( bCreate ) flags |= SQLITE_OPEN_CREATE;
-  }
-  rc = p->pSubVfs->xOpen(p->pSubVfs, p->zMapName, pm, flags, 0);
-  if( rc!=SQLITE_OK ){
-    sqlite3_free(pm);
-    return rc;
-  }
-  p->pMap = pm;
-  p->mapOpen = 1;
-  return SQLITE_OK;
-}
-
-/* Close the map file and free what the map holds in memory */
-static void pmapClose(CksmFile *p){
-  if( p->mapOpen ){
-    p->pMap->pMethods->xClose(p->pMap);
-    sqlite3_free(p->pMap);
-    p->pMap = 0;
-    p->mapOpen = 0;
-  }
-  if( p->zMapName ){
-    sqlite3_free_filename(p->zMapName);
-    p->zMapName = 0;
-  }
-  sqlite3_free(p->aMap);
-  sqlite3_free(p->aLoaded);
-  p->aMap = 0;
-  p->aLoaded = 0;
-  p->nMapBlk = 0;
-}
-
-/* Read block iBlk of the map into the copy, from the map file */
-static int pmapLoad(CksmFile *p, u32 iBlk){
-  int rc;
-  if( iBlk>=p->nMapBlk ){
-    u32 nNew = p->nMapBlk ? p->nMapBlk : 16;
-    u8 *a;
-    u8 *l;
-    while( nNew<=iBlk ) nNew *= 2;
-    a = (u8*)sqlite3_realloc64(p->aMap, (sqlite3_uint64)nNew*PMAP_BLOCK);
-    if( a==0 ) return SQLITE_NOMEM;
-    p->aMap = a;
-    l = (u8*)sqlite3_realloc64(p->aLoaded, nNew);
-    if( l==0 ) return SQLITE_NOMEM;
-    memset(l + p->nMapBlk, 0, nNew - p->nMapBlk);
-    p->aLoaded = l;
-    p->nMapBlk = nNew;
-  }
-  p->aLoaded[iBlk] = 0;
-  rc = p->pMap->pMethods->xRead(p->pMap, p->aMap + (size_t)iBlk*PMAP_BLOCK,
-                                PMAP_BLOCK, (sqlite3_int64)iBlk*PMAP_BLOCK);
-  /* a map that ends inside the block reads as zero (no entry) there */
-  if( rc==SQLITE_IOERR_SHORT_READ ) rc = SQLITE_OK;
-  if( rc==SQLITE_OK ) p->aLoaded[iBlk] = 1;
-  return rc;
-}
-
-/*
-** The page that was just read (a whole page of iAmt bytes at iOfst, its own
-** checksum already good) must be the page that the map holds the checksum of.
-*/
-static int pmapCheck(
-  CksmFile *p,
-  const u8 *zBuf,
-  int iAmt,
-  sqlite3_int64 iOfst
-){
-  sqlite3_int64 iPg;
-  u32 iBlk;
-  u32 iOff;
-  int pass;
-  int rc;
-  const u8 *pEntry = 0;
-  static const u8 aNone[8] = {0,0,0,0,0,0,0,0};
-  if( (iOfst % iAmt)!=0 ) return SQLITE_OK;   /* not a page */
-  iPg = iOfst/iAmt;
-  iBlk = (u32)(iPg/PMAP_PER_BLK);
-  iOff = (u32)(iPg%PMAP_PER_BLK)*8;
-  if( !p->mapOpen ){
-    rc = pmapOpen(p, 0);
-    if( rc!=SQLITE_OK ){
-      sqlite3_log(SQLITE_IOERR_DATA,
-         "pagemap:missing: \"%s\" has page checksums and no page map",
-         p->zFName);
-      return SQLITE_IOERR_DATA;
-    }
-  }
-  for(pass=0; pass<2; pass++){
-    if( pass==1 || iBlk>=p->nMapBlk || !p->aLoaded[iBlk] ){
-      rc = pmapLoad(p, iBlk);
-      if( rc!=SQLITE_OK ) return rc;
-    }
-    pEntry = p->aMap + (size_t)iBlk*PMAP_BLOCK + iOff;
-    if( memcmp(pEntry, zBuf+iAmt-8, 8)==0 ) return SQLITE_OK;
-  }
-  if( memcmp(pEntry, aNone, 8)==0 ){
-    sqlite3_log(SQLITE_IOERR_DATA,
-       "pagemap:missing: page %lld of \"%s\" has no entry in the page map",
-       iPg+1, p->zFName);
-  }else{
-    sqlite3_log(SQLITE_IOERR_DATA,
-       "pagemap:mismatch: page %lld of \"%s\" is not the page that the "
-       "last write left", iPg+1, p->zFName);
-  }
-  return SQLITE_IOERR_DATA;
-}
-
-/*
-** A whole page is written: its entry goes to the map file before the page
-** goes to the database file.
-*/
-static int pmapSet(
-  CksmFile *p,
-  const u8 *zBuf,
-  int iAmt,
-  sqlite3_int64 iOfst
-){
-  sqlite3_int64 iPg;
-  u32 iBlk;
-  int rc;
-  if( (iOfst % iAmt)!=0 ) return SQLITE_OK;   /* not a page */
-  if( !p->mapOpen ){
-    rc = pmapOpen(p, 1);
-    if( rc!=SQLITE_OK ) return rc;
-  }
-  if( PMAP_POINT("map.entry") ) return SQLITE_IOERR;
-  iPg = iOfst/iAmt;
-  rc = p->pMap->pMethods->xWrite(p->pMap, zBuf+iAmt-8, 8, iPg*8);
-  if( rc!=SQLITE_OK ) return rc;
-  p->mapDirty = 1;
-  iBlk = (u32)(iPg/PMAP_PER_BLK);
-  if( iBlk<p->nMapBlk && p->aLoaded[iBlk] ){
-    memcpy(p->aMap + (size_t)iBlk*PMAP_BLOCK + (iPg%PMAP_PER_BLK)*8,
-           zBuf+iAmt-8, 8);
-  }
-  return SQLITE_OK;
-}
-
-/* Sync the map file when entries were written since the last time */
-static int pmapSync(CksmFile *p, int flags){
-  int rc;
-  if( !p->mapOpen || !p->mapDirty ) return SQLITE_OK;
-  if( PMAP_POINT("map.before_sync") ) return SQLITE_IOERR;
-  rc = p->pMap->pMethods->xSync(p->pMap, flags);
-  if( rc!=SQLITE_OK ) return rc;
-  p->mapDirty = 0;
-  if( PMAP_POINT("map.after_sync") ) return SQLITE_IOERR;
-  return SQLITE_OK;
-}
-
-/*
-** PRAGMA page_map_build: write the map of a file that has page checksums.
-** The file must be free of other connections, so that no checkpoint runs
-** and no page changes while the map is built: it is taken under the
-** exclusive lock.  Every page must pass its own checksum.
-*/
-static int pmapBuild(CksmFile *p, char **azArg){
-  sqlite3_file *pDb = ORIGFILE(p);
-  u8 aHdr[100];
-  u8 *aPg = 0;
-  u8 *aBlk = 0;
-  sqlite3_int64 nByte = 0;
-  sqlite3_int64 nPg;
-  sqlite3_int64 i;
-  int nPgSz;
-  int rc;
-  int nBlk = 0;
-  int locked = 0;
-  char *zMsg = 0;
-
-  rc = pDb->pMethods->xLock(pDb, SQLITE_LOCK_SHARED);
-  if( rc==SQLITE_OK ){
-    locked = 1;
-    rc = pDb->pMethods->xLock(pDb, SQLITE_LOCK_EXCLUSIVE);
-  }
-  if( rc!=SQLITE_OK ){
-    zMsg = sqlite3_mprintf("the page map is built with no other connection "
-                           "open on the file: close the others and run it "
-                           "again");
-    rc = SQLITE_BUSY;
-    goto build_done;
-  }
-  rc = pDb->pMethods->xRead(pDb, aHdr, sizeof(aHdr), 0);
-  if( rc!=SQLITE_OK || memcmp(aHdr, "SQLite format 3", 16)!=0 ){
-    zMsg = sqlite3_mprintf("the file is empty or is not a database");
-    rc = SQLITE_ERROR;
-    goto build_done;
-  }
-  if( aHdr[20]!=8 ){
-    zMsg = sqlite3_mprintf("the file has no page checksums: give it "
-                           "checksums first (enable_checksums)");
-    rc = SQLITE_ERROR;
-    goto build_done;
-  }
-  nPgSz = (aHdr[16]<<8) | aHdr[17];
-  if( nPgSz==1 ) nPgSz = 65536;
-  rc = pDb->pMethods->xFileSize(pDb, &nByte);
-  if( rc!=SQLITE_OK ) goto build_done;
-  if( nPgSz<512 || (nPgSz & (nPgSz-1))!=0 || (nByte % nPgSz)!=0 ){
-    zMsg = sqlite3_mprintf("the file does not end at a page: it is damaged");
-    rc = SQLITE_ERROR;
-    goto build_done;
-  }
-  nPg = nByte/nPgSz;
-  aPg = (u8*)sqlite3_malloc(nPgSz);
-  aBlk = (u8*)sqlite3_malloc(PMAP_BLOCK);
-  if( aPg==0 || aBlk==0 ){ rc = SQLITE_NOMEM; goto build_done; }
-  rc = pmapOpen(p, 1);
-  if( rc==SQLITE_OK ) rc = p->pMap->pMethods->xTruncate(p->pMap, 0);
-  if( rc!=SQLITE_OK ) goto build_done;
-  for(i=0; i<nPg; i++){
-    u8 aCk[8];
-    rc = pDb->pMethods->xRead(pDb, aPg, nPgSz, i*nPgSz);
-    if( rc!=SQLITE_OK ) goto build_done;
-    cksmCompute(aPg, nPgSz-8, aCk);
-    if( memcmp(aPg+nPgSz-8, aCk, 8)!=0 ){
-      zMsg = sqlite3_mprintf("page %lld failed its checksum: the file is "
-                             "damaged, restore a backup", i+1);
-      rc = SQLITE_CORRUPT;
-      goto build_done;
-    }
-    memcpy(aBlk + nBlk*8, aPg+nPgSz-8, 8);
-    nBlk++;
-    if( nBlk==PMAP_PER_BLK || i==nPg-1 ){
-      rc = p->pMap->pMethods->xWrite(p->pMap, aBlk, nBlk*8,
-                                     (i+1-nBlk)*8);
-      if( rc!=SQLITE_OK ) goto build_done;
-      nBlk = 0;
-    }
-  }
-  rc = p->pMap->pMethods->xSync(p->pMap, SQLITE_SYNC_NORMAL);
-  if( rc==SQLITE_OK ){
-    p->mapDirty = 0;
-    if( p->aLoaded ) memset(p->aLoaded, 0, p->nMapBlk);
-    zMsg = sqlite3_mprintf("%lld", nPg);
-  }
-build_done:
-  sqlite3_free(aPg);
-  sqlite3_free(aBlk);
-  if( locked ) pDb->pMethods->xUnlock(pDb, SQLITE_LOCK_NONE);
-  azArg[0] = zMsg;
-  return rc;
-}
-
-/*
 ** Close a cksm-file.
 */
 static int cksmClose(sqlite3_file *pFile){
@@ -726,7 +399,6 @@ static int cksmClose(sqlite3_file *pFile){
     p->pPartner->pPartner = 0;
     p->pPartner = 0;
   }
-  pmapClose(p);
   pFile = ORIGFILE(pFile);
   return pFile->pMethods->xClose(pFile);
 }
@@ -781,10 +453,6 @@ static int cksmRead(
            "checksum fault offset %lld of \"%s\"",
            iOfst, p->zFName);
         rc = SQLITE_IOERR_DATA;
-      }else{
-        /* a whole page with a good checksum: is it the page that the page
-        ** map holds the checksum of?  (#418) */
-        rc = pmapCheck(p, (const u8*)zBuf, iAmt, iOfst);
       }
     }
   }
@@ -818,11 +486,7 @@ static int cksmWrite(
   if( iAmt>=512
    && p->computeCksm
   ){
-    int rc;
     cksmCompute((u8*)zBuf, iAmt-8, ((u8*)zBuf)+iAmt-8);
-    /* the entry of the page map before the page (#418) */
-    rc = pmapSet(p, (const u8*)zBuf, iAmt, iOfst);
-    if( rc!=SQLITE_OK ) return rc;
   }
   return pFile->pMethods->xWrite(pFile, zBuf, iAmt, iOfst);
 }
@@ -839,8 +503,6 @@ static int cksmTruncate(sqlite3_file *pFile, sqlite_int64 size){
 ** Sync a cksm-file.
 */
 static int cksmSync(sqlite3_file *pFile, int flags){
-  int rc = pmapSync((CksmFile*)pFile, flags);   /* the map first (#418) */
-  if( rc!=SQLITE_OK ) return rc;
   pFile = ORIGFILE(pFile);
   return pFile->pMethods->xSync(pFile, flags);
 }
@@ -904,8 +566,6 @@ static int cksmFileControl(sqlite3_file *pFile, int op, void *pArg){
       }
       azArg[0] = sqlite3_mprintf("%d",p->verifyCksm);
       return SQLITE_OK;
-    }else if( sqlite3_stricmp(azArg[1],"page_map_build")==0 ){
-      return pmapBuild(p, azArg);
     }else if( p->computeCksm && azArg[2]!=0
            && sqlite3_stricmp(azArg[1], "page_size")==0 ){
       /* Do not allow page size changes on a checksum database */
@@ -1021,8 +681,6 @@ static int cksmOpen(
   rc = pSubVfs->xOpen(pSubVfs, zName, pSubFile, flags, pOutFlags);
   if( rc ) goto cksm_open_done;
   p->zFName = zName;
-  p->pSubVfs = pSubVfs;
-  p->bReadOnly = (flags & SQLITE_OPEN_READONLY)!=0;
 cksm_open_done:
   if( rc ) pFile->pMethods = 0;
   return rc;

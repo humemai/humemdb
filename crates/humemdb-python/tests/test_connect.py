@@ -244,39 +244,6 @@ def test_a_new_file_keeps_a_checksum_on_each_page_and_a_flipped_byte_is_an_error
         broken.execute("SELECT count(*), sum(length(s)) FROM t").fetchall()
 
 
-def test_a_file_keeps_a_page_map_and_without_it_is_refused_until_it_is_built(tmp_path):
-    path = tmp_path / "m.db"
-    conn = humemdb.connect(str(path))
-    conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT)")
-    with conn.transaction():
-        conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 50) for i in range(500)])
-    conn.close()
-    pages = path.stat().st_size // 4096
-    # 8 bytes for each page, in the file beside it that ends in -pages
-    map_path = tmp_path / "m.db-pages"
-    assert map_path.stat().st_size == pages * 8
-    map_path.unlink()
-    with pytest.raises(humemdb.DatabaseError, match="no page map") as raised:
-        humemdb.connect(str(path))
-    assert "humemdb.build_page_map" in str(raised.value)
-    assert humemdb.build_page_map(path) == pages
-    again = humemdb.connect(str(path))
-    assert again.execute("SELECT count(*) FROM t").fetchone() == (500,)
-    again.close()
-    # a page put back from an older state is refused, whole and with a good checksum
-    old = path.read_bytes()
-    conn = humemdb.connect(str(path))
-    with conn.transaction():
-        conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "y" * 50) for i in range(500, 1000)])
-    conn.close()
-    now = bytearray(path.read_bytes())
-    page = next(p for p in range(1, pages) if old[p * 4096 : (p + 1) * 4096] != now[p * 4096 : (p + 1) * 4096])
-    now[page * 4096 : (page + 1) * 4096] = old[page * 4096 : (page + 1) * 4096]
-    path.write_bytes(bytes(now))
-    with pytest.raises(humemdb.DatabaseError, match="not the one that the last write left"):
-        humemdb.connect(str(path)).execute("PRAGMA integrity_check").fetchall()
-
-
 def test_a_file_written_by_pythons_sqlite3_is_refused_with_the_recipe_and_the_recipe_repairs_it(tmp_path):
     path = str(tmp_path / "shared.db")
     conn = humemdb.connect(path)

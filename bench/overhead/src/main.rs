@@ -22,7 +22,6 @@
 //! ldbc-small, ldbc-large, labels-small, labels-large, or the same with `-tiny` for a smoke run.
 //! The rules, the method, and the results are in docs/research/cypher-overhead.md.
 
-mod pagemap;
 mod workloads;
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -1059,10 +1058,6 @@ fn main() -> Result<(), String> {
     };
     match kind {
         "conformance" => run_conformance(&mut cx)?,
-        "pagemap" => {
-            let line = pagemap::run(size, &cfg.dir)?;
-            writeln!(cx.out, "{line}").map_err(|e| e.to_string())?;
-        }
         "tpch" if scale > 0.0 => run_workload(&mut cx, &workloads::tpch(size, scale))?,
         "ldbc" if scale > 0.0 => run_workload(&mut cx, &workloads::ldbc(size, scale))?,
         "labels" if scale > 0.0 => {

@@ -139,7 +139,7 @@ True False
 damaged file: a page of the database file failed its checksum
 ```
 
-What it costs, counted as user instructions per call on one core, against the same build without it: within 1 percent for a trivial call and for a key lookup whose pages are in the cache, 1.0 percent for a write transaction, 3.6 percent for a scan of a million rows, and about 4,150 instructions for each 4 KB page that is read from the file. The last is 31 percent of a key lookup in a table of 1,000,000 rows that reads a page of the file each time (SQLite's default cache is 2 MB); a database in memory has no file and pays nothing. The checksum takes 8 bytes of each page, so a file is 0.03 percent larger.
+What it costs, counted as user instructions per call on one core, against the same build without it: within 1 percent for a trivial call and for a key lookup whose pages are in the cache, 1.0 percent for a write transaction, 3.6 percent for a scan of a million rows, and about 4,150 instructions for each 4 KB page that is read from the file. The last is 31 percent of a key lookup in a table of 1,000,000 rows that reads a page of the file each time (SQLite's default cache is 2 MB); a database in memory has no file and pays nothing. The checksum takes 8 bytes of each page, so a page holds 4,088 bytes of data and not 4,096, and a file needs up to 8 / 4,088 = 0.196 percent more pages: in a test of the same rows with and without checksums, 200,000 small rows made files of 20,516,864 and 20,516,864 bytes (0.0 percent larger), and 20,000 rows of about 1,000 bytes made a file 16.7 percent larger, because a page then holds 3.42 rows on average and not 3.99: the bound is the 8 bytes only while rows are small against a page. The page map below costs 8 bytes per page in a file of its own (0.195 percent of the file). Measured against the same build without the map, on cores 0-3 of the laptop (5 runs in alternating order, medians; a file of 5,560 pages): a scan that reads all 5,560 pages from the file takes +0.1 percent user instructions (+44.9 instructions, user and kernel, for each page read); a key lookup +0.4 percent user instructions and +5.4 percent time; a commit of 4 row updates with strict durability -1.3 percent time (+6.1 percent kernel instructions, the 8-byte writes and one more sync for each checkpoint); a checkpoint of about 3,308 pages +18.4 percent time (8,656 to 10,248 ns for each page).
 
 - **The log.** The write-ahead log has its own checksum on every frame, which SQLite checks: a damaged frame ends the log there, and the database opens at the last whole commit.
 - **An older file.** A file that was made before the checksums, or with `Options::with_checksums(false)` in Rust, is opened as it is, without them. `conn.checksums` says which kind a file is, and `conn.enable_checksums()` (`Database::enable_checksums` in Rust) gives it checksums: it sets the reserved bytes and runs `VACUUM`, which rewrites the file, so it needs room for a second copy and no other statement running.
@@ -152,24 +152,34 @@ A program that writes the file without the checksum VFS (the `sqlite3` shell, Py
 
 ### A page from an older state
 
-A checksum covers the bytes of its own page. It finds a page that was damaged, and it cannot find a page that is whole but old. A disk or a file system that drops one page write while the later writes survive (a lost write), or a restore of single pages from a copy of another time, leaves a page with a good checksum and old data. HumemDB opens the file and answers from it. `PRAGMA integrity_check` finds the page only when it disagrees with another page, for example an index row whose table row is not there.
+A checksum covers the bytes of its own page. It finds a page that was damaged, and it cannot find a page that is whole but old. A disk or a file system that drops one page write while the later writes survive (a lost write), or a restore of single pages from a copy of another time, leaves a page with a good checksum and old data, and a file with only the checksums would open and answer from it (#415). So a file keeps one more file beside it, the page map `FILE-pages` (`app.db-pages` for `app.db`): for each page, 8 bytes, the checksum that the page got at its last write. A read compares the checksum in the page with the map's, and a page that is whole but not the one that was last written is refused like a damaged one, with its own text: "a page of the database file is not the one that the last write left". The page layout does not change.
 
 A test ([#415](https://github.com/humemai/humemdb/issues/415), `bench/crash/tests/torn.rs`, seed 158) takes a file after a checkpoint at commit 32 with an empty log, puts back one page from the same file as it was at commit 16 (a page that the commits since then changed), and opens it. 300 cases:
 
-| outcome | cases |
-|---|---:|
-| opens, and the rows are those of commit 32 (the old page held nothing that mattered) | 30 |
-| refused by SQLite or by the checksum | 61 |
-| `integrity_check` reports it | 104 |
-| opens, `integrity_check` is `ok`, and rows or balances are wrong | 105 |
+| outcome | before the page map | with it |
+|---|---:|---:|
+| opens, and the rows are those of commit 32 (the old page held nothing that mattered) | 30 | 0 |
+| refused by SQLite or by the checksum | 61 | 0 |
+| `integrity_check` reports it | 104 | 0 |
+| opens, `integrity_check` is `ok`, and rows or balances are wrong | 105 | 0 |
+| refused by the page map, with its own text | 0 | 300 |
 
-With the log of the newer commits still beside the file, the same kind of damage is consistent in 304 of 304 cases (seed 9), because the log holds the newer page and SQLite reads it first. The limit is a file with nothing newer than the page.
+With the log of the newer commits still beside the file, the same kind of damage is consistent in 304 of 304 cases (seed 9), because the log holds the newer page and SQLite reads it first.
+
+How it is kept:
+
+- **Written with the page.** Only a checkpoint writes pages to the database file. For each page it writes, the checksum VFS first writes the page's 8 bytes to the map, then the page. Before the database file is synced, the map is synced, so the map is on the device no later than the pages are. No new lock is taken: a checkpoint holds the checkpoint lock of the write-ahead log (another process cannot checkpoint at the same time), and a file that is not in WAL mode is written under the lock that SQLite already takes.
+- **A crash at any step.** The pages in doubt are the ones that a checkpoint had not finished, and they are still in the log until the database file is synced, so SQLite reads them from the log and the next checkpoint writes their entries again. A kill or a power cut at each step of the map update (an abort and an I/O error at each of three named points, and the power-cut shim) leaves a file that opens, with every acknowledged commit and no refusal.
+- **Read.** Each connection keeps the blocks of the map that it has read (512 pages in 4 KB). When a page differs from its entry, the block is read again before the refusal, since another process may have written the page since.
+- **A file with checksums and no map is refused.** A file that was made before the map, or copied without the file that ends in `-pages`, answers every read with "the database file has page checksums and no page map". `humemdb.build_page_map("app.db")` (`Database::build_page_map` in Rust) builds it: it needs the file to itself, reads every page, refuses a page that fails its own checksum, and trusts the file as it is, so run it only on a file that you know is right. It is a call of its own, never part of `open`.
+- **Copy and restore.** `VACUUM INTO 'backup.db'` writes `backup.db` and `backup.db-pages`. Move, copy, back up, and restore the two files together, and delete the `-wal` and `-shm` files that are beside an old database file.
+
+What it cannot see: a whole older snapshot, with the database file, the map, and the log all from one moment, is a valid database of that moment and nothing in it says it is old. Only a record kept elsewhere can, such as the number of commits or the time of the newest row. A map that is itself lost or damaged gives a refusal and never a wrong answer. A connection compares with the blocks of the map that it read first, so a page that another process rewrote since, and that the disk then lost, is found when the connection reads the block again (a new connection does).
 
 What to do:
 
-- Restore a database as a whole. Never put back single pages, or a database file from one time and a log (`-wal`) from another.
-- Back up with `VACUUM INTO 'backup.db'`: it writes one file of one committed state, with its checksums and no log ([tested](https://github.com/humemai/humemdb/blob/main/crates/humemdb/tests/consistency.rs)). To restore it, put the file where the database was, and delete the `-wal` and `-shm` files that are beside it. A log of a newer state beside an older file is not covered: the tests did not give one answer for it.
-- Do not read a clean `integrity_check` as "this is the newest state". HumemDB has no `check` command of its own: `PRAGMA integrity_check` and `PRAGMA quick_check` (for example `humemdb FILE "PRAGMA integrity_check"`) read the pages and test their structure and indexes, and 105 of the 300 files above pass them. After a restore, look for a row that you know was written last.
-- A file and a log that are both from one older time are a valid database of that time, and nothing detects it, here or in SQLite. Only a record kept elsewhere can: the number of commits, or the time of the newest row.
+- Restore a database as a whole, the file and its map together. Never put back single pages, or a database file from one time and a log (`-wal`) from another.
+- Back up with `VACUUM INTO 'backup.db'`: it writes one committed state, with its checksums, its map, and no log ([tested](https://github.com/humemai/humemdb/blob/main/crates/humemdb/tests/consistency.rs)). To restore it, put both files where the database was, and delete the `-wal` and `-shm` files that are beside them. A log of a newer state beside an older file is not covered: the tests did not give one answer for it.
+- A clean `PRAGMA integrity_check` still does not say "this is the newest state" for a whole older snapshot: look for a row that you know was written last after a restore. `integrity_check` and `quick_check` read every page, so they raise the page map's refusal for a page that is old.
 
-A fix is open: [#415](https://github.com/humemai/humemdb/issues/415) has the design.
+The design is in [#415](https://github.com/humemai/humemdb/issues/415), the build in [#418](https://github.com/humemai/humemdb/issues/418).

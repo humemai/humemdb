@@ -1965,6 +1965,16 @@ impl CypherResult {
     }
 }
 
+/// Build the page map of a file that has page checksums and no map (a file made before the map,
+/// or one copied without the file beside it that ends in `-pages`), and return the number of
+/// pages. Every page is read and must pass its checksum, so the map trusts the file as it is.
+/// Close every connection to the file first, in this process and in others.
+#[pyfunction]
+fn build_page_map(py: Python<'_>, database: PathBuf) -> PyResult<u64> {
+    py.detach(|| humemdb::Database::build_page_map(&database))
+        .map_err(|e| error(py, e))
+}
+
 /// In a child after `os.fork()`: bumps [`FORKS`] and starts an empty [`Registry`].
 #[pyfunction]
 fn _after_fork_in_child() {
@@ -1983,6 +1993,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("paramstyle", "qmark")?;
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(build_page_map, m)?)?;
     m.add_function(wrap_pyfunction!(_after_fork_in_child, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;

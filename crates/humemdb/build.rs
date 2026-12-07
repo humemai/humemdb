@@ -12,6 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cksumvfs/cksumvfs.c");
     println!("cargo:rerun-if-changed=vec1/PIN");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_FAILPOINTS");
 
     let pin = fs::read_to_string("vec1/PIN").expect("read vec1/PIN");
     let field = |key: &str| -> String {
@@ -27,14 +28,6 @@ fn main() {
     assert_eq!(
         got, want,
         "vec1/vec1.c has SHA-256 {got} where vec1/PIN says {want}: fetch it again with \
-         bash crates/humemdb/vec1/update.sh"
-    );
-    let source = fs::read("cksumvfs/cksumvfs.c").expect("read cksumvfs/cksumvfs.c");
-    let got = hex(&sha256(&source));
-    let want = field("cksumvfs_sha256");
-    assert_eq!(
-        got, want,
-        "cksumvfs/cksumvfs.c has SHA-256 {got} where vec1/PIN says {want}: fetch it again with \
          bash crates/humemdb/vec1/update.sh"
     );
 
@@ -75,15 +68,21 @@ fn main() {
         .define("sqlite3_extension_init", Some("humemdb_vec1_init"))
         .warnings(false)
         .compile("humemdb_vec1");
-    // the page checksum VFS (#343), built in as well: `sqlite3_register_cksumvfs` makes it the
-    // default VFS of the process, wrapping the one that was
-    cc::Build::new()
+    // the page checksum VFS (#343) and its page map (#418), built in as well:
+    // `sqlite3_register_cksumvfs` makes it the default VFS of the process, wrapping the one that
+    // was. The file is SQLite's cksumvfs.c with the page map added, so it is ours: no hash check
+    let mut cksumvfs = cc::Build::new();
+    cksumvfs
         .file("cksumvfs/cksumvfs.c")
         .include(&include)
         .define("SQLITE_CKSUMVFS_STATIC", None)
         .define("NDEBUG", None)
-        .warnings(false)
-        .compile("humemdb_cksumvfs");
+        .warnings(false);
+    // the named points of the page map (#418): the C code calls humemdb_failpoint (src/failpoints.rs)
+    if env::var_os("CARGO_FEATURE_FAILPOINTS").is_some() {
+        cksumvfs.define("HUMEMDB_FAILPOINTS", None);
+    }
+    cksumvfs.compile("humemdb_cksumvfs");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("unix") && os != "macos" && os != "ios"
     {

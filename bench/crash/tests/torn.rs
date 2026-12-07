@@ -318,7 +318,7 @@ fn damage_at_random_places_is_a_consistent_prefix_or_a_refusal_never_a_wrong_ans
 /// A page put back from an older state keeps its checksum (the checksum is of the page, not of
 /// its version), and with no log newer than it, nothing in the file says it is old: the database
 /// answers from it, sometimes with a clean `integrity_check`. The rule above is broken, so the
-/// test is an expected failure until #415 is decided.
+/// test is an expected failure until the fix of #415 is built.
 #[test]
 #[should_panic(expected = "cases failed")]
 fn a_page_put_back_from_an_older_state_is_not_yet_found() {

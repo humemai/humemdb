@@ -52,7 +52,7 @@ Numbered as the steps of the write walk-through.
 | disk full | a small file system | commit returns an error; reopen passes I1 to I4 |
 | derived file truncated or bytes flipped | edit the file between runs | detected and rebuilt, or a clear error; never wrong answers |
 | restored backup | copy, write, restore the copy | I6 |
-| outside writer | another process updates rows with the `sqlite3` shell | I5 after catch-up |
+| outside writer | another process updates rows with the `sqlite3` shell | refused by name with the fix, or the file's answer (#158); I5 after catch-up waits for the derived copy |
 | triggers removed | drop a log trigger | detected at open, rebuild |
 | second process | open the same database twice | one owner of derived files; the other is told |
 
@@ -193,11 +193,24 @@ A backup put back with the log of a newer state still in the directory is not co
 
 `crates/humemdb/tests/outside_writer.rs` uses a second `Database` on the file as the writer that is not the handle (to the first handle, a writer in another process arrives the same way, in the file only): after the other writer adds, renames, or drops a column, makes or drops a table, or writes rows under a full-text index, the first handle's next answer is the file's, not that of a program or a mapping it compiled before; an index that the other writer dropped is an error that names the index. 0 bugs found in either.
 
+### An outside writer that is not HumemDB
+
+`bench/crash/tests/outside.rs` runs `humemdb-crash outside`, a plain SQLite connection in a process of its own, as the `sqlite3` shell is: no checksum layer, no `vec1`, no HumemDB functions. (A plain connection in the test process does not do: HumemDB's checksum layer is the default file system of the process once it is in use, and the first try wrote checksummed pages without noticing.) After 20 commits of the workload:
+
+| outside writer | HumemDB then | result |
+|---|---|---|
+| moves 5 between two accounts in one block | opens; the first read is `damaged file: a page of the database file failed its checksum` with the three statements to run; after `PRAGMA checksum_verification = OFF; VACUUM; PRAGMA checksum_verification = ON;` on a HumemDB connection the balances are the writer's, the total is unchanged | as the rule says |
+| changes values and changes them back in one block | the pages hold the bytes they had, so their checksums hold: not refused, `check` passes at commit 20, and 5 more commits run | as the rule says |
+| inserts into `doc`, which has a vector index | the writer fails with `no such module: vec1` as a whole statement; the file still passes `check` at commit 20 | as the rule says |
+| writes while a `Database` handle is open | the handle's next read gives the file's answer, not the old one | as the rule says |
+
+0 bugs found. What the table does not show: SQLite skips an update that writes the same bytes, so a no-op `UPDATE` rewrites no page and is not an outside write at all.
+
 ## Not done yet
 
 - **Named points inside the crate: done** (#158), see [Named points inside the crate](#named-points-inside-the-crate). The first plan called them subsumed for the file by the power-cut run; they are built because they also fail a call that no file operation fails, and then check the handle.
 - **Disk full: done** (#158). `crates/humemdb/tests/faults.rs` caps the file with `PRAGMA max_page_count` (no root, no special file system) and writes until SQLite answers "database or disk is full": the failed block is rolled back whole (a total that the ledger must equal), the error says why, the writer goes on, `integrity_check` passes, and after the cap is lifted a full-text and a vector index hold exactly the documents of their table, also after a reopen. Two tests, 0 bugs found.
-- **The other faults** in the table above: Litestream beside the library, and a writer that writes the file with the `sqlite3` shell (it has no `vec1` and, by default, recursive triggers off: the second is the documented hazard of [#243](https://github.com/humemai/humemdb/issues/243), and the first makes a write to a table with a vector index fail by name). A restored backup with the log of a newer state still beside it: done (#158), `a_backup_put_back_beside_the_log_of_a_newer_state` in `bench/crash/tests/damage.rs` puts files of 0, 8, 16, 24, and 31 commits beside the log of a worker killed after commit 33, 34, 36, and 39 (20 cases): the 4 with the file of 0 commits are refused, the other 16 open consistent at the log's commit, 0 wrong. The workload is small (the 9 to 61 frames of those logs cover the pages it changes), so this does not reach the page-by-page limit of [#415](https://github.com/humemai/humemdb/issues/415).
+- **The other faults** in the table above: Litestream beside the library (needs the Litestream binary and a replica, which CI does not have yet). A writer that writes the file with the `sqlite3` shell: done (#158), see [An outside writer that is not HumemDB](#an-outside-writer-that-is-not-humemdb); the recursive-triggers hazard of [#243](https://github.com/humemai/humemdb/issues/243) is not in those tests. A restored backup with the log of a newer state still beside it: done (#158), `a_backup_put_back_beside_the_log_of_a_newer_state` in `bench/crash/tests/damage.rs` puts files of 0, 8, 16, 24, and 31 commits beside the log of a worker killed after commit 33, 34, 36, and 39 (20 cases): the 4 with the file of 0 commits are refused, the other 16 open consistent at the log's commit, 0 wrong. The workload is small (the 9 to 61 frames of those logs cover the pages it changes), so this does not reach the page-by-page limit of [#415](https://github.com/humemai/humemdb/issues/415).
 - **Derived state outside the transaction.** I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` points wait for the DuckDB copy of M5.
 - **More write paths.** The transaction handle of the Python binding joins the workload when it is a write path of its own. Cypher writes are in it (next list).
 - **Other platforms.** `crash-platforms.yml` (#158) runs the tests of `bench/crash` and the named points on Linux, macOS, and Windows, once a day and on a push that touches the code it kills. The first runs found two things: the named-points test did not build on Windows (it read a Unix signal; it now only requires the worker to fail there), and on macOS `a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name` failed in 2 of 3 runs, with the worker writing three commits through a write lock that the first process held for 8 seconds. Whether macOS does not honor the lock across processes or the worker started late is not known ([#446](https://github.com/humemai/humemdb/issues/446)); that test is skipped on macOS, and the rest of the three legs passed (job times 4 m 37 s on Linux, 5 m 40 s on macOS, 6 m 19 s on Windows in the run that passed).

@@ -570,14 +570,23 @@ impl Assigned {
 
     /// The new value of the column, where the item sets it, for the row `w` and the held row `h`.
     fn assignment(&self) -> String {
+        self.assignment_over(None)
+    }
+
+    /// [`Assigned::assignment`] for a key of a JSON column, set on `base`, the JSON that an
+    /// earlier key of the same item produced (a `+=` map sets several keys of one column).
+    fn assignment_over(&self, base: Option<&str>) -> String {
         let (c, h) = (quote(&self.column), quote(&self.held));
         match &self.open {
             None => format!("h.{h}"),
-            Some(o) => format!(
-                "CASE WHEN h.{h} IS NULL THEN json_remove(coalesce(w.{c}, '{{}}'), {p}) ELSE json_set(coalesce(w.{c}, '{{}}'), {p}, {v}) END",
-                p = text(&o.path),
-                v = o.value
-            ),
+            Some(o) => {
+                let b = base.map_or_else(|| format!("coalesce(w.{c}, '{{}}')"), str::to_owned);
+                format!(
+                    "CASE WHEN h.{h} IS NULL THEN json_remove({b}, {p}) ELSE json_set({b}, {p}, {v}) END",
+                    p = text(&o.path),
+                    v = o.value
+                )
+            }
         }
     }
 }
@@ -631,9 +640,22 @@ impl Update {
     /// The update of the target of the held row `?1`. `OR ABORT` overrides a table's own
     /// `ON CONFLICT` clause.
     fn update(&self, written: &[&Assigned]) -> String {
-        let set: Vec<String> = written
+        // the keys of one JSON column are set one on the result of the other
+        let mut sets: Vec<(String, String, bool)> = Vec::new();
+        for c in written {
+            if c.open.is_some()
+                && let Some(slot) = sets
+                    .iter_mut()
+                    .find(|(col, _, open)| *open && *col == c.column)
+            {
+                slot.1 = c.assignment_over(Some(&format!("({})", slot.1)));
+                continue;
+            }
+            sets.push((c.column.clone(), c.assignment(), c.open.is_some()));
+        }
+        let set: Vec<String> = sets
             .iter()
-            .map(|c| format!("{} = {}", quote(&c.column), c.assignment()))
+            .map(|(column, value, _)| format!("{} = {value}", quote(column)))
             .collect();
         format!(
             "UPDATE OR ABORT {} AS w SET {} FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {}",
@@ -2384,13 +2406,25 @@ impl<'a> Writer<'a> {
                     if entries[..n].iter().any(|(k, _)| k == name) {
                         return Err(self.refuse(op.span, "write each property once".to_owned()));
                     }
-                    if *value != Expr::Null && !entity.properties.iter().any(|p| p.name == *name) {
+                    let listed = entity.properties.iter().any(|p| p.name == *name);
+                    // `+=` puts a key that the mapping does not list into the JSON column
+                    let opens = !listed && !*replace && entity.open.is_some();
+                    if opens && odd_key(name) {
+                        return Err(self.refuse(
+                            op.span,
+                            format!("the property {name} has a quote, a backslash, or a control character in its name, which a JSON path does not find in every case: rename it"),
+                        ));
+                    }
+                    if *value != Expr::Null && !listed && !opens {
                         return Err(self.no_property(&table, name, op.span));
                     }
                 }
                 let unnamed = entries
                     .iter()
-                    .filter(|(k, _)| !entity.properties.iter().any(|p| p.name == *k))
+                    .filter(|(k, _)| {
+                        !entity.properties.iter().any(|p| p.name == *k)
+                            && (*replace || entity.open.is_none())
+                    })
                     .count();
                 item.update.unnamed = unnamed.to_string();
                 for p in entity.properties {
@@ -2404,6 +2438,22 @@ impl<'a> Writer<'a> {
                             assigned.push((p.clone(), NewValue::Null, None, "0".to_owned(), false));
                         }
                         None => {}
+                    }
+                }
+                // the keys that the mapping does not list, of a table with a JSON column
+                if let (false, Some(column)) = (*replace, entity.open.clone()) {
+                    for (name, value) in entries {
+                        if entity.properties.iter().any(|p| p.name == *name) {
+                            continue;
+                        }
+                        let p = Property {
+                            name: name.clone(),
+                            column: column.clone(),
+                            value_type: ValueType::Any,
+                        };
+                        let json = format!("st{s}_{i}_{}", assigned.len());
+                        let value = self.value(value, &p, json);
+                        assigned.push((p, value, None, "1".to_owned(), true));
                     }
                 }
             }
@@ -2461,7 +2511,7 @@ impl<'a> Writer<'a> {
                 let names: Vec<String> = entity.properties.iter().map(|p| text(&p.name)).collect();
                 item.values.push(check_step(refusal(
                     self.feature,
-                    &format!("a map holds a key that the table {table} has no property for: add the column, as in ALTER TABLE {} ADD COLUMN (and to the mapping when you declare one), or leave the key out", quote(&table)),
+                    &format!("a map holds a key that the table {table} has no property for: add the column, as in ALTER TABLE {} ADD COLUMN (and to the mapping when you declare one), or leave the key out{}", quote(&table), if entity.open.is_some() { "; the JSON column takes a key from a map written out in the statement (SET n += {key: $value}) or from SET n.key = $value" } else { "" }),
                     &format!(
                         "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.type <> 'null' AND e.key NOT IN ({})",
                         quote(&map),

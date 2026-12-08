@@ -279,10 +279,12 @@ A Cypher write puts a label and a property that the mapping does not list where 
 | `CREATE (:Person {id: 3, name: 'Grace', age: 36})` | a row with `kind = 'Person'`, `title` and `id` in their columns, and `props = '{"name":"Grace","age":36}'`. The pattern writes one label that the mapping does not list; the labels it does list (`:Thing:Person`) are the table's. A property whose value is null is not written. |
 | `MATCH (p:Person {id: 3}) SET p.nickname = 'G'` | `props = json_set(coalesce(props, '{}'), '$."nickname"', 'G')` |
 | `MATCH (p:Person {id: 3}) REMOVE p.nickname` (or `SET p.nickname = null`) | `props = json_remove(coalesce(props, '{}'), '$."nickname"')` |
+| `MATCH (p:Person {id: 3}) SET p += {nickname: 'G', age: 37, title: 'T', name: null}` | the listed keys (`title`) into their columns and the others into `props`, one `json_set` after the other; a `null` removes the key, as in Neo4j. The map is written out in the statement. |
+| `MERGE (p:Robot {id: 4}) ON CREATE SET p.nickname = 'R' ON MATCH SET p.seen = 1` | a new row gets `nickname` in `props` besides the pattern's values; the row is found by the pattern only, so an `ON CREATE SET` key never decides which row matches. |
 | `MERGE (p:Person {id: 3})` | finds the row by its key and `kind = 'Person'`, as `MATCH` does, and creates it where there is none. A row with the key and another label is an error that says so, since the table cannot hold a second node with the key. |
 | `MERGE (p:Person {name: 'Grace'})` | finds the rows by `kind = 'Person'` and `json_extract(props, '$."name"')`, and creates one where there is none. Without a unique key in the pattern, a run that finds more than one row stops with an error that says so, since the rows would be bound one each. |
 
-A number stays a number, a string a string, a boolean a JSON `true` or `false`, and a list a JSON array (which a read returns as its JSON text, as it does for any key of this column). A map, bytes, and a date are refused with the fix. A row whose properties column is not a JSON object (text that is not JSON, or a JSON array) is an error that names the `UPDATE` that repairs it; a null column is the empty object. `SET`, `REMOVE`, and `DELETE` of a node matched by a dynamic label work on the listed properties and on the keys of the column. What is not written yet: `SET n += {map}` and `ON CREATE SET` with a property that is not listed (the error says to list it, or to use `SET n.name = value`).
+A number stays a number, a string a string, a boolean a JSON `true` or `false`, and a list a JSON array (which a read returns as its JSON text, as it does for any key of this column). A map, bytes, and a date are refused with the fix. A row whose properties column is not a JSON object (text that is not JSON, or a JSON array) is an error that names the `UPDATE` that repairs it; a null column is the empty object. `SET`, `REMOVE`, and `DELETE` of a node matched by a dynamic label work on the listed properties and on the keys of the column. `SET n += {map}` and `MERGE ... ON CREATE SET` take unlisted keys too (see the table). What is not written: `SET n = {map}` with a key that is not listed, and `SET n += $map` where the parameter's map holds one (the error says to write the map out in the statement, or to use `SET n.name = value`).
 
 ### Reading the mapping back
 
@@ -327,7 +329,7 @@ The type of a property is the SQL type of its column, unless `CAST(column AS typ
 | Statement | Why |
 |---|---|
 | `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` on an edge table | an edge type is a fixed name |
-| a Cypher `CREATE` with a dynamic label, `SET` or `MERGE` of an unlisted property | a write sets the mapping's columns; the error gives the SQL |
+| `SET n = {map}` with an unlisted key, and `SET n += $map` where the parameter's map holds one, on a table with `DYNAMIC PROPERTIES` | the keys of a map that is not written out are not known when the statement is compiled; the error names `SET n += {key: $value}` and `SET n.key = $value` |
 | several `LABEL` clauses with different `PROPERTIES` on one table | a row has one set of properties whatever its labels |
 | several `LABEL` clauses on an edge table | an edge has one type |
 | an expression other than `CAST(column AS type)` in `PROPERTIES`, a `WHERE` filter on an element, `ALTER PROPERTY GRAPH` | a view that computes the value, or `CREATE OR REPLACE`, does the same |

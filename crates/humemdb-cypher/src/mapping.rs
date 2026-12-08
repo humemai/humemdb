@@ -414,7 +414,7 @@ pub enum Note {
     /// Two foreign keys and a key of its own: kept as a node, could be a relationship.
     Ambiguous { table: String },
     /// A junction table that other tables reference (TPC-H `PARTSUPP`): kept as a node, so the
-    /// references to it stay relationships. An `AsRelationship` override can still make it one.
+    /// references to it stay relationships. An `EDGE TABLES` entry of `CREATE PROPERTY GRAPH` can still make it one.
     ReferencedJunction {
         table: String,
         referenced_by: Vec<String>,
@@ -427,35 +427,6 @@ pub enum Note {
     },
 }
 
-/// A declaration that changes what inference proposes.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Override {
-    /// Use these columns as the key of a table that declares none.
-    Key { table: String, columns: Vec<String> },
-    /// Name the label of a node table, in place of the labels it had.
-    Label { table: String, label: String },
-    /// Give a node table several labels, in place of the labels it had. Every row carries all
-    /// of them.
-    Labels { table: String, labels: Vec<String> },
-    /// Rename a relationship type.
-    RelationshipType { from: String, to: String },
-    /// Rename a property of a label or relationship type.
-    PropertyName {
-        owner: String,
-        column: String,
-        name: String,
-    },
-    /// Turn a table with two foreign keys into a relationship of type `rel_type`, from the
-    /// foreign key on `from_columns` to the other one.
-    AsRelationship {
-        table: String,
-        rel_type: String,
-        from_columns: Vec<String>,
-    },
-    /// Swap `from` and `to` of a relationship type.
-    Flip { rel_type: String },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MappingError {
     UnknownTable(String),
@@ -463,14 +434,10 @@ pub enum MappingError {
         table: String,
         column: String,
     },
-    UnknownLabel(String),
-    UnknownRelationshipType(String),
     /// A table mapped as two node sources: a node is one row of one table.
     DuplicateTable(String),
     /// A node table with no label.
     NoLabel(String),
-    /// `AsRelationship` on a table without exactly two foreign keys, one of them on the columns.
-    NotTwoForeignKeys(String),
     EmptyKey(String),
     /// The two sides of a reference have different numbers of columns.
     ColumnCount(String),
@@ -514,7 +481,7 @@ fn fk_type(fk: &ForeignKey) -> String {
     }
 }
 
-fn key_of(t: &Table) -> Option<Vec<String>> {
+pub(crate) fn key_of(t: &Table) -> Option<Vec<String>> {
     if !t.primary_key.is_empty() {
         Some(t.primary_key.clone())
     } else {
@@ -663,33 +630,6 @@ impl Mapping {
     /// nothing references, a node with a note; else a node. Every foreign key of a node table
     /// then becomes a relationship type.
     pub fn infer(catalog: &Catalog) -> Result<Inference, MappingError> {
-        Self::infer_with(catalog, &[])
-    }
-
-    /// Infer with declarations: `Key` overrides apply before inference, the others after.
-    pub fn infer_with(
-        catalog: &Catalog,
-        overrides: &[Override],
-    ) -> Result<Inference, MappingError> {
-        let mut catalog = catalog.clone();
-        for o in overrides {
-            if let Override::Key { table, columns } = o {
-                let t = catalog
-                    .tables
-                    .iter_mut()
-                    .find(|t| &t.name == table)
-                    .ok_or_else(|| MappingError::UnknownTable(table.clone()))?;
-                for c in columns {
-                    if !t.columns.iter().any(|x| &x.name == c) {
-                        return Err(MappingError::UnknownColumn {
-                            table: table.clone(),
-                            column: c.clone(),
-                        });
-                    }
-                }
-                t.primary_key = columns.clone();
-            }
-        }
         let referenced: BTreeSet<&str> = catalog
             .tables
             .iter()
@@ -822,153 +762,8 @@ impl Mapping {
                 });
             }
         }
-        for o in overrides {
-            out.mapping.apply(&catalog, o)?;
-        }
-        out.mapping.validate(&catalog)?;
+        out.mapping.validate(catalog)?;
         Ok(out)
-    }
-
-    fn apply(&mut self, catalog: &Catalog, o: &Override) -> Result<(), MappingError> {
-        match o {
-            Override::Key { .. } => {}
-            Override::Label { table, label } => self.apply(
-                catalog,
-                &Override::Labels {
-                    table: table.clone(),
-                    labels: vec![label.clone()],
-                },
-            )?,
-            Override::Labels { table, labels } => {
-                // relationship ends name the table, so they stay as they are
-                let n = self
-                    .nodes
-                    .iter_mut()
-                    .find(|n| &n.table == table)
-                    .ok_or_else(|| MappingError::UnknownTable(table.clone()))?;
-                n.labels = labels.clone();
-            }
-            Override::RelationshipType { from, to } => {
-                let mut found = false;
-                for r in self
-                    .relationships
-                    .iter_mut()
-                    .filter(|r| &r.rel_type == from)
-                {
-                    r.rel_type = to.clone();
-                    found = true;
-                }
-                if !found {
-                    return Err(MappingError::UnknownRelationshipType(from.clone()));
-                }
-            }
-            Override::PropertyName {
-                owner,
-                column,
-                name,
-            } => {
-                let props = self
-                    .nodes
-                    .iter_mut()
-                    .filter(|n| n.labels.contains(owner))
-                    .map(|n| &mut n.properties)
-                    .chain(
-                        self.relationships
-                            .iter_mut()
-                            .filter(|r| &r.rel_type == owner)
-                            .map(|r| &mut r.properties),
-                    );
-                let mut found = false;
-                for ps in props {
-                    for p in ps.iter_mut().filter(|p| &p.column == column) {
-                        p.name = name.clone();
-                        found = true;
-                    }
-                }
-                if !found {
-                    return Err(MappingError::UnknownColumn {
-                        table: owner.clone(),
-                        column: column.clone(),
-                    });
-                }
-            }
-            Override::Flip { rel_type } => {
-                let mut found = false;
-                for r in self
-                    .relationships
-                    .iter_mut()
-                    .filter(|r| &r.rel_type == rel_type)
-                {
-                    std::mem::swap(&mut r.from, &mut r.to);
-                    found = true;
-                }
-                if !found {
-                    return Err(MappingError::UnknownRelationshipType(rel_type.clone()));
-                }
-            }
-            Override::AsRelationship {
-                table,
-                rel_type,
-                from_columns,
-            } => {
-                let t = catalog
-                    .tables
-                    .iter()
-                    .find(|t| &t.name == table)
-                    .ok_or_else(|| MappingError::UnknownTable(table.clone()))?;
-                let (from, to) = match t.foreign_keys.as_slice() {
-                    [a, b] if &a.columns == from_columns => (a, b),
-                    [a, b] if &b.columns == from_columns => (b, a),
-                    _ => return Err(MappingError::NotTwoForeignKeys(table.clone())),
-                };
-                let node = self
-                    .nodes
-                    .iter()
-                    .position(|n| &n.table == table)
-                    .ok_or_else(|| MappingError::UnknownTable(table.clone()))?;
-                let removed = self.nodes.remove(node);
-                // the node's own foreign key relationships go with it, and so do references to
-                // it from other tables (TPC-H LINEITEM to PARTSUPP), since a relationship cannot
-                // end at a relationship
-                self.relationships.retain(|r| {
-                    r.origin
-                        != RelationshipOrigin::ForeignKey {
-                            table: table.clone(),
-                        }
-                        && r.from.table != removed.table
-                        && r.to.table != removed.table
-                });
-                let node = |t: &str| self.nodes.iter().any(|n| n.table == t);
-                let (true, true) = (node(&from.table), node(&to.table)) else {
-                    return Err(MappingError::UnknownLabel(format!(
-                        "{} or {}",
-                        from.table, to.table
-                    )));
-                };
-                let mut skip = from.columns.clone();
-                skip.extend(to.columns.iter().cloned());
-                self.relationships.push(RelationshipSource {
-                    rel_type: rel_type.clone(),
-                    origin: RelationshipOrigin::Table {
-                        table: table.clone(),
-                        key: removed.key,
-                    },
-                    from: End {
-                        table: from.table.clone(),
-                        columns: from.columns.clone(),
-                        referenced: from.referenced.clone(),
-                    },
-                    to: End {
-                        table: to.table.clone(),
-                        columns: to.columns.clone(),
-                        referenced: to.referenced.clone(),
-                    },
-                    properties: properties(t, &skip),
-                    enforced: from.enforced && to.enforced,
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Check the mapping against the catalog: tables and columns exist, keys are not empty, a

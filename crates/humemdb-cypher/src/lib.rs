@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 pub mod functions;
+pub mod graph_ddl;
 pub mod mapping;
 pub mod plan;
 mod prune;

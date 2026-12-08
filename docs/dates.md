@@ -10,7 +10,7 @@ SQLite does not check what a column holds, and it compares text character by cha
 | `datetime` | `2026-01-31T09:30:00+00:00`, with `.ffffff` only when the fraction is not zero | `isoformat()` of an aware datetime in UTC |
 | `localdatetime` | the same without `+00:00` | `isoformat()` of a naive datetime |
 
-Dates are never inferred from the tables: [declare the column's type](mapping.md#a-declared-mapping).
+Dates are never inferred from the tables: [declare the column's type](mapping.md#dates-lists-and-other-types) with `CAST(column AS DATE) AS column` in `CREATE PROPERTY GRAPH`.
 
 ## Parameters
 
@@ -21,20 +21,17 @@ import datetime
 
 import humemdb
 
-conn = humemdb.connect(
-    ":memory:",
-    mapping={
-        "nodes": [
-            {
-                "table": "event",
-                "labels": ["Event"],
-                "key": ["id"],
-                "properties": {"name": "string", "day": "date", "at": "datetime"},
-            }
-        ]
-    },
-)
+conn = humemdb.connect(":memory:")
 conn.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, day TEXT, at TEXT)")
+conn.execute(
+    """
+    CREATE PROPERTY GRAPH g VERTEX TABLES (
+        event LABEL Event PROPERTIES (
+            name, CAST(day AS DATE) AS day, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at
+        )
+    )
+    """
+)
 conn.execute(
     "INSERT INTO event(name, day, at) VALUES (?, ?, ?)",
     (

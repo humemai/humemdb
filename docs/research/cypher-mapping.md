@@ -4,6 +4,8 @@ Research note, 2026-11-30, for issues #32, #33, #34, and #15. Nothing here is im
 
 **Decided, 2026-11-30 (the current decision, open to change):** inference proposes and a format of `humemdb-cypher` overrides it, with no SQL/PGQ front end yet. Junction tables become relationships, and the mapping is stored in one table inside the SQLite file. See the [state of the research](../README.md#decided-on-2026-11-30).
 
+**Changed 2026-12-08 (#444):** overrides use the standard SQL/PGQ `CREATE PROPERTY GRAPH` and `DROP PROPERTY GRAPH`, parsed by HumemDB, in place of the format of our own that this note recommends. The reasons are in the [storage prior art](storage-prior-art.md#graph-in-established-database-products); `docs/mapping.md` has the grammar. The note below is unchanged, so its "override" means the DDL now.
+
 **Later findings, added 2026-11-30 from notes written after this one.** The text below is unchanged.
 
 - [Graph storage designs](graph-storage-designs.md) ran this mapping (its design A) on SQLite, with plain SQL writes and foreign keys off. Deleting a person left 10 relationships pointing nowhere, a reused id inherited the old label, and the text `'0.95'` written to a `REAL` column became a number, which changed a later filter. Today's plan adds no triggers on the user's tables.

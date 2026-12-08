@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use humemdb_cypher::graph_ddl;
 use humemdb_cypher::mapping::{
     Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
     RelationshipOrigin, Table,
@@ -130,8 +131,15 @@ fn is_vec1(sql: &str) -> bool {
         .is_some_and(|(_, module)| module.trim_start().starts_with("vec1"))
 }
 
-/// The record of #112, empty when no schema command has run yet.
+/// The record of #112, empty when no schema command has run yet; the property graph rows are
+/// not part of it.
 pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
+    let mut rows = read_record_rows(db)?;
+    rows.retain(|r| r.kind != "PROPERTY GRAPH");
+    Ok(rows)
+}
+
+fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
     let exists: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
         [RECORD_TABLE],
@@ -185,13 +193,50 @@ fn facts(db: &Connection, table: &str) -> rusqlite::Result<Vec<FactRow>> {
         .collect()
 }
 
-/// The mapping to compile against: the declared one, or the one inferred from the catalog,
-/// with the record and the facts of its node tables added.
-pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
-    let mut mapping = match declared {
+/// What the record holds for a property graph (#444): one row, the statement as the caller wrote
+/// it, which [`mapping`] applies on top of the inferred mapping. The row is `kind` `GRAPH_KIND`,
+/// so that the record of the schema commands skips it.
+pub(crate) const GRAPH_DELETE: &str = "DELETE FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH'";
+pub(crate) const GRAPH_INSERT: &str = "INSERT INTO humemdb_objects (name, kind, entity, tbl, columns, \
+     similarity, dimensions, tokenizer, type, object, sql) \
+     VALUES (?1, 'PROPERTY GRAPH', '', '', '[]', NULL, NULL, NULL, 'graph', ?1, ?2)";
+
+/// The stored property graphs: name and statement.
+pub(crate) fn read_graphs(db: &Connection) -> Result<Vec<(String, String)>> {
+    Ok(read_record_rows(db)?
+        .into_iter()
+        .filter(|r| r.kind == "PROPERTY GRAPH")
+        .map(|r| (r.name, r.sql))
+        .collect())
+}
+
+/// The mapping before a stored graph is applied: the declared one, or the inferred one.
+pub(crate) fn base_mapping(catalog: &Catalog, declared: Option<&Mapping>) -> Result<Mapping> {
+    Ok(match declared {
         Some(m) => m.clone(),
-        None => Mapping::infer(&read_catalog(db)?)?.mapping,
-    };
+        None => Mapping::infer(catalog)?.mapping,
+    })
+}
+
+/// The mapping to compile against: the declared one, or the one inferred from the catalog, with
+/// the stored property graph on top, the record and the facts of its node tables added.
+pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+    let catalog = read_catalog(db)?;
+    let mut mapping = base_mapping(&catalog, declared)?;
+    for (name, sql) in read_graphs(db)? {
+        let fit = |why: String| {
+            crate::Error::Misuse(format!(
+                "the property graph {name} no longer fits the tables ({why}): run DROP PROPERTY \
+                 GRAPH {name}, or restore what it names"
+            ))
+        };
+        match graph_ddl::parse(&sql).map_err(fit)? {
+            graph_ddl::Statement::Create { graph, .. } => {
+                mapping = graph_ddl::resolve(&graph, &catalog, &mapping).map_err(fit)?;
+            }
+            graph_ddl::Statement::Drop { .. } => {}
+        }
+    }
     mapping.record(read_record(db)?);
     // the facts that a write needs, of the tables of nodes and of relationships
     let tables: BTreeSet<String> = mapping

@@ -19,12 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use humemdb::{
-    CellRef, Database, Durability, Mapping, Options, OwnedTransaction, Row, Rows, Type, Value,
-};
-use humemdb_cypher::mapping::{
-    End, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
-};
+use humemdb::{CellRef, Database, Durability, Options, OwnedTransaction, Row, Rows, Type, Value};
 use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -185,7 +180,6 @@ struct Opened {
     file: Option<(u64, u64)>,
     readers: usize,
     cache_entries: usize,
-    mapping: Option<Mapping>,
     durability: Durability,
 }
 
@@ -811,196 +805,6 @@ fn to_py_cell<'py>(
     })
 }
 
-/// The shape of a declared mapping, as the refusal of a wrong one says it.
-const MAPPING_SHAPE: &str = "{\"nodes\": [{\"table\": ..., \"labels\": [...], \"key\": [...], \
-    \"properties\": {\"name\": \"string\", ...}}], \"relationships\": [{\"type\": ..., \"table\": ..., \
-    \"key\": [...], \"from\": {\"table\": ..., \"columns\": [...]}, \"to\": {...}, \"properties\": {...}}]}; \
-    a foreign key of a node table has \"type\", \"table\", and \"to\", and no \"key\" or \"from\"";
-
-fn bad_mapping(what: &str) -> PyErr {
-    ProgrammingError::new_err(format!("mapping: {what}; the shape is {MAPPING_SHAPE}"))
-}
-
-/// The dict `ob`, with no key outside `known` (a misspelled key would be dropped in silence).
-fn mapping_dict<'a, 'py>(
-    ob: &'a Bound<'py, PyAny>,
-    what: &str,
-    known: Option<&[&str]>,
-) -> PyResult<&'a Bound<'py, PyDict>> {
-    let d = ob
-        .cast::<PyDict>()
-        .map_err(|_| bad_mapping(&format!("{what} is not a dict")))?;
-    if let Some(known) = known {
-        for k in d.keys() {
-            let k: String = k.extract()?;
-            if !known.contains(&k.as_str()) {
-                return Err(bad_mapping(&format!("unknown key {k:?} of {what}")));
-            }
-        }
-    }
-    Ok(d)
-}
-
-fn field<'py>(d: &Bound<'py, PyDict>, what: &str, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    d.get_item(name)?
-        .ok_or_else(|| bad_mapping(&format!("{what} has no {name:?}")))
-}
-
-/// A list of column names with at least one.
-fn columns(d: &Bound<'_, PyDict>, what: &str, name: &str) -> PyResult<Vec<String>> {
-    let out: Vec<String> = field(d, what, name)?.extract()?;
-    if out.is_empty() {
-        return Err(bad_mapping(&format!("{name:?} of {what} is empty")));
-    }
-    Ok(out)
-}
-
-/// `{"name": "type", ...}`: each property is a column of the same name.
-fn declared_properties(ob: &Bound<'_, PyAny>) -> PyResult<Vec<Property>> {
-    let mut properties = Vec::new();
-    for (name, ty) in mapping_dict(ob, "properties", None)?.iter() {
-        let name: String = name.extract()?;
-        let ty: String = ty.extract()?;
-        let value_type = match ty.to_ascii_lowercase().as_str() {
-            "integer" => ValueType::Integer,
-            "float" => ValueType::Float,
-            "string" => ValueType::String,
-            "boolean" => ValueType::Boolean,
-            "bytes" => ValueType::Bytes,
-            "any" => ValueType::Any,
-            "json" => ValueType::Json,
-            "date" => ValueType::Date,
-            "datetime" => ValueType::DateTime,
-            "localdatetime" => ValueType::LocalDateTime,
-            _ => {
-                return Err(bad_mapping(&format!(
-                    "unknown type {ty:?} of property {name:?}"
-                )));
-            }
-        };
-        properties.push(Property {
-            column: name.clone(),
-            name,
-            value_type,
-        });
-    }
-    Ok(properties)
-}
-
-/// The node source of `table`, which an end of a relationship must be.
-fn node_table<'a>(nodes: &'a [NodeSource], table: &str, what: &str) -> PyResult<&'a NodeSource> {
-    nodes.iter().find(|n| n.table == table).ok_or_else(|| {
-        bad_mapping(&format!(
-            "{what} names the table {table:?}, which is not a node table of the mapping: \
-             declare it under \"nodes\""
-        ))
-    })
-}
-
-/// One end of a relationship: `columns` of the table that holds it, which reference the
-/// `referenced` columns of a node table (its key when left out).
-fn declared_end(ob: &Bound<'_, PyAny>, what: &str, nodes: &[NodeSource]) -> PyResult<End> {
-    let d = mapping_dict(ob, what, Some(&["table", "columns", "referenced"]))?;
-    let table: String = field(d, what, "table")?.extract()?;
-    let node = node_table(nodes, &table, what)?;
-    let referenced = if d.contains("referenced")? {
-        columns(d, what, "referenced")?
-    } else {
-        node.key.clone()
-    };
-    let columns = columns(d, what, "columns")?;
-    if columns.len() != referenced.len() {
-        return Err(bad_mapping(&format!(
-            "{what} has {} columns for the {} columns {referenced:?} that they reference",
-            columns.len(),
-            referenced.len()
-        )));
-    }
-    Ok(End {
-        table,
-        columns,
-        referenced,
-    })
-}
-
-/// A relationship source: a table of its own (with `key` and `from`), or a foreign key of a
-/// node table (with neither), which goes from that table's node to the one it references.
-fn declared_relationship(
-    ob: &Bound<'_, PyAny>,
-    nodes: &[NodeSource],
-) -> PyResult<RelationshipSource> {
-    let known = ["type", "table", "key", "from", "to", "properties"];
-    let d = mapping_dict(ob, "a relationship", Some(&known))?;
-    let rel_type: String = field(d, "a relationship", "type")?.extract()?;
-    let what = format!("the relationship {rel_type:?}");
-    let table: String = field(d, &what, "table")?.extract()?;
-    let properties = d
-        .get_item("properties")?
-        .map(|p| declared_properties(&p))
-        .transpose()?
-        .unwrap_or_default();
-    let to = declared_end(&field(d, &what, "to")?, &format!("\"to\" of {what}"), nodes)?;
-    let (origin, from) = match (d.get_item("from")?, d.contains("key")?) {
-        (Some(from), true) => {
-            let from = declared_end(&from, &format!("\"from\" of {what}"), nodes)?;
-            let key = columns(d, &what, "key")?;
-            (RelationshipOrigin::Table { table, key }, from)
-        }
-        (None, false) => {
-            let node = node_table(nodes, &table, &what)?;
-            let from = End {
-                table: table.clone(),
-                columns: node.key.clone(),
-                referenced: node.key.clone(),
-            };
-            (RelationshipOrigin::ForeignKey { table }, from)
-        }
-        _ => {
-            return Err(bad_mapping(&format!(
-                "{what} has one of \"key\" and \"from\": give both for a table of \
-                 relationships, or neither for a foreign key of a node table"
-            )));
-        }
-    };
-    Ok(RelationshipSource {
-        rel_type,
-        origin,
-        from,
-        to,
-        properties,
-        // whether the database enforces the references is not declared, so no join to an end
-        // node is left out
-        enforced: false,
-    })
-}
-
-/// A mapping declared from Python: node tables and relationship sources, each property a column
-/// of the same name. The tables need not exist yet.
-fn declared<'py>(m: &Bound<'py, PyAny>) -> PyResult<Mapping> {
-    let m = mapping_dict(m, "it", Some(&["nodes", "relationships"]))?;
-    let mut out = Mapping::default();
-    if let Some(nodes) = m.get_item("nodes")? {
-        for n in nodes.try_iter()? {
-            let n = n?;
-            let n = mapping_dict(&n, "a node", None)?;
-            let properties = declared_properties(&field(n, "a node", "properties")?)?;
-            out.nodes.push(NodeSource {
-                labels: field(n, "a node", "labels")?.extract()?,
-                table: field(n, "a node", "table")?.extract()?,
-                key: field(n, "a node", "key")?.extract()?,
-                properties,
-            });
-        }
-    }
-    if let Some(relationships) = m.get_item("relationships")? {
-        for r in relationships.try_iter()? {
-            let r = declared_relationship(&r?, &out.nodes)?;
-            out.relationships.push(r);
-        }
-    }
-    Ok(out)
-}
-
 /// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
 ///
 /// Connecting again to a file that is open in this process returns another handle on the same
@@ -1009,16 +813,14 @@ fn declared<'py>(m: &Bound<'py, PyAny>) -> PyResult<Mapping> {
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, mapping=None, durability=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None))]
 fn connect(
     py: Python<'_>,
     database: PathBuf,
     readers: Option<usize>,
     cache_entries: Option<usize>,
-    mapping: Option<&Bound<'_, PyAny>>,
     durability: Option<&str>,
 ) -> PyResult<Connection> {
-    let mapping = mapping.map(declared).transpose()?;
     let durability = durability
         .map(|d| match d {
             "strict" => Ok(Durability::Strict),
@@ -1033,7 +835,6 @@ fn connect(
     options.durability = durability.unwrap_or(options.durability);
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
-    options.mapping = mapping.clone();
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1044,7 +845,6 @@ fn connect(
         file,
         readers: options.readers,
         cache_entries: options.cache_entries,
-        mapping: mapping.clone(),
         durability: options.durability,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
@@ -1078,22 +878,16 @@ fn connect(
         if let Some(opened) = found {
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
-                || durability.is_some_and(|d| d != opened.durability)
-                || (mapping.is_some() && mapping != opened.mapping);
+                || durability.is_some_and(|d| d != opened.durability);
             if differs {
                 return Err(Err(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, mapping {}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
                     opened.durability.name(),
-                    if opened.mapping.is_some() {
-                        "declared"
-                    } else {
-                        "inferred"
-                    },
                 )));
             }
             return Ok(opened);
@@ -1156,6 +950,16 @@ impl Connection {
             Target::Tx(tx) => tx.execute_batch(sql_script),
         })?;
         Ok(Cursor::new(slf))
+    }
+
+    /// The graph mapping now in force, as one `CREATE PROPERTY GRAPH` statement: what inference
+    /// made of the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text
+    /// back to pin it.
+    fn property_graph(&self, py: Python<'_>) -> PyResult<String> {
+        self.run(py, |t| match t {
+            Target::Db(db) => db.property_graph(),
+            Target::Tx(tx) => tx.property_graph(),
+        })
     }
 
     /// Outside a block there is nothing to commit: each statement committed when it ran. Inside

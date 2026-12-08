@@ -69,6 +69,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use humemdb_cypher::graph_ddl;
+use humemdb_cypher::mapping;
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::write::{self, GONE, HELD};
 use humemdb_cypher::{
@@ -521,13 +523,13 @@ impl Database {
     /// connections. The same holds in [`Database::execute_batch`], [`Database::query`], and a
     /// block.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        self.on_writer(|c| c.execute(sql, params))
+        self.on_writer(|c| c.execute_with(&self.shared, sql, params))
     }
 
     /// Run SQL statements separated by semicolons, without parameters, on the writer. A
     /// transaction the text begins must end in the same text.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.on_writer(|c| c.execute_batch(sql))
+        self.on_writer(|c| c.execute_batch_with(&self.shared, sql))
     }
 
     /// Run one SQL query; its rows as SQLite stored them. A `SELECT`, `WITH`, or `VALUES` that
@@ -555,7 +557,7 @@ impl Database {
             // not a read after all: the writer runs it, and this statement is not kept
             st.discard();
         }
-        self.on_writer(|c| c.query_as(sql, kind, params))
+        self.on_writer(|c| c.query_with(&self.shared, sql, kind, params))
     }
 
     /// The declared type of each column of a SQL statement in its table (SQLite's
@@ -570,6 +572,14 @@ impl Database {
             return reader.declared_types(sql);
         }
         self.on_writer(|c| c.declared_types(sql))
+    }
+
+    /// The graph mapping now in force, written as the standard `CREATE PROPERTY GRAPH` (#444):
+    /// the mapping inferred from the tables, with the graph that a `CREATE PROPERTY GRAPH`
+    /// statement stored on top, so an agent reads what Cypher will see and can run the text back
+    /// to pin it. The name is the stored graph's, or `inferred` when none is stored.
+    pub fn property_graph(&self) -> Result<String> {
+        self.on_writer(|c| c.property_graph_ddl(&self.shared))
     }
 
     /// Run one Cypher statement, a read, a write (`CREATE` of nodes), or a schema command,
@@ -737,23 +747,31 @@ impl std::fmt::Debug for Transaction<'_> {
 impl Transaction<'_> {
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
-        self.sql(sql, || self.conn.execute(sql, params))
+        self.sql(sql, || self.conn.execute_with(self.shared, sql, params))
     }
 
     /// Run SQL statements separated by semicolons, without parameters. A transaction
     /// statement among them is refused, as [`Database::transaction`] says.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
-        self.sql(sql, || self.conn.execute_batch(sql))
+        self.sql(sql, || self.conn.execute_batch_with(self.shared, sql))
     }
 
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        self.sql(sql, || self.conn.query(sql, params))
+        self.sql(sql, || {
+            self.conn
+                .query_with(self.shared, sql, sql_kind(sql), params)
+        })
     }
 
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         self.sql(sql, || self.conn.declared_types(sql))
+    }
+
+    /// The graph mapping now in force, as [`Database::property_graph`].
+    pub fn property_graph(&self) -> Result<String> {
+        self.conn.property_graph_ddl(self.shared)
     }
 
     /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
@@ -891,6 +909,11 @@ impl OwnedTransaction {
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         self.held().declared_types(sql)
+    }
+
+    /// The graph mapping now in force, as [`Database::property_graph`].
+    pub fn property_graph(&self) -> Result<String> {
+        self.held().property_graph()
     }
 
     /// Run one Cypher statement in the transaction, as [`Transaction::cypher`].
@@ -1806,6 +1829,170 @@ impl Connection {
         }
     }
 
+    /// [`Connection::execute`], or the property graph statement that `sql` is.
+    fn execute_with(&self, sh: &Shared, sql: &str, params: &[Value]) -> Result<usize> {
+        if sql_kind(sql) == Kind::Other && graph_ddl::is_graph_statement(sql) {
+            self.property_graph(sh, sql)?;
+            return Ok(0);
+        }
+        self.execute(sql, params)
+    }
+
+    /// [`Connection::query_as`], or the property graph statement that `sql` is, which returns no
+    /// rows.
+    fn query_with(&self, sh: &Shared, sql: &str, kind: Kind, params: &[Value]) -> Result<Rows> {
+        if kind == Kind::Other && graph_ddl::is_graph_statement(sql) {
+            self.property_graph(sh, sql)?;
+            return Ok(Rows::with_columns(Arc::from(Vec::new())));
+        }
+        self.query_as(sql, kind, params)
+    }
+
+    /// [`Connection::execute_batch`], with the property graph statements among the text run by
+    /// HumemDB, since SQLite refuses them. A text that has one runs as one transaction, as a text
+    /// of several statements always does.
+    fn execute_batch_with(&self, sh: &Shared, sql: &str) -> Result<()> {
+        let parts = statements_of(sql);
+        if !parts.iter().any(|p| graph_ddl::is_graph_statement(p)) {
+            return self.execute_batch(sql);
+        }
+        let own = self.conn.is_autocommit();
+        if own {
+            self.conn
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| self.sql_error(e))?;
+        }
+        let run = || -> Result<()> {
+            for part in &parts {
+                if graph_ddl::is_graph_statement(part) {
+                    self.property_graph(sh, part)?;
+                } else {
+                    self.execute_batch(part)?;
+                }
+            }
+            Ok(())
+        };
+        let out = run();
+        if own && !self.conn.is_autocommit() {
+            let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
+            out?;
+            return ended;
+        }
+        out
+    }
+
+    /// Run `CREATE PROPERTY GRAPH` or `DROP PROPERTY GRAPH` (#444): the statement is checked
+    /// against the tables first, then stored in the record of the schema commands in the
+    /// caller's database ([`humemdb_cypher::mapping::RECORD_TABLE`]), so that the mapping every
+    /// connection compiles against is the inferred one with the graph on top. One graph per
+    /// database, since a Cypher statement names no graph.
+    fn property_graph(&self, sh: &Shared, sql: &str) -> Result<()> {
+        let stmt = graph_ddl::parse(sql).map_err(Error::Misuse)?;
+        let own = self.conn.is_autocommit();
+        if own {
+            self.conn
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| self.sql_error(e))?;
+        }
+        let out = self.store_graph(sh, sql, stmt);
+        if own {
+            let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
+            out?;
+            return ended;
+        }
+        out
+    }
+
+    fn store_graph(&self, sh: &Shared, sql: &str, stmt: graph_ddl::Statement) -> Result<()> {
+        use graph_ddl::Statement;
+        let stored = catalog::read_graphs(&self.conn)?;
+        let sqlite = |e: rusqlite::Error| self.sql_error(e);
+        match stmt {
+            Statement::Create {
+                graph,
+                or_replace,
+                if_not_exists,
+            } => {
+                if let Some((name, _)) = stored.first() {
+                    let same = name.eq_ignore_ascii_case(&graph.name);
+                    if same && if_not_exists {
+                        return Ok(());
+                    }
+                    if !or_replace {
+                        return Err(Error::Misuse(if same {
+                            format!(
+                                "the property graph {name} exists: run DROP PROPERTY GRAPH {name} \
+                                 first, or CREATE OR REPLACE PROPERTY GRAPH {name} ..."
+                            )
+                        } else {
+                            format!(
+                                "the database has the property graph {name}, and a database has one \
+                                 graph (a Cypher statement names none): run DROP PROPERTY GRAPH \
+                                 {name} first, or CREATE OR REPLACE PROPERTY GRAPH {} ...",
+                                graph.name
+                            )
+                        }));
+                    }
+                }
+                // checked against the tables before anything is stored: the graph on top of the
+                // mapping without the stored one
+                let tables = catalog::read_catalog(&self.conn)?;
+                let base = catalog::base_mapping(&tables, sh.declared.as_ref())?;
+                graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
+                self.conn
+                    .execute_batch(mapping::RECORD_DDL)
+                    .map_err(sqlite)?;
+                self.conn
+                    .execute(catalog::GRAPH_DELETE, [])
+                    .map_err(sqlite)?;
+                self.conn
+                    .execute(catalog::GRAPH_INSERT, [&graph.name, sql.trim()])
+                    .map_err(sqlite)?;
+            }
+            Statement::Drop { name, if_exists } => {
+                match stored.first() {
+                    Some((have, _)) if have.eq_ignore_ascii_case(&name) => {}
+                    Some((have, _)) => {
+                        return Err(Error::Misuse(format!(
+                            "there is no property graph named {name}; the database has {have}"
+                        )));
+                    }
+                    None if if_exists => return Ok(()),
+                    None => {
+                        return Err(Error::Misuse(format!(
+                            "there is no property graph named {name}: nothing to drop (the \
+                             mapping is inferred from the tables; read it with \
+                             `Database::property_graph`)"
+                        )));
+                    }
+                }
+                self.conn
+                    .execute(catalog::GRAPH_DELETE, [])
+                    .map_err(sqlite)?;
+            }
+        }
+        // a program is compiled against a mapping version, which is SQLite's schema version:
+        // a change of the record alone leaves it, so a table made and dropped moves it
+        self.conn
+            .execute_batch("CREATE TABLE humemdb_graph_bump(x); DROP TABLE humemdb_graph_bump")
+            .map_err(sqlite)?;
+        Ok(())
+    }
+
+    /// The mapping now in force, written as `CREATE PROPERTY GRAPH`: the inferred one with the
+    /// stored graph on top (#444). The name is the stored graph's, or `graph`.
+    fn property_graph_ddl(&self, sh: &Shared) -> Result<String> {
+        let tables = catalog::read_catalog(&self.conn)?;
+        let mapping = catalog::mapping(&self.conn, sh.declared.as_ref())?;
+        let name = catalog::read_graphs(&self.conn)?
+            .into_iter()
+            .next()
+            .map_or_else(|| "inferred".to_owned(), |(n, _)| n);
+        Ok(graph_ddl::render(&name, &mapping, &tables))
+    }
+
     fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
         self.conn
             .execute(sql, rusqlite::params_from_iter(params.iter()))
@@ -1878,10 +2065,6 @@ impl Connection {
             st.discard();
         }
         Ok(st)
-    }
-
-    fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        self.query_as(sql, sql_kind(sql), params)
     }
 
     /// [`Connection::query`] for a text whose [`Kind`] is known.

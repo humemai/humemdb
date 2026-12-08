@@ -33,7 +33,7 @@ rm -rf "$src"
 mkdir -p "$src"
 git -c safe.directory='*' rev-parse --verify --quiet "refs/tags/$installed^{commit}" >/dev/null \
   || { echo "no tag $installed in this checkout: fetch the tags" >&2; exit 1; }
-git -c safe.directory='*' archive "refs/tags/$installed" docs docs-site crates/humemdb-python/examples crates/humemdb/src/lib.rs | tar -x -C "$src"
+git -c safe.directory='*' archive "refs/tags/$installed" docs docs-site crates/humemdb-python/examples crates/humemdb/src/lib.rs | (cd "$src" && tar -x)
 run "$src/crates/humemdb-python/examples/quickstart.py"
 run "$src/docs-site/run_snippets.py" python
 ran="the docs snippets of tag $installed pass"

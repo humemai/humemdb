@@ -35,7 +35,7 @@ def test_four_reader_threads_each_with_a_connection_read_the_right_rows(path):
                 i = (k * 7919 + j * 31) % ROWS
                 assert conn.execute("SELECT v FROM t WHERE id = ?", (i,)).fetchone() == (i * 3,)
             assert conn.execute("SELECT count(*) FROM t").fetchone() == (ROWS,)
-        except Exception as e:  # noqa: BLE001
+        except BaseException as e:  # noqa: BLE001 (a native panic is a PanicException, a BaseException)
             errors.append(e)
 
     threads = [threading.Thread(target=read, args=(k,)) for k in range(READERS)]

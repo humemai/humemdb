@@ -4,7 +4,7 @@ Research note, 2026-11-30, for [#32](https://github.com/humemai/humemdb/issues/3
 
 **Question.** How can a user think in graphs while the source of truth stays one SQLite file that is also good to use from SQL? I tried three designs on an agent memory (people, sessions, messages, facts that get superseded, tools, and relationship types a model makes up). The user starts with six tables of their own.
 
-The [graph-first use note](graph-first-use.md) ([#62](https://github.com/humemai/humemdb/issues/62)) weighs the same choice from other systems' documents and code; this note runs it. **The letters differ:** its B (a table per new name) is C here, its C (generic tables only) is B here, and its D (mapped tables and an open graph) is the combination I recommend below.
+The [graph-first use note](graph-first-use.md) ([#62](https://github.com/humemai/humemdb/issues/62)) weighs the same choice from other systems' documents and code; this note runs it. The [storage prior art note](storage-prior-art.md) ([#430](https://github.com/humemai/humemdb/issues/430)) surveys how other systems store a graph on relational and embedded engines, and lists designs this note does not measure. **The letters differ:** its B (a table per new name) is C here, its C (generic tables only) is B here, and its D (mapped tables and an open graph) is the combination I recommend below.
 
 ## The choice
 

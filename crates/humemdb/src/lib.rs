@@ -1470,26 +1470,36 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
         return Err(Error::Open(format!("{target} is not a file")));
     }
     register_cksumvfs()?;
-    let conn = rusqlite::Connection::open_with_flags(
-        target,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    register_vec1(&conn)?;
-    register_functions(&conn)?;
-    conn.execute_batch("PRAGMA checksum_verification = OFF")?;
+    let open = |flags: rusqlite::OpenFlags| -> Result<rusqlite::Connection> {
+        let conn = rusqlite::Connection::open_with_flags(
+            target,
+            flags | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        register_vec1(&conn)?;
+        register_functions(&conn)?;
+        conn.execute_batch("PRAGMA checksum_verification = OFF")?;
+        Ok(conn)
+    };
     let integrity = |conn: &rusqlite::Connection| -> Result<Vec<String>> {
         let mut st = conn.prepare("PRAGMA integrity_check")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     };
-    let found = integrity(&conn)?;
-    if found != ["ok"] {
-        return Err(Error::Corrupt(format!(
-            "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: restore a backup",
-            found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
-        )));
+    // The check runs on a read-only connection: a writable one that is dropped on a refusal
+    // would checkpoint the log of a crashed writer into the file on close, and the checksum VFS
+    // would write checksums over it, so "nothing was changed" would be false.
+    {
+        let probe = open(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let found = integrity(&probe)?;
+        if found != ["ok"] {
+            return Err(Error::Corrupt(format!(
+                "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: restore a backup",
+                found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+            )));
+        }
     }
+    let conn = open(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     set_reserve_bytes(&conn, 8)?;
     conn.execute_batch("VACUUM")?;
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;

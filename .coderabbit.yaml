@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review settings for HumemAI repositories: correctness first, short comments, no decoration.
+language: en-US
+tone_instructions: "Be brief and specific. Report correctness, data loss, concurrency, security and benchmark-validity problems with the failing case. Skip style and naming nits unless they hide a bug."
+reviews:
+  profile: chill
+  high_level_summary: false
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  suggested_labels: false
+  suggested_reviewers: false
+  related_prs: false
+  collapse_walkthrough: true
+  enable_prompt_for_ai_agents: true
+  auto_review:
+    enabled: true
+    drafts: false
+chat:
+  art: false

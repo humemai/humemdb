@@ -1,0 +1,32 @@
+[package]
+name = "humemdb-duckdb-rebuild"
+version = "0.2.0"
+description = "Cold rebuild of a DuckDB analytical copy from a SQLite file through humemdb's own connection (issue #22); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: the bundled DuckDB takes minutes to compile and must not slow every
+# check of the workspace (see bench/duckdb-rebuild/README.md and .github/workflows/duckdb-rebuild.yml).
+[workspace]
+
+[dependencies]
+humemdb = { path = "../../crates/humemdb" }
+# Exact, the version the notes measured (docs/research/analytics-path.md). `bundled` compiles DuckDB.
+duckdb = { version = "=1.20001.0", features = ["bundled"] }
+
+# The release profile of the workspace, so the binary size is what a release build of humemdb gives.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[[bin]]
+name = "duckdb-rebuild"
+path = "src/main.rs"
+
+# The same program without DuckDB: the size and memory of humemdb alone, to subtract.
+[[bin]]
+name = "baseline"
+path = "src/bin/baseline.rs"

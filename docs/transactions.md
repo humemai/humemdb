@@ -89,7 +89,7 @@ A text of several SQL statements, `executescript` in Python and `execute_batch` 
 
 ## Durability
 
-A file is strict by default: a commit returns after its write-ahead log is on the device (`synchronous=FULL`, and `fullfsync=ON` on macOS), so a power cut or an operating system crash loses no commit that was acknowledged, as far as the device honours the sync. `durability="relaxed"` (`Options::with_durability(Durability::Relaxed)` in Rust) is `synchronous=NORMAL`: the log is synced at a checkpoint, a power cut may lose the newest commits and never corrupts the file, and a commit took 0.011 ms against 0.2 to 0.3 ms on a runner disk ([#17](https://github.com/humemai/humemdb/issues/17)). In both, a crash of the process loses nothing, and readers see the same rows. The class is a setting of the handle, not of the file, and a database in memory has none.
+A file is relaxed by default: `synchronous=NORMAL` with the write-ahead log, which is what Rails, PocketBase, and Litestream set and what SQLite recommends for WAL. A commit returns when its log record is with the operating system and the log is synced at a checkpoint, so a crash of the process loses nothing, and a power cut or an operating system crash may lose the commits since the last sync of the log, never corrupts the file, and leaves the commits that remain in order. A commit took 0.011 ms against 0.2 to 0.3 ms on a runner disk ([#17](https://github.com/humemai/humemdb/issues/17)). `durability="strict"` (`Options::with_durability(Durability::Strict)` in Rust) is `synchronous=FULL`, and `fullfsync=ON` on macOS: a commit returns after its log is on the device, so a power cut loses no commit that was acknowledged, as far as the device honours the sync. In both, readers see the same rows. The class is a setting of the handle, not of the file, and a database in memory has none.
 
 ```python
 import humemdb
@@ -97,14 +97,14 @@ import humemdb
 conn = humemdb.connect("durable.db")
 print(conn.execute("PRAGMA synchronous").fetchone())
 conn.close()
-relaxed = humemdb.connect("durable.db", durability="relaxed")
-print(relaxed.execute("PRAGMA synchronous").fetchone())
-relaxed.close()
+strict = humemdb.connect("durable.db", durability="strict")
+print(strict.execute("PRAGMA synchronous").fetchone())
+strict.close()
 ```
 
 ```text
-(2,)
 (1,)
+(2,)
 ```
 
 ## Page checksums

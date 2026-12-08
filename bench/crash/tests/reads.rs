@@ -8,7 +8,7 @@
 
 use std::sync::atomic::Ordering;
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Durability, Value};
 use humemdb_crash::cut;
 use humemdb_crash::{FILE, QUIET, WorkerArgs, setup, worker};
 
@@ -77,6 +77,7 @@ fn a_read_error_is_an_error_and_never_a_wrong_answer() {
         max: 1500,
         keep_going: false,
         rollback_every: 0,
+        durability: Durability::default(),
     })
     .unwrap();
 

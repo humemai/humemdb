@@ -71,8 +71,9 @@ def connect(
     Connecting again to a file open in this process shares its database. `readers` is the most
     read-only connections beside the writer (4), `cache_entries` the most compiled Cypher
     programs kept (256), `durability` what a commit promises for a file after a power cut:
-    "strict" (the default; the log is on the device when the commit returns) or "relaxed" (a power
-    cut may lose the newest commits, never corrupts the file; a process crash loses none), and `mapping` declares node and relationship sources in place of the
+    "relaxed" (the default: WAL with synchronous=NORMAL; a power cut or an operating system crash
+    may lose the newest commits, never corrupts the file; a process crash loses none) or "strict"
+    (synchronous=FULL; the log is on the device when the commit returns), and `mapping` declares node and relationship sources in place of the
     inferred mapping (unstable): {"nodes": [{"table": "event", "labels": ["Event"],
     "key": ["id"], "properties": {"name": "string", "day": "date", "at": "datetime"}}],
     "relationships": [{"type": "FOLLOWS", "table": "follows", "key": ["src", "dst"],

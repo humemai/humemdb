@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--durability",
         choices=["strict", "relaxed"],
-        help="what a commit promises after a power cut (default strict: the log is on the device)",
+        help="what a commit promises after a power cut (default relaxed: a power cut may lose the newest commits; strict: the log is on the device)",
     )
     parser.add_argument("--version", action="version", version=f"humemdb {humemdb.__version__}")
     args = parser.parse_intermixed_args(argv)

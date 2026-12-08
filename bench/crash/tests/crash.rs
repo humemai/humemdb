@@ -3,7 +3,7 @@
 //! the size and the seed; the long mode is `cargo run --release -p humemdb-crash -- run`
 //! (`docs/research/crash-testing.md`).
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Durability, Value};
 use humemdb_crash::{
     CLASSES, Config, FILE, FTS, Model, VEC, WorkerArgs, check, run, setup, worker,
 };
@@ -16,16 +16,31 @@ fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
 }
 
 #[test]
-fn no_kill_loses_an_acknowledged_commit_or_breaks_search() {
+fn no_kill_loses_an_acknowledged_commit_or_breaks_search_relaxed() {
+    kills_in(Durability::Relaxed);
+}
+
+/// A process kill loses no acknowledged commit in the strict class either.
+#[test]
+fn no_kill_loses_an_acknowledged_commit_or_breaks_search_strict() {
+    kills_in(Durability::Strict);
+}
+
+fn kills_in(durability: Durability) {
     let kills = env("HUMEMDB_CRASH_KILLS", 20 * CLASSES.len());
     let seed = env("HUMEMDB_CRASH_SEED", 18u64);
-    let dir = std::env::temp_dir().join(format!("humemdb-crash-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "humemdb-crash-test-{}-{}",
+        durability.name(),
+        std::process::id()
+    ));
     let report = run(&Config {
         seed,
         kills,
         dir: dir.clone(),
         worker: env!("CARGO_BIN_EXE_humemdb-crash").into(),
         sweep_every: 50,
+        durability,
     })
     .unwrap();
     println!(
@@ -60,6 +75,7 @@ fn each_check_fails_on_the_damage_it_is_for() {
         max: 40,
         keep_going: false,
         rollback_every: 0,
+        durability: Durability::default(),
     })
     .unwrap();
     let passes = || {

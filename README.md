@@ -134,7 +134,7 @@ None
 
 - Do not scan a prefix with `LIKE`: `_` and `%` in the prefix are wildcards, and ASCII letters match in either case, so `k LIKE 'a_b%'` also returns `axb` and `A_b`. A range on the primary key returns exactly the keys that start with the prefix.
 - The upper bound is the prefix with its last byte incremented, which is `user;` for `user:`. The key `user;1` sorts just after every `user:` key and is not in the range; a bound written by hand (`user:~`, say) leaves out keys such as `user:\xff`.
-- Each commit under the default strict durability costs one sync, about 5 ms per single-row write on the author's laptop ([measurement](https://github.com/humemai/humemdb/issues/383#issuecomment-7414225343)). When there are many writes, put them in one `with conn.transaction():` block.
+- Each commit under `durability="strict"` (not the default; the default is relaxed, `synchronous=NORMAL`) costs one sync, about 5 ms per single-row write on the author's laptop ([measurement](https://github.com/humemai/humemdb/issues/383#issuecomment-7414225343)). When there are many writes, put them in one `with conn.transaction():` block.
 
 ### Dates and datetimes
 

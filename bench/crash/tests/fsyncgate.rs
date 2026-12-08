@@ -15,6 +15,7 @@
 
 use std::sync::atomic::Ordering;
 
+use humemdb::Durability;
 use humemdb_crash::cut;
 use humemdb_crash::{FAILED, FILE, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
 
@@ -35,6 +36,7 @@ fn run_worker(dir: &std::path::Path, seed: u64) -> Result<(), String> {
         max: COMMITS,
         keep_going: true,
         rollback_every: 0,
+        durability: Durability::Strict,
     };
     std::thread::spawn(move || worker(&args))
         .join()

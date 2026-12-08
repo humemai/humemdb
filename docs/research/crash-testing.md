@@ -9,7 +9,7 @@ Checked after every fault, on reopening.
 | id | invariant |
 |---|---|
 | I1 | `PRAGMA integrity_check` returns `ok` |
-| I2 | every acknowledged commit is present (strict: after any fault; relaxed: after a process crash) |
+| I2 | every acknowledged commit is present (strict: after any fault; relaxed, the default: after a process crash; after a power cut or an operating system crash at most the newest commits are missing, at most the commits of the run that was cut, and I1, I3 to I6 hold as in strict) |
 | I3 | what survives is a prefix of the commit order: if commit k is present, so is every earlier one |
 | I4 | no transaction is partly present (a two-table sum stays constant) |
 | I5 | every derived store, after catching up, equals a fresh rebuild from SQLite (compare ordered digests) |
@@ -111,6 +111,18 @@ Where the kills of the long run landed, from the last marker the worker wrote ("
 To show that the checks bite, a second test turns on a disk that reports a sync done and keeps the data in its cache (`lie_about_sync`); the first cut loses an acknowledged commit and `check` fails with I2.
 
 Result, 2026-12-03: 3 seeds of 2,000 runs (5,999 of the 6,000 reached their cut; every run is cut at a random one of the roughly 410 writes, syncs, and truncations of 20 commits, with a checkpoint among them), 0 broken invariants: no acknowledged commit was lost, no file failed `integrity_check`, no transaction was partly present, and the full-text and vector indexes agreed with the rows after every cut. 0 bugs found.
+
+### Each class against its own promise
+
+Changed 2026-12-08 (#434), when the default became relaxed. The worker takes the class (`--durability strict|relaxed`, `WorkerArgs.durability`), and each test checks the promise of its class:
+
+| test | strict | relaxed (the default) |
+|---|---|---|
+| random kills (`tests/crash.rs`) | no acknowledged commit lost | no acknowledged commit lost |
+| power cuts (`tests/power.rs`) | no acknowledged commit lost, and a lying disk is caught | `integrity_check` passes, the commits are a prefix, none that an earlier check saw is gone, no transaction is partly present, the indexes agree; the newest acknowledged commits may be missing, at most the 20 of the run that was cut (`check_relaxed`) |
+| I/O errors, failed syncs (`tests/errors.rs`, `tests/fsyncgate.rs`) | no acknowledged commit lost | not run: they test what a failed sync costs an acknowledged commit, which relaxed does not promise |
+
+The numbers of the power-cut run of 2026-12-03 below were measured with every commit synced, which is now the strict class and not the default. On 2026-12-08 the same run in the relaxed class (60 cuts, seed 158) had 43 runs lose acknowledged commits, at most 13, and no broken invariant.
 
 ### I/O errors
 

@@ -74,7 +74,7 @@ The same page describes a "WAL-reset" bug that can corrupt a database when two c
 
 The names follow [MMDBBench](https://github.com/humemai/mmdbbench/blob/main/docs/methodology.md): relaxed does not wait for the disk at commit, strict does.
 
-| | relaxed | strict (recommended default) |
+| | relaxed (the default) | strict (explicit) |
 |---|---|---|
 | SQLite setting | WAL, `synchronous=NORMAL` | WAL, `synchronous=FULL`; on macOS also `fullfsync=ON` |
 | when a commit returns | the data is with the operating system | the data has been synced to the device, as far as the device honours it |
@@ -85,7 +85,9 @@ The names follow [MMDBBench](https://github.com/humemai/mmdbbench/blob/main/docs
 
 `fullfsync` is off by default and only matters on Apple systems ([pragma documentation](https://sqlite.org/pragma.html#pragma_fullfsync)). Without it, strict on macOS does not mean what the table says.
 
-**Open decision: the default.** Recommended: **strict**, chosen per database at open and reported by an introspection call, with relaxed as an explicit setting. SQLite, DuckDB, and PostgreSQL all wait for the disk by default; an agent's memory writes come a few per turn, where the measured cost (below, a median of about 0.2 ms against 0.01 ms on a runner disk) is unlikely to be noticed; and a safe default that is too slow is found at once, while an unsafe one is found after a power cut. The benchmark keeps comparing like with like in both classes, whatever the library defaults to. The case for relaxed: bulk ingestion by a program that has not read the documentation is much faster. Choosing per commit is possible in SQLite (`synchronous` can be changed between transactions) but not recommended at first, because one more mode multiplies the crash tests.
+**Decision: the default is relaxed.** Changed 2026-12-08 by the owner: `synchronous=FULL` as the default is too harsh. This replaces the decision of 2026-12-02 (strict as the default), which rested on the server databases (SQLite in rollback mode, DuckDB, and PostgreSQL wait for the disk). The survey below shows that the SQLite users who run WAL set `NORMAL`, and SQLite's own documentation calls it a good choice for most applications in WAL mode. Strict stays an explicit setting, per handle. The benchmark keeps comparing like with like in both classes.
+
+**The loss window, plainly.** A process crash loses nothing: the commit is in the operating system's cache when it returns. A power cut or an operating system crash can lose the commits since the last sync of the log, which `NORMAL` makes at a checkpoint (every 1000 pages of log by default), and never corrupts the file. The lost commits are the newest ones, in order: the file holds a prefix of the commits. In the power-cut test (60 cuts, a run of 20 commits each) 43 runs lost acknowledged commits, at most 13 of the 20, and every file passed `integrity_check` with every other invariant intact. For a commit that must survive a power cut, open the handle strict.
 
 ### What a commit costs
 
@@ -110,6 +112,38 @@ The small remainder under `NORMAL` is checkpoints.
 
 So the strict class costs one sync per commit in SQLite, and derived stores add no sync to the commit path.
 
+## Defaults of other SQLite users
+
+Read on 2026-12-08, from the pages and source files linked. The question: what do the established users of SQLite set when they open a file, beyond SQLite's own defaults?
+
+| source | `synchronous` | `busy_timeout` | `journal_size_limit` | `cache_size` | `mmap_size` | `temp_store` | `foreign_keys` |
+|---|---|---|---|---|---|---|---|
+| SQLite's own defaults ([pragma](https://sqlite.org/pragma.html)) | `FULL` for a rollback journal; no value named for WAL | no default (0) | -1 (no limit) | -2000 (2 MiB) | build default (0) | build default (file) | OFF |
+| Rails 7.1 and later ([`sqlite3_adapter.rb`](https://github.com/rails/rails/blob/main/activerecord/lib/active_record/connection_adapters/sqlite3_adapter.rb)) | `NORMAL`, with `journal_mode=WAL` | from the `timeout` option, otherwise none | 64 MiB | 2000 pages | 128 MiB | not set | ON |
+| PocketBase ([`db_connect.go`](https://github.com/pocketbase/pocketbase/blob/master/core/db_connect.go)) | `NORMAL`, with WAL | 10 s | 200,000,000 bytes | -32000 (about 32 MiB) | not set | `MEMORY` | ON |
+| Litestream ([tips](https://litestream.io/tips/)) | `NORMAL`: "`fsync()` runs only when the WAL fills and checkpoints" | 5 s | not named | not named | not named | not named | not named |
+| Android ([`SQLiteDatabase`](https://developer.android.com/reference/android/database/sqlite/SQLiteDatabase)) | documents `NORMAL` as "a good choice for most applications running in WAL mode"; the page does not name the default it applies | not named | not named | not named | not named | not named | not named |
+| Django ([databases](https://docs.djangoproject.com/en/5.1/ref/databases/)) | not set; its example of `init_command` raises it to `FULL` | the driver's timeout (5 s in Python's `sqlite3`) | not set | not set | not set | not set | ON (Django turns it on itself) |
+
+Server databases, for contrast. All three wait for the disk at each commit by default, and all three document a way to stop waiting: PostgreSQL `synchronous_commit` is `on`, and `off` risks losing the newest transactions "but the database state will be just the same as if those transactions had been aborted cleanly" ([documentation](https://www.postgresql.org/docs/current/runtime-config-wal.html)); MySQL `innodb_flush_log_at_trx_commit` is `1`, and `2` flushes once per second ([documentation](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html)); DuckDB syncs at each commit (measured above, 1.000 per commit) and has `fsync_mode` since 2.0. Servers are not embedded files: the question here is the SQLite users, and a WAL file of SQLite gives the same safety against corruption in `NORMAL` that PostgreSQL gives with `synchronous_commit=off`. libSQL and Turso: no page that documents pragma defaults was found, so nothing is claimed for them.
+
+What SQLite itself says for WAL: "WAL mode is always consistent with synchronous=NORMAL, but WAL mode does lose durability", and "with PRAGMA synchronous set to NORMAL, the checkpoint is the only operation to issue an I/O barrier" ([WAL](https://sqlite.org/wal.html), section 2.3). A transaction "might rollback following a power failure or hard reset".
+
+### What HumemDB sets, and why
+
+| pragma | value | reason |
+|---|---|---|
+| `journal_mode` | `WAL` | needed for the readers beside the one writer; a change is refused |
+| `synchronous` | `NORMAL` (strict: `FULL`, plus `fullfsync` and `checkpoint_fullfsync` on macOS) | Rails, PocketBase, and Litestream agree, and SQLite's documentation recommends it for WAL; the cost is the loss window above |
+| `foreign_keys` | `ON` | a declared foreign key is enforced, as in PostgreSQL, Django, Rails, and PocketBase; this changes what a write does on the user's own tables, so it is a decision and not a speed setting. It checks new writes only: a file with rows that already break a key still opens and reads (test `foreign_keys.rs`), and the error names the fix. Kept from #176 |
+| `busy_timeout` | 5 s | Litestream's value, Python's default, and between the other users; unchanged |
+| `wal_autocheckpoint` | SQLite's 1000 pages | no user of the survey changes it except Litestream, which HumemDB does not run beside |
+| `journal_size_limit` | 64 MiB | Rails 64 MiB, PocketBase 200 MB: after a checkpoint the log file is cut back, so one large transaction does not leave a large file for good. No effect on an answer |
+| `cache_size` | -32768 (32 MiB per connection) | PocketBase -32000; SQLite's 2 MiB evicts early on a table of any size. No effect on an answer; memory grows only with what is read |
+| `mmap_size` | 0 (off) | Rails sets 128 MiB, but HumemDB keeps a checksum on every page and the checksum VFS answers every memory-mapped fetch with "none" (`cksmFetch` in `crates/humemdb/cksumvfs/cksumvfs.c`), so SQLite falls back to `xRead`, which verifies the page. The setting would do nothing on a file with checksums, and on a file without them it would give up the error return: SQLite documents that "an I/O error on a memory-mapped file cannot be caught", it "causes a signal" that ends the process ([mmap](https://sqlite.org/mmap.html)) |
+| `temp_store` | SQLite's (file) | only PocketBase sets `MEMORY`; a large sort in memory is not bounded, so no consensus |
+| `recursive_triggers` | `ON` | the triggers of a search index need it (#243); not a survey item |
+
 ## Kill loop
 
 100 times per class, a writer process was killed with `SIGKILL` at a random moment while committing a log row and a running total in one transaction.
@@ -119,7 +153,7 @@ So the strict class costs one sync per commit in SQLite, and derived stores add 
 | relaxed | 100 | 74,229 | 0 | 0 | 51 |
 | strict | 100 | 7,531 | 0 | 0 | 97 |
 
-This covers process crashes only. It cannot tell the two classes apart, which needs the lost-write layer of the [testing plan](crash-testing.md). The last column is real: a caller can lose the answer to a commit that happened.
+This covers process crashes only: neither class loses an acknowledged commit then. The classes differ after a power cut, which the lost-write layer of the [testing plan](crash-testing.md) tests against each class's own promise. The last column is real: a caller can lose the answer to a commit that happened.
 
 ## Stress test plan for the benchmark host
 

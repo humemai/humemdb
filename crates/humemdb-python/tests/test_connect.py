@@ -291,17 +291,17 @@ def test_the_version_is_the_one_of_pyproject_and_a_name_the_release_job_takes():
 
 
 
-def test_a_file_is_strict_unless_it_is_asked_to_be_relaxed(path):
-    # SQLite's numbers: 2 is FULL, 1 is NORMAL
-    strict = humemdb.connect(path)
-    assert strict.execute("PRAGMA synchronous").fetchone() == (2,)
-    with pytest.raises(humemdb.ProgrammingError, match="other options"):
-        humemdb.connect(path, durability="relaxed")
-    strict.close()
-    relaxed = humemdb.connect(path, durability="relaxed")
+def test_a_file_is_relaxed_unless_it_is_asked_to_be_strict(path):
+    # SQLite's numbers: 1 is NORMAL, 2 is FULL
+    relaxed = humemdb.connect(path)
     assert relaxed.execute("PRAGMA synchronous").fetchone() == (1,)
+    with pytest.raises(humemdb.ProgrammingError, match="other options"):
+        humemdb.connect(path, durability="strict")
     relaxed.close()
-    with pytest.raises(humemdb.ProgrammingError, match='"strict"'):
+    strict = humemdb.connect(path, durability="strict")
+    assert strict.execute("PRAGMA synchronous").fetchone() == (2,)
+    strict.close()
+    with pytest.raises(humemdb.ProgrammingError, match='"relaxed"'):
         humemdb.connect(path, durability="fast")
 
 

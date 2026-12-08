@@ -208,7 +208,7 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
         });
         let out = child.wait_with_output().unwrap();
         let exited = Instant::now();
-        done.send(()).unwrap();
+        let _ = done.send(());
         let marks = reader.join().unwrap();
         let (parent, block_end) = hold.join().unwrap();
         (parent, out, block_end, marks, spawned, exited)
@@ -232,10 +232,16 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
         BUSY_TIMEOUT.as_millis()
     );
     parent.expect("the block of this process commits whole");
+    // the wait is counted from the worker's opened marker, not from the spawn (the start of a
+    // process is not a wait for the lock)
+    let opened_at = marks
+        .iter()
+        .find(|(l, _)| l == "R")
+        .map_or(spawned, |(_, t)| *t);
     assert!(
-        exited.duration_since(spawned) >= BUSY_TIMEOUT - Duration::from_millis(500),
+        exited.duration_since(opened_at) >= BUSY_TIMEOUT - Duration::from_millis(500),
         "the worker gave up after {:?}, before the busy timeout",
-        exited.duration_since(spawned)
+        exited.duration_since(opened_at)
     );
     assert!(
         !out.status.success(),

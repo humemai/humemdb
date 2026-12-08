@@ -40,7 +40,14 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --release --locked --all-targets -- -D warnings
-          uvx pyflakes==3.4.0 report.py
+          uvx pyflakes==3.4.0 report.py references.py
+          python3 -c "compile(open('references.py').read(), 'references.py', 'exec')"
           python3 -c "compile(open('report.py').read(), 'report.py', 'exec')"
       - name: Smoke
         run: bench/graph-scale/smoke.sh "$RUNNER_TEMP/graph-scale"
+      - name: References, LadybugDB and DuckDB with DuckPGQ (pinned), on the smallest fixture
+        run: |
+          for engine in ladybug duckpgq; do
+            uv run --no-project --python 3.12 --with ladybug==0.23.1 --with duckdb==1.4.4 python -I -B bench/graph-scale/references.py "$RUNNER_TEMP/graph-scale/a.db" 2000 "$engine" smoke "$RUNNER_TEMP/graph-scale/references.jsonl" --k-scale 0.05
+          done
+          grep -c '"query":"_end"' "$RUNNER_TEMP/graph-scale/references.jsonl"

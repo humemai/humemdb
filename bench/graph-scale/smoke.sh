@@ -11,18 +11,24 @@ cargo build --release --locked --manifest-path "$here/Cargo.toml"
 bin="$here/target/release/graph-scale"
 res="$work/results.jsonl"
 rm -f "$res" "$work/growth.jsonl"
-for d in a b-json b-jsonb b-genstored b-genvirtual b-typed c c2; do
+for d in a b-json b-jsonb b-genstored b-genvirtual b-typed c c2 b-eav b-intern b-relprop b-first b-ml b-adj c-gid c2-adj b-sup-0 b-sup-50 b-sup-90; do
     "$bin" make "$d" 2000 "$work/$d.db"
-    cp "$work/$d.db" "$work/run.db"
-    "$bin" run "$work/run.db" "$d" 2000 sql main-1 "$res" --k-scale 0.02
-    rm -f "$work/run.db" "$work/run.db-wal" "$work/run.db-shm"
+    case "$d" in
+    b-sup-*) variants="$d-full $d-partial" ;;
+    *) variants="$d" ;;
+    esac
+    for v in $variants; do
+        cp "$work/$d.db" "$work/run.db"
+        "$bin" run "$work/run.db" "$v" 2000 sql main-1 "$res" --k-scale 0.02
+        rm -f "$work/run.db" "$work/run.db-wal" "$work/run.db-shm"
+    done
 done
 cp "$work/a.db" "$work/run.db"
 "$bin" run "$work/run.db" a 2000 hdb main-1 "$res" --k-scale 0.02
 rm -f "$work/run.db" "$work/run.db-wal" "$work/run.db-shm"
 for d in a b-json c c2; do
-    "$bin" make-growth "$d" 100 "$work/g-$d.db"
-    "$bin" growth "$work/g-$d.db" "$d" 100 main-1 "$work/growth.jsonl"
+    "$bin" make-growth "$d" 100 2000 "$work/g-$d.db"
+    "$bin" growth "$work/g-$d.db" "$d" 100 2000 main-1 "$work/growth.jsonl"
 done
 uv run --no-project python -I -B "$here/report.py" "$res" --growth "$work/growth.jsonl" >"$work/report.md"
 cat "$work/report.md"

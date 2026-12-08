@@ -41,10 +41,9 @@ jobs:
         run: |
           uvx pyflakes==3.4.0 docs/research/experiments/mixed-edge/run.py
           python3 -c "compile(open('docs/research/experiments/mixed-edge/run.py').read(), 'run.py', 'exec')"
-      - name: Run (full size on dispatch, small on a pull request)
+      - name: Run, full size
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then size="--persons 100000 --edges 1000000 --runs 5 --ops 1000"
-          else size="--persons 5000 --edges 50000 --runs 3 --ops 200"; fi
+          size="--persons 100000 --edges 1000000 --runs 5 --ops 1000"
           mkdir -p "$RUNNER_TEMP/mixed-edge"
           python3 docs/research/experiments/mixed-edge/run.py "$RUNNER_TEMP/mixed-edge/result.json" $size --work "$RUNNER_TEMP/mixed-edge/work" | tee "$RUNNER_TEMP/mixed-edge/summary.txt"
           python3 - <<'PY'

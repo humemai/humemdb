@@ -4,7 +4,7 @@ Measures the four designs of the [graph storage designs note](../../docs/researc
 
 | design | what it is | where it runs |
 |---|---|---|
-| `a` | a table per label and per relationship type, the junction tables HumemDB maps today | hand-written SQL (`sql` arm) and HumemDB's Cypher (`hdb` arm) |
+| `a` | a table per label and per relationship type, the junction tables HumemDB maps today | hand-written SQL (`sql` arm; `sqla` is the same after `ANALYZE`, untimed) and HumemDB's Cypher (`hdb` arm) |
 | `b-json`, `b-jsonb`, `b-genstored`, `b-genvirtual`, `b-typed` | generic tables `node`, `node_label`, `edge`; properties as JSON text, JSONB, JSON plus a `STORED` or `VIRTUAL` generated column with an index, or typed columns | hand-written SQL |
 | `c` | typed tables behind a registry `_node`, a table per relationship type | hand-written SQL |
 | `c2` | typed node tables behind `_node`, one `_edge` table, a property table per type | hand-written SQL |
@@ -28,7 +28,7 @@ Only `a` exists in HumemDB, so only `a` has the `hdb` arm (the same questions as
 
 | file | what it is |
 |---|---|
-| `src/main.rs` | `make <design> <nodes> <out.db>` (deterministic fixture, byte for byte), `run <db> <design> <nodes> <sql\|hdb> <rep> <out.jsonl> [--k-scale F]` (one repetition: first query after open, then every query, the samples in nanoseconds, VM steps, checksum, file size, peak RSS), `make-growth` and `growth` (many labels and types: schema objects, first query on a new connection, an untyped hop, a node delete) |
+| `src/main.rs` | `make <design> <nodes> <out.db>` (deterministic fixture, byte for byte), `run <db> <design> <nodes> <sql\|sqla\|hdb> <rep> <out.jsonl> [--k-scale F]` (one repetition: first query after open, then every query, the samples in nanoseconds, VM steps, checksum, file size, peak RSS), `make-growth` and `growth` (many labels and types: schema objects, first query on a new connection, an untyped hop, a node delete) |
 | `references.py` | the reference engines outside HumemDB, version-pinned: LadybugDB and DuckDB with DuckPGQ (its CSR stands in for the per-query CSR candidate), loaded from the `a` fixture and asked the same questions with the same samples and checksums |
 | `report.py` | the tables, the bootstrap intervals and the validity checks |
 | `smoke.sh` | the smallest scale, as CI runs it (`.github/workflows/graph-scale.yml`) |

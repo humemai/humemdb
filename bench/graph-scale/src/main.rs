@@ -906,6 +906,27 @@ fn run_sql_query(
     Ok((sum, vm, fs))
 }
 
+/// The plan of a read statement for one sample: the `detail` column of EXPLAIN QUERY PLAN, joined.
+fn query_plan(c: &Connection, d: D, q: Q, l: &Layout, s: &Sample) -> R<String> {
+    let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {}", read_sql(d, q, l)))?;
+    let key = if d.registry() || (d == D::CGid && s.li == 2) {
+        l.key(s.li, s.g)
+    } else {
+        s.g
+    };
+    let mut rows = match q {
+        Q::FilterIdx | Q::FilterNoIdx | Q::FilterJx => st.query([&s.text])?,
+        Q::LabelCount => st.query([])?,
+        Q::Shortest => st.query([key, s.g2])?,
+        _ => st.query([key])?,
+    };
+    let mut plan = Vec::new();
+    while let Some(r) = rows.next()? {
+        plan.push(r.get::<_, String>(3)?);
+    }
+    Ok(plan.join(" | "))
+}
+
 fn hdb_query(db: &Database, q: Q, l: &Layout, i: usize, s: &Sample) -> R<Result<u64, String>> {
     let text = |v: &str| Value::Text(v.to_owned());
     let params: Vec<(&str, Value)> = match q {
@@ -994,6 +1015,10 @@ fn run(args: &[String]) -> R<()> {
         let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         c.execute_batch("PRAGMA synchronous = FULL")?;
         variants::prepare(&c, d)?;
+        if arm == "sqla" {
+            // the planner's statistics, as `ANALYZE` makes them: not timed
+            c.execute_batch("ANALYZE")?;
+        }
         sqlconn = Some(c);
         hdb = None;
     }
@@ -1084,15 +1109,21 @@ fn run(args: &[String]) -> R<()> {
                 json_str(&e)
             ))?,
             None => {
+                // the plan SQLite chose, for the first sample (EXPLAIN QUERY PLAN), so a scan where an index was meant shows
+                let plan = match (&sqlconn, q.write()) {
+                    (Some(c), false) => query_plan(c, d, q, &l, &sm[1])?,
+                    _ => String::new(),
+                };
                 let list = times
                     .iter()
                     .map(u64::to_string)
                     .collect::<Vec<_>>()
                     .join(",");
                 o.line(&format!(
-                    "\"query\":\"{}\",\"k\":{},\"checksum\":{sum},\"vm_steps\":{vm},\"fullscan_steps\":{fs},\"p50_ns\":{},\"p99_ns\":{},\"ns\":[{list}]",
+                    "\"query\":\"{}\",\"k\":{},\"checksum\":{sum},\"vm_steps\":{vm},\"fullscan_steps\":{fs},\"plan\":{},\"p50_ns\":{},\"p99_ns\":{},\"ns\":[{list}]",
                     q.name(),
                     times.len(),
+                    json_str(&plan),
                     percentile(&times, 0.5),
                     percentile(&times, 0.99)
                 ))?;

@@ -165,6 +165,7 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     let db = Database::open(&path).unwrap();
     let (held, release) = std::sync::mpsc::channel::<()>();
     let (opened, worker_opened) = std::sync::mpsc::channel::<()>();
+    let (done, worker_done) = std::sync::mpsc::channel::<()>();
     // The block is held for BUSY_TIMEOUT + 3 s from the moment the worker says it has opened the
     // file (marker `R`, just before its first `BEGIN IMMEDIATE`), not from the start of the test:
     // on a fresh macOS runner the worker process once started so late that the block was over
@@ -172,7 +173,7 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     // platform: when the worker was spawned, opened the file, began its first block (`B 1`),
     // acknowledged its first commit (`A 1`), exited, and when the block ended, in ms from the spawn.
     let db_ref = &db;
-    let (parent, out, block_end, marks, spawned) = std::thread::scope(|s| {
+    let (parent, out, block_end, marks, spawned, exited) = std::thread::scope(|s| {
         let hold = s.spawn(move || {
             let r = db_ref
                 .transaction(|tx| {
@@ -181,7 +182,10 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
                     worker_opened
                         .recv_timeout(Duration::from_secs(120))
                         .expect("the worker opened the file");
-                    std::thread::sleep(BUSY_TIMEOUT + Duration::from_secs(3));
+                    // held until the worker has failed (or 60 s): the busy timeout is the sum of the
+                    // sleeps SQLite asked for, not a clock, and on a macOS runner the worker waited
+                    // 8.3 s for a 5 s timeout (#446), so a fixed 8 s block ended before it gave up
+                    let _ = worker_done.recv_timeout(Duration::from_secs(60));
                     Ok(())
                 })
                 .map_err(|e| e.to_string());
@@ -203,9 +207,11 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
             marks
         });
         let out = child.wait_with_output().unwrap();
+        let exited = Instant::now();
+        done.send(()).unwrap();
         let marks = reader.join().unwrap();
         let (parent, block_end) = hold.join().unwrap();
-        (parent, out, block_end, marks, spawned)
+        (parent, out, block_end, marks, spawned, exited)
     });
     let ms = |t: Instant| t.duration_since(spawned).as_millis() as i64;
     let at = |m: &str| {
@@ -216,15 +222,21 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     };
     println!(
         "#446 timing (ms from the spawn of the worker): opened {}, first block entered with the lock {}, first commit \
-         acknowledged {}, block ended {}, worker exited with success {}, busy timeout {}",
+         acknowledged {}, worker exited {}, block ended {}, worker succeeded {}, busy timeout {}",
         at("R"),
         at("B 1"),
         at("A 1"),
+        ms(exited),
         ms(block_end),
         out.status.success(),
         BUSY_TIMEOUT.as_millis()
     );
     parent.expect("the block of this process commits whole");
+    assert!(
+        exited.duration_since(spawned) >= BUSY_TIMEOUT - Duration::from_millis(500),
+        "the worker gave up after {:?}, before the busy timeout",
+        exited.duration_since(spawned)
+    );
     assert!(
         !out.status.success(),
         "the worker wrote through a held lock: stdout {}, stderr {}",

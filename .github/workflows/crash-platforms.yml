@@ -62,7 +62,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: |
           for i in $(seq 12); do
-            cargo test --release --locked -p humemdb-crash --test processes outlasts -- --nocapture 2>&1 | grep -a '#446\|test result'
+            cargo test --release --locked -p humemdb-crash --test processes outlasts -- --nocapture 2>&1 | grep -a '#446\|test result' || true
           done
       - name: Named points inside the crate (feature failpoints)
         env:

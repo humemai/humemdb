@@ -93,6 +93,11 @@ fn outcome(path: &Path) -> Outcome {
 /// A database killed with commits 33 to 39 in its log: the file, the log, and the number of acked
 /// commits. The worker is a process that parks at the start of commit 40 and is killed there.
 fn killed_with_a_log(name: &str) -> (PathBuf, Vec<u8>, Vec<u8>) {
+    killed_at(name, KILLED_AT)
+}
+
+/// The same, killed after `at` acked commits (33 or more, so the log is not empty).
+fn killed_at(name: &str, at: i64) -> (PathBuf, Vec<u8>, Vec<u8>) {
     let d = dir(name);
     setup(&d.join(FILE)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_humemdb-crash"))
@@ -103,24 +108,19 @@ fn killed_with_a_log(name: &str) -> (PathBuf, Vec<u8>, Vec<u8>) {
             "--seed",
             &SEED.to_string(),
         ])
-        .args([
-            "--stop",
-            "write.begin",
-            "--at",
-            &(KILLED_AT + 1).to_string(),
-        ])
+        .args(["--stop", "write.begin", "--at", &(at + 1).to_string()])
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
     for _ in 0..1200 {
-        if last_ack(&d).unwrap() >= KILLED_AT {
+        if last_ack(&d).unwrap() >= at {
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(
         last_ack(&d).unwrap(),
-        KILLED_AT,
+        at,
         "the worker did not reach its point"
     );
     child.kill().unwrap();
@@ -333,4 +333,51 @@ fn a_backup_put_back_is_a_consistent_prefix() {
         "the worker numbers from the ledger"
     );
     fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_backup_put_back_beside_the_log_of_a_newer_state() {
+    // A file as an older close left it (8 to 31 commits), with beside it the log of a worker that
+    // was killed after commit 33 to 39 (the log of the commits since the checkpoint at 32). The
+    // log is whole and its frames match its own header, so SQLite replays it onto pages that are
+    // older than the ones it was written over. Where that gives a wrong answer it is the limit
+    // of #415 (a page that is whole but old); the test records every outcome and requires that
+    // none is a wrong answer that `check` finds.
+    let mut wrong = Vec::new();
+    let mut seen = std::collections::BTreeMap::new();
+    for at in [33_i64, 34, 36, 39] {
+        let (d, _file, log) = killed_at(&format!("restore-log-k{at}"), at);
+        println!(
+            "log of {at}: {} frames",
+            (log.len().saturating_sub(32)) / (PAGE + 24)
+        );
+        for n in [0_i64, 8, 16, 24, 31] {
+            let b = dir(&format!("restore-log-b{at}-{n}"));
+            setup(&b.join(FILE)).unwrap();
+            run(&b, n);
+            let backup = fs::read(b.join(FILE)).unwrap();
+            fs::write(d.join(FILE), &backup).unwrap();
+            let _ = fs::remove_file(d.join(format!("{FILE}-shm")));
+            let what = match outcome(&d.join(FILE)) {
+                Outcome::Refused(_) => "refused".to_string(),
+                Outcome::Consistent(c) => format!("consistent at {c}"),
+                Outcome::Wrong { present, why } => {
+                    wrong.push(format!("log of {at}, backup of {n}: at {present}: {why}"));
+                    "WRONG".to_string()
+                }
+            };
+            println!("log of {at}, backup of {n} commits: {what}");
+            *seen.entry(what).or_insert(0_u32) += 1;
+            fs::remove_dir_all(&b).unwrap();
+            // the open above replayed and truncated the log: put it back for the next backup
+            fs::write(d.join(format!("{FILE}-wal")), &log).unwrap();
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+    println!("{seen:?}");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong answers: {wrong:#?}",
+        wrong.len()
+    );
 }

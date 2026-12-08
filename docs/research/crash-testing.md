@@ -199,7 +199,7 @@ A backup put back with the log of a newer state still in the directory is not co
 
 | outside writer | HumemDB then | result |
 |---|---|---|
-| moves 5 between two accounts in one block | opens; the first read is `damaged file: a page of the database file failed its checksum` with the three statements to run; after `PRAGMA checksum_verification = OFF; VACUUM; PRAGMA checksum_verification = ON;` on a HumemDB connection the balances are the writer's, the total is unchanged | as the rule says |
+| moves 5 between two accounts in one block | opens; the first read is `damaged file: a page of the database file failed its checksum` with the step to run; after `humemdb::repair_checksums(path)` on the closed file the balances are the writer's, the total is unchanged | as the rule says |
 | changes values and changes them back in one block | the pages hold the bytes they had, so their checksums hold: not refused, `check` passes at commit 20, and 5 more commits run | as the rule says |
 | inserts into `doc`, which has a vector index | the writer fails with `no such module: vec1` as a whole statement; the file still passes `check` at commit 20 | as the rule says |
 | writes while a `Database` handle is open | the handle's next read gives the file's answer, not the old one | as the rule says |

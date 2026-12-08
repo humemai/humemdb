@@ -51,9 +51,8 @@ pub enum Error {
 /// What a checksum fault says to do (#343).
 const CHECKSUM_FIX: &str = "a page of the database file failed its checksum, so the file was \
 changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the \
-file (the data is then fine), run PRAGMA checksum_verification = OFF; VACUUM; PRAGMA \
-checksum_verification = ON; on a HumemDB connection (one statement at a time) to write the \
-checksums again";
+file (the data is then fine), run humemdb::repair_checksums(path) in Rust or \
+humemdb.repair_checksums(path) in Python on the closed file to write the checksums again";
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

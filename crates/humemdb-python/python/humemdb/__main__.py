@@ -2,6 +2,7 @@
 
     humemdb memory.db "SELECT id, body FROM note WHERE id = ?" --param 1
     humemdb memory.db --cypher "MATCH (n:note) RETURN n.body AS body"
+    humemdb memory.db --repair-checksums
 
 Also ``python -m humemdb``. For a shell that has no Python session of its own, such as an agent's.
 """
@@ -51,8 +52,22 @@ def main(argv: list[str] | None = None) -> int:
         choices=["strict", "relaxed"],
         help="what a commit promises after a power cut (default relaxed: a power cut may lose the newest commits; strict: the log is on the device)",
     )
+    parser.add_argument(
+        "--repair-checksums",
+        action="store_true",
+        help="write the page checksums of the file again, after another SQLite program wrote it "
+        "(a Litestream restore, the sqlite3 shell); needs no statement, refuses a file that fails "
+        "PRAGMA integrity_check",
+    )
     parser.add_argument("--version", action="version", version=f"humemdb {humemdb.__version__}")
     args = parser.parse_intermixed_args(argv)
+    if args.repair_checksums:
+        try:
+            humemdb.repair_checksums(args.database)
+        except humemdb.Error as e:
+            print(f"humemdb: {e}", file=sys.stderr)
+            return 1
+        return 0
     statement = args.statement
     if statement is None or statement == "-":
         statement = sys.stdin.read()

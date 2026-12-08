@@ -58,6 +58,14 @@ class InternalError(DatabaseError): ...
 class ProgrammingError(DatabaseError): ...
 class NotSupportedError(DatabaseError): ...
 
+def repair_checksums(database: str | os.PathLike[str]) -> None:
+    """Write the page checksums of a closed file again, after another SQLite program wrote it.
+
+    The step that a checksum error ("damaged file: ...") names. The file must pass
+    `PRAGMA integrity_check` first, or this refuses it and changes nothing; no connection may use
+    it meanwhile. It rewrites every page, so it needs room for a second copy of the file.
+    """
+
 def connect(
     database: str | os.PathLike[str],
     *,

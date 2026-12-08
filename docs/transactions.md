@@ -148,7 +148,7 @@ What it costs, counted as user instructions per call on one core, against the sa
 
 ### A program that wrote without them
 
-A program that writes the file without the checksum VFS (the `sqlite3` shell, Python's `sqlite3` in another process) leaves the old checksum on each page it changed, and HumemDB then raises the damaged-file error although the data is fine. The [limits page](limits.md#writing-a-humemdb-file-with-another-sqlite-program) has the three statements that put the checksums right, with a run of them.
+A program that writes the file without the checksum VFS (the `sqlite3` shell, Python's `sqlite3` in another process) leaves the old checksum on each page it changed, and HumemDB then raises the damaged-file error although the data is fine. The [limits page](limits.md#writing-a-humemdb-file-with-another-sqlite-program) has `repair_checksums`, which puts the checksums right, with a run of it.
 
 ### A page from an older state
 

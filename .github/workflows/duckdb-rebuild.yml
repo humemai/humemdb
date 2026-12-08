@@ -1,0 +1,44 @@
+name: duckdb-rebuild
+
+# The harness of #22 (bench/duckdb-rebuild): the cold rebuild of a DuckDB copy from a SQLite file, with
+# the `duckdb` crate linked `bundled`. This job builds it (release, fat LTO, the bundled DuckDB: the
+# slow part), checks the format and lints (clippy in the release profile, which shares the build of DuckDB), and runs the smallest scale once. Shared runners: not a
+# timed study (that runs on a Tower lane from the kit of the study). Runs when the harness changes, or by hand.
+
+on:
+  pull_request:
+    paths:
+      - "bench/duckdb-rebuild/**"
+      - ".github/workflows/duckdb-rebuild.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duckdb-rebuild-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: Format and lint
+        working-directory: bench/duckdb-rebuild
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Smoke
+        run: bench/duckdb-rebuild/smoke.sh "$RUNNER_TEMP/rebuild"

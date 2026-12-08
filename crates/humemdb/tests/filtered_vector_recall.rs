@@ -16,36 +16,20 @@
 //! `cargo test --release -p humemdb --test filtered_vector_recall -- --ignored --nocapture`,
 //! as .github/workflows/filtered-vector-recall.yml does.
 
+mod filtered_vector;
+
+use filtered_vector::{CLUSTERS, DIM, Rng, json, vectors};
 use humemdb::{Database, Options, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-const DIM: usize = 768;
 const K: usize = 10;
 const QUERIES: usize = 50;
-const CLUSTERS: usize = 100;
 /// The candidates that the IVF search takes before the filter, as in the note (`K:100`).
 const CANDIDATES: usize = 100;
 const NPROBE: usize = 16;
 /// The attribute is 0..999, independent of the vector; a share `s` of the rows has it below `1000 * s`.
 const BUCKETS: i64 = 1000;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> f64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    fn gauss(&mut self) -> f64 {
-        let (a, b) = (self.next(), self.next());
-        (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
-    }
-}
 
 fn rows() -> usize {
     std::env::var("HUMEMDB_FILTERED_RECALL_ROWS")
@@ -54,35 +38,10 @@ fn rows() -> usize {
         .unwrap_or(20_000)
 }
 
-/// `n` vectors of a mixture of clusters, which an IVF index can use, and the held-out queries.
-fn vectors(n: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
-    let mut rng = Rng(160);
-    let centers: Vec<Vec<f64>> = (0..CLUSTERS)
-        .map(|_| (0..DIM).map(|_| rng.gauss()).collect())
-        .collect();
-    let point = |rng: &mut Rng| -> Vec<f32> {
-        let c = &centers[(rng.next() * CLUSTERS as f64) as usize % CLUSTERS];
-        c.iter().map(|x| (x + 0.7 * rng.gauss()) as f32).collect()
-    };
-    let rows = (0..n).map(|_| point(&mut rng)).collect();
-    let queries = (0..QUERIES).map(|_| point(&mut rng)).collect();
-    (rows, queries)
-}
-
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
     let dot: f64 = a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum();
     let norm = |v: &[f32]| v.iter().map(|x| *x as f64 * *x as f64).sum::<f64>().sqrt();
     dot / (norm(a) * norm(b))
-}
-
-fn json(v: &[f32]) -> String {
-    format!(
-        "[{}]",
-        v.iter()
-            .map(|x| x.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-    )
 }
 
 fn ids(rows: humemdb::Rows) -> Vec<i64> {
@@ -119,7 +78,7 @@ impl Arm {
 #[ignore = "trains an IVF index of 768-dimension vectors: run with --release -- --ignored (see the header)"]
 fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_keeps() {
     let n = rows();
-    let (data, queries) = vectors(n);
+    let (data, queries) = vectors(n, QUERIES);
     // the attribute, independent of the vector and the same for every build
     let mut rng = Rng(7);
     let mut bucket: Vec<i64> = (0..n as i64).map(|i| i % BUCKETS).collect();

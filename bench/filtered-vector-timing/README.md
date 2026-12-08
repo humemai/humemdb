@@ -1,0 +1,27 @@
+# Timing of the two plans of a filtered vector search (humemdb#160)
+
+The last open part of #160: the time of the two plans of `SEARCH ... WHERE` on the flat `vec1` index, and whether `Options::search_scan_up_to` (1,000 rows) sits where they cross. The recall half is a job already (`filtered-vector-recall.yml`, #419).
+
+| file | what it is |
+|---|---|
+| `crates/humemdb/tests/filtered_vector_timing.rs` | builds one database file of generated 768-dimension vectors with a random filter column, then times the Cypher statement `SEARCH m IN (VECTOR INDEX ... WHERE m.bucket < $b LIMIT 10)` with each plan forced through `search_scan_up_to` (`i64::MAX` is the scan of the selected rows, `0` is the index) |
+| `summarize.py` | reads its JSON, prints the table, and applies the rules below |
+
+Run by hand, as the study does: `HUMEMDB_FVT_ROWS=99000 HUMEMDB_FVT_QUERIES=200 HUMEMDB_FVT_TIMED=1 HUMEMDB_FVT_DIR=<disk dir> HUMEMDB_FVT_OUT=out.json cargo test --release --locked -p humemdb --test filtered_vector_timing -- --ignored --nocapture`, then `uv run python -I -B bench/filtered-vector-timing/summarize.py out.json`. CI (`filtered-vector-timing.yml`) runs the smallest scale (2,000 rows, 10 queries) and reads no time.
+
+## Pre-registration (written before any timed run)
+
+**Question.** At which number of selected rows does ranking the index and keeping the first rows that pass become faster than ranking the selected rows, for a statement of the form above on 99,000 vectors of 768 dimensions on the flat index? Does the default of 1,000 sit within a factor of 2 of it?
+
+**Design.** 99,000 generated vectors (the generator of the recall test, the same seed), 200 held-out queries, `LIMIT 10`, the filter `m.bucket < b` on an indexed column that is independent of the vector, at 0.1, 0.5, 1, 2, 5, 10, and 50 percent of the rows (99 to 49,500 rows). The file is built once and reopened for each round, the rounds run in the order scan, index, index, scan. A round warms the page cache with one untimed pass, then times each query at each share once, one call at a time, alone in the process. The cell is the median of the 200 query times, and a plan's figure is the mean of its two rounds.
+
+**Rules.**
+
+1. A result needs 99,000 rows, `HUMEMDB_FVT_TIMED=1`, and a file on disk (not a temporary file system). A smoke run is never a result.
+2. Before the timed rounds, both plans must return the same ids in the same order for every query and share, and 10 rows whenever 10 rows pass. The test fails otherwise, and no time is read.
+3. The two rounds of one plan must agree within 10 percent at 1 percent of rows passing. Otherwise the run is invalid (the host drifted) and is repeated, not averaged.
+4. The crossover is the number of passing rows where the scan time first exceeds the index time, interpolated in the logarithm between the two shares around it. The threshold stands when the crossover is between 500 and 2,000 rows. If it is outside, `search_scan_up_to` is set to the crossover rounded to a round number, in one pull request with the run attached.
+5. If the scan is faster at every share up to 49,500 rows, or slower at every share, the shares are widened and the run repeated once, and the threshold follows the crossover found.
+6. The index plan on the flat index is exact, so no recall is read. A change of the index to IVF is a different study and not decided here.
+
+**Host.** The Tower queue, a solo-lane job, no other work on the host's other lanes counted as noise by `throttle_ms`; two runs on two days are not needed, the drift rule is the check. The queue parameters go with the issue.

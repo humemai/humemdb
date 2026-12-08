@@ -29,6 +29,7 @@ Only `a` exists in HumemDB, so only `a` has the `hdb` arm (the same questions as
 | file | what it is |
 |---|---|
 | `src/main.rs` | `make <design> <nodes> <out.db>` (deterministic fixture, byte for byte), `run <db> <design> <nodes> <sql\|hdb> <rep> <out.jsonl> [--k-scale F]` (one repetition: first query after open, then every query, the samples in nanoseconds, VM steps, checksum, file size, peak RSS), `make-growth` and `growth` (many labels and types: schema objects, first query on a new connection, an untyped hop, a node delete) |
+| `references.py` | the reference engines outside HumemDB, version-pinned: LadybugDB and DuckDB with DuckPGQ (its CSR stands in for the per-query CSR candidate), loaded from the `a` fixture and asked the same questions with the same samples and checksums |
 | `report.py` | the tables, the bootstrap intervals and the validity checks |
 | `smoke.sh` | the smallest scale, as CI runs it (`.github/workflows/graph-scale.yml`) |
 

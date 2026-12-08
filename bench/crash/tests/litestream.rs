@@ -83,6 +83,22 @@ fn wait_for_first_snapshot(replica: &Path, child: &mut std::process::Child) {
     panic!("litestream wrote no snapshot within 30 seconds");
 }
 
+/// Stops and reaps Litestream and removes the scratch directories when the test ends, also when
+/// it panics.
+struct Cleanup(Option<std::process::Child>, Vec<PathBuf>);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        for d in &self.1 {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
 #[test]
 fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     let Some(ls) = binary() else {
@@ -93,7 +109,7 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     let path = d.join(FILE);
     let replica = d.join("replica");
     setup(&path).unwrap();
-    let mut child = Command::new(&ls)
+    let child = Command::new(&ls)
         .arg("replicate")
         .arg(&path)
         .arg(format!("file://{}", replica.display()))
@@ -101,7 +117,8 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start litestream");
-    wait_for_first_snapshot(&replica, &mut child); // replication runs during the workload
+    let mut guard = Cleanup(Some(child), vec![d.clone()]);
+    wait_for_first_snapshot(&replica, guard.0.as_mut().unwrap()); // replication runs during the workload
     humemdb_crash::QUIET.store(true, std::sync::atomic::Ordering::Relaxed);
     worker(&WorkerArgs {
         dir: d.clone(),
@@ -117,6 +134,7 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     let own = check(&path, &mut Model::new(SEED), COMMITS, Some(COMMITS), true);
     println!("the file with Litestream attached: {own:?}");
     std::thread::sleep(Duration::from_secs(3)); // it syncs the last commits
+    let child = guard.0.take().unwrap();
     let pid = child.id().to_string();
     assert!(
         Command::new("kill")
@@ -135,6 +153,7 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     );
     // a restore from the replica, into a directory of its own
     let r = dir("restored");
+    guard.1.push(r.clone());
     let restored = r.join(FILE);
     let st = Command::new(&ls)
         .args(["restore", "-o"])
@@ -179,6 +198,4 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
             );
         }
     }
-    std::fs::remove_dir_all(&d).unwrap();
-    std::fs::remove_dir_all(&r).unwrap();
 }

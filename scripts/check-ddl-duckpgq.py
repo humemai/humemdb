@@ -8,7 +8,7 @@ the row with the one that the page prints for Cypher. DuckDB and DuckPGQ are pin
     uv run --no-project --with duckdb==2.0.1 python scripts/check-ddl-duckpgq.py
 
 It installs the DuckPGQ community extension for that DuckDB version, so it needs the network the
-first time. Exit status 0 means the statement and the text that `property_graph()` reads back for it parsed, and the answers agree.
+first time. Exit status 0 means the statement and the text that `property_graph()` reads back for it parsed, the answers agree, and DuckPGQ still refuses the `DYNAMIC` clauses that the page says it lacks. The workflow `.github/workflows/ddl-duckpgq.yml` runs it (slow tier).
 """
 
 import pathlib
@@ -66,6 +66,15 @@ def main() -> int:
     ).fetchall()
     if again != got:
         print(f"the read-back gives {again}, not {got}", file=sys.stderr)
+        return 1
+    # the page says that DuckPGQ has no DYNAMIC LABEL and DYNAMIC PROPERTIES (they are Spanner's)
+    con.execute("CREATE TABLE thing(id INTEGER PRIMARY KEY, kind VARCHAR, props VARCHAR)")
+    for clause in ("DYNAMIC LABEL (kind)", "DYNAMIC PROPERTIES (props)"):
+        try:
+            con.execute(f"CREATE PROPERTY GRAPH open_graph VERTEX TABLES (thing {clause})")
+        except duckdb.Error:
+            continue
+        print(f"DuckPGQ now reads {clause}: update the table in docs/mapping.md", file=sys.stderr)
         return 1
     want = expected_row(page)
     want = [(want["a"], want["since"], want["b"], want["city"])]

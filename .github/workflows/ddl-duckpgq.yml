@@ -1,0 +1,101 @@
+name: ddl-duckpgq
+
+# docs/mapping.md says that its CREATE PROPERTY GRAPH example parses in DuckPGQ over the same tables
+# and gives the same answer, and that DuckPGQ has no DYNAMIC LABEL or DYNAMIC PROPERTIES. This runs
+# scripts/check-ddl-duckpgq.py on the pinned DuckDB (2.0.1), which installs the DuckPGQ extension from
+# the network: that is why it is not on the pull-request check list. About one minute.
+#
+# A red run opens an issue (or comments on the open one) through scripts/open-check-issue.sh and a
+# green run closes it. By hand: `uv run --no-project --with duckdb==2.0.1 python scripts/check-ddl-duckpgq.py`.
+# The schedule runs in humemai/humemdb only; anyone can run the workflow by hand.
+
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
+# page, the script, or the parser of the DDL, on the schedule, by hand, and on a pull request only
+# when the label `run-slow` is put on it.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "docs/mapping.md"
+      - "scripts/check-ddl-duckpgq.py"
+      - "crates/humemdb-cypher/src/graph_ddl.rs"
+      - ".github/workflows/ddl-duckpgq.yml"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      simulate:
+        description: "Fail on purpose, to try the issue it opens (true or false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ddl-duckpgq${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
+# command, so a failure before `| tee` or `| sh` was lost (#241)
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  duckpgq:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: The example of docs/mapping.md in DuckPGQ
+        id: check
+        continue-on-error: true
+        env:
+          SIMULATE: ${{ inputs.simulate }}
+        run: |
+          if [ "$SIMULATE" = true ]; then
+            echo "simulated: this finding is made up, to try the issue path" | tee "$RUNNER_TEMP/check.txt"
+            exit 1
+          fi
+          uv run --no-project --with duckdb==2.0.1 python scripts/check-ddl-duckpgq.py 2>&1 | tee "$RUNNER_TEMP/check.txt"
+      - name: Report
+        if: always()
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          body="$RUNNER_TEMP/body.md"
+          if [ "$OUTCOME" = failure ]; then
+            {
+              echo "The DuckPGQ check of docs/mapping.md failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              echo
+              echo "Run it by hand: \`uv run --no-project --with duckdb==2.0.1 python scripts/check-ddl-duckpgq.py\`. Either the page or HumemDB's DDL changed, or DuckPGQ did: fix the page or the script, or move the pin on purpose."
+              echo
+              echo '```text'
+              tail -n 60 "$RUNNER_TEMP/check.txt"
+              echo '```'
+            } > "$body"
+            if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+              scripts/open-check-issue.sh "slow CI: ddl-duckpgq failed" "$body" bug area:testing
+            fi
+            exit 1
+          elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "The DuckPGQ check is green again: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: ddl-duckpgq failed" "$body"
+          fi

@@ -158,7 +158,7 @@ print(declared.cypher("MATCH (e:Event) RETURN e.name AS name").data())
 [{'name': 'launch'}]
 ```
 
-The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/oracle-database/23/sqlrf/create-property-graph.html) and [Spanner Graph](https://cloud.google.com/spanner/docs/reference/standard-sql/graph-schema-statements) ship, so an agent that knows one of them can write it. The example below parses in DuckPGQ too, over the same tables, and gives the same answer there (`scripts/check-ddl-duckpgq.py` runs it on the pinned DuckDB and DuckPGQ). HumemDB also reads a few forms that DuckPGQ does not; [the table below](#what-duckpgq-does-not-read) lists them.
+The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/oracle-database/23/sqlrf/create-property-graph.html) and [Spanner Graph](https://cloud.google.com/spanner/docs/reference/standard-sql/graph-schema-statements) ship, so an agent that knows one of them can write it. The example below parses in DuckPGQ too, over the same tables, and gives the same answer there (`scripts/check-ddl-duckpgq.py` runs it on the pinned DuckDB and DuckPGQ, nightly and when this page or the parser changes, in the slow tier). HumemDB also reads a few forms that DuckPGQ does not; [the table below](#what-duckpgq-does-not-read) lists them.
 
 ### The grammar
 

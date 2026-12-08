@@ -1,5 +1,7 @@
 # Every component is pinned exactly (docs/components.md); Dependabot proposes each new release
 # as a pull request, which merges when CI is green.
+# A decypher release that parses less goes red in crates/humemdb-cypher/tests/agent_corpus.rs
+# (statements outside version 0) and in the TCK baseline of humemdb-conformance.
 version: 2
 updates:
   - package-ecosystem: github-actions

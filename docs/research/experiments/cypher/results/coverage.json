@@ -1,0 +1,179 @@
+{
+ "totals": {
+  "tck/accept": [
+   3518,
+   3518
+  ],
+  "tck/reject": [
+   29,
+   597
+  ],
+  "manual/accept": [
+   1597,
+   1650
+  ],
+  "manual/reject": [
+   7,
+   80
+  ]
+ },
+ "agent_corpus": {
+  "statements": 468,
+  "failing": 13
+ },
+ "features": [
+  {
+   "feature": "CREATE VECTOR INDEX ... WITH [properties]",
+   "failing_tck": 0,
+   "failing_manual": 9,
+   "example": "CREATE VECTOR INDEX i FOR (n:A) ON n.e WITH [n.p]",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/clauses/search.adoc#1",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#24",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#28",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#32",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#60",
+    "modules/ROOT/pages/indexes/search-indexes/vector-indexes.adoc#2",
+    "modules/ROOT/pages/indexes/search-indexes/vector-indexes.adoc#3",
+    "modules/ROOT/pages/planning-and-tuning/operators/operators-detail.adoc#31",
+    "modules/ROOT/pages/planning-and-tuning/operators/operators-detail.adoc#41"
+   ]
+  },
+  {
+   "feature": "Query annotations `@Name(...)`",
+   "failing_tck": 0,
+   "failing_manual": 6,
+   "example": "@Description(\"x\") MATCH (n) RETURN n",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#0",
+    "modules/ROOT/pages/queries/comments-and-annotations.adoc#4",
+    "modules/ROOT/pages/queries/comments-and-annotations.adoc#5",
+    "modules/ROOT/pages/queries/comments-and-annotations.adoc#6",
+    "modules/ROOT/pages/queries/comments-and-annotations.adoc#7",
+    "modules/ROOT/pages/queries/comments-and-annotations.adoc#8"
+   ]
+  },
+  {
+   "feature": "Chronological predicates IS [NOT] BEFORE, AFTER, SAME INSTANT",
+   "failing_tck": 0,
+   "failing_manual": 7,
+   "example": "RETURN 1 IS BEFORE 2",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#6",
+    "modules/ROOT/pages/expressions/predicates/chronological-comparison-operators.adoc#0",
+    "modules/ROOT/pages/expressions/predicates/chronological-comparison-operators.adoc#1",
+    "modules/ROOT/pages/expressions/predicates/chronological-comparison-operators.adoc#4",
+    "modules/ROOT/pages/expressions/predicates/chronological-comparison-operators.adoc#5",
+    "modules/ROOT/pages/expressions/predicates/chronological-comparison-operators.adoc#6",
+    "modules/ROOT/pages/expressions/predicates/chronological-comparison-operators.adoc#7"
+   ]
+  },
+  {
+   "feature": "SHOW FUNCTIONS, PROCEDURES EXECUTABLE BY",
+   "failing_tck": 0,
+   "failing_manual": 2,
+   "example": "SHOW FUNCTIONS EXECUTABLE BY CURRENT USER",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/functions/show-functions.adoc#5",
+    "modules/ROOT/pages/functions/show-functions.adoc#6"
+   ]
+  },
+  {
+   "feature": "SHOW INDEXES, CONSTRAINTS WHERE",
+   "failing_tck": 0,
+   "failing_manual": 3,
+   "example": "SHOW INDEXES WHERE name = 'x'",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/schema/constraints/create-constraints.adoc#35",
+    "modules/ROOT/pages/schema/constraints/create-constraints.adoc#36",
+    "modules/ROOT/pages/schema/constraints/list-constraints.adoc#5"
+   ]
+  },
+  {
+   "feature": "SHOW ... YIELD as a query part (ORDER BY, UNION, no RETURN)",
+   "failing_tck": 0,
+   "failing_manual": 2,
+   "example": "SHOW CONSTRAINTS YIELD name ORDER BY name",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/clauses/show.adoc#5",
+    "modules/ROOT/pages/schema/graph-types/list-graph-types.adoc#7"
+   ]
+  },
+  {
+   "feature": "count(ALL x)",
+   "failing_tck": 0,
+   "failing_manual": 1,
+   "example": "MATCH (n) RETURN count(ALL n)",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/functions/aggregating.adoc#8"
+   ]
+  },
+  {
+   "feature": "SHORTEST with a parenthesised path pattern that has WHERE or a path variable",
+   "failing_tck": 0,
+   "failing_manual": 2,
+   "example": "MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN b",
+   "agent_statements": 1,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/patterns/shortest-paths.adoc#12",
+    "modules/ROOT/pages/patterns/shortest-paths.adoc#15"
+   ]
+  },
+  {
+   "feature": "Keyword `order` as a variable",
+   "failing_tck": 0,
+   "failing_manual": 1,
+   "example": "WITH 1 AS order RETURN order",
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/clauses/order-by.adoc#13"
+   ]
+  },
+  {
+   "feature": "unclassified",
+   "failing_tck": 0,
+   "failing_manual": 20,
+   "example": null,
+   "agent_statements": 0,
+   "agent_failing": 0,
+   "failing_ids": [
+    "modules/ROOT/pages/appendix/gql-conformance/additional-cypher.adoc#0",
+    "modules/ROOT/pages/appendix/gql-conformance/additional-cypher.adoc#2",
+    "modules/ROOT/pages/appendix/keywords.adoc#0",
+    "modules/ROOT/pages/appendix/keywords.adoc#1",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#21",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#42",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#64",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#67",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#78",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#83",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#84",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#90",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#93",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#94",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#95",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#96",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#100",
+    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#103",
+    "modules/ROOT/pages/functions/vector.adoc#3",
+    "modules/ROOT/pages/planning-and-tuning/runtimes/reference.adoc#1"
+   ]
+  }
+ ]
+}

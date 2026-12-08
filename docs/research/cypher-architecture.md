@@ -15,7 +15,7 @@ Added 2026-11-30 for [#40](https://github.com/humemai/humemdb/issues/40) and [#4
 
 | crate | version 0 statements parsed | other statements parsed | broken copies rejected | fault position exact | `]` deleted: exact | 20,000 nested parentheses | `OR` chain of 500 / 5,000 | crates pulled in | top author's share of commits |
 |---|---|---|---|---|---|---|---|---|---|
-| `decypher` | 158 of 158 | 278 of 310 | 412 of 412 | 412 of 412 | 96 of 96 | reject | reject / reject | 9 | 174 of 193 |
+| `decypher` | 158 of 158 | 297 of 310 | 412 of 412 | 412 of 412 | 96 of 96 | reject | reject / reject | 9 | 174 of 193 |
 | `open-cypher` | 158 of 158 | 221 of 310 | 412 of 412 | 316 of 412 | 0 of 96 | accept | accept / accept | 16 | 44 of 44 |
 | `opencypher` | 158 of 158 | 220 of 310 | 412 of 412 | 411 of 412 | 95 of 96 | crash (exit 134) | accept / accept | 14 | ? |
 | `relate-parser` | 158 of 158 | 306 of 310 | 412 of 412 | 412 of 412 | 96 of 96 | reject | accept / accept | 25 | 726 of 932 |
@@ -28,15 +28,41 @@ The rule is the one this note already used: the subset must parse, then the tree
 - **Crashes.** `opencypher` ended the process on 20,000 nested parentheses (a stack overflow, which a library cannot catch). `decypher` rejects at 256 levels, and in this harness it rejected `OR` chains of 500 and 5,000 terms without a panic. The byte limit in `syntax::Limits` stays.
 - **Dependencies.** `decypher` pulls in 9 crates, the fewest.
 
-The risk the credibility check named stays: one author wrote 174 of the 193 commits by people. It is bounded in code: `humemdb-cypher` names `decypher` in one module, behind the `syntax::Frontend` trait, so a replacement is one more implementation of that trait, and the licence (MIT or Apache-2.0) allows a fork. The pin (`=0.4.1`) holds until this harness has run on a newer release.
+The risk the credibility check named stays: one author wrote 174 of the 193 commits by people. It is bounded in code: `humemdb-cypher` names `decypher` in one module, behind the `syntax::Frontend` trait, so a replacement is one more implementation of that trait, and the licence (MIT or Apache-2.0) allows a fork. The pin is `=0.5.0`; Dependabot proposes each new release, and the harness runs on that pull request (see [parser coverage](#parser-coverage-on-decypher-050)).
 
-What `decypher` does not parse: 32 of the 310 statements outside version 0, 21 of which Neo4j ran. They use `CALL () { ... }` subqueries, `IN TRANSACTIONS`, `CREATE VECTOR INDEX`, or `SHOW VECTOR INDEXES`, all later or refused in the matrix. Such a statement gets a syntax error instead of the refusal that names the fix. `relate-parser` parsed 306 of the 310, and the 4 it rejects are 4 that Neo4j rejected too, so it is the one to watch, but its repository was created on 2026-11-04. `open-cypher` stays the fallback: it parses none of the 58 schema statements, which a fallback has to learn.
+What `decypher` does not parse: 13 of the 310 statements outside version 0, 2 of which Neo4j ran. On 0.4.1 it was 32 of 310, 21 of which Neo4j ran: `CALL () { ... }` subqueries, `IN TRANSACTIONS`, `CREATE VECTOR INDEX` and `SHOW VECTOR INDEXES` parse since 0.5.0. Of the 13, 11 are statements Neo4j also rejects (fragments cut out of a framework's source, the legacy `ON ... ASSERT` constraint syntax, `Python format placeholders such as `{metadata_clause}`). The 2 that Neo4j ran are a map projection on a variable named `node` (`node{.*, embedding: null}`, [sunsided/decypher#254](https://github.com/sunsided/decypher/pull/254)) and a string literal with a line break inside it ([sunsided/decypher#255](https://github.com/sunsided/decypher/pull/255)). `relate-parser` parsed 306 of the 310, and the 4 it rejects are 4 that Neo4j rejected too, so it is the one to watch, but its repository was created on 2026-11-04. `open-cypher` stays the fallback: it parses none of the 58 schema statements, which a fallback has to learn.
 
 Not built for this check: a hand-written parser for the version 0 subset. It would parse the subset, but a parser of the subset alone cannot tell a feature outside the subset from a typo, so it could not give the decided refusal that names the matrix id and the fix. This is an argument, not a measurement. The option of the openCypher grammar with a parser generator is `open-cypher`, which is built with `lalrpop` and `logos`.
 
+**Changed 2026-12-08 ([#40](https://github.com/humemai/humemdb/issues/40)):** the harness ran again on `decypher` 0.5.0, the release the pin now names. The row above and the paragraphs below carry the new figures; every other row is unchanged and was measured on its release of 2026-11-30.
+
+## Parser coverage on `decypher` 0.5.0
+
+Added 2026-12-08. `experiments/cypher/coverage_cases.py` takes every query, setup query and control query of the openCypher TCK (commit `677cbafabb8c3c5eed458fd3b1ec0daec8d67d23`, the commit `crates/humemdb-conformance` pins) and every `cypher` listing of the `ROOT` module of the Neo4j Cypher manual (`neo4j/docs-cypher` at `68fd4e7260d77a6d666a8975a89e814b8cfdbc0a`, version 25, listings with a placeholder left out). `parser-corpus corpus` parses them and `coverage_report.py` sorts each failure into a feature; the tables below are its output (`results/coverage.md`, `results/coverage.json`). A statement the parser must reject (a TCK scenario with a compile time error, a manual listing marked `test-fail`) counts as rejected when `parse` rejects it. Most of those TCK scenarios are name and type errors that only `analyze` finds, so that column is not a gap of the parser. The agent corpus columns count its 468 statements as sent, 13 of which `decypher` does not parse.
+
+| source | statements the parser must accept | accepted | statements it must reject | rejected |
+|---|---|---|---|---|
+| openCypher TCK | 3518 | 3518 | 597 | 29 |
+| Neo4j Cypher manual | 1650 | 1597 | 80 | 7 |
+
+| feature | failing TCK | failing manual | agent statements using it | of them not parsed | minimal example |
+|---|---|---|---|---|---|
+| CREATE VECTOR INDEX ... WITH [properties] | 0 | 9 | 0 | 0 | `CREATE VECTOR INDEX i FOR (n:A) ON n.e WITH [n.p]` |
+| Query annotations `@Name(...)` | 0 | 6 | 0 | 0 | `@Description("x") MATCH (n) RETURN n` |
+| Chronological predicates IS [NOT] BEFORE, AFTER, SAME INSTANT | 0 | 7 | 0 | 0 | `RETURN 1 IS BEFORE 2` |
+| SHOW FUNCTIONS, PROCEDURES EXECUTABLE BY | 0 | 2 | 0 | 0 | `SHOW FUNCTIONS EXECUTABLE BY CURRENT USER` |
+| SHOW INDEXES, CONSTRAINTS WHERE | 0 | 3 | 0 | 0 | `SHOW INDEXES WHERE name = 'x'` |
+| SHOW ... YIELD as a query part (ORDER BY, UNION, no RETURN) | 0 | 2 | 0 | 0 | `SHOW CONSTRAINTS YIELD name ORDER BY name` |
+| count(ALL x) | 0 | 1 | 0 | 0 | `MATCH (n) RETURN count(ALL n)` |
+| SHORTEST with a parenthesised path pattern that has WHERE or a path variable | 0 | 2 | 1 | 0 | `MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN b` |
+| Keyword `order` as a variable | 0 | 1 | 0 | 0 | `WITH 1 AS order RETURN order` |
+| unclassified | 0 | 20 | 0 | 0 | see `failing_ids` in `coverage.json` |
+
+A listing the manual itself marks as an error, a list of function names without a call, and a listing with a non-breaking space or a shell command (`:begin`) are in `unclassified`; `failing_ids` of `results/coverage.json` names them. No agent corpus statement that uses one of these features fails. The two agent corpus statements that Neo4j runs and `decypher` does not are the ones the upstream pull requests 254 and 255 fix.
+
 ## Recommendation
 
-- **Parser:** use [`decypher`](https://crates.io/crates/decypher) pinned to `=0.4.1`, used by one module only (`syntax`), which lowers its tree into our own. Replacing the parser then changes one module.
+- **Parser:** use [`decypher`](https://crates.io/crates/decypher) pinned to `=0.5.0`, used by one module only (`syntax`), which lowers its tree into our own. Replacing the parser then changes one module.
 - **Our own limits come first:** refuse a query over a length and token limit before the parser sees it.
 - **Intermediate form:** a small relational algebra over the mapping, not SQL text.
 - **Output:** a program of one or more steps, not one SQL string.

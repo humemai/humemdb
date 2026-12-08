@@ -115,6 +115,15 @@ fn outside_version_0_nothing_panics() {
     }
     println!("{outcome:#?}");
     assert_eq!(outcome.values().sum::<usize>(), 310);
+    // A `decypher` release that parses less turns a refusal that names the fix into a syntax
+    // error, so a Dependabot bump of the pin goes red here. 13 on 0.5.0, 11 of them statements
+    // that Neo4j rejects too (`docs/research/cypher-architecture.md`); lower the number when a
+    // release parses more, never raise it without reading the new errors.
+    let syntax_errors = outcome.get("syntax error").copied().unwrap_or(0);
+    assert!(
+        syntax_errors <= 13,
+        "{syntax_errors} statements outside version 0 are syntax errors; 13 on decypher 0.5.0"
+    );
 }
 
 #[test]

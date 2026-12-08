@@ -532,10 +532,23 @@ impl<'a> Writer<'a> {
                 text(&path)
             );
             let r = &e.read;
-            let cond = format!(
-                "{x} = {r} AND {x} = {r} COLLATE BINARY AND (typeof({x}) = typeof({r}) \
-                 OR (typeof({x}) IN ('integer', 'real') AND typeof({r}) IN ('integer', 'real')))"
+            let jt = &e.json_type;
+            let stored = format!(
+                "json_type(w.{}, {})",
+                quote(&open.as_ref().map_or_else(String::new, |o| o.column.clone())),
+                text(&path)
             );
+            // equal values of one JSON type, where an integer and a float are one type
+            let cond = format!(
+                "{x} = {r} AND {x} = {r} COLLATE BINARY AND ({stored} = {jt} \
+                 OR ({stored} IN ('integer', 'real') AND {jt} IN ('integer', 'real')))"
+            );
+            // equal lists are not told by their text (1 and 1.0)
+            checks.push(check_step(refusal(
+                MERGE_NODE,
+                &format!("MERGE does not find a node by {}, a list, whose equal values can be stored as different text: MERGE on a property of a simple type", e.key),
+                &format!("FROM {HELD_SQL} AS h WHERE {jt} = 'array'"),
+            )));
             key_where = if key_where.is_empty() {
                 cond
             } else {
@@ -544,6 +557,19 @@ impl<'a> Writer<'a> {
             held.push(e.held.clone());
             paths.push(path);
         }
+        if let Some(o) = open.as_ref().filter(|_| !node.open.is_empty()) {
+            // the JSON column must be an object in the rows that the pattern reads
+            let (t, c) = (quote(table), quote(&o.column));
+            let of_label = match &insert.kind {
+                Some((k, l)) => format!(" AND w.{} = {} COLLATE BINARY", quote(k), text(l)),
+                None => String::new(),
+            };
+            checks.push(check_step(refusal(
+                MERGE_NODE,
+                &format!("the JSON column {} of {table} holds text that is not a JSON object in a row that the pattern reads: correct it first, as in UPDATE {t} SET {c} = '{{}}' WHERE {c} IS NOT NULL AND (NOT json_valid({c}) OR json_type({c}) <> 'object')", o.column),
+                &format!("FROM main.{t} AS w WHERE w.{c} IS NOT NULL AND (NOT json_valid(w.{c}) OR json_type(w.{c}) <> 'object'){of_label}"),
+            )));
+        }
         checks.extend(values);
         let found = format!("mm{var}");
         let inserted = format!("mc{var}");
@@ -551,7 +577,11 @@ impl<'a> Writer<'a> {
         // value of the label column
         let find_where = match &insert.kind {
             Some((column, label)) => {
-                format!("{key_where} AND w.{} IS {}", quote(column), text(label))
+                format!(
+                    "{key_where} AND w.{} = {} COLLATE BINARY",
+                    quote(column),
+                    text(label)
+                )
             }
             None => key_where.clone(),
         };

@@ -562,3 +562,52 @@ fn merge_matches_the_properties_of_the_json_column_and_creates_the_row() {
         .to_string();
     assert!(e.contains("null property value"), "{e}");
 }
+
+#[test]
+fn merge_on_the_json_column_tells_types_and_bad_json_apart() {
+    let db = open_database();
+    db.execute(
+        "INSERT INTO thing VALUES (40, 'Robot', '{\"ok\": true, \"tags\": [1]}', 'r')",
+        &[],
+    )
+    .unwrap();
+    // a boolean is not the number 1, and a list is not found by its text
+    db.cypher("MERGE (p:Robot {ok: 1})", &[]).unwrap();
+    assert_eq!(names(&db, "MATCH (r:Robot) RETURN r.id AS n").len(), 2);
+    let e = db
+        .cypher("MERGE (p:Robot {tags: [1]})", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("list"), "{e}");
+    // a label is compared exactly
+    db.cypher("MERGE (p:robot {id: 77})", &[]).unwrap();
+    assert_eq!(names(&db, "MATCH (r:robot) RETURN r.id AS n").len(), 1);
+    // a column that is not a JSON object names the fix, in MERGE and in ON MATCH SET
+    db.execute("INSERT INTO thing VALUES (900, 'Bad', 'not json', 'b')", &[])
+        .unwrap();
+    let e = db
+        .cypher("MERGE (p:Bad {id: 900}) ON MATCH SET p.name = 'N'", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("not a JSON object") && e.contains("json_valid"),
+        "{e}"
+    );
+    let e = db
+        .cypher("MERGE (p:Bad {name: 'x'})", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("not a JSON object") && e.contains("json_valid"),
+        "{e}"
+    );
+    // a value that an earlier SET changes is not read before it
+    let e = db
+        .cypher(
+            "MATCH (p:Person {id: 1}) SET p.title = 'new' MERGE (q:Robot {name: p.title})",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("MERGE after a SET"), "{e}");
+}

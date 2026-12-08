@@ -111,6 +111,8 @@ pub struct OpenEntry {
     pub value: String,
     /// What the column reads back as for this value, an expression over `h`.
     pub read: String,
+    /// The JSON type of the value (`json_type`), an expression over `h`.
+    pub json_type: String,
 }
 
 impl Open {
@@ -1671,6 +1673,7 @@ impl<'a> Writer<'a> {
                     format!("the property {name} has a quote, a backslash, or a control character in its name, which a JSON path does not find in every case: rename it"),
                 ));
             }
+            let mut json_type = String::new();
             let (value_sql, read, rules) = match self.typer.entry(value) {
                 Some(entry) => {
                     if odd_key(entry.key) {
@@ -1680,6 +1683,7 @@ impl<'a> Writer<'a> {
                         ));
                     }
                     self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
+                    json_type = format!("h.{}", quote(&held_type(var, i)));
                     open_entry(&held, &held_type(var, i), name)
                 }
                 None => {
@@ -1688,6 +1692,16 @@ impl<'a> Writer<'a> {
                             span,
                             format!("the statement does not fix one type for the value of {name} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, read it from a mapped property, or read it under one key of a parameter's map, as row.id after UNWIND $rows AS row"),
                         ));
+                    };
+                    let c = format!("h.{}", quote(&held));
+                    json_type = match &certain {
+                        Certain::Is(Type::Boolean) => {
+                            format!("CASE {c} WHEN 1 THEN 'true' WHEN 0 THEN 'false' END")
+                        }
+                        Certain::Is(Type::List(_) | Type::Json) => "'array'".to_owned(),
+                        _ => format!(
+                            "CASE typeof({c}) WHEN 'integer' THEN 'integer' WHEN 'real' THEN 'real' WHEN 'text' THEN 'text' END"
+                        ),
                     };
                     open_certain(&certain, &held, name).map_err(|fix| self.refuse(span, fix))?
                 }
@@ -1706,6 +1720,7 @@ impl<'a> Writer<'a> {
                 held,
                 value: value_sql,
                 read,
+                json_type,
             });
         }
         Ok((entries, checks))
@@ -2537,16 +2552,18 @@ impl<'a> Writer<'a> {
             );
             let path = format!("$.\"{}\"", p.name);
             if opened {
-                // the JSON column must hold an object, for a key to be set in it
+                // the JSON column must hold an object, for a key to be set in it: checked
+                // just before the update, when a MERGE has bound its target
                 let (t, c, k) = (quote(&table), quote(&p.column), quote(&key.0));
-                item.values.push(check_step(refusal(
-                    self.feature,
-                    &format!("the JSON column {} of {table} holds text that is not a JSON object in a row that the statement writes: correct it first, as in UPDATE {t} SET {c} = '{{}}' WHERE {c} IS NOT NULL AND (NOT json_valid({c}) OR json_type({c}) <> 'object')", p.column),
-                    &format!(
-                        "FROM {HELD_SQL} AS h JOIN main.{t} AS w ON w.{k} IS h.{} WHERE {applies} AND w.{c} IS NOT NULL AND (NOT json_valid(w.{c}) OR json_type(w.{c}) <> 'object')",
-                        quote(&key.1)
+                item.update.checks.push(RowCheck {
+                    sql: format!(
+                        "SELECT 1 FROM {HELD_SQL} AS h JOIN main.{t} AS w ON w.{k} IS h.{} WHERE h.rowid = ?1 AND {} AND w.{c} IS NOT NULL AND (NOT json_valid(w.{c}) OR json_type(w.{c}) <> 'object')",
+                        quote(&key.1),
+                        assigned.present("h")
                     ),
-                )));
+                    code: format!("{REFUSAL_PREFIX}{}", self.feature),
+                    message: format!("the JSON column {} of {table} holds text that is not a JSON object in a row that the statement writes: correct it first, as in UPDATE {t} SET {c} = '{{}}' WHERE {c} IS NOT NULL AND (NOT json_valid({c}) OR json_type({c}) <> 'object')", p.column),
+                });
                 assigned.open = Some(OpenSet {
                     path: path.clone(),
                     value: "NULL".to_owned(),
@@ -3321,7 +3338,15 @@ pub(crate) fn compile(
                 on_match,
                 ..
             } => {
-                if set_before && reads_entity(bound, node.properties.iter().map(|(_, e)| e)) {
+                if set_before
+                    && reads_entity(
+                        bound,
+                        node.properties
+                            .iter()
+                            .map(|(_, e)| e)
+                            .chain(node.open.iter().map(|(_, e)| e)),
+                    )
+                {
                     return Err(w.refuse_at(
                         MERGE_NODE,
                         node.span,

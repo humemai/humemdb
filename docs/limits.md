@@ -84,7 +84,7 @@ damaged file: a page of the database file failed its checksum, so the file was c
 
 Do this only when you know that the other program wrote the file. A file that was damaged by a disk gives the same error, and `repair_checksums` then writes new checksums over pages that may hold damage that SQLite's own check does not see (it refuses only what `PRAGMA integrity_check` finds): restore a backup instead. To write a file with another program and keep the checksums, load SQLite's `cksumvfs` in that program.
 
-Litestream replicating a HumemDB file does no harm to it: the file keeps every commit. A file that `litestream restore` writes has pages without checksums, the first page too, and `Database::open` refuses it before the statements above can run ([#472](https://github.com/humemai/humemdb/issues/472)); the data in it is whole, and a plain SQLite program reads it.
+Litestream replicating a HumemDB file does no harm to it: the file keeps every commit. A file that `litestream restore` writes has pages without checksums, the first page too, and `Database::open` refuses it as damaged. The data in it is whole, and a plain SQLite program reads it. Run `repair_checksums` on the restored file (closed), as above, and then open it: the test `litestream.rs` restores a replica, repairs it, and finds all 40 commits.
 
 ## Platforms
 

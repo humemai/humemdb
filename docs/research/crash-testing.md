@@ -216,9 +216,10 @@ A backup put back with the log of a newer state still in the directory is not co
 | the workload with Litestream attached | no commit lost, `check` passes with no refusal | 40 of 40 commits, I1 to I4 and both indexes hold, no fix needed |
 | `litestream restore` | succeeds | as the rule says |
 | the restored file read by a plain SQLite program | holds every commit | 40 of 40 |
-| the restored file opened with HumemDB | opens | refused: a restore writes every page without its checksum, the first page too, so `Database::open` fails with the error that names the fix, and no connection opens to run it ([#472](https://github.com/humemai/humemdb/issues/472)) |
+| the restored file opened with HumemDB | refused by name | refused: a restore writes every page without its checksum, the first page too, and the error names `repair_checksums` |
+| `repair_checksums` on the restored file, then open | the file opens and holds every commit | 40 of 40, `check` passes ([#472](https://github.com/humemai/humemdb/issues/472)) |
 
-The test pins the last row and fails when the open works. 1 finding, in the repair path and not in the data.
+The test fails when the restored file opens without the repair. The finding of this run, that the fix named by the error could not run on a file that does not open, is fixed by `repair_checksums` (#472).
 
 ## Not done yet
 

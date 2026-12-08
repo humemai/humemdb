@@ -191,6 +191,7 @@ HumemDB:
 | [Product note](docs/research/product-note.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Promise, users, and non-goals (the stop rule was removed on 2026-12-01) |
 | [Landscape](docs/research/landscape.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Competing projects, what users report, and the case against building it |
 | [Multi-model demand](docs/research/multi-model-demand.md) | [#75](https://github.com/humemai/humemdb/issues/75) | What users want from a multi-model database, how often time series and geospatial are used, and what bundled SQLite gives for each |
+| [Storage prior art](docs/research/storage-prior-art.md) | [#430](https://github.com/humemai/humemdb/issues/430) | How others store graph, document, key-value, and time series data on relational and embedded engines, and the designs and measurements ours lack |
 | [Credibility check](docs/research/credibility.md) | [#67](https://github.com/humemai/humemdb/issues/67) | How far the sources of the five notes of 2026-11-30 can be trusted: flags for every project and paper, and the conclusions that rest on a weak one |
 | [State and consistency](docs/research/state-and-consistency.md) | [#9](https://github.com/humemai/humemdb/issues/9), [#12](https://github.com/humemai/humemdb/issues/12) | Source of truth, failure model, and the consistency contract |
 | [Analytics path](docs/research/analytics-path.md) | [#10](https://github.com/humemai/humemdb/issues/10) | DuckDB attached to the SQLite file, or a maintained copy |

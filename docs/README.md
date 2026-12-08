@@ -57,7 +57,7 @@ The eight rows from the first product to `SHOW INDEXES` were decided later on 20
 
 The [milestones](https://github.com/humemai/humemdb/milestones) follow these decisions: M0 research and decisions, M1 the Cypher read path on SQLite, M2 the first HumemDB release (a database over one SQLite file with its own bundled SQLite, a connection with SQL and Cypher in one transaction, keyword and vector search, the API and bindings, packaging, the first crash test, speed, and, since 2026-12-01, Cypher writes over mapped tables), then M4 the generic graph tables and M5 the DuckDB copy, routing, durability classes, and the DuckDB and PostgreSQL renderers, both after the first release (the outside-users condition was removed on 2026-12-08), and a milestone "After the first release" for work that is not a gate (M3 is closed). The support matrix has rows for the four decisions from the agent Cypher corpus: `read.functions.element_id`, `schema.index.create`, `schema.constraint.unique`, `schema.index.vector_fulltext`, `read.functions.vector_similarity`, `read.search_clause`, `schema.drop.own`, `schema.drop.user`, and `schema.show`.
 
-## The five newest notes
+## The newest notes
 
 | Note | Question | Short answer |
 |---|---|---|
@@ -66,6 +66,7 @@ The [milestones](https://github.com/humemai/humemdb/milestones) follow these dec
 | [Prior work for the engine](research/engine-prior-work.md) ([#61](https://github.com/humemai/humemdb/issues/61)) | What exists, and what is hard? | No project found reads and writes an application's own SQLite tables through a declared mapping. Meaning is the hard part: ClickGraph reports 402 of 402 TCK read scenarios passing, yet its own Neo4j comparison scored 94 queries wrong or failing. |
 | [Graph first use](research/graph-first-use.md) ([#62](https://github.com/humemai/humemdb/issues/62)) | What happens when a graph user writes a label that has no table? | No new table per label. Mapped tables stay, and a database that asks for them gets generic tables for the rest. |
 | [Graph storage designs](research/graph-storage-designs.md) ([#32](https://github.com/humemai/humemdb/issues/32)) | What do a mapping, generic tables, and typed tables do on one SQLite file? | A mapping keeps your tables but needs a person for 13 of 20 agent steps. Generic tables need none but have no types. Typed tables made by the graph refuse 6 of 7 invented names. |
+| [Storage prior art](research/storage-prior-art.md) ([#430](https://github.com/humemai/humemdb/issues/430)) | How do other systems store a graph, documents, key-values, and time series on relational or embedded engines, and what went wrong? | Graph on tables has three tested shapes; a derived adjacency structure, property rows, interned names, and valid-time filters are missing from our candidates; document, key-value, and time series each add one measurement. |
 
 ## What the notes agree on
 

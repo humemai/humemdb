@@ -68,7 +68,10 @@ jobs:
           KILLS: ${{ inputs.kills || '3000' }}
           SEED: ${{ inputs.seed }}
         run: |
-          ./target/release/humemdb-crash run --kills "$KILLS" ${SEED:+--seed "$SEED"} --dir "$RUNNER_TEMP/crash" | tee -a "$GITHUB_STEP_SUMMARY"
+          # a process kill loses no acknowledged commit in either durability class (#434)
+          for class in relaxed strict; do
+            ./target/release/humemdb-crash run --kills "$KILLS" ${SEED:+--seed "$SEED"} --durability "$class" --dir "$RUNNER_TEMP/crash" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

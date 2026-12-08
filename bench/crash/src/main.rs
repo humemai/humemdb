@@ -5,15 +5,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use humemdb::Durability;
 use humemdb_crash::{Config, WorkerArgs, run, worker};
 
 const USAGE: &str = "usage:
-  humemdb-crash run [--seed N] [--kills N] [--dir PATH] [--sweep-every N] [--keep]
+  humemdb-crash run [--seed N] [--kills N] [--dir PATH] [--sweep-every N] [--durability strict|relaxed] [--keep]
       kill a worker N times (default 1000) and check the invariants after each kill; prints a
       JSON report and exits 1 when an invariant fails, keeping the directory. The seed defaults
       to the clock and is in the report; --dir defaults to a new directory under the system
-      temporary directory, removed after a passing run unless --keep.
-  humemdb-crash worker --dir PATH --seed N [--stop POINT --at COMMIT] [--max N] [--keep-going] [--rollback-every N]
+      temporary directory, removed after a passing run unless --keep. The worker opens the file
+      with the class (default relaxed); a process kill loses no acknowledged commit in either.
+  humemdb-crash worker --dir PATH --seed N [--stop POINT --at COMMIT] [--max N] [--keep-going] [--rollback-every N] [--durability strict|relaxed]
       the process the driver starts and kills; --keep-going counts a failed commit and goes on,
       --rollback-every makes every Nth block end in a rollback (the failpoints test, #158)";
 
@@ -30,6 +32,14 @@ fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>
         .transpose()
 }
 
+fn durability(args: &[String]) -> Result<Durability, String> {
+    match flag(args, "--durability") {
+        None | Some("relaxed") => Ok(Durability::Relaxed),
+        Some("strict") => Ok(Durability::Strict),
+        Some(other) => Err(format!("--durability {other}: write strict or relaxed")),
+    }
+}
+
 fn worker_main(args: &[String]) -> Result<ExitCode, String> {
     let dir = flag(args, "--dir").ok_or("--dir is required")?;
     let seed = number(args, "--seed")?.ok_or("--seed is required")?;
@@ -40,6 +50,7 @@ fn worker_main(args: &[String]) -> Result<ExitCode, String> {
     };
     let max = number(args, "--max")?.unwrap_or(1_000_000);
     let rollback_every = number(args, "--rollback-every")?.unwrap_or(0);
+    let durability = durability(args)?;
     worker(&WorkerArgs {
         dir: dir.into(),
         seed,
@@ -47,6 +58,7 @@ fn worker_main(args: &[String]) -> Result<ExitCode, String> {
         max,
         keep_going: args.iter().any(|a| a == "--keep-going"),
         rollback_every,
+        durability,
     })?;
     Ok(ExitCode::SUCCESS)
 }
@@ -69,6 +81,7 @@ fn run_main(args: &[String]) -> Result<ExitCode, String> {
         dir: dir.clone(),
         worker: std::env::current_exe().map_err(|e| e.to_string())?,
         sweep_every: number(args, "--sweep-every")?.unwrap_or(50),
+        durability: durability(args)?,
     };
     let report = run(&config)?;
     let json = serde_json::to_string_pretty(&report.to_json()).map_err(|e| e.to_string())?;

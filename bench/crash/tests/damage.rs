@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use humemdb::{CellRef, Database};
+use humemdb::{CellRef, Database, Durability};
 use humemdb_crash::{FILE, Model, QUIET, Rng, WorkerArgs, check, last_ack, setup, worker};
 
 const SEED: u64 = 7;
@@ -44,6 +44,7 @@ fn run(d: &Path, max: i64) {
         max,
         keep_going: false,
         rollback_every: 0,
+        durability: Durability::default(),
     })
     .unwrap();
 }

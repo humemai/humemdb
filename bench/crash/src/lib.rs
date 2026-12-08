@@ -24,7 +24,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Durability, Options, Value};
 
 pub mod cut;
 
@@ -258,6 +258,9 @@ pub struct WorkerArgs {
     /// Every Nth block of the worker ends in a deliberate rollback (an `Err` from the block), a
     /// write path with no commit; 0 for none. It needs `keep_going`.
     pub rollback_every: i64,
+    /// The durability class the worker opens the file with (#434). A process kill loses no
+    /// acknowledged commit in either; a power cut loses none only in `Strict`.
+    pub durability: Durability,
 }
 
 /// Commits and checkpoints that failed in a worker with `keep_going`.
@@ -297,7 +300,11 @@ fn int(v: &Value) -> Result<i64, String> {
 /// `A n` (acknowledged in the side log), `K n` and `k n` (checkpoint started and done), `P point
 /// n` (waiting at a named point), `E` (done).
 pub fn worker(a: &WorkerArgs) -> Result<(), String> {
-    let db = Database::open(a.dir.join(FILE)).map_err(|e| format!("open: {e}"))?;
+    let db = Database::open_with(
+        a.dir.join(FILE),
+        Options::default().with_durability(a.durability),
+    )
+    .map_err(|e| format!("open: {e}"))?;
     let mut acks = OpenOptions::new()
         .create(true)
         .append(true)
@@ -520,12 +527,41 @@ pub fn setup(path: &Path) -> Result<(String, String, i64), String> {
 /// commit, `expect` the last commit a named point must leave, and `sweep` checks every token
 /// ever written instead of those taken out since the last check. Returns the last commit
 /// present, and advances `model` to it.
+///
+/// No acknowledged commit may be missing (I2): the promise of `Strict` after any fault, and of
+/// both classes after a process crash. After a power cut under `Relaxed` use [`check_relaxed`].
 pub fn check(
     path: &Path,
     model: &mut Model,
     acked: i64,
     expect: Option<i64>,
     sweep: bool,
+) -> Result<i64, String> {
+    check_with(path, model, acked, expect, sweep, 0)
+}
+
+/// [`check`] for a file after a power cut that was opened `Relaxed`: the newest commits since
+/// the last sync of the log may be missing, at most `may_lose` of the acknowledged ones. Every
+/// other invariant holds as in `check`: the file passes `integrity_check`, the commits present
+/// are a prefix, none that an earlier check saw is gone, no transaction is partly present, and
+/// the indexes agree with the rows.
+pub fn check_relaxed(
+    path: &Path,
+    model: &mut Model,
+    acked: i64,
+    sweep: bool,
+    may_lose: i64,
+) -> Result<i64, String> {
+    check_with(path, model, acked, None, sweep, may_lose)
+}
+
+fn check_with(
+    path: &Path,
+    model: &mut Model,
+    acked: i64,
+    expect: Option<i64>,
+    sweep: bool,
+    may_lose: i64,
 ) -> Result<i64, String> {
     let db = Database::open(path).map_err(|e| format!("reopen: {e}"))?;
     let q = |sql: &str, p: &[Value]| db.query(sql, p).map_err(|e| format!("{sql}: {e}"));
@@ -551,7 +587,7 @@ pub fn check(
             "I3: the ledger has {count} commits from {min} to {max}, not a prefix"
         ));
     }
-    if max < acked {
+    if max + may_lose < acked {
         return Err(format!(
             "I2: acknowledged commit {acked} is missing; the last commit present is {max}"
         ));
@@ -808,6 +844,9 @@ pub struct Config {
     pub worker: PathBuf,
     /// Check every token ever written after every this many kills, and at the end.
     pub sweep_every: usize,
+    /// The class the workers open the file with; a process kill must lose no acknowledged
+    /// commit in either.
+    pub durability: Durability,
 }
 
 /// What a run did: kills per class and where each landed, from the worker's markers.
@@ -899,7 +938,8 @@ fn life(c: &Config, class: &str, r: &mut Rng, start: i64) -> Result<Life, String
     cmd.arg("worker")
         .arg("--dir")
         .arg(&c.dir)
-        .args(["--seed", &c.seed.to_string()]);
+        .args(["--seed", &c.seed.to_string()])
+        .args(["--durability", c.durability.name()]);
     let named = NAMED
         .contains(&class)
         .then(|| start + 1 + r.below(12) as i64);

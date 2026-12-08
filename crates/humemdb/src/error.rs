@@ -58,6 +58,21 @@ checksums again";
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Sqlite(rusqlite::Error::SqliteFailure(c, _))
+                if c.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+            {
+                let Error::Sqlite(e) = self else {
+                    unreachable!()
+                };
+                write!(
+                    f,
+                    "SQLite: {e}: the row refers to a row that does not exist, or the row to \
+                     delete or change is still referred to. Write the referenced row first, or \
+                     delete the referring rows first. Foreign keys are enforced (PRAGMA \
+                     foreign_keys = ON) and an existing file with rows that break one still \
+                     opens and reads"
+                )
+            }
             Error::Sqlite(e) => write!(f, "SQLite: {e}"),
             Error::Cypher(e) => write!(f, "Cypher: {e}"),
             Error::Refused { feature, fix } if fix.is_empty() => {

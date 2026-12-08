@@ -157,24 +157,28 @@ pub struct Options {
     /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
     /// [`Database::enable_checksums`].
     pub checksums: bool,
-    /// What a commit promises on a file after a power cut ([`Durability`]); strict by default
-    /// (#17). A database in memory has no file to lose.
+    /// What a commit promises on a file after a power cut ([`Durability`]); relaxed by default
+    /// (#434). A database in memory has no file to lose.
     pub durability: Durability,
 }
 
 /// What a commit promises about a power cut or an operating system crash, the two classes of
 /// MMDBBench (#17). A process crash loses no acknowledged commit in either class: the write-ahead
-/// log is in the operating system's cache by then. A reader sees the same rows in both.
+/// log is in the operating system's cache by then. A file is never corrupt by a power cut in
+/// either class. A reader sees the same rows in both. The default is relaxed (#434), what
+/// established SQLite users set for a file in WAL mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Durability {
     /// `synchronous=FULL`, and `fullfsync=ON` on macOS: a commit returns after the log is on the
     /// device, so nothing acknowledged is lost as far as the device honours the sync. About 1
-    /// sync per commit; the median commit took 0.2 to 0.3 ms on a runner disk (#17).
-    #[default]
+    /// sync per commit; the median commit took 0.2 to 0.3 ms on a runner disk (#17). An explicit
+    /// setting.
     Strict,
-    /// `synchronous=NORMAL`: the log is synced at a checkpoint and not at each commit, so a power
-    /// cut may lose the newest commits, and the file is never corrupt by it. The median commit
-    /// took 0.011 ms on the same disk (#17).
+    /// `synchronous=NORMAL`, the default: the log is synced at a checkpoint and not at each
+    /// commit, so a power cut or an operating system crash may lose the commits since the last
+    /// sync of the log, and the file is never corrupt by it. A process crash loses nothing. The
+    /// median commit took 0.011 ms on the same disk (#17).
+    #[default]
     Relaxed,
 }
 
@@ -208,7 +212,7 @@ impl Default for Options {
             progress: None,
             search_scan_up_to: humemdb_cypher::Options::default().search_scan_up_to,
             checksums: true,
-            durability: Durability::Strict,
+            durability: Durability::Relaxed,
         }
     }
 }
@@ -1412,6 +1416,12 @@ fn open_sqlite(
         // set on every connection, since SQLite keeps it per connection and its own default
         // depends on how it was built
         conn.execute_batch(durability.pragmas())?;
+        // The settings of other SQLite users in WAL mode (`docs/research/concurrency-and-durability.md`,
+        // "Defaults of other SQLite users"): the log file is cut back to 64 MiB after a
+        // checkpoint, and a page cache of 32 MiB per connection (SQLite's own is 2 MiB). Neither
+        // changes an answer. Memory-mapped reads stay off: the checksum VFS refuses them anyway
+        // (`cksmFetch`), and an I/O error under mmap is a signal that ends the process.
+        conn.execute_batch("PRAGMA journal_size_limit = 67108864; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0")?;
     }
     Ok(conn)
 }

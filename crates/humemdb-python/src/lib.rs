@@ -1024,8 +1024,8 @@ fn connect(
             "strict" => Ok(Durability::Strict),
             "relaxed" => Ok(Durability::Relaxed),
             other => Err(ProgrammingError::new_err(format!(
-                "durability={other:?}: write \"strict\" (the default: a commit returns after the log is on \
-                 the device) or \"relaxed\" (a power cut may lose the newest commits)"
+                "durability={other:?}: write \"relaxed\" (the default: a power cut may lose the newest commits) or \"strict\" (a \
+                 commit returns after the log is on the device)"
             ))),
         })
         .transpose()?;

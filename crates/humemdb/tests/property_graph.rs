@@ -1,0 +1,254 @@
+//! `CREATE PROPERTY GRAPH` and `DROP PROPERTY GRAPH` are the mapping override (#444): parsed by
+//! HumemDB, stored in the record table of the database, applied on top of the inferred mapping
+//! for every connection, and readable back as the same DDL.
+
+use humemdb::{Database, Error, Value};
+
+const TABLES: &str = "
+CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, city_id INTEGER REFERENCES city(id));
+CREATE TABLE knows(src INTEGER REFERENCES person(id), dst INTEGER REFERENCES person(id), since INTEGER,
+                   PRIMARY KEY (src, dst));
+CREATE TABLE note(id INTEGER PRIMARY KEY, day TEXT, body TEXT);
+INSERT INTO city VALUES (1, 'Delft');
+INSERT INTO person VALUES (1, 'Ada', 1), (2, 'Grace', NULL);
+INSERT INTO knows VALUES (1, 2, 2020);
+INSERT INTO note VALUES (1, '2026-01-31', 'hello');
+";
+
+fn database() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(TABLES).unwrap();
+    db
+}
+
+fn names(db: &Database, query: &str) -> Vec<Value> {
+    db.cypher(query, &[])
+        .unwrap()
+        .to_values()
+        .into_iter()
+        .map(|mut r| r.remove(0))
+        .collect()
+}
+
+fn misuse(e: Error) -> String {
+    match e {
+        Error::Misuse(m) => m,
+        other => panic!("not a misuse: {other}"),
+    }
+}
+
+const RENAME: &str = "CREATE PROPERTY GRAPH g
+    VERTEX TABLES (person PROPERTIES (id, name AS full_name) LABEL Person)
+    EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS)";
+
+#[test]
+fn the_graph_overrides_the_tables_it_names_and_inference_keeps_the_rest() {
+    let db = database();
+    // inferred: the label is the table's name
+    assert_eq!(
+        names(&db, "MATCH (p:person) RETURN p.name AS n ORDER BY n").len(),
+        2
+    );
+    db.execute(RENAME, &[]).unwrap();
+    let got = names(
+        &db,
+        "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.full_name AS a, b.full_name AS b",
+    );
+    assert_eq!(got, [Value::Text("Ada".into())]);
+    // the old names match nothing, and a table the graph does not name keeps its inferred mapping
+    assert!(names(&db, "MATCH (p:person) RETURN p.name AS n").is_empty());
+    assert_eq!(names(&db, "MATCH (c:city) RETURN c.name AS n").len(), 1);
+    // person's own foreign key to city stays, since the graph names no edge table on person
+    assert_eq!(
+        names(&db, "MATCH (p:Person)-[:city]->(c:city) RETURN c.name AS n").len(),
+        1
+    );
+}
+
+#[test]
+fn the_mapping_reads_back_as_ddl_that_makes_it() {
+    let db = database();
+    let inferred = db.property_graph().unwrap();
+    assert!(
+        inferred.starts_with("CREATE PROPERTY GRAPH inferred"),
+        "{inferred}"
+    );
+    assert!(inferred.contains("knows"), "{inferred}");
+    db.execute(RENAME, &[]).unwrap();
+    let now = db.property_graph().unwrap();
+    assert!(now.starts_with("CREATE PROPERTY GRAPH g"), "{now}");
+    assert!(now.contains("name AS full_name"), "{now}");
+    // run back, it gives the same mapping and the same read back
+    db.execute("DROP PROPERTY GRAPH g", &[]).unwrap();
+    db.execute(&now, &[]).unwrap();
+    assert_eq!(db.property_graph().unwrap(), now);
+    // the inferred one runs back as well
+    db.execute("DROP PROPERTY GRAPH g", &[]).unwrap();
+    let again = db.property_graph().unwrap();
+    assert_eq!(again, inferred);
+    db.execute(&inferred, &[]).unwrap();
+    assert_eq!(db.property_graph().unwrap(), inferred);
+}
+
+#[test]
+fn drop_returns_to_inference_and_a_second_graph_is_refused_with_the_fix() {
+    let db = database();
+    db.execute(RENAME, &[]).unwrap();
+    let e = misuse(db.execute(RENAME, &[]).unwrap_err());
+    assert!(
+        e.contains("DROP PROPERTY GRAPH g") && e.contains("CREATE OR REPLACE"),
+        "{e}"
+    );
+    let e = misuse(
+        db.execute("CREATE PROPERTY GRAPH h VERTEX TABLES (city)", &[])
+            .unwrap_err(),
+    );
+    assert!(
+        e.contains("one graph") && e.contains("DROP PROPERTY GRAPH g"),
+        "{e}"
+    );
+    // IF NOT EXISTS and OR REPLACE
+    db.execute(
+        &RENAME.replace(
+            "CREATE PROPERTY GRAPH g",
+            "CREATE PROPERTY GRAPH IF NOT EXISTS g",
+        ),
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE OR REPLACE PROPERTY GRAPH h VERTEX TABLES (city LABEL Town)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(names(&db, "MATCH (c:Town) RETURN c.name AS n").len(), 1);
+    assert!(names(&db, "MATCH (p:Person) RETURN p.name AS n").is_empty());
+    let e = misuse(db.execute("DROP PROPERTY GRAPH g", &[]).unwrap_err());
+    assert!(e.contains("the database has h"), "{e}");
+    db.execute("DROP PROPERTY GRAPH h", &[]).unwrap();
+    let e = misuse(db.execute("DROP PROPERTY GRAPH h", &[]).unwrap_err());
+    assert!(
+        e.contains("nothing to drop") && e.contains("inferred"),
+        "{e}"
+    );
+    db.execute("DROP PROPERTY GRAPH IF EXISTS h", &[]).unwrap();
+    // inference again
+    assert_eq!(names(&db, "MATCH (p:person) RETURN p.name AS n").len(), 2);
+}
+
+#[test]
+fn a_statement_that_does_not_fit_the_tables_stores_nothing() {
+    let db = database();
+    let e = misuse(
+        db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (nope)", &[])
+            .unwrap_err(),
+    );
+    assert!(
+        e.contains("the table nope does not exist") && e.contains("person"),
+        "{e}"
+    );
+    let e = misuse(
+        db.execute(
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (person DYNAMIC LABEL (name))",
+            &[],
+        )
+        .unwrap_err(),
+    );
+    assert!(e.contains("DYNAMIC LABEL") && e.contains("#444"), "{e}");
+    let e = misuse(
+        db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES person", &[])
+            .unwrap_err(),
+    );
+    assert!(
+        e.contains("expected `(`") && e.contains("the form is CREATE PROPERTY GRAPH"),
+        "{e}"
+    );
+    // nothing was stored, so the mapping is the inferred one
+    assert!(
+        db.property_graph()
+            .unwrap()
+            .starts_with("CREATE PROPERTY GRAPH inferred")
+    );
+    assert_eq!(names(&db, "MATCH (p:person) RETURN p.name AS n").len(), 2);
+}
+
+#[test]
+fn a_cast_types_a_column_and_a_batch_and_a_block_run_the_statement() {
+    let db = database();
+    db.execute_batch(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (note PROPERTIES (id, CAST(day AS DATE) AS day, body) LABEL Note);
+         CREATE INDEX note_day ON note(day);",
+    )
+    .unwrap();
+    let rows = db.cypher("MATCH (n:Note) RETURN n.day AS d", &[]).unwrap();
+    assert_eq!(rows.types()[0], humemdb::Type::Date);
+    assert!(
+        db.property_graph()
+            .unwrap()
+            .contains("CAST(day AS DATE) AS day")
+    );
+    // inside a block, and rolled back with it
+    let rolled = db.transaction(|tx| {
+        tx.execute("DROP PROPERTY GRAPH g", &[])?;
+        assert!(
+            tx.property_graph()?
+                .starts_with("CREATE PROPERTY GRAPH inferred")
+        );
+        Err::<(), _>(Error::Rollback("undo".into()))
+    });
+    assert!(rolled.is_err());
+    assert!(
+        db.property_graph()
+            .unwrap()
+            .starts_with("CREATE PROPERTY GRAPH g")
+    );
+    db.transaction(|tx| {
+        tx.execute("DROP PROPERTY GRAPH g", &[])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        db.property_graph()
+            .unwrap()
+            .starts_with("CREATE PROPERTY GRAPH inferred")
+    );
+}
+
+#[test]
+fn the_graph_lives_in_the_file_and_every_connection_sees_it() {
+    let dir = std::env::temp_dir().join(format!("humemdb-pg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db.sqlite");
+    {
+        let db = Database::open(&path).unwrap();
+        db.execute_batch(TABLES).unwrap();
+        // warm a read connection first: a change must reach it
+        assert_eq!(names(&db, "MATCH (p:person) RETURN p.name AS n").len(), 2);
+        db.execute(RENAME, &[]).unwrap();
+        assert_eq!(
+            names(&db, "MATCH (p:Person) RETURN p.full_name AS n").len(),
+            2
+        );
+    }
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        names(&db, "MATCH (p:Person) RETURN p.full_name AS n").len(),
+        2
+    );
+    // a table the graph names is gone: the statement says what to do
+    db.execute("ALTER TABLE knows RENAME TO met", &[]).unwrap();
+    let e = db
+        .cypher("MATCH (p:Person) RETURN p.full_name AS n", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("no longer fits") && e.contains("DROP PROPERTY GRAPH g"),
+        "{e}"
+    );
+    db.execute("DROP PROPERTY GRAPH g", &[]).unwrap();
+    assert_eq!(names(&db, "MATCH (p:person) RETURN p.name AS n").len(), 2);
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

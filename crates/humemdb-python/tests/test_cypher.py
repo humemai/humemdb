@@ -80,21 +80,16 @@ def test_errors_and_notices(people):
     assert len(result) == 0 and "Nope" in result.notices[0]
 
 
-EVENTS = {
-    "nodes": [
-        {
-            "table": "event",
-            "labels": ["Event"],
-            "key": ["id"],
-            "properties": {"name": "string", "day": "date", "at": "datetime"},
-        }
-    ]
-}
+EVENTS = """
+CREATE PROPERTY GRAPH g VERTEX TABLES (
+    event LABEL Event PROPERTIES (name, CAST(day AS DATE) AS day, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at)
+)
+"""
 
 
 @pytest.fixture
 def events():
-    conn = humemdb.connect(":memory:", mapping=EVENTS)
+    conn = humemdb.connect(":memory:")
     conn.executescript(
         """
         CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, day TEXT, at TEXT);
@@ -102,6 +97,7 @@ def events():
                                  (2, 'review', '2026-02-01', '2026-02-01T09:00:00+00:00');
         """
     )
+    conn.execute(EVENTS)
     # the indexes that comparing the two columns asks for
     run_the_named_sql(conn, "MATCH (e:Event) WHERE e.day = e.day AND e.at = e.at RETURN e.id")
     yield conn
@@ -169,32 +165,32 @@ def test_a_datetime_finer_than_a_microsecond_is_refused(events):
         events.cypher("RETURN $t AS t", t=Fine(2026, 1, 1))
 
 
-def node(table, label, **properties):
-    return {"table": table, "labels": [label], "key": ["id"], "properties": {"id": "string", **properties}}
-
-
-def end(table, column, **more):
-    return {"table": table, "columns": [column], **more}
-
-
 # neither table declares a foreign key, so nothing of this graph can be inferred
-GRAPH = {
-    "nodes": [node("person", "Person", name="string", city="string"), node("town", "City", name="string")],
-    "relationships": [
-        {"type": "KNOWS", "table": "knows", "key": ["src", "dst"], "from": end("person", "src"),
-         "to": end("person", "dst"), "properties": {"since": "integer"}},
-        # a foreign key of a node table: from the person to the city
-        {"type": "LIVES_IN", "table": "person", "to": end("town", "city")},
-        # an end that references a column other than the key
-        {"type": "VISITED", "table": "visit", "key": ["who", "place"], "from": end("person", "who"),
-         "to": end("town", "place", referenced=["name"])},
-    ],
-}
+GRAPH = """
+CREATE PROPERTY GRAPH g
+VERTEX TABLES (
+    person LABEL Person PROPERTIES (id, name, city),
+    town LABEL City PROPERTIES (id, name)
+)
+EDGE TABLES (
+    knows KEY (src, dst)
+        SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id)
+        LABEL KNOWS PROPERTIES (since),
+    -- a foreign key of a node table: from the person to the city
+    person AS lives_in
+        SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (city) REFERENCES town (id)
+        LABEL LIVES_IN NO PROPERTIES,
+    -- an end that references a column other than the key
+    visit KEY (who, place)
+        SOURCE KEY (who) REFERENCES person (id) DESTINATION KEY (place) REFERENCES town (name)
+        LABEL VISITED NO PROPERTIES
+)
+"""
 
 
 @pytest.fixture
 def graph():
-    conn = humemdb.connect(":memory:", mapping=GRAPH)
+    conn = humemdb.connect(":memory:")
     conn.executescript(
         """
         CREATE TABLE town(id TEXT PRIMARY KEY, name TEXT UNIQUE);
@@ -207,6 +203,7 @@ def graph():
         INSERT INTO visit VALUES ('p1', 'Leiden');
         """
     )
+    conn.execute(GRAPH)
     yield conn
     conn.close()
 
@@ -230,54 +227,92 @@ def graph():
           ["Cyn", None, None]]),
     ],
 )
-def test_declared_relationships_match(graph, query, rows):
+def test_property_graph_relationships_match(graph, query, rows):
     result = graph.cypher(query)
     assert result.notices == []
     assert sorted((list(r.values()) for r in result), key=repr) == sorted(rows, key=repr)
 
 
-def test_a_declared_mapping_with_relationships_names_one_database(tmp_path):
+def test_a_property_graph_is_stored_in_the_file(tmp_path):
     path = tmp_path / "graph.db"
-    first = humemdb.connect(path, mapping=GRAPH)
-    humemdb.connect(path, mapping=GRAPH).close()
-    with pytest.raises(humemdb.Error):
-        humemdb.connect(path, mapping={"nodes": GRAPH["nodes"]})
+    first = humemdb.connect(path)
+    first.executescript(
+        """
+        CREATE TABLE town(id TEXT PRIMARY KEY, name TEXT UNIQUE);
+        CREATE TABLE person(id TEXT PRIMARY KEY, name TEXT, city TEXT);
+        INSERT INTO town VALUES ('c1', 'Delft');
+        INSERT INTO person VALUES ('p1', 'Ada', 'c1');
+        """
+    )
+    first.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Human, town LABEL City)")
     first.close()
+    # a later connection, and a read back that runs again
+    second = humemdb.connect(path)
+    assert second.cypher("MATCH (h:Human) RETURN h.name AS n").data() == [{"n": "Ada"}]
+    text = second.property_graph()
+    assert text.startswith("CREATE PROPERTY GRAPH g") and "LABEL Human" in text
+    second.execute("DROP PROPERTY GRAPH g")
+    assert second.cypher("MATCH (h:person) RETURN h.name AS n").data() == [{"n": "Ada"}]
+    second.execute(text)
+    assert second.property_graph() == text
+    second.close()
 
 
-KNOWS = GRAPH["relationships"][0]
+def test_a_property_graph_in_a_script_and_in_a_block():
+    conn = humemdb.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+        INSERT INTO person VALUES (1, 'Ada');
+        CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Human);
+        """
+    )
+    assert conn.cypher("MATCH (h:Human) RETURN h.name AS n").data() == [{"n": "Ada"}]
+    with pytest.raises(RuntimeError):
+        with conn:
+            conn.execute("DROP PROPERTY GRAPH g")
+            raise RuntimeError("undo")
+    assert conn.cypher("MATCH (h:Human) RETURN h.name AS n").data() == [{"n": "Ada"}]
+    conn.close()
 
 
 @pytest.mark.parametrize(
-    "relationship, says",
+    "statement, says",
     [
-        ({}, 'has no "type"'),
-        ({k: v for k, v in KNOWS.items() if k != "key"}, "give both"),
-        ({k: v for k, v in KNOWS.items() if k != "from"}, "give both"),
-        ({k: v for k, v in KNOWS.items() if k != "to"}, 'has no "to"'),
-        ({**KNOWS, "key": []}, "is empty"),
-        ({**KNOWS, "propertys": {}}, 'unknown key "propertys"'),
-        ({**KNOWS, "to": end("nobody", "dst")}, "not a node table"),
-        ({**KNOWS, "to": end("person", "dst", reference=["id"])}, 'unknown key "reference"'),
-        ({**KNOWS, "to": {"table": "person", "columns": ["src", "dst"]}}, "has 2 columns for the 1"),
-        ({**KNOWS, "properties": {"since": "point"}}, "unknown type"),
-        # a foreign key whose table is no node table
-        ({"type": "KNOWS", "table": "knows", "to": end("person", "dst")}, "not a node table"),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (nobody)", "the table nobody does not exist"),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (nope))", "has no column nope"),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (log)", "add KEY"),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (knows)", "needs `SOURCE` and `DESTINATION`"),
+        (
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (knows KEY (src, dst) "
+            "SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES nobody (id))",
+            "not a vertex table",
+        ),
+        (
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (knows KEY (src, dst) "
+            "SOURCE KEY (src, dst) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id))",
+            "KEY columns for 1 REFERENCES",
+        ),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (CAST(name AS money) AS name))", "not a property type"),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person DYNAMIC PROPERTIES (name))", "DYNAMIC PROPERTIES"),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES person", "expected `\\(`"),
+        ("DROP PROPERTY GRAPH g", "nothing to drop"),
     ],
 )
-def test_a_declared_relationship_is_checked(relationship, says):
+def test_a_wrong_property_graph_is_refused_with_the_fix(statement, says):
+    conn = humemdb.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE knows(src INTEGER, dst INTEGER);
+        CREATE TABLE log(line TEXT);
+        """
+    )
     with pytest.raises(humemdb.ProgrammingError, match=says):
-        humemdb.connect(":memory:", mapping={"nodes": GRAPH["nodes"], "relationships": [relationship]})
-
-
-def test_a_declared_mapping_is_checked():
-    with pytest.raises(humemdb.ProgrammingError, match="unknown key"):
-        humemdb.connect(":memory:", mapping={"nodes": [], "edges": []})
-    with pytest.raises(humemdb.ProgrammingError, match="unknown type"):
-        humemdb.connect(
-            ":memory:",
-            mapping={"nodes": [{"table": "t", "labels": ["T"], "key": ["id"], "properties": {"x": "point"}}]},
-        )
+        conn.execute(statement)
+    # nothing was stored
+    assert conn.property_graph().startswith("CREATE PROPERTY GRAPH inferred")
+    conn.close()
 
 
 UTC = datetime.timezone.utc
@@ -298,8 +333,9 @@ UTC = datetime.timezone.utc
     ],
 )
 def test_another_stored_form_is_refused_until_the_named_sql_rewrites_it(stored):
-    conn = humemdb.connect(":memory:", mapping=EVENTS)
+    conn = humemdb.connect(":memory:")
     conn.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, day TEXT, at TEXT)")
+    conn.execute(EVENTS)
     conn.execute("INSERT INTO event(id, name, at) VALUES (1, 'launch', ?)", (stored,))
     at = datetime.datetime(2026, 1, 1, 9, 30, tzinfo=UTC)
     query = "MATCH (e:Event) WHERE e.at = $t RETURN e.name AS n"
@@ -348,9 +384,9 @@ def test_datetime_parameters_compare_as_cypher_does(events):
 
 
 def test_a_localdatetime_property_takes_naive_datetimes():
-    mapping = {"nodes": [{"table": "n", "labels": ["N"], "key": ["id"], "properties": {"at": "localdatetime"}}]}
-    conn = humemdb.connect(":memory:", mapping=mapping)
+    conn = humemdb.connect(":memory:")
     conn.execute("CREATE TABLE n(id INTEGER PRIMARY KEY, at TEXT)")
+    conn.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (n LABEL N PROPERTIES (CAST(at AS TIMESTAMP) AS at))")
     conn.execute("INSERT INTO n VALUES (1, '2026-01-01 09:30:00'), (2, '2026-01-01T10:00:00.500')")
     at = datetime.datetime(2026, 1, 1, 9, 30)
     result, ran = run_the_named_sql(
@@ -394,26 +430,26 @@ def test_a_write_names_the_defaults_it_takes(mem):
     assert result.notices and "kind" in result.notices[0] and "default" in result.notices[0]
 
 
-KNOWLEDGE = {
-    "nodes": [
-        {"table": "person", "labels": ["Person"], "key": ["id"],
-         "properties": {"id": "integer", "name": "string", "met": "datetime"}},
-        {"table": "town", "labels": ["Town"], "key": ["id"],
-         "properties": {"id": "integer", "name": "string"}},
-    ],
-    "relationships": [
-        {"type": "KNOWS", "table": "knows", "key": ["src", "dst"],
-         "from": {"table": "person", "columns": ["src"]},
-         "to": {"table": "person", "columns": ["dst"]},
-         "properties": {"since": "integer"}},
-        {"type": "LIVES_IN", "table": "person", "to": {"table": "town", "columns": ["town_id"]}},
-    ],
-}
+KNOWLEDGE = """
+CREATE PROPERTY GRAPH g
+VERTEX TABLES (
+    person LABEL Person PROPERTIES (id, name, CAST(met AS TIMESTAMP WITH TIME ZONE) AS met),
+    town LABEL Town PROPERTIES (id, name)
+)
+EDGE TABLES (
+    knows KEY (src, dst)
+        SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id)
+        LABEL KNOWS PROPERTIES (since),
+    person AS lives_in
+        SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (town_id) REFERENCES town (id)
+        LABEL LIVES_IN NO PROPERTIES
+)
+"""
 
 
 @pytest.fixture
 def knowledge():
-    graph = humemdb.connect(":memory:", mapping=KNOWLEDGE)
+    graph = humemdb.connect(":memory:")
     graph.executescript(
         """
         CREATE TABLE town(id INTEGER PRIMARY KEY, name TEXT);
@@ -425,11 +461,12 @@ def knowledge():
         INSERT INTO person VALUES (1, 'Ada', NULL, NULL), (2, 'Grace', NULL, NULL);
         """
     )
+    graph.execute(KNOWLEDGE)
     yield graph
     graph.close()
 
 
-def test_relationships_of_a_declared_mapping_are_written(knowledge):
+def test_relationships_of_a_property_graph_are_written(knowledge):
     made = knowledge.cypher(
         "MATCH (a:Person {name: 'Ada'}), (b:Person {name: 'Grace'}), (t:Town {name: 'Delft'}) "
         "CREATE (a)-[:KNOWS {since: 2020}]->(b) CREATE (b)-[:LIVES_IN]->(t)"

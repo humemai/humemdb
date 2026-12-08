@@ -63,7 +63,6 @@ def connect(
     *,
     readers: int | None = None,
     cache_entries: int | None = None,
-    mapping: Mapping[str, Any] | None = None,
     durability: Literal["strict", "relaxed"] | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:".
@@ -73,17 +72,13 @@ def connect(
     programs kept (256), `durability` what a commit promises for a file after a power cut:
     "relaxed" (the default: WAL with synchronous=NORMAL; a power cut or an operating system crash
     may lose the newest commits, never corrupts the file; a process crash loses none) or "strict"
-    (synchronous=FULL; the log is on the device when the commit returns), and `mapping` declares node and relationship sources in place of the
-    inferred mapping (unstable): {"nodes": [{"table": "event", "labels": ["Event"],
-    "key": ["id"], "properties": {"name": "string", "day": "date", "at": "datetime"}}],
-    "relationships": [{"type": "FOLLOWS", "table": "follows", "key": ["src", "dst"],
-    "from": {"table": "event", "columns": ["src"]},
-    "to": {"table": "event", "columns": ["dst"]}}]}. A relationship with "type", "table", and
-    "to" only is a foreign key of the node table "table". An end may name the node columns it
-    references in "referenced" (the node's key when left out). A
-    "date", "datetime", or "localdatetime" column holds one standard text form; a statement
-    that compares it is refused until the SQL its message names has run (README, "Dates and
-    datetimes").
+    (synchronous=FULL; the log is on the device when the commit returns).
+
+    The graph mapping is inferred from the tables; override it per table with the standard SQL/PGQ
+    statement `conn.execute("CREATE PROPERTY GRAPH ...")`, and read it back with
+    `Connection.property_graph()` (docs, "Tables as a graph"). A "date", "datetime", or
+    "localdatetime" column holds one standard text form; a statement that compares it is refused
+    until the SQL its message names has run (docs, "Dates and datetimes").
     """
 
 class Connection:
@@ -98,6 +93,10 @@ class Connection:
         of the statements before it, unless it controls transactions itself (BEGIN, COMMIT,
         SAVEPOINT) or has a VACUUM, PRAGMA, or ATTACH, which end the transaction first. Inside a
         block, a script with a transaction statement raises ProgrammingError."""
+    def property_graph(self) -> str:
+        """The graph mapping now in force as one `CREATE PROPERTY GRAPH` statement: inferred from
+        the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text back
+        to pin it; `DROP PROPERTY GRAPH name` returns to inference."""
     def commit(self) -> None:
         """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
     def rollback(self) -> None:

@@ -84,28 +84,20 @@ def test_a_cursor_streams_the_rows_not_fetched_yet(typed, pa):
     assert pa.table(typed.execute("DELETE FROM t WHERE 0")).num_columns == 0
 
 
-EVENTS = {
-    "nodes": [
-        {
-            "table": "event",
-            "labels": ["Event"],
-            "key": ["id"],
-            "properties": {
-                "name": "string",
-                "size": "integer",
-                "score": "float",
-                "day": "date",
-                "at": "datetime",
-                "local": "localdatetime",
-            },
-        }
-    ]
-}
+EVENTS = """
+CREATE PROPERTY GRAPH g VERTEX TABLES (
+    event LABEL Event PROPERTIES (
+        name, size, score, CAST(day AS DATE) AS day,
+        CAST(at AS TIMESTAMP WITH TIME ZONE) AS at,
+        CAST(local AS TIMESTAMP) AS local
+    )
+)
+"""
 
 
 @pytest.fixture
 def events():
-    conn = humemdb.connect(":memory:", mapping=EVENTS)
+    conn = humemdb.connect(":memory:")
     conn.executescript(
         """
         CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, size INTEGER, score REAL,
@@ -115,6 +107,7 @@ def events():
             (2, 'review', NULL, 2, '2026-02-01', '2026-02-01T09:00:00+00:00', NULL);
         """
     )
+    conn.execute(EVENTS)
     # a statement that groups by the temporal columns asks for their indexes first
     for _ in range(3):
         try:

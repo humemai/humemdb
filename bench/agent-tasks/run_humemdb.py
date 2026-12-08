@@ -1,7 +1,7 @@
 """Runs model-written statements through the installed HumemDB package and records the answers.
 
 Each task and run gets a new database file in a process of its own: the tables of the schema as
-prompt.py shows them, the data, the declared mapping, and the search indexes. The statements of the
+prompt.py shows them, the data, the declared graph, and the search indexes. The statements of the
 reply run in one transaction. This script reads schema.json, fixtures.json, tasks.jsonl, and the
 statements file. It never opens the answers, and it judges nothing: score.py does.
 
@@ -29,7 +29,7 @@ import score
 # Longest time for one reply, set-up included. A reply that takes longer is an error of the reply.
 TIMEOUT_SECONDS = 60
 COLUMN_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT", "vector4": "TEXT"}
-PROPERTY_TYPES = {"text": "string", "integer": "integer", "datetime": "datetime", "vector4": "json"}
+CAST_TYPES = {"datetime": "TIMESTAMP WITH TIME ZONE", "vector4": "JSON"}
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
@@ -38,24 +38,31 @@ def load_inputs():
     return common.load_json("schema.json"), common.load_fixtures(), tasks
 
 
-def declared_mapping(spec):
-    """The schema as a mapping that the Python package takes: its node and relationship tables."""
+def declared_graph(spec):
+    """The schema as the `CREATE PROPERTY GRAPH` statement that HumemDB takes: its node and
+    relationship tables, with the column types that SQL does not say (datetimes and lists)."""
+    def quote(name):
+        return '"' + name.replace('"', '""') + '"'
+
     def properties(columns):
-        return {c: PROPERTY_TYPES[t] for c, t in columns.items()}
+        if not columns:
+            return "NO PROPERTIES"
+        items = [f"CAST({quote(c)} AS {CAST_TYPES[t]}) AS {quote(c)}" if t in CAST_TYPES else quote(c)
+                 for c, t in columns.items()]
+        return "PROPERTIES (" + ", ".join(items) + ")"
 
     def end(label, column):
-        return {"table": spec["nodes"][label]["table"], "columns": [column]}
+        return f"KEY ({quote(column)}) REFERENCES {quote(spec['nodes'][label]['table'])} (id)"
 
-    return {
-        "nodes": [{"table": n["table"], "labels": [label], "key": ["id"], "properties": properties(n["columns"])}
-                  for label, n in spec["nodes"].items()],
-        # a relationship table is keyed by its unique key, the same as its PRIMARY KEY
-        "relationships": [{"type": kind, "table": r["table"],
-                           "key": common.relationship_key(r),
-                           "from": end(r["from"], "src"), "to": end(r["to"], "dst"),
-                           "properties": properties(r["columns"])}
-                          for kind, r in spec["relationships"].items()],
-    }
+    nodes = [f"{quote(n['table'])} KEY (id) LABEL {quote(label)} {properties(n['columns'])}"
+             for label, n in spec["nodes"].items()]
+    # a relationship table is keyed by its unique key, the same as its PRIMARY KEY
+    edges = [f"{quote(r['table'])} KEY ({', '.join(quote(c) for c in common.relationship_key(r))}) "
+             f"SOURCE {end(r['from'], 'src')} DESTINATION {end(r['to'], 'dst')} "
+             f"LABEL {quote(kind)} {properties(r['columns'])}"
+             for kind, r in spec["relationships"].items()]
+    return ("CREATE PROPERTY GRAPH g VERTEX TABLES (" + ", ".join(nodes) + ") EDGE TABLES ("
+            + ", ".join(edges) + ")")
 
 
 def create_tables(conn, spec, fixture):
@@ -115,8 +122,9 @@ def create_indexes(conn, spec):
 
 def setup(path, spec, fixture):
     """A new database file for one task. Returns the connection and the refused indexes."""
-    conn = humemdb.connect(path, mapping=declared_mapping(spec))
+    conn = humemdb.connect(path)
     create_tables(conn, spec, fixture)
+    conn.execute(declared_graph(spec))
     gaps = create_indexes(conn, spec)
     for label, n in spec["nodes"].items():
         for column, kind in n["columns"].items():

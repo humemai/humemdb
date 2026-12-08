@@ -147,14 +147,25 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
         "restore failed: {}",
         String::from_utf8_lossy(&st.stderr)
     );
-    // every commit is in the restored file: the statement fails when the count is not COMMITS
+    // every commit is in the restored file, and so is its state: the statement fails when the
+    // ledger, the documents, or the balances differ from the workload's model after COMMITS
+    let want = model(COMMITS);
+    let balances = want
+        .balances
+        .iter()
+        .map(|b| b.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     outside(
         &r,
         &format!(
-            "SELECT load_extension('no-such-library') WHERE (SELECT count(*) FROM ledger) <> {COMMITS};"
+            "SELECT load_extension('no-such-library') WHERE (SELECT count(*) FROM ledger) <> {COMMITS} \
+             OR (SELECT count(*) FROM doc) <> {} \
+             OR (SELECT group_concat(balance) FROM (SELECT balance FROM acct ORDER BY id)) <> '{balances}';",
+            want.docs.len()
         ),
     )
-    .expect("the restored file holds every commit");
+    .expect("the restored file holds every commit and its state");
     // HumemDB refuses it by name (humemdb#472)
     match Database::open(&restored) {
         Ok(_) => {

@@ -581,8 +581,9 @@ impl Assigned {
             None => format!("h.{h}"),
             Some(o) => {
                 let b = base.map_or_else(|| format!("coalesce(w.{c}, '{{}}')"), str::to_owned);
+                // the base is named once (`j`), so a chain of keys grows linearly
                 format!(
-                    "CASE WHEN h.{h} IS NULL THEN json_remove({b}, {p}) ELSE json_set({b}, {p}, {v}) END",
+                    "(SELECT CASE WHEN h.{h} IS NULL THEN json_remove(j, {p}) ELSE json_set(j, {p}, {v}) END FROM (SELECT {b} AS j))",
                     p = text(&o.path),
                     v = o.value
                 )
@@ -1139,6 +1140,15 @@ impl<'a> Typer<'a> {
             VarKind::Value(_) => return None,
         };
         let Some(&first) = types.first() else {
+            // a key of the JSON column of a `DYNAMIC PROPERTIES` table is read as its JSON
+            // type, which a held value does not carry (true would be written as 1): no type
+            if let VarKind::Node { labels } = &self.b.vars[v].kind
+                && labels
+                    .iter()
+                    .any(|&i| self.m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
+            {
+                return None;
+            }
             return Some(Certain::Is(Type::Null));
         };
         if types.iter().all(|&t| t == first) {
@@ -2894,7 +2904,8 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
             )));
         }
         // two rows that write one column of one node or relationship
-        let mut columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // (a key of a JSON column is a column of its own here: two keys do not conflict)
+        let mut columns: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         for (i, item, c) in written {
             let mut inputs = vec![i.to_string()];
             match &c.value {
@@ -2911,7 +2922,13 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
                 }
             }
             columns
-                .entry(c.assigned.column.to_ascii_lowercase())
+                .entry((
+                    c.assigned.column.to_ascii_lowercase(),
+                    c.assigned
+                        .open
+                        .as_ref()
+                        .map_or_else(String::new, |o| o.path.clone()),
+                ))
                 .or_default()
                 .push(format!(
                     "SELECT {} AS k, rowid AS r, {} AS s {}",
@@ -2920,7 +2937,7 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
                     rows_of(item, c)
                 ));
         }
-        for (column, selects) in columns {
+        for ((column, _), selects) in columns {
             out.push(check_step(refusal(
                 written[0].1.update.feature,
                 &format!("two rows of the statement write the column {column} of one row of {table} from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation"),

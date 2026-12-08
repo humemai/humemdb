@@ -688,6 +688,45 @@ fn set_plus_equals_with_unlisted_keys_writes_them_to_the_json_column() {
 }
 
 #[test]
+fn set_plus_equals_chains_many_keys_and_keeps_json_types() {
+    let db = open_database();
+    // twenty unlisted keys in one SET: the SQL grows linearly with the keys, so this is quick
+    let keys: Vec<String> = (0..20).map(|i| format!("k{i}: {i}")).collect();
+    db.cypher(
+        &format!(
+            "MATCH (p:Person {{id: 1}}) SET p += {{{}}}",
+            keys.join(", ")
+        ),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.k19 AS n"),
+        Value::Integer(19)
+    );
+    // two rows that write the same values to different keys of one column do not conflict
+    db.cypher(
+        "UNWIND [1, 1] AS id MATCH (p:Person {id: id}) SET p += {a: 1, b: $m.v}",
+        &[(
+            "m",
+            Value::Map([("v".to_owned(), Value::Integer(2))].into()),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.b AS n"),
+        Value::Integer(2)
+    );
+    // a value read from an unlisted key would lose its JSON type (true would become 1): refused
+    db.cypher("MATCH (p:Person {id: 1}) SET p += {ok: true}", &[])
+        .unwrap();
+    assert!(
+        db.cypher("MATCH (p:Person {id: 1}) SET p += {copy: p.ok}", &[])
+            .is_err()
+    );
+}
+
+#[test]
 fn merge_on_create_and_on_match_set_unlisted_properties() {
     let db = open_database();
     let text = |s: &str| Value::Text(s.into());

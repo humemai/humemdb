@@ -60,6 +60,29 @@ fn outside(d: &Path, sql: &str) -> Result<(), String> {
     }
 }
 
+/// Bounded wait until the replica directory holds a file (the first snapshot), failing when
+/// Litestream exits first or 30 seconds pass, so the workload always runs with replication live.
+fn wait_for_first_snapshot(replica: &Path, child: &mut std::process::Child) {
+    fn has_file(p: &Path) -> bool {
+        std::fs::read_dir(p).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let q = e.path();
+                if q.is_dir() { has_file(&q) } else { true }
+            })
+        })
+    }
+    for _ in 0..300 {
+        if let Some(st) = child.try_wait().unwrap() {
+            panic!("litestream exited before its first snapshot: {st}");
+        }
+        if has_file(replica) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("litestream wrote no snapshot within 30 seconds");
+}
+
 #[test]
 fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     let Some(ls) = binary() else {
@@ -70,7 +93,7 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     let path = d.join(FILE);
     let replica = d.join("replica");
     setup(&path).unwrap();
-    let child = Command::new(&ls)
+    let mut child = Command::new(&ls)
         .arg("replicate")
         .arg(&path)
         .arg(format!("file://{}", replica.display()))
@@ -78,7 +101,7 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start litestream");
-    std::thread::sleep(Duration::from_secs(2)); // its first snapshot
+    wait_for_first_snapshot(&replica, &mut child); // replication runs during the workload
     humemdb_crash::QUIET.store(true, std::sync::atomic::Ordering::Relaxed);
     worker(&WorkerArgs {
         dir: d.clone(),

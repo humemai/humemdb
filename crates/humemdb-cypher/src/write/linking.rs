@@ -24,6 +24,7 @@ const ARGUMENT: &str = "Neo.ClientError.Statement.ArgumentError";
 
 /// One relationship of a `CREATE` that is not written by a node's insert.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // one value for each insert of a statement
 pub enum Link {
     /// A new row of an edge table.
     Row(Insert),
@@ -671,6 +672,8 @@ impl<'a> Writer<'a> {
             }),
             fills: Vec::new(),
             relationships: 0,
+            kind: None,
+            open: None,
         };
         Ok((
             Link::Row(insert),

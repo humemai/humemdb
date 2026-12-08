@@ -261,6 +261,12 @@ pub struct NewNode {
     /// A property that is written as the literal null, or that the mapping does not have and
     /// is written as null, is left out: Neo4j sets neither.
     pub properties: Vec<(usize, Expr)>,
+    /// On a table with `DYNAMIC PROPERTIES`: the properties written that the mapping does not
+    /// list, each with its value. They go into the JSON column, as one key each.
+    pub open: Vec<(String, Expr)>,
+    /// On a table with `DYNAMIC LABEL`: the label written that the mapping does not list. It
+    /// goes into the label column.
+    pub kind: Option<String>,
     pub span: Span,
 }
 
@@ -782,7 +788,7 @@ const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of 
 pub(crate) fn no_column(m: &Mapping, table: &str, name: &str) -> String {
     if let Some(column) = m.dynamic.get(table).and_then(|d| d.properties.as_ref()) {
         return format!(
-            "the table {table} keeps a property it does not list in its JSON column {column}, and a Cypher write sets only the listed ones: list {name} in the mapping (PROPERTIES), or write it in SQL, as in UPDATE {} SET {} = json_set({}, '$.{name}', value)",
+            "the table {table} keeps a property it does not list in its JSON column {column}, and this write does not set one there yet (CREATE, and SET n.{name} = value, do): write {name} with CREATE or SET n.{name} = value, list it in the mapping (PROPERTIES), or write it in SQL, as in UPDATE {} SET {} = json_set({}, '$.{name}', value)",
             quote(table),
             quote(column),
             quote(column),
@@ -999,7 +1005,7 @@ impl Resolver<'_> {
                 n.span,
             ));
         }
-        let source = self.written_source(np, MERGE_NODE)?;
+        let (source, kind) = self.written_source(np, MERGE_NODE)?;
         let entries = match &np.properties {
             None => &[][..],
             Some(ast::Properties::Map(entries)) => entries.as_slice(),
@@ -1014,6 +1020,7 @@ impl Resolver<'_> {
         let m: &Mapping = self.m;
         let node = &m.nodes[source];
         let mut properties: Vec<(usize, Expr)> = Vec::new();
+        let mut open: Vec<(String, Expr)> = Vec::new();
         let mut seen = BTreeSet::new();
         for (key, written) in entries {
             if !seen.insert(key.text.as_str()) {
@@ -1021,6 +1028,11 @@ impl Resolver<'_> {
             }
             let value = self.created_value(MERGE_NODE, written, &[])?;
             let Some(i) = node.properties.iter().position(|p| p.name == key.text) else {
+                // a property that the table keeps in its JSON column is matched there
+                if m.dynamic_of(source).is_some_and(|d| d.properties.is_some()) {
+                    open.push((key.text.clone(), value));
+                    continue;
+                }
                 return Err(self.refuse_with(
                     MERGE_NODE,
                     key.span,
@@ -1047,12 +1059,15 @@ impl Resolver<'_> {
             var,
             (&node.properties, &node.table),
             &mut properties,
+            &open,
             &mut seen,
         )?;
         let new = NewNode {
             var,
             source,
             properties,
+            open,
+            kind,
             span: np.span,
         };
         let on_match = self.merge_on_match(MERGE_NODE, c, var)?;
@@ -1122,6 +1137,7 @@ impl Resolver<'_> {
             rel.var,
             (&source.properties, table),
             &mut rel.properties,
+            &[],
             &mut seen,
         )?;
         let on_match = self.merge_on_match(MERGE_REL, c, rel.var)?;
@@ -1138,6 +1154,7 @@ impl Resolver<'_> {
     /// `var`, which goes after the `properties` of the pattern, with a value that reads the
     /// property of `var` as it is by then. `table` and its `mapped` properties are those of the
     /// new row; `seen` holds the names that are written already.
+    #[allow(clippy::too_many_arguments)] // the parts of one write
     fn merge_on_create<'x>(
         &mut self,
         feature: &'static str,
@@ -1145,12 +1162,14 @@ impl Resolver<'_> {
         var: VarId,
         (mapped, table): (&[Property], &str),
         properties: &mut Vec<(usize, Expr)>,
+        open: &[(String, Expr)],
         seen: &mut BTreeSet<&'x str>,
     ) -> Result<(), Error> {
         // what the new row holds, property by property, as `ON CREATE SET` reads it
         let mut holds: BTreeMap<String, Expr> = properties
             .iter()
             .map(|(i, value)| (mapped[*i].name.clone(), value.clone()))
+            .chain(open.iter().cloned())
             .collect();
         for item in &c.on_create {
             let ast::SetItem::Property {
@@ -1332,7 +1351,7 @@ impl Resolver<'_> {
                 )),
             };
         }
-        let source = self.written_source(np, CREATE_NODE)?;
+        let (source, kind) = self.written_source(np, CREATE_NODE)?;
         let entries = match &np.properties {
             None => &[][..],
             Some(ast::Properties::Map(entries)) => entries.as_slice(),
@@ -1346,6 +1365,8 @@ impl Resolver<'_> {
         };
         let m: &Mapping = self.m;
         let node = &m.nodes[source];
+        let mut open = Vec::new();
+        let opens = m.dynamic_of(source).is_some_and(|d| d.properties.is_some());
         let properties = self.created_properties(
             CREATE_NODE,
             entries,
@@ -1354,6 +1375,7 @@ impl Resolver<'_> {
             np.variable.as_ref(),
             (nodes, relationships),
             false,
+            opens.then_some(&mut open),
         )?;
         let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
         let var = self.push(
@@ -1370,6 +1392,8 @@ impl Resolver<'_> {
             var,
             source,
             properties,
+            open,
+            kind,
             span: np.span,
         });
         Ok(var)
@@ -1512,6 +1536,7 @@ impl Resolver<'_> {
             rp.variable.as_ref(),
             (nodes, relationships),
             merging,
+            None,
         )?;
         if matches!(r.origin, RelationshipOrigin::ForeignKey { .. }) && !properties.is_empty() {
             return Err(self.refuse(
@@ -1555,6 +1580,7 @@ impl Resolver<'_> {
         variable: Option<&ast::Name>,
         clause: (&[NewNode], &[NewRel]),
         merging: bool,
+        mut open: Option<&mut Vec<(String, Expr)>>,
     ) -> Result<Vec<(usize, Expr)>, Error> {
         let mut properties = Vec::new();
         let mut seen = BTreeSet::new();
@@ -1580,13 +1606,16 @@ impl Resolver<'_> {
                     }
                 }
                 Some(i) => properties.push((i, value)),
-                None => {
-                    return Err(self.refuse_with(
-                        feature,
-                        key.span,
-                        no_column(self.m, table, &key.text),
-                    ));
-                }
+                None => match open.as_deref_mut() {
+                    Some(open) => open.push((key.text.clone(), value)),
+                    None => {
+                        return Err(self.refuse_with(
+                            feature,
+                            key.span,
+                            no_column(self.m, table, &key.text),
+                        ));
+                    }
+                },
             }
         }
         Ok(properties)
@@ -1719,7 +1748,11 @@ impl Resolver<'_> {
 
     /// The one node source whose labels are exactly the labels written, for the write
     /// `feature`.
-    fn written_source(&self, np: &ast::NodePattern, feature: &'static str) -> Result<usize, Error> {
+    fn written_source(
+        &self,
+        np: &ast::NodePattern,
+        feature: &'static str,
+    ) -> Result<(usize, Option<String>), Error> {
         let written: BTreeSet<&str> = np.labels.iter().map(|l| l.text.as_str()).collect();
         let m: &Mapping = self.m;
         let set = |i: usize| labels_of(m, i);
@@ -1741,7 +1774,7 @@ impl Resolver<'_> {
             .filter(|&i| set(i) == written)
             .collect();
         let fix = match exact.as_slice() {
-            [one] if !written.is_empty() => return Ok(*one),
+            [one] if !written.is_empty() => return Ok((*one, None)),
             [_, _, ..] => format!(
                 "the tables {} all have the labels {}: insert into the one you mean in SQL",
                 exact
@@ -1761,17 +1794,44 @@ impl Resolver<'_> {
                     .copied()
                     .filter(|&i| written.is_subset(&set(i)))
                     .collect();
-                let open = every
+                let open: Vec<usize> = every
                     .iter()
                     .copied()
-                    .find(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()));
-                if let (true, Some(i)) = (wider.is_empty(), open) {
-                    let t = &self.m.nodes[i].table;
-                    format!(
-                        "the table {t} takes its label from a column, and a Cypher write sets only the labels the mapping lists ({}): insert the row in SQL with the label in that column, as in INSERT INTO {} (...) VALUES (...)",
-                        listed(&[i]),
-                        quote(t)
-                    )
+                    .filter(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()))
+                    .collect();
+                if wider.is_empty() && !open.is_empty() {
+                    // a label the mapping does not list goes into the label column of the
+                    // table that has one: the listed labels written are the table's, and one
+                    // more is the row's kind
+                    let kinds: Vec<(usize, Vec<&str>)> = open
+                        .iter()
+                        .map(|&i| {
+                            let have = set(i);
+                            (i, written.difference(&have).copied().collect())
+                        })
+                        .collect();
+                    match kinds.as_slice() {
+                        [(i, extra)] if extra.len() == 1 => {
+                            return Ok((*i, Some(extra[0].to_owned())));
+                        }
+                        [(i, extra)] => {
+                            let t = &self.m.nodes[*i].table;
+                            format!(
+                                "the table {t} keeps one label in a column, and the pattern writes {} labels the mapping does not list ({}): write one of them, with the labels of the mapping ({})",
+                                extra.len(),
+                                extra.join(", "),
+                                listed(&[*i])
+                            )
+                        }
+                        _ => format!(
+                            "more than one table takes its label from a column ({}), so the table for the label cannot be told: insert the row in SQL",
+                            kinds
+                                .iter()
+                                .map(|(i, _)| self.m.nodes[*i].table.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" and ")
+                        ),
+                    }
                 } else if wider.is_empty() {
                     let name = written.iter().copied().collect::<Vec<_>>().join("_");
                     format!(

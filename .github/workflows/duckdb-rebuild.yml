@@ -6,6 +6,11 @@ name: duckdb-rebuild
 # timed study (that runs on a Tower lane from the kit of the study). Runs when the harness changes, or by hand.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "bench/duckdb-rebuild/**"
+      - ".github/workflows/duckdb-rebuild.yml"
   pull_request:
     paths:
       - "bench/duckdb-rebuild/**"
@@ -17,7 +22,7 @@ permissions:
 
 concurrency:
   group: duckdb-rebuild-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:

@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: fuzz-coverage-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail` (#241)
 defaults:

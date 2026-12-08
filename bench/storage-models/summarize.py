@@ -112,10 +112,17 @@ rule("D2", "document: an expression index and a generated column read the same",
 rule("D3", "document: JSONB is the size option (smaller, no statement more than 1.25 slower)", [
     (D, "jsonb_expr_index", jb, "file_mib", lt(0.9), "< 0.9"),
 ] + [(D, "jsonb_expr_index", jb, s, le(1.25), "<= 1.25") for s in ("get_by_id", "filter_by_field", "update_one_field", "insert")])
-rule("D4", "document: a shredded side table is rejected (file > 1.5 times or update > 1.25 times)", [
-    (D, "shredded_side_table", jb, "file_mib", lambda r: r > 1.5, "> 1.5"),
-    (D, "shredded_side_table", jb, "update_one_field", lambda r: r > 1.25, "> 1.25"),
-])
+# D4 is an OR within each size, and must hold at both sizes
+_d4, _unstable, _ok = [], False, True
+for size in SIZES:
+    rf = ratio(D, "shredded_side_table", jb, "file_mib", size)
+    ru = ratio(D, "shredded_side_table", jb, "update_one_field", size)
+    sp = max(spread(D, c, st, size) for c in ("shredded_side_table", jb) for st in ("file_mib", "update_one_field"))
+    _unstable = _unstable or sp > SPREAD
+    passed = rf > 1.5 or ru > 1.25
+    _ok = _ok and passed
+    _d4.append(f"{size // 1000}k: file {rf:.2f} (> 1.5), update {ru:.2f} (> 1.25){'' if passed else ' FAILS'}{' unstable' if sp > SPREAD else ''}")
+verdicts.append(("D4", "document: a shredded side table is rejected (file > 1.5 times or update > 1.25 times, at each size)", "NOT DECIDED" if _unstable else ("HOLDS" if _ok else "DOES NOT HOLD"), _d4))
 T, tb = "ts", "plain_rowid"
 rule("T1", "time series: WITHOUT ROWID with key (series, ts) is the choice", [
     (T, "without_rowid", tb, "window_1000_points", lt(0.9), "< 0.9"),

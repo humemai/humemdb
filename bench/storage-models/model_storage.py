@@ -4,7 +4,9 @@ Usage: uv run --no-project python -I model_storage.py OUT.json WORKDIR SIZE [RUN
 Environment: MODELS is a comma list of kv, doc, ts (default all three).
 Each run builds a fresh file per candidate (WAL, synchronous NORMAL, one transaction per write statement).
 The first version of this script is the one of the screening in the issue; the changes since are MODELS, the
-Python version in the report, and the removal of each candidate's files after its measurement.
+Python version in the report, and the removal of each candidate's files after its measurement. Fixed after
+review, before any timed run: the key-value prefix scan covers 100 keys (the screening's covered 10), the bucketed
+append opens a new bucket when the last one holds 1,000 points, and the bucketed average is one number per series.
 """
 
 import json
@@ -54,6 +56,15 @@ def timeit(fn, items):
     return {"p50": ts[len(ts) // 2], "p99": ts[int(len(ts) * 0.99)]}
 
 
+def avg_buckets(rows):
+    total = n = 0
+    for (v,) in rows:
+        k = len(v) // 8
+        total += sum(struct.unpack(f"<{k}d", v))
+        n += k
+    return total / n
+
+
 def mib(p):
     k = sqlite3.connect(p)
     k.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -85,7 +96,7 @@ def kv(rng):
             r["get"] = timeit(lambda i: c.execute("SELECT v FROM kv WHERE k=?", (keys[i],)).fetchone(), pick)
             r["put_existing"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (keys[i], val(i + 1))), pick)
             r["put_new"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?)", (f"new:{i}", val(i))), range(ops))
-        r["prefix_scan_100"] = timeit(lambda i: c.execute("SELECT k FROM kv WHERE k >= ? AND k < ? LIMIT 100", (keys[i][:-6], keys[i][:-6] + "~")).fetchall(), pick[: ops // 4])
+        r["prefix_scan_100"] = timeit(lambda i: c.execute("SELECT k FROM kv WHERE k >= ? AND k < ? LIMIT 100", (keys[i][:-7], keys[i][:-7] + "~")).fetchall(), pick[: ops // 4])
         r["delete"] = timeit(lambda i: c.execute("DELETE FROM kv WHERE k=?", (keys[i],)), list(dict.fromkeys(pick))[: ops // 2])
         res[name] = r
         c.close()
@@ -166,10 +177,13 @@ def ts(rng):
                 c.execute("INSERT INTO t VALUES(?,?,?)", (i % nser, nxt[0] + i // nser, 1.0))
             r["append_one_point"] = timeit(app, range(ops))
         else:
-            def app(i):  # a point into the open bucket: read, extend, write back (the bucketed row design)
+            def app(i):  # a point into the open bucket: read, extend, write back; a full bucket opens the next one
                 s = i % nser
                 row = c.execute("SELECT b0, vals FROM t WHERE series=? ORDER BY b0 DESC LIMIT 1", (s,)).fetchone()
-                c.execute("UPDATE t SET vals=? WHERE series=? AND b0=?", (row[1] + struct.pack("<d", 1.0), s, row[0]))
+                if len(row[1]) // 8 >= 1000:
+                    c.execute("INSERT INTO t VALUES(?,?,?)", (s, row[0] + 1000, struct.pack("<d", 1.0)))
+                else:
+                    c.execute("UPDATE t SET vals=? WHERE series=? AND b0=?", (row[1] + struct.pack("<d", 1.0), s, row[0]))
             r["append_one_point"] = timeit(app, range(ops))
         starts = [rng.randrange(max(1, per - 1000)) for _ in range(ops // 4)]
         sers = [rng.randrange(nser) for _ in starts]
@@ -187,7 +201,7 @@ def ts(rng):
                     out.extend(zip(range(b0, b0 + n), struct.unpack(f"<{n}d", vals)))
                 return [x for x in out if t0 + st <= x[0] < t0 + st + 1000]
             r["window_1000_points"] = timeit(win, pairs)
-            r["avg_whole_series"] = timeit(lambda s: [sum(struct.unpack(f"<{len(v) // 8}d", v)) for (v,) in c.execute("SELECT vals FROM t WHERE series=?", (s,))], sers[:50])
+            r["avg_whole_series"] = timeit(lambda s: avg_buckets(c.execute("SELECT vals FROM t WHERE series=?", (s,)).fetchall()), sers[:50])
         res[name] = r
         c.close()
         drop(p)

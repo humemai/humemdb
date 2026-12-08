@@ -1,0 +1,26 @@
+[package]
+name = "humemdb-graph-scale"
+version = "0.2.0"
+description = "Latency at scale of the graph storage designs A, B, C, C2 on SQLite (issue #429); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: its own lockfile, so the harness of a pinned kit builds the same
+# dependencies whatever the workspace does (as bench/duckdb-rebuild).
+[workspace]
+
+[dependencies]
+humemdb = { path = "../../crates/humemdb" }
+# Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it.
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[[bin]]
+name = "graph-scale"
+path = "src/main.rs"

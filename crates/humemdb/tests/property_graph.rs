@@ -583,8 +583,11 @@ fn merge_on_the_json_column_tells_types_and_bad_json_apart() {
     db.cypher("MERGE (p:robot {id: 77})", &[]).unwrap();
     assert_eq!(names(&db, "MATCH (r:robot) RETURN r.id AS n").len(), 1);
     // a column that is not a JSON object names the fix, in MERGE and in ON MATCH SET
-    db.execute("INSERT INTO thing VALUES (900, 'Bad', 'not json', 'b')", &[])
-        .unwrap();
+    db.execute(
+        "INSERT INTO thing VALUES (900, 'Bad', 'not json', 'b')",
+        &[],
+    )
+    .unwrap();
     let e = db
         .cypher("MERGE (p:Bad {id: 900}) ON MATCH SET p.name = 'N'", &[])
         .unwrap_err()

@@ -25,8 +25,8 @@ SPREAD = 0.5  # rule 2: (max - min) / median of the run p50s of a figure a rule 
 problems = []
 if not no_rules:
     for f in files:
-        if f["runs"] < 5 or f["ops"] < 2000:
-            problems.append(f"size {f['size']}: runs {f['runs']}, ops {f['ops']} (rule 1 needs 5 and 2000)")
+        if f["runs"] != 5 or f["ops"] != 2000:
+            problems.append(f"size {f['size']}: runs {f['runs']}, ops {f['ops']} (rule 1 needs exactly 5 and 2000)")
 if problems:
     print("INVALID: " + "; ".join(problems))
     sys.exit(1)

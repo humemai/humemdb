@@ -488,6 +488,7 @@ impl<'a> Planner<'a> {
             stand_ins: BTreeMap::new(),
             origins: BTreeMap::new(),
             kinds: BTreeMap::new(),
+            sure_numbers: BTreeSet::new(),
             compared: BTreeSet::new(),
             node_columns: false,
             entities: Vec::new(),
@@ -965,6 +966,8 @@ struct Planner<'a> {
     origins: BTreeMap<VarId, Columns>,
     /// The kinds of value that a value variable may hold (see `Planner::kinds`).
     kinds: BTreeMap<VarId, Kinds>,
+    /// Value variables that hold a number read only from columns that cannot hold text (#432).
+    sure_numbers: BTreeSet<VarId>,
     /// The temporal columns that a comparison, an order, or a grouping reads.
     compared: Columns,
     /// Return a node or relationship of the last projection as typed columns.
@@ -2316,6 +2319,15 @@ impl Planner<'_> {
                     }
                     let name = self.name("c");
                     items.push((e, name.clone()));
+                    if !it.aggregate
+                        && matches!(
+                            self.b.type_of(self.m, &it.expr),
+                            Type::Integer | Type::Float
+                        )
+                        && !self.reads_column(&it.expr)
+                    {
+                        self.sure_numbers.insert(it.var);
+                    }
                     outs.push((it.var, Layout::value(SExpr::Out(name))));
                 }
             }
@@ -2993,17 +3005,31 @@ impl Planner<'_> {
     fn reads_numeric_column(&self, e: &Expr) -> bool {
         // a value that went through WITH may come from such a column, so its stored type is
         // tested too; that changes nothing for a number that SQLite computed
-        fn reads_column(e: &Expr) -> bool {
-            matches!(e, Expr::Prop(..) | Expr::Var(_))
-                || crate::resolve::children(e).into_iter().any(reads_column)
+        matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float) && self.reads_column(e)
+    }
+
+    /// Whether `e` reads a column, or a value that went through WITH, that may hold text.
+    fn reads_column(&self, e: &Expr) -> bool {
+        self.may_hold_text(e)
+            || crate::resolve::children(e)
+                .into_iter()
+                .any(|x| self.reads_column(x))
+    }
+
+    /// A property of a column that can hold text, or a value variable that may come from one.
+    fn may_hold_text(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Prop(v, name) => !self.b.holds_only_numbers(self.m, *v, name),
+            Expr::Var(v) => !self.sure_numbers.contains(v),
+            _ => false,
         }
-        matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float) && reads_column(e)
     }
 
     /// The properties that `e` reads from columns of numbers.
     fn numeric_properties<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
         let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
         if (matches!(e, Expr::Prop(..)) || value)
+            && self.may_hold_text(e)
             && matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float)
         {
             out.push(e);

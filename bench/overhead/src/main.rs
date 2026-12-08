@@ -922,7 +922,7 @@ fn run_workload(cx: &mut Ctx<'_>, w: &Workload) -> Result<(), String> {
     let load = t.elapsed();
     let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     eprintln!("{}: built {bytes} bytes in {load:?}", w.name);
-    let ad = adapt(&w.mapping);
+    let mut ad = adapt(&w.mapping);
     // opened first: the `Database` puts the file in WAL mode, which both sides then read
     let warm = if cx.cfg.warm {
         Some(Warm::open(&file, &ad)?)
@@ -930,6 +930,8 @@ fn run_workload(cx: &mut Ctx<'_>, w: &Workload) -> Result<(), String> {
         None
     };
     let db = open(&file).map_err(|e| e.to_string())?;
+    // the facts of each table, as HumemDB reads them before it compiles (#432)
+    humemdb_conformance::cypher::prepare(&mut ad, &db).map_err(|e| format!("{e:?}"))?;
     writeln!(
         cx.out,
         "{}",

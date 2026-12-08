@@ -202,6 +202,9 @@ pub struct TableFacts {
     pub collations: Vec<Vec<String>>,
     /// The column that is the rowid (`INTEGER PRIMARY KEY`), which SQLite generates.
     pub rowid: Option<String>,
+    /// The columns that cannot hold text: declared `INTEGER` or `REAL` in a `STRICT` table, or the
+    /// rowid. A comparison or an order over one needs no test of the stored type (#432).
+    pub numbers_only: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -218,6 +221,11 @@ pub struct ColumnFacts {
 /// they come, one [`FactRow`] each.
 pub const FACTS_READ: &str = "SELECT 'table', type, wr, 0, 0, NULL FROM pragma_table_list(?1) \
 WHERE schema = 'main' \
+UNION ALL SELECT 'number', x.name, 0, 0, 0, NULL \
+FROM pragma_table_list(?1) AS t, pragma_table_xinfo(?1, 'main') AS x \
+WHERE t.schema = 'main' AND t.name = ?1 AND x.hidden = 0 AND ((t.strict AND upper(x.type) IN ('INT', 'INTEGER', 'REAL')) \
+OR (t.type = 'table' AND NOT t.wr AND x.pk = 1 AND upper(x.type) = 'INTEGER' \
+AND (SELECT count(*) FROM pragma_table_xinfo(?1, 'main') WHERE pk > 0) = 1)) \
 UNION ALL SELECT 'column', name, \"notnull\", hidden, pk, dflt_value \
 FROM pragma_table_xinfo(?1, 'main') \
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
@@ -595,6 +603,9 @@ impl Mapping {
                         _ => index.1 = true,
                     }
                 }
+                "number" => {
+                    facts.numbers_only.insert(r.name);
+                }
                 "collation" => {
                     if let Some(collation) = r.text {
                         collated
@@ -629,6 +640,14 @@ impl Mapping {
             facts.collations.push(vec!["BINARY".to_owned()]);
         }
         self.tables.insert(table.to_owned(), facts);
+    }
+
+    /// Whether the database says that `column` of `table` cannot hold text (see
+    /// [`TableFacts::numbers_only`]). A table that was not described says no.
+    pub fn numbers_only(&self, table: &str, column: &str) -> bool {
+        self.tables
+            .get(table)
+            .is_some_and(|t| t.numbers_only.contains(column))
     }
 
     pub(crate) fn collation(&self, table: &str, column: &str) -> Collation {

@@ -60,6 +60,7 @@ pub struct Merge {
 
 /// How a `MERGE` makes what it did not find.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // one value for each MERGE of a statement
 pub enum Made {
     /// A new row: a node, or a relationship of an edge table.
     Insert(Insert),
@@ -217,6 +218,10 @@ struct Order<'x> {
     created: Vec<String>,
     /// A condition over the held row `h` that says the table has the entity.
     exists: String,
+    /// The values of the pattern's properties that the mapping does not list.
+    extra: &'x [(String, Expr)],
+    /// The JSON paths of those properties.
+    paths: Vec<String>,
 }
 
 impl<'a> Writer<'a> {
@@ -254,10 +259,15 @@ impl<'a> Writer<'a> {
                 }),
                 VarKind::Value(_) => false,
             };
-            let values = o.values.iter().any(|(_, value)| {
-                (0..self.typer.b.vars.len())
-                    .any(|v| v != o.var && same_table(v) && mentions(value, v))
-            });
+            let values = o
+                .values
+                .iter()
+                .map(|(_, value)| value)
+                .chain(o.extra.iter().map(|(_, value)| value))
+                .any(|value| {
+                    (0..self.typer.b.vars.len())
+                        .any(|v| v != o.var && same_table(v) && mentions(value, v))
+                });
             let reads = items.iter().flat_map(|i| &i.reads).any(|(_, reads)| {
                 reads
                     .entities
@@ -319,7 +329,10 @@ impl<'a> Writer<'a> {
         if items
             .iter()
             .flat_map(|i| &i.update.columns)
-            .any(|c| has(o.pattern, &c.column))
+            .any(|c| match &c.open {
+                Some(open) => o.paths.contains(&open.path),
+                None => has(o.pattern, &c.column),
+            })
         {
             checks.push(check_step(refusal(
                 o.feature,
@@ -444,7 +457,12 @@ impl<'a> Writer<'a> {
             .zip(&facts.collations)
             .filter(|(unique, _)| covers(unique))
             .collect();
-        if columns.is_empty() || constraints.is_empty() {
+        // a pattern with a property of the JSON column is found by its values, and one
+        // row of the table is what the run requires
+        let open = &insert.open;
+        if !node.open.is_empty() {
+            // nothing to say: the run refuses a pattern that more than one row has
+        } else if columns.is_empty() || constraints.is_empty() {
             let name = |column: &str| {
                 source
                     .properties
@@ -483,7 +501,7 @@ impl<'a> Writer<'a> {
             };
             return Err(self.refuse(node.span, fix));
         }
-        let held: Vec<String> = keyed.iter().map(|w| w.held.clone()).collect();
+        let mut held: Vec<String> = keyed.iter().map(|w| w.held.clone()).collect();
         let mut checks = self.pattern_checks(
             node.span,
             "node",
@@ -491,14 +509,52 @@ impl<'a> Writer<'a> {
             &held,
             (&source.properties, table),
         )?;
-        checks.extend(values);
-        let found = format!("mm{var}");
-        let inserted = format!("mc{var}");
-        let find_where = keyed
+        let listed_where = keyed
             .iter()
             .map(|w| equals(&w.column, &w.held))
             .collect::<Vec<_>>()
             .join(" AND ");
+        let mut key_where = listed_where.clone();
+        let mut paths = Vec::new();
+        for e in open.iter().flat_map(|o| &o.entries) {
+            checks.push(check_step(format!(
+                "SELECT '{NULL}', {} FROM {HELD_SQL} AS h WHERE h.{} IS NULL LIMIT 1",
+                text(&format!(
+                    "Cannot merge the node because of a null property value for '{}'",
+                    e.key
+                )),
+                quote(&e.held)
+            )));
+            let path = format!("$.\"{}\"", e.key);
+            let x = format!(
+                "json_extract(w.{}, {})",
+                quote(&open.as_ref().map_or_else(String::new, |o| o.column.clone())),
+                text(&path)
+            );
+            let r = &e.read;
+            let cond = format!(
+                "{x} = {r} AND {x} = {r} COLLATE BINARY AND (typeof({x}) = typeof({r}) \
+                 OR (typeof({x}) IN ('integer', 'real') AND typeof({r}) IN ('integer', 'real')))"
+            );
+            key_where = if key_where.is_empty() {
+                cond
+            } else {
+                format!("{key_where} AND {cond}")
+            };
+            held.push(e.held.clone());
+            paths.push(path);
+        }
+        checks.extend(values);
+        let found = format!("mm{var}");
+        let inserted = format!("mc{var}");
+        // on a table with `DYNAMIC LABEL`, a label that the mapping does not list is the
+        // value of the label column
+        let find_where = match &insert.kind {
+            Some((column, label)) => {
+                format!("{key_where} AND w.{} IS {}", quote(column), text(label))
+            }
+            None => key_where.clone(),
+        };
         let exists = format!(
             "EXISTS (SELECT 1 FROM main.{} AS w WHERE {find_where})",
             quote(table)
@@ -512,8 +568,18 @@ impl<'a> Writer<'a> {
             pattern: &columns,
             values: &node.properties,
             group: held,
-            created: insert.columns.iter().map(|w| w.held.clone()).collect(),
+            created: insert
+                .columns
+                .iter()
+                .map(|w| w.held.clone())
+                .chain(
+                    open.iter()
+                        .flat_map(|o| o.entries.iter().map(|e| e.held.clone())),
+                )
+                .collect(),
             exists,
+            extra: &node.open,
+            paths,
         };
         let (items, more) = self.merge_items(&order, on_match, s, &found)?;
         checks.extend(more);
@@ -535,6 +601,18 @@ impl<'a> Writer<'a> {
         let at = format!("{}:{}: MERGE {}", insert.line, insert.column, insert.node);
         let refuses = format!("{REFUSAL_PREFIX}{MERGE_NODE}");
         let mut before = Vec::new();
+        // a row with the key of the pattern and another label: the table could not hold a
+        // second node with the key
+        if let (Some((column, label)), true) = (&insert.kind, node.open.is_empty()) {
+            before.push(RowCheck {
+                sql: format!(
+                    "SELECT 1 FROM {HELD_SQL} AS h JOIN main.{} AS w ON {listed_where} WHERE h.rowid = ?1",
+                    quote(table)
+                ),
+                code: refuses.clone(),
+                message: format!("{at}: the table {table} holds a row with these values of ({}) whose label column {column} is not {label}: Neo4j would create a second node, which the table cannot hold. MERGE with the label that row has, or give the new node other values", columns.join(", ")),
+            });
+        }
         // a row that the constraint takes for the same, and Cypher does not
         for (unique, collations) in &constraints {
             let near: Vec<String> = unique
@@ -621,7 +699,20 @@ impl<'a> Writer<'a> {
         let mut checks = Vec::new();
         for c in &facts.columns {
             let rowid = facts.rowid.as_deref() == Some(c.name.as_str());
-            if !c.not_null || c.generated || rowid || c.default.is_some() || has(ends, &c.name) {
+            // the label and the JSON column of a table with dynamic columns are written
+            let dynamic = insert
+                .kind
+                .iter()
+                .map(|(k, _)| k)
+                .chain(insert.open.iter().map(|o| &o.column))
+                .any(|k| k.eq_ignore_ascii_case(&c.name));
+            if !c.not_null
+                || c.generated
+                || rowid
+                || c.default.is_some()
+                || has(ends, &c.name)
+                || dynamic
+            {
                 continue;
             }
             let null = match insert
@@ -764,6 +855,8 @@ impl<'a> Writer<'a> {
             group,
             created: insert.columns.iter().map(|w| w.held.clone()).collect(),
             exists,
+            extra: &[],
+            paths: Vec::new(),
         };
         let (items, more) = self.merge_items(&order, on_match, s, &found)?;
         checks.extend(more);

@@ -272,7 +272,17 @@ Tools such as graphiti and cognee store a graph in one table: a column that says
 
 Without `PROPERTIES`, the dynamic columns are not properties of their own (the other columns are). A label is compared exactly, as Cypher does, where Spanner compares labels without regard to case. An edge table with either clause is refused: an edge type is a fixed name, so give each type its own table. Spanner allows one node table with a dynamic label per graph; HumemDB does not limit it, and refuses only a label that is a fixed label of one table and a dynamic label of another in the same pattern.
 
-A Cypher write sets what the mapping lists. `CREATE (:Person ...)` and `SET p.age = 3` on an unlisted property are refused, with the SQL that does it: Spanner's page writes these rows with SQL as well, `INSERT INTO thing (id, kind, props) VALUES (3, 'Person', '{"name": "Grace"}')` and `UPDATE thing SET props = json_set(props, '$.age', 3)`. `SET`, `REMOVE`, and `DELETE` of a node matched by a dynamic label work on the listed properties and on the key, and a new property is listed in `PROPERTIES` first.
+A Cypher write puts a label and a property that the mapping does not list where a read looks for them. These statements run on the table above:
+
+| Cypher | What it writes |
+|---|---|
+| `CREATE (:Person {id: 3, name: 'Grace', age: 36})` | a row with `kind = 'Person'`, `title` and `id` in their columns, and `props = '{"name":"Grace","age":36}'`. The pattern writes one label that the mapping does not list; the labels it does list (`:Thing:Person`) are the table's. A property whose value is null is not written. |
+| `MATCH (p:Person {id: 3}) SET p.nickname = 'G'` | `props = json_set(coalesce(props, '{}'), '$."nickname"', 'G')` |
+| `MATCH (p:Person {id: 3}) REMOVE p.nickname` (or `SET p.nickname = null`) | `props = json_remove(coalesce(props, '{}'), '$."nickname"')` |
+| `MERGE (p:Person {id: 3})` | finds the row by its key and `kind = 'Person'`, as `MATCH` does, and creates it where there is none. A row with the key and another label is an error that says so, since the table cannot hold a second node with the key. |
+| `MERGE (p:Person {name: 'Grace'})` | finds the rows by `kind = 'Person'` and `json_extract(props, '$."name"')`, and creates one where there is none. Without a unique key in the pattern, a run that finds more than one row stops with an error that says so, since the rows would be bound one each. |
+
+A number stays a number, a string a string, a boolean a JSON `true` or `false`, and a list a JSON array (which a read returns as its JSON text, as it does for any key of this column). A map, bytes, and a date are refused with the fix. A row whose properties column is not a JSON object (text that is not JSON, or a JSON array) is an error that names the `UPDATE` that repairs it; a null column is the empty object. `SET`, `REMOVE`, and `DELETE` of a node matched by a dynamic label work on the listed properties and on the keys of the column. What is not written yet: `SET n += {map}` and `ON CREATE SET` with a property that is not listed (the error says to list it, or to use `SET n.name = value`).
 
 ### Reading the mapping back
 

@@ -316,7 +316,7 @@ fn a_label_column_and_a_json_column_map_the_open_graph() {
 }
 
 #[test]
-fn the_open_graph_reads_back_and_a_write_it_cannot_make_names_the_fix() {
+fn the_open_graph_reads_back_and_a_node_is_deleted_by_its_key() {
     let db = open_database();
     let ddl = db.property_graph().unwrap();
     assert!(
@@ -342,20 +342,6 @@ fn the_open_graph_reads_back_and_a_write_it_cannot_make_names_the_fix() {
         .unwrap();
     db.cypher("MATCH (p:Person {id: 4}) DELETE p", &[]).unwrap();
     assert_eq!(names(&db, "MATCH (t:Thing) RETURN t.id AS n").len(), 3);
-    // a new label and a property that is not listed are SQL, and the error says so
-    let e = db
-        .cypher("CREATE (:Person {id: 9})", &[])
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains("takes its label from a column") && e.contains("INSERT INTO"),
-        "{e}"
-    );
-    let e = db
-        .cypher("MATCH (t:Thing {id: 3}) SET t.name = 'x'", &[])
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("props") && e.contains("json_set"), "{e}");
     // an edge table has a fixed type
     let e = misuse(
         db.execute(
@@ -365,4 +351,214 @@ fn the_open_graph_reads_back_and_a_write_it_cannot_make_names_the_fix() {
         .unwrap_err(),
     );
     assert!(e.contains("edge"), "{e}");
+}
+
+fn one(db: &Database, q: &str) -> Value {
+    names(db, q).remove(0)
+}
+
+#[test]
+fn a_label_and_properties_that_the_mapping_does_not_list_are_written_to_the_columns() {
+    let db = open_database();
+    let text = |s: &str| Value::Text(s.into());
+    db.cypher(
+        "CREATE (:Person {id: 10, name: 'Linus', age: 7, ok: true, score: 1.5, tags: ['a', 'b'], title: 't'})",
+        &[],
+    )
+    .unwrap();
+    let row = db
+        .query("SELECT kind, json_extract(props, '$.name'), json_extract(props, '$.age'), json_type(props, '$.ok'), json_extract(props, '$.score'), json_extract(props, '$.tags'), title FROM thing WHERE id = 10", &[])
+        .unwrap()
+        .to_values()
+        .remove(0);
+    assert_eq!(
+        row,
+        [
+            text("Person"),
+            text("Linus"),
+            Value::Integer(7),
+            text("true"),
+            Value::Real(1.5),
+            text("[\"a\",\"b\"]"),
+            text("t")
+        ]
+    );
+    // a number stays a number
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.age + 1 AS n"),
+        Value::Integer(8)
+    );
+    // a parameter's value, and a null that sets nothing
+    db.cypher(
+        "CREATE (:Person {id: 11, name: $n, gone: null})",
+        &[("n", Value::Text("Ken".into()))],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 11}) RETURN p.name AS n"),
+        text("Ken")
+    );
+    let props = one(&db, "MATCH (p:Thing {id: 11}) RETURN p.name AS n");
+    assert_eq!(props, text("Ken"));
+    // a label with a listed one
+    db.cypher("CREATE (:Thing:Robot {id: 12})", &[]).unwrap();
+    assert_eq!(
+        one(&db, "MATCH (r:Robot) RETURN r.id AS n"),
+        Value::Integer(12)
+    );
+    // SET and REMOVE of a property that is not listed
+    db.cypher("MATCH (p:Person {id: 10}) SET p.nickname = 'Li'", &[])
+        .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.nickname AS n"),
+        text("Li")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.name AS n"),
+        text("Linus")
+    );
+    db.cypher(
+        "MATCH (p:Person {id: 10}) SET p.age = 8, p.nickname = 'Lin'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.age AS n"),
+        Value::Integer(8)
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.nickname AS n"),
+        text("Lin")
+    );
+    db.cypher("MATCH (p:Person {id: 10}) REMOVE p.nickname", &[])
+        .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.nickname AS n"),
+        Value::Null
+    );
+    db.cypher("MATCH (p:Person {id: 10}) SET p.name = null", &[])
+        .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 10}) RETURN p.name AS n"),
+        Value::Null
+    );
+    // a row whose JSON column is empty takes a key
+    db.cypher(
+        "MATCH (p:Place {id: 3}) SET p.country = 'NL', p.rank = 2",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Place) RETURN p.country AS n"),
+        text("NL")
+    );
+    db.execute("INSERT INTO thing VALUES (20, 'Person', NULL, 'z')", &[])
+        .unwrap();
+    db.cypher("MATCH (p:Person {id: 20}) SET p.name = 'N'", &[])
+        .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 20}) RETURN p.name AS n"),
+        text("N")
+    );
+    // a column that is not a JSON object is refused with the fix
+    db.execute(
+        "INSERT INTO thing VALUES (21, 'Person', 'not json', 'y')",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher("MATCH (p:Person {id: 21}) SET p.name = 'N'", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("not a JSON object") && e.contains("json_valid"),
+        "{e}"
+    );
+}
+
+#[test]
+fn merge_of_a_label_that_the_mapping_does_not_list_matches_the_label_column() {
+    let db = open_database();
+    let text = |s: &str| Value::Text(s.into());
+    let kind = |id: i64| {
+        db.query(&format!("SELECT kind FROM thing WHERE id = {id}"), &[])
+            .unwrap()
+            .to_values()
+    };
+    // a row that is there with the label is found, and ON MATCH SET writes a key of the JSON column
+    db.cypher(
+        "MERGE (p:Person {id: 1}) ON MATCH SET p.visits = 1 ON CREATE SET p.title = 'new'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.visits AS n"),
+        Value::Integer(1)
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.title AS n"),
+        text("a")
+    );
+    // a row that is not there is created, with the label in the column
+    db.cypher("MERGE (p:Robot {id: 30}) ON CREATE SET p.title = 'r'", &[])
+        .unwrap();
+    assert_eq!(kind(30), [[text("Robot")]]);
+    assert_eq!(one(&db, "MATCH (r:Robot) RETURN r.title AS n"), text("r"));
+    // and found the second time
+    db.cypher("MERGE (p:Robot {id: 30})", &[]).unwrap();
+    assert_eq!(names(&db, "MATCH (r:Robot) RETURN r.id AS n").len(), 1);
+    // a row with the key and another label cannot be a second node
+    let e = db
+        .cypher("MERGE (p:Place {id: 1})", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("another") || e.contains("not Place"), "{e}");
+}
+
+#[test]
+fn merge_matches_the_properties_of_the_json_column_and_creates_the_row() {
+    let db = open_database();
+    let text = |s: &str| Value::Text(s.into());
+    let count = |q: &str| names(&db, q).len();
+    // found by the label column and a key of the JSON column
+    db.cypher(
+        "MERGE (p:Person {name: 'Grace'}) ON MATCH SET p.seen = 1 ON CREATE SET p.title = 'x'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(count("MATCH (p:Person) RETURN p.id AS n"), 2);
+    assert_eq!(
+        one(&db, "MATCH (p:Person {name: 'Grace'}) RETURN p.seen AS n"),
+        Value::Integer(1)
+    );
+    // the same name under another label is another node
+    db.cypher("MERGE (p:Robot {name: 'Grace', age: 3})", &[])
+        .unwrap();
+    assert_eq!(count("MATCH (p:Robot) RETURN p.id AS n"), 1);
+    assert_eq!(
+        one(&db, "MATCH (p:Robot) RETURN p.age AS n"),
+        Value::Integer(3)
+    );
+    // a second MERGE finds it, and ON CREATE SET reads what the pattern wrote
+    db.cypher(
+        "MERGE (p:Robot {name: 'Grace', age: 3}) ON CREATE SET p.title = p.name",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(count("MATCH (p:Robot) RETURN p.id AS n"), 1);
+    db.cypher(
+        "MERGE (p:Robot {name: 'Ada'}) ON CREATE SET p.title = p.name",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Robot {name: 'Ada'}) RETURN p.title AS n"),
+        text("Ada")
+    );
+    // a null is raised, as Neo4j does
+    let e = db
+        .cypher("MERGE (p:Robot {name: $n})", &[("n", Value::Null)])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("null property value"), "{e}");
 }

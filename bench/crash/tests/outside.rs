@@ -68,21 +68,14 @@ fn model(n: i64) -> Model {
     m
 }
 
-/// What an error that names the fix says: the checksum and the three statements.
+/// What an error that names the fix says: the checksum and the step to run.
 fn names_the_fix(e: &str) -> bool {
-    e.contains("damaged file") && e.contains("PRAGMA checksum_verification = OFF; VACUUM;")
+    e.contains("damaged file") && e.contains("humemdb::repair_checksums(path)")
 }
 
-/// The statements the error names, one at a time, on a HumemDB connection.
+/// The step the error names, on the closed file.
 fn apply_the_fix(path: &Path) {
-    let db = Database::open(path).unwrap();
-    for sql in [
-        "PRAGMA checksum_verification = OFF",
-        "VACUUM",
-        "PRAGMA checksum_verification = ON",
-    ] {
-        db.query(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
-    }
+    humemdb::repair_checksums(path).unwrap_or_else(|e| panic!("repair_checksums: {e}"));
 }
 
 fn balances(db: &Database) -> Result<(i64, i64, i64), String> {

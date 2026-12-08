@@ -40,7 +40,7 @@
 
 ## Writing a HumemDB file with another SQLite program
 
-A file that HumemDB creates keeps a checksum on each page ([page checksums](transactions.md#page-checksums)). Another SQLite program can read such a file, but one that writes it (the `sqlite3` shell, Python's `sqlite3`, DB Browser, any SQLite built without the checksum VFS) changes pages without updating their checksums. HumemDB then refuses the file as damaged on the first page it reads, although the data is fine, since a bad disk gives the same error. The refusal says what to do. If the other program wrote the file, run these three statements on a HumemDB connection, one at a time: with the check off, HumemDB reads the pages as they are, and `VACUUM` writes every page again with its checksum.
+A file that HumemDB creates keeps a checksum on each page ([page checksums](transactions.md#page-checksums)). Another SQLite program can read such a file, but one that writes it (the `sqlite3` shell, Python's `sqlite3`, DB Browser, any SQLite built without the checksum VFS) changes pages without updating their checksums. HumemDB then refuses the file as damaged on the first page it reads, although the data is fine, since a bad disk gives the same error. The refusal says what to do. If the other program wrote the file, close it and call `repair_checksums` (`humemdb::repair_checksums(path)` in Rust, `humemdb.repair_checksums(path)` in Python, `humemdb FILE --repair-checksums` on the command line). It opens the file without the page check, so it works even when the first page fails, refuses a file that fails `PRAGMA integrity_check`, and then writes every page again with its checksum. It needs room for a second copy of the file, and no connection may use the file meanwhile.
 
 ```python
 import subprocess
@@ -69,22 +69,22 @@ try:
 except humemdb.DatabaseError as error:
     print(error)
 
-conn.execute("PRAGMA checksum_verification = OFF").fetchall()
-conn.execute("VACUUM")
-conn.execute("PRAGMA checksum_verification = ON").fetchall()
+conn.close()
+humemdb.repair_checksums("shared.db")
+conn = humemdb.connect("shared.db")
 print(conn.execute("SELECT count(*) FROM fact WHERE text = 'written by sqlite3'").fetchone())
 print(conn.execute("PRAGMA integrity_check").fetchone())
 ```
 
 ```text
-damaged file: a page of the database file failed its checksum, so the file was changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the file (the data is then fine), run PRAGMA checksum_verification = OFF; VACUUM; PRAGMA checksum_verification = ON; on a HumemDB connection (one statement at a time) to write the checksums again
+damaged file: a page of the database file failed its checksum, so the file was changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the file (the data is then fine), run humemdb::repair_checksums(path) in Rust or humemdb.repair_checksums(path) in Python on the closed file to write the checksums again
 (400,)
 ('ok',)
 ```
 
-Do this only when you know that the other program wrote the file. A file that was damaged by a disk gives the same error, and the three statements then write the damage into new checksums: restore a backup instead. To write a file with another program and keep the checksums, load SQLite's `cksumvfs` in that program.
+Do this only when you know that the other program wrote the file. A file that was damaged by a disk gives the same error, and `repair_checksums` then writes new checksums over pages that may hold damage that SQLite's own check does not see (it refuses only what `PRAGMA integrity_check` finds): restore a backup instead. To write a file with another program and keep the checksums, load SQLite's `cksumvfs` in that program.
 
-Litestream replicating a HumemDB file does no harm to it: the file keeps every commit. A file that `litestream restore` writes has pages without checksums, the first page too, and `Database::open` refuses it before the statements above can run ([#472](https://github.com/humemai/humemdb/issues/472)); the data in it is whole, and a plain SQLite program reads it.
+Litestream replicating a HumemDB file does no harm to it: the file keeps every commit. A file that `litestream restore` writes has pages without checksums, the first page too, and `Database::open` refuses it as damaged. The data in it is whole, and a plain SQLite program reads it. Run `repair_checksums` on the restored file (closed), as above, and then open it: the test `litestream.rs` restores a replica, repairs it, and finds all 40 commits.
 
 ## Platforms
 

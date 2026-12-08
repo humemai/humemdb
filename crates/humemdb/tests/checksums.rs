@@ -231,3 +231,116 @@ fn a_program_that_reads_without_the_checksums_reads_the_file_and_one_that_writes
         vec![vec![Value::from("ok")]]
     );
 }
+
+/// `repair_checksums` (#472): the step that the error names. A file that another program wrote
+/// opens no more when its first page fails, so the repair opens it without the check; it writes
+/// new checksums over whole pages, and refuses a file that fails `integrity_check`.
+#[test]
+fn repair_checksums_writes_the_checksums_of_a_file_that_does_not_open() {
+    let d = Dir::new("repair");
+    {
+        let db = Database::open(d.file()).unwrap();
+        fill(&db);
+    }
+    // another program writes the first page too: a new table changes page 1
+    {
+        let c = rusqlite::Connection::open_with_flags_and_vfs(
+            d.file(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            c"unix",
+        )
+        .unwrap();
+        c.execute_batch("CREATE TABLE other(x); INSERT INTO other VALUES (1); UPDATE note SET body = 'x' WHERE id < 50;")
+            .unwrap();
+    }
+    let e =
+        Database::open(d.file()).and_then(|db| db.query("PRAGMA integrity_check", &[]).map(|_| ()));
+    let e = e
+        .expect_err("a file whose pages fail their checksums is refused")
+        .to_string();
+    assert!(
+        e.contains("repair_checksums"),
+        "an error that does not name the step: {e}"
+    );
+    humemdb::repair_checksums(d.file()).unwrap();
+    let db = Database::open(d.file()).unwrap();
+    assert_eq!(count(&db), 400);
+    assert_eq!(
+        db.query("PRAGMA integrity_check", &[]).unwrap().to_values(),
+        vec![vec![Value::from("ok")]]
+    );
+    assert!(db.checksums().unwrap());
+}
+
+#[test]
+fn repair_checksums_refuses_a_file_that_fails_integrity_check_and_changes_nothing() {
+    let d = Dir::new("repair-bad");
+    {
+        let db = Database::open(d.file()).unwrap();
+        fill(&db);
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    // damage that SQLite sees: the file cut short by three pages
+    let bytes = std::fs::read(d.file()).unwrap();
+    std::fs::write(d.file(), &bytes[..bytes.len() - 3 * 4096]).unwrap();
+    let before = std::fs::read(d.file()).unwrap();
+    humemdb::repair_checksums(d.file()).expect_err("damage is not repaired");
+    assert_eq!(
+        std::fs::read(d.file()).unwrap(),
+        before,
+        "the file was changed"
+    );
+}
+
+/// A crashed writer leaves committed frames in the log, and another page fails
+/// `integrity_check`. The refusal must leave the file and the log byte for byte as they were: a
+/// writable connection that closed would checkpoint the log into the file (review of #477).
+#[test]
+fn repair_checksums_refuses_with_an_uncheckpointed_log_and_changes_nothing() {
+    let d = Dir::new("repair-wal");
+    let live = Dir::new("repair-wal-live");
+    {
+        let db = Database::open(live.file()).unwrap();
+        fill(&db);
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    // a second writer commits and is copied while open, so the copy has frames and no checkpoint
+    {
+        let c = rusqlite::Connection::open_with_flags_and_vfs(
+            live.file(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            c"unix",
+        )
+        .unwrap();
+        c.execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE note SET body = 'y' WHERE id = 1")
+            .unwrap();
+        let wal = live.0.join("c.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0, "no log frames");
+        std::fs::copy(live.file(), d.file()).unwrap();
+        std::fs::copy(&wal, d.0.join("c.db-wal")).unwrap();
+    }
+    // damage in the main file: the last page is zeroed, and the log holds no frame of it
+    let mut bytes = std::fs::read(d.file()).unwrap();
+    let n = bytes.len();
+    bytes[n - 4096..].fill(0);
+    std::fs::write(d.file(), &bytes).unwrap();
+    let wal = d.0.join("c.db-wal");
+    let (file_before, wal_before) = (
+        std::fs::read(d.file()).unwrap(),
+        std::fs::read(&wal).unwrap(),
+    );
+    assert!(!wal_before.is_empty());
+    let e = humemdb::repair_checksums(d.file()).expect_err("damage is not repaired");
+    // SQLite may refuse the damaged page before integrity_check reports; either way it is a refusal
+    let _ = e;
+    assert_eq!(
+        std::fs::read(d.file()).unwrap(),
+        file_before,
+        "the file was changed"
+    );
+    assert_eq!(
+        std::fs::read(&wal).unwrap(),
+        wal_before,
+        "the log was changed"
+    );
+}

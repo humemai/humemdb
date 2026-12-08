@@ -805,6 +805,15 @@ fn to_py_cell<'py>(
     })
 }
 
+/// Write the page checksums of a closed file again, after another SQLite program wrote it (a
+/// Litestream restore, the `sqlite3` shell): the step that a checksum error names. The file
+/// must pass `PRAGMA integrity_check` first; no connection may use it meanwhile.
+#[pyfunction]
+fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
+    py.detach(|| humemdb::repair_checksums(&database))
+        .map_err(|e| error(py, e))
+}
+
 /// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
 ///
 /// Connecting again to a file that is open in this process returns another handle on the same
@@ -1787,6 +1796,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("paramstyle", "qmark")?;
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
     m.add_function(wrap_pyfunction!(_after_fork_in_child, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;

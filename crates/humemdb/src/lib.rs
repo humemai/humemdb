@@ -1449,6 +1449,78 @@ fn open_sqlite(
     Ok(conn)
 }
 
+/// Write the page checksums of a file again, for a file that something other than HumemDB
+/// wrote (a restore by Litestream, the `sqlite3` shell, a copy tool) and that
+/// [`Database::open`] now refuses with a checksum error (#472). It is the step that error names.
+///
+/// The file is opened without the page check, so it opens even when its first page fails. It
+/// must pass `PRAGMA integrity_check` first, or the call refuses it and changes nothing:
+/// this does not repair damage, it only writes new checksums over pages that are whole. Then
+/// every page is rewritten (`VACUUM`, which needs room for a second copy), the log is moved
+/// into the file, and the file is read once more with the check on. No other connection may
+/// use the file meanwhile. A file that is not in this state needs a backup, not this call.
+pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
+    check_floor()?;
+    let path = path.as_ref();
+    let target = path
+        .to_str()
+        .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?;
+    refuse_uri(target)?;
+    if !path.is_file() {
+        return Err(Error::Open(format!("{target} is not a file")));
+    }
+    register_cksumvfs()?;
+    let open = |flags: rusqlite::OpenFlags| -> Result<rusqlite::Connection> {
+        let conn = rusqlite::Connection::open_with_flags(
+            target,
+            flags | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        register_vec1(&conn)?;
+        register_functions(&conn)?;
+        conn.execute_batch("PRAGMA checksum_verification = OFF")?;
+        Ok(conn)
+    };
+    let integrity = |conn: &rusqlite::Connection| -> Result<Vec<String>> {
+        let mut st = conn.prepare("PRAGMA integrity_check")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    };
+    // The check runs on a read-only connection: a writable one that is dropped on a refusal
+    // would checkpoint the log of a crashed writer into the file on close, and the checksum VFS
+    // would write checksums over it, so "nothing was changed" would be false.
+    {
+        let probe = open(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let found = integrity(&probe)?;
+        if found != ["ok"] {
+            return Err(Error::Corrupt(format!(
+                "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: restore a backup",
+                found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+            )));
+        }
+    }
+    let conn = open(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    set_reserve_bytes(&conn, 8)?;
+    conn.execute_batch("VACUUM")?;
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    conn.execute_batch("PRAGMA checksum_verification = ON")?;
+    let on: String = conn.query_row("PRAGMA checksum_verification", [], |r| r.get(0))?;
+    if on != "1" {
+        return Err(Error::Open(
+            "the file has no checksums after VACUUM: it was rewritten with another page size or its reserved bytes did not change"
+                .into(),
+        ));
+    }
+    let after = integrity(&conn)?;
+    if after != ["ok"] {
+        return Err(Error::Corrupt(format!(
+            "{target} fails PRAGMA integrity_check with the page check on after the rewrite ({})",
+            after.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+        )));
+    }
+    Ok(())
+}
+
 /// The statements of a text, each with its closing semicolon, cut where SQLite says that a
 /// statement is complete (`sqlite3_complete`, which knows that a trigger's body has semicolons
 /// inside). A tail that is not complete (a syntax error, or no semicolon) stays one part for

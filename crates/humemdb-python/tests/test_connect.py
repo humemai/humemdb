@@ -265,15 +265,13 @@ def test_a_file_written_by_pythons_sqlite3_is_refused_with_the_recipe_and_the_re
     message = str(raised.value)
     assert "\n" not in message
     assert "Restore a backup" in message
-    assert "PRAGMA checksum_verification = OFF; VACUUM; PRAGMA checksum_verification = ON;" in message
-    # the recipe, one statement at a time
-    conn.execute("PRAGMA checksum_verification = OFF").fetchall()
-    conn.execute("VACUUM")
-    conn.execute("PRAGMA checksum_verification = ON").fetchall()
-    assert conn.execute("SELECT count(*) FROM fact WHERE text = 'written by sqlite3'").fetchone() == (400,)
-    assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert "humemdb.repair_checksums(path)" in message
+    # the step the error names, on the closed file
     conn.close()
+    humemdb.repair_checksums(path)
     again = humemdb.connect(path)
+    assert again.execute("SELECT count(*) FROM fact WHERE text = 'written by sqlite3'").fetchone() == (400,)
+    assert again.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     assert again.execute("SELECT count(*) FROM fact").fetchone() == (400,)
     assert again.checksums is True
 

@@ -29,6 +29,7 @@ from ._humemdb import (
     apilevel,
     connect,
     paramstyle,
+    repair_checksums,
     sqlite_version,
     threadsafety,
 )
@@ -57,6 +58,7 @@ __all__ = [
     "apilevel",
     "connect",
     "paramstyle",
+    "repair_checksums",
     "sqlite_version",
     "threadsafety",
 ]

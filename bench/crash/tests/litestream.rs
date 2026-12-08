@@ -8,9 +8,8 @@
 //! commit, and what the library reads is the workload's state with no refusal; (2) the replica
 //! restores to a file that holds every commit (read by a plain SQLite program in a process of
 //! its own); (3) opening the restored file with HumemDB is refused by name, since a restore writes
-//! every page without its checksum. The error names a fix that cannot run, because no connection
-//! opens (humemdb#472): the test pins that, and fails when the open works, so that the page of
-//! the documentation is read again.
+//! every page without its checksum, and the error names `repair_checksums`; (4) that call repairs
+//! the file, which then opens and holds all 40 commits (humemdb#472).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -41,9 +40,9 @@ fn model(n: i64) -> Model {
     m
 }
 
-/// The error that names the three statements of the fix.
+/// The error that names the fix, `repair_checksums`.
 fn names_the_fix(e: &str) -> bool {
-    e.contains("damaged file") && e.contains("PRAGMA checksum_verification = OFF; VACUUM;")
+    e.contains("damaged file") && e.contains("repair_checksums")
 }
 
 /// A plain SQLite program in a process of its own (as the `sqlite3` shell is) runs `sql`; the
@@ -185,11 +184,9 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
         ),
     )
     .expect("the restored file holds every commit and its state");
-    // HumemDB refuses it by name (humemdb#472)
+    // HumemDB refuses it by name, and the fix that the error names runs (humemdb#472)
     match Database::open(&restored) {
-        Ok(_) => {
-            panic!("the restored file opens: humemdb#472 is fixed, update this test and the note")
-        }
+        Ok(_) => panic!("the restored file opens: a restore writes pages without their checksums"),
         Err(e) => {
             println!("the restored file: {e}");
             assert!(
@@ -198,4 +195,17 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
             );
         }
     }
+    humemdb::repair_checksums(&restored).expect("repair_checksums on the restored file");
+    let again = check(
+        &restored,
+        &mut Model::new(SEED),
+        COMMITS,
+        Some(COMMITS),
+        true,
+    );
+    assert_eq!(
+        again,
+        Ok(COMMITS),
+        "the repaired file does not hold all {COMMITS} commits"
+    );
 }

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use humemdb::{CellRef, Database};
+use humemdb::{CellRef, Database, Value};
 use humemdb_crash::{FILE, Model, WorkerArgs, check, setup, worker};
 
 const SEED: u64 = 5;
@@ -194,6 +194,75 @@ fn a_handle_that_is_open_meets_an_outside_write_by_name_or_with_the_files_answer
             );
         }
     }
+    drop(db);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The hazard of #243 through a real outside writer: a program that writes the file with
+/// `INSERT OR REPLACE` keeps SQLite's default `recursive_triggers = OFF`, so the delete of the
+/// replaced row does not fire the trigger that removes its text from the full-text index. HumemDB
+/// refuses the file first (the writer keeps no page checksums), the named fix works, and then the
+/// stale entry is the documented one: a search finds the row for text it no longer holds, and
+/// FTS5's integrity check says so. A HumemDB connection (recursive triggers on) does not leave one.
+#[test]
+fn an_outside_insert_or_replace_with_recursive_triggers_off_leaves_the_documented_stale_entry() {
+    let search = |db: &Database, word: &str| {
+        db.cypher(
+            "CALL db.index.fulltext.queryNodes('note_text', $w) YIELD node RETURN node.id AS id",
+            &[("w", word.into())],
+        )
+        .map(|r| r.to_values())
+        .map_err(|e| e.to_string())
+    };
+    let d = dir("recursive");
+    let path = d.join(FILE);
+    {
+        let db = Database::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+            .unwrap();
+        db.cypher(
+            "CREATE FULLTEXT INDEX note_text IF NOT EXISTS FOR (d:note) ON EACH [d.body]",
+            &[],
+        )
+        .unwrap();
+        db.execute("INSERT INTO note VALUES (1, 'alpha beta')", &[])
+            .unwrap();
+        assert_eq!(search(&db, "alpha"), Ok(vec![vec![Value::from(1)]]));
+    }
+    outside(
+        &d,
+        "PRAGMA recursive_triggers; INSERT OR REPLACE INTO note VALUES (1, 'gamma delta');",
+    )
+    .unwrap();
+    {
+        let db = Database::open(&path).expect("the file opens: its header is whole");
+        let e = search(&db, "gamma").expect_err("a page without its checksum is not read");
+        println!("an outside INSERT OR REPLACE, then a search: {e}");
+        assert!(
+            names_the_fix(&e),
+            "an error that does not name the fix: {e}"
+        );
+    }
+    apply_the_fix(&path);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(search(&db, "gamma"), Ok(vec![vec![Value::from(1)]]));
+    assert_eq!(
+        search(&db, "alpha"),
+        Ok(vec![vec![Value::from(1)]]),
+        "documented: the row is found for text it no longer holds"
+    );
+    assert!(
+        db.execute(
+            "INSERT INTO humemdb_fts_note_text(humemdb_fts_note_text, rank) VALUES ('integrity-check', 1)",
+            &[],
+        )
+        .is_err(),
+        "FTS5's integrity check sees the stale entry"
+    );
+    // the same statement on a HumemDB connection leaves no stale entry
+    db.execute("INSERT OR REPLACE INTO note VALUES (1, 'epsilon')", &[])
+        .unwrap();
+    assert_eq!(search(&db, "epsilon"), Ok(vec![vec![Value::from(1)]]));
     drop(db);
     std::fs::remove_dir_all(&d).unwrap();
 }

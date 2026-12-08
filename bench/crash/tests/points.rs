@@ -145,8 +145,15 @@ fn one(
     let mut model = Model::new(seed);
     let present = check(&path, &mut model, acked, None, true)?;
     if action == "abort" {
-        use std::os::unix::process::ExitStatusExt;
-        if ran.status.signal() != Some(9) {
+        // the worker kills itself with SIGKILL; Windows has no signals, so there it only has to fail
+        #[cfg(unix)]
+        let aborted = {
+            use std::os::unix::process::ExitStatusExt;
+            ran.status.signal() == Some(9)
+        };
+        #[cfg(not(unix))]
+        let aborted = !ran.status.success();
+        if !aborted {
             return Err(format!("the worker did not abort: {:?}", ran.status));
         }
         let want = acked + i64::from(point == "tx.after_commit");

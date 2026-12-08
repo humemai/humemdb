@@ -195,8 +195,15 @@ def main():
     ap.add_argument("--ops", type=int, default=1000)
     ap.add_argument("--work", default=None)
     a = ap.parse_args()
-    work = a.work or tempfile.mkdtemp(prefix="mixed-edge-")
-    os.makedirs(work, exist_ok=True)
+    if a.work:
+        os.makedirs(a.work, exist_ok=True)
+        run(a, a.work)
+    else:  # a workspace of our own is removed after the run, on success and on failure
+        with tempfile.TemporaryDirectory(prefix="mixed-edge-") as work:
+            run(a, work)
+
+
+def run(a, work):
     report = {"sqlite": sqlite3.sqlite_version, "persons": a.persons, "edges": a.edges, "ops": a.ops, "runs": a.runs}
     ways = ["N", "R", "P"]
     base = {}

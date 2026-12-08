@@ -256,13 +256,11 @@ print(graph.execute("SELECT * FROM knows ORDER BY src").fetchall())
 
 Tools such as graphiti and cognee store a graph in one table: a column that says what kind of node a row is, and a JSON column that holds the rest. `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` map that table, with the syntax of [Spanner Graph](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/graph-schema-statements) (the clauses come after the element's `LABEL` and `PROPERTIES`). The label column is text and the properties column is JSON text whose top-level keys are the properties.
 
-```sql
-CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT, title TEXT);
-INSERT INTO thing VALUES (1, 'Person', '{"name": "Ada", "age": 36}', 'a'), (2, 'Place', '{"name": "Delft"}', 'b');
+    CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT, title TEXT);
+    INSERT INTO thing VALUES (1, 'Person', '{"name": "Ada", "age": 36}', 'a'), (2, 'Place', '{"name": "Delft"}', 'b');
 
-CREATE PROPERTY GRAPH g VERTEX TABLES (
-  thing LABEL Thing PROPERTIES (id, title) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props));
-```
+    CREATE PROPERTY GRAPH g VERTEX TABLES (
+      thing LABEL Thing PROPERTIES (id, title) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props));
 
 | Cypher | What it reads |
 |---|---|

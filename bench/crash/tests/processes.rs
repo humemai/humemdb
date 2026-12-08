@@ -164,20 +164,53 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     setup(&path).unwrap();
     let db = Database::open(&path).unwrap();
     let (held, release) = std::sync::mpsc::channel::<()>();
-    let (parent, out) = std::thread::scope(|s| {
+    // Timing diagnostics (#446): when the block starts and ends, when the worker is spawned, when its
+    // first commit is acknowledged (side log polled every 2 ms) and when it exits, all as offsets from
+    // the start of the block. Printed with --nocapture, on every platform.
+    let t0 = Instant::now();
+    let ms = |t: Instant| t.duration_since(t0).as_millis() as i64;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (parent, out, block_end, spawned, first_ack, exited) = std::thread::scope(|s| {
         let hold = s.spawn(|| {
-            db.transaction(|tx| {
-                tx.execute(TOUCH, &[])?;
-                held.send(()).unwrap();
-                std::thread::sleep(BUSY_TIMEOUT + Duration::from_secs(3));
-                Ok(())
-            })
-            .map_err(|e| e.to_string())
+            let r = db
+                .transaction(|tx| {
+                    tx.execute(TOUCH, &[])?;
+                    held.send(()).unwrap();
+                    std::thread::sleep(BUSY_TIMEOUT + Duration::from_secs(3));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string());
+            (r, Instant::now())
         });
         release.recv().unwrap();
-        let out = worker(&d, &["--max", "3"]).wait_with_output().unwrap();
-        (hold.join().unwrap(), out)
+        let spawned = Instant::now();
+        let child = worker(&d, &["--max", "3"]);
+        let poll = s.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if last_ack(&d).unwrap_or(0) > 0 {
+                    return Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            None
+        });
+        let out = child.wait_with_output().unwrap();
+        let exited = Instant::now();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let first_ack = poll.join().unwrap();
+        let (parent, block_end) = hold.join().unwrap();
+        (parent, out, block_end, spawned, first_ack, exited)
     });
+    println!(
+        "#446 timing (ms from the start of the test): worker spawned {}, first commit acknowledged {}, \
+         worker exited {} (success: {}), block ended {}, busy timeout {}",
+        ms(spawned),
+        first_ack.map_or("never".to_string(), |t| ms(t).to_string()),
+        ms(exited),
+        out.status.success(),
+        ms(block_end),
+        BUSY_TIMEOUT.as_millis()
+    );
     parent.expect("the block of this process commits whole");
     assert!(
         !out.status.success(),

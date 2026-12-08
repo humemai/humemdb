@@ -179,9 +179,9 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
                 .transaction(|tx| {
                     tx.execute(TOUCH, &[])?;
                     held.send(()).unwrap();
-                    worker_opened
-                        .recv_timeout(Duration::from_secs(120))
-                        .expect("the worker opened the file");
+                    // a worker that fails before it opened the file ends the wait (the sender is
+                    // gone): its stderr is then in the assertions below
+                    let _ = worker_opened.recv_timeout(Duration::from_secs(120));
                     // held until the worker has failed (or 60 s): the busy timeout is the sum of the
                     // sleeps SQLite asked for, not a clock, and on a macOS runner the worker waited
                     // 8.3 s for a 5 s timeout (#446), so a fixed 8 s block ended before it gave up

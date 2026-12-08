@@ -8,10 +8,13 @@
 //! Subcommands:
 //!   make <design> <nodes> <out.db>            deterministic fixture (not timed)
 //!   run <db> <design> <nodes> <sql|hdb> <rep> <out.jsonl> [--k-scale F]
-//!   make-growth <design> <types> <out.db>     the schema-growth fixture (many types)
-//!   growth <db> <design> <types> <rep> <out.jsonl>
+//!   make-growth <design> <types> <nodes> <out.db>     the schema-growth fixture (many types)
+//!   growth <db> <design> <types> <nodes> <rep> <out.jsonl>
 //! `run` takes a fresh copy of a fixture: it writes the file it opens. `hdb` is design `a` through
 //! `humemdb::Database::cypher`; `sql` is hand-written SQL through rusqlite, which counts VM steps.
+
+mod growth;
+mod variants;
 
 use humemdb::{CellRef, Database, Value};
 use rusqlite::{
@@ -44,6 +47,16 @@ enum D {
     BTyped,
     C,
     C2,
+    BEav,
+    BIntern,
+    BRelProp,
+    BFirst,
+    BMl,
+    BAdj,
+    CGid,
+    C2Adj,
+    /// superseded relationships: percent superseded, index (0 none, 1 full, 2 partial)
+    BSup(u8, u8),
 }
 
 impl D {
@@ -57,7 +70,7 @@ impl D {
             "b-typed" => D::BTyped,
             "c" => D::C,
             "c2" => D::C2,
-            _ => return Err(format!("unknown design {s}").into()),
+            _ => return variants::parse(s),
         })
     }
     fn json_props(self) -> bool {
@@ -65,7 +78,7 @@ impl D {
     }
     /// Node tables of their own, keyed by a per-table key behind the registry.
     fn registry(self) -> bool {
-        matches!(self, D::C | D::C2)
+        matches!(self, D::C | D::C2 | D::C2Adj)
     }
 }
 
@@ -183,15 +196,8 @@ fn edges(l: &Layout, t: usize, mut f: impl FnMut(i64, i64, f64, i64) -> R<()>) -
         }
         "knows" => {
             for p in 0..s {
-                let mut seen: Vec<i64> = Vec::with_capacity(8);
-                let mut k = 0u64;
-                while seen.len() < 8 {
-                    let q = (p + 1 + (mix(p, 20 + k) % (s as u64 - 1)) as i64) % s;
-                    k += 1;
-                    if !seen.contains(&q) {
-                        seen.push(q);
-                        emit(p, q, &mut f)?;
-                    }
+                for q in knows_of(s, p) {
+                    emit(p, q, &mut f)?;
                 }
             }
         }
@@ -206,11 +212,28 @@ fn edges(l: &Layout, t: usize, mut f: impl FnMut(i64, i64, f64, i64) -> R<()>) -
     Ok(())
 }
 
+/// The eight people (0-based) that person `p` of `s` knows.
+fn knows_of(s: i64, p: i64) -> Vec<i64> {
+    let mut seen: Vec<i64> = Vec::with_capacity(8);
+    let mut k = 0u64;
+    while seen.len() < 8 {
+        let q = (p + 1 + (mix(p, 20 + k) % (s as u64 - 1)) as i64) % s;
+        k += 1;
+        if !seen.contains(&q) {
+            seen.push(q);
+        }
+    }
+    seen
+}
+
 fn jprops(w: f64, ts: i64) -> String {
     format!("{{\"weight\":{w},\"ts\":{ts}}}")
 }
 
 fn make(d: D, n: i64, out: &str) -> R<()> {
+    if variants::is_new(d) {
+        return variants::make_new(d, n, out);
+    }
     for sfx in ["", "-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(format!("{out}{sfx}"));
     }
@@ -399,9 +422,11 @@ enum Q {
     Path13,
     Insert,
     Update,
+    Shortest,
+    Hop1All,
 }
 
-const ALL_Q: [Q; 11] = [
+const ALL_Q: [Q; 13] = [
     Q::Point,
     Q::LabelCount,
     Q::FilterIdx,
@@ -413,6 +438,8 @@ const ALL_Q: [Q; 11] = [
     Q::Path13,
     Q::Insert,
     Q::Update,
+    Q::Shortest,
+    Q::Hop1All,
 ];
 
 impl Q {
@@ -429,6 +456,8 @@ impl Q {
             Q::Path13 => "path13",
             Q::Insert => "insert",
             Q::Update => "update",
+            Q::Shortest => "shortest",
+            Q::Hop1All => "hop1_all",
         }
     }
     /// Samples per repetition at k-scale 1.
@@ -438,7 +467,8 @@ impl Q {
             Q::LabelCount => 20,
             Q::FilterNoIdx => 10,
             Q::FilterJx => 5,
-            Q::Path13 => 30,
+            Q::Path13 | Q::Shortest => 30,
+            Q::Hop1All => 5,
             Q::Insert | Q::Update => 100,
         }
     }
@@ -446,7 +476,10 @@ impl Q {
         matches!(self, Q::Insert | Q::Update)
     }
     fn applies(self, d: D) -> bool {
-        self != Q::FilterJx || d.json_props()
+        if variants::is_new(d) {
+            return variants::applies(d, self);
+        }
+        self != Q::Hop1All && (self != Q::FilterJx || d.json_props())
     }
 }
 
@@ -459,7 +492,17 @@ fn pe(d: D, t: &str, col: &str) -> String {
     }
 }
 
-fn read_sql(d: D, q: Q) -> String {
+fn read_sql(d: D, q: Q, l: &Layout) -> String {
+    if q == Q::Shortest {
+        // the same recursion as `path13`: the fewest hops to a given person (at most three)
+        return read_sql(d, Q::Path13, l).replace(
+            "SELECT count(DISTINCT id) FROM r",
+            "SELECT min(d) FROM r WHERE id = ?2",
+        );
+    }
+    if variants::is_new(d) {
+        return variants::read_new(d, q, l);
+    }
     let n = |t: &str| pe(d, t, "name");
     let lbl = |t: &str, label: &str| {
         format!("JOIN node_label l{t} ON l{t}.node_id = {t}.id AND l{t}.label = '{label}'")
@@ -494,7 +537,7 @@ fn read_sql(d: D, q: Q) -> String {
         (D::C, Q::Path13) => "WITH RECURSIVE r(id, d) AS (SELECT k.dst, 1 FROM _node s JOIN knows k ON k.src = s.nid WHERE s.tbl = 'person' AND s.key = ?1 UNION SELECT k.dst, r.d + 1 FROM r JOIN knows k ON k.src = r.id WHERE r.d < 3) SELECT count(DISTINCT id) FROM r".into(),
         (D::C2, Q::Path13) => "WITH RECURSIVE r(id, d) AS (SELECT k.dst, 1 FROM _node s JOIN _edge k ON k.src = s.nid AND k.type = 'knows' WHERE s.tbl = 'person' AND s.key = ?1 UNION SELECT k.dst, r.d + 1 FROM r JOIN _edge k ON k.src = r.id AND k.type = 'knows' WHERE r.d < 3) SELECT count(DISTINCT id) FROM r".into(),
         (_, Q::Path13) => "WITH RECURSIVE r(id, d) AS (SELECT dst, 1 FROM edge WHERE src = ?1 AND type = 'knows' UNION SELECT k.dst, r.d + 1 FROM r JOIN edge k ON k.src = r.id AND k.type = 'knows' WHERE r.d < 3) SELECT count(DISTINCT id) FROM r".into(),
-        (_, Q::Insert | Q::Update) => String::new(),
+        (_, Q::Insert | Q::Update | Q::Shortest | Q::Hop1All) => String::new(),
     }
 }
 
@@ -516,7 +559,7 @@ fn cypher(q: Q) -> &'static str {
             "MATCH (s:session {id: $sid}) CREATE (m:message {id: $id, name: $name, alias: $alias, kind: $kind, ts: $ts, conf: $conf})-[:in_session {weight: $w, ts: $ts}]->(s)"
         }
         Q::Update => "MATCH (m:message {id: $id}) SET m.ts = $ts",
-        Q::FilterJx => "",
+        Q::FilterJx | Q::Shortest | Q::Hop1All => "",
     }
 }
 
@@ -711,6 +754,8 @@ struct Sample {
     li: usize,
     text: String,
     session: i64,
+    /// the end of a walk of three `knows` relationships from `g` (for `shortest`)
+    g2: i64,
 }
 
 fn samples(l: &Layout, q: Q, k: usize) -> Vec<Sample> {
@@ -727,11 +772,20 @@ fn samples(l: &Layout, q: Q, k: usize) -> Vec<Sample> {
             let r = node_row(LABELS[li], g);
             let text = if q == Q::FilterNoIdx { r.alias } else { r.name };
             let session = l.g(1, (mix(i as i64, 77) % l.cnt[1] as u64) as i64);
+            let mut g2 = 0;
+            if q == Q::Shortest {
+                let mut p = j;
+                for _ in 0..3 {
+                    p = knows_of(l.cnt[0], p)[0];
+                }
+                g2 = l.g(0, p);
+            }
             Sample {
                 g,
                 li,
                 text,
                 session,
+                g2,
             }
         })
         .collect()
@@ -791,9 +845,19 @@ fn run_sql_query(
     s: &Sample,
     steps: bool,
 ) -> R<(u64, i64, i64)> {
-    let num = |s: &Sample| if d.registry() { l.key(s.li, s.g) } else { s.g };
+    let num = |s: &Sample| {
+        if d.registry() || (d == D::CGid && s.li == 2) {
+            l.key(s.li, s.g)
+        } else {
+            s.g
+        }
+    };
     if q.write() {
-        let stmts = write_stmts(d, q, l, i as i64, s.g, s.session);
+        let stmts = if variants::is_new(d) {
+            variants::write_new(d, q, l, i as i64, s.g, s.session)
+        } else {
+            write_stmts(d, q, l, i as i64, s.g, s.session)
+        };
         let mut sum = 0u64;
         let (mut vm, mut fs) = (0i64, 0i64);
         c.execute_batch("BEGIN IMMEDIATE")?;
@@ -813,7 +877,7 @@ fn run_sql_query(
         c.execute_batch("COMMIT")?;
         return Ok((sum, vm, fs));
     }
-    let sql = read_sql(d, q);
+    let sql = read_sql(d, q, l);
     let mut st = c.prepare_cached(&sql)?;
     if steps {
         st.reset_status(StatementStatus::VmStep);
@@ -823,6 +887,7 @@ fn run_sql_query(
     let mut rows = match q {
         Q::FilterIdx | Q::FilterNoIdx | Q::FilterJx => st.query([&s.text])?,
         Q::LabelCount => st.query([])?,
+        Q::Shortest => st.query([num(s), s.g2])?,
         _ => st.query([num(s)])?,
     };
     let mut sum = 0u64;
@@ -865,7 +930,7 @@ fn hdb_query(db: &Database, q: Q, l: &Layout, i: usize, s: &Sample) -> R<Result<
                 ("w", Value::Real(0.5)),
             ]
         }
-        Q::FilterJx => return Ok(Err("not applicable".into())),
+        Q::FilterJx | Q::Shortest | Q::Hop1All => return Ok(Err("not applicable".into())),
     };
     match db.cypher(cypher(q), &params) {
         Ok(rows) => {
@@ -928,6 +993,7 @@ fn run(args: &[String]) -> R<()> {
         )?;
         let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         c.execute_batch("PRAGMA synchronous = FULL")?;
+        variants::prepare(&c, d)?;
         sqlconn = Some(c);
         hdb = None;
     }
@@ -1041,263 +1107,15 @@ fn run(args: &[String]) -> R<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------
-// schema growth: many labels and relationship types (500 labels and 1000 types at the largest)
-
-const PER_LABEL: i64 = 20;
-
-fn make_growth(d: D, types: i64, out: &str) -> R<()> {
-    for sfx in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(format!("{out}{sfx}"));
-    }
-    let labels = types / 2;
-    let c = Connection::open(out)?;
-    c.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = OFF")?;
-    let mut ddl = String::new();
-    let cols = "name TEXT, ts INTEGER";
-    match d {
-        D::A | D::C | D::C2 => {
-            if d != D::A {
-                ddl += "CREATE TABLE _node (nid INTEGER PRIMARY KEY, tbl TEXT NOT NULL, key INTEGER NOT NULL, UNIQUE (tbl, key));";
-            }
-            let pk = if d == D::A { "id" } else { "_id" };
-            for i in 0..labels {
-                write!(ddl, "CREATE TABLE l{i} ({pk} INTEGER PRIMARY KEY, {cols});")?;
-            }
-            if d == D::C2 {
-                ddl += "CREATE TABLE _edge (eid INTEGER PRIMARY KEY, type TEXT NOT NULL, src INTEGER NOT NULL, dst INTEGER NOT NULL); CREATE INDEX _edge_src ON _edge(src, type, dst);";
-                ddl += "CREATE TRIGGER _cut AFTER DELETE ON _node BEGIN DELETE FROM _edge WHERE src = OLD.nid OR dst = OLD.nid; END;";
-            }
-            for t in 0..types {
-                match d {
-                    D::A => write!(
-                        ddl,
-                        "CREATE TABLE t{t} (src INTEGER NOT NULL REFERENCES l{} (id), dst INTEGER NOT NULL REFERENCES l{} (id), w REAL, PRIMARY KEY (src, dst)); CREATE INDEX t{t}_dst ON t{t}(dst, src);",
-                        t % labels,
-                        (t + 1) % labels
-                    )?,
-                    D::C => write!(
-                        ddl,
-                        "CREATE TABLE t{t} (eid INTEGER PRIMARY KEY, src INTEGER NOT NULL, dst INTEGER NOT NULL, w REAL); CREATE INDEX t{t}_src ON t{t}(src, dst); CREATE INDEX t{t}_dst ON t{t}(dst, src); CREATE TRIGGER _cut_t{t} AFTER DELETE ON _node BEGIN DELETE FROM t{t} WHERE src = OLD.nid OR dst = OLD.nid; END;"
-                    )?,
-                    _ => write!(
-                        ddl,
-                        "CREATE TABLE t{t}_p (eid INTEGER PRIMARY KEY, w REAL);"
-                    )?,
-                }
-            }
-        }
-        _ => {
-            ddl += "CREATE TABLE node (id INTEGER PRIMARY KEY, props TEXT NOT NULL); CREATE TABLE node_label (node_id INTEGER NOT NULL REFERENCES node (id), label TEXT NOT NULL, PRIMARY KEY (node_id, label)) WITHOUT ROWID; CREATE TABLE edge (id INTEGER PRIMARY KEY, type TEXT NOT NULL, src INTEGER NOT NULL, dst INTEGER NOT NULL, props TEXT NOT NULL); CREATE INDEX edge_src ON edge(src, type, dst); CREATE INDEX edge_dst ON edge(dst, type, src);";
-            ddl += "CREATE TRIGGER _cut AFTER DELETE ON node BEGIN DELETE FROM edge WHERE src = OLD.id OR dst = OLD.id; DELETE FROM node_label WHERE node_id = OLD.id; END;";
-        }
-    }
-    c.execute_batch(&ddl)?;
-    c.execute_batch("BEGIN")?;
-    for i in 0..labels {
-        for j in 0..PER_LABEL {
-            let g = i * PER_LABEL + j + 1;
-            match d {
-                D::A => {
-                    c.execute(
-                        &format!("INSERT INTO l{i} VALUES (?1, ?2, ?3)"),
-                        (g, format!("n{g}"), g),
-                    )?;
-                }
-                D::C | D::C2 => {
-                    c.execute(
-                        "INSERT INTO _node VALUES (?1, ?2, ?3)",
-                        (g, format!("l{i}"), j + 1),
-                    )?;
-                    c.execute(
-                        &format!("INSERT INTO l{i} VALUES (?1, ?2, ?3)"),
-                        (j + 1, format!("n{g}"), g),
-                    )?;
-                }
-                _ => {
-                    c.execute(
-                        "INSERT INTO node VALUES (?1, ?2)",
-                        (g, format!("{{\"name\":\"n{g}\",\"ts\":{g}}}")),
-                    )?;
-                    c.execute(
-                        "INSERT INTO node_label VALUES (?1, ?2)",
-                        (g, format!("l{i}")),
-                    )?;
-                }
-            }
-        }
-    }
-    let mut eid = 0i64;
-    for t in 0..types {
-        // type t joins label t % labels to label (t + 1) % labels, one relationship per source node
-        for j in 0..PER_LABEL {
-            eid += 1;
-            let (s, dd) = (
-                (t % labels) * PER_LABEL + j + 1,
-                ((t + 1) % labels) * PER_LABEL + (j + 3) % PER_LABEL + 1,
-            );
-            match d {
-                D::A | D::C => {
-                    c.execute(
-                        &format!("INSERT INTO t{t} (src, dst, w) VALUES (?1, ?2, 0.5)"),
-                        (s, dd),
-                    )
-                    .or_else(|_| {
-                        c.execute(
-                            &format!("INSERT INTO t{t} VALUES (?1, ?2, ?3, 0.5)"),
-                            (eid, s, dd),
-                        )
-                    })?;
-                }
-                D::C2 => {
-                    c.execute(
-                        "INSERT INTO _edge VALUES (?1, ?2, ?3, ?4)",
-                        (eid, format!("t{t}"), s, dd),
-                    )?;
-                    c.execute(&format!("INSERT INTO t{t}_p VALUES (?1, 0.5)"), (eid,))?;
-                }
-                _ => {
-                    c.execute(
-                        "INSERT INTO edge VALUES (?1, ?2, ?3, ?4, '{\"w\":0.5}')",
-                        (eid, format!("t{t}"), s, dd),
-                    )?;
-                }
-            }
-        }
-    }
-    c.execute_batch("COMMIT")?;
-    drop(c);
-    let c = Connection::open(out)?;
-    c.execute_batch("VACUUM")?;
-    let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-    drop(c);
-    for sfx in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{out}{sfx}"));
-    }
-    Ok(())
-}
-
-fn rss_kib() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("VmRSS:"))
-                .and_then(|v| v.split_whitespace().next().map(str::to_owned))
-        })
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-}
-
-/// Statements that answer "every relationship out of node ?1, whatever its type", in chunks under
-/// SQLite's limit of 500 terms in one compound select.
-fn growth_anyhop(d: D, types: i64) -> Vec<String> {
-    match d {
-        D::C2 => vec!["SELECT type, dst FROM _edge WHERE src = ?1".into()],
-        D::C | D::A => (0..types)
-            .collect::<Vec<_>>()
-            .chunks(400)
-            .map(|ch| {
-                ch.iter()
-                    .map(|t| format!("SELECT 't{t}', dst FROM t{t} WHERE src = ?1"))
-                    .collect::<Vec<_>>()
-                    .join(" UNION ALL ")
-            })
-            .collect(),
-        _ => vec!["SELECT type, dst FROM edge WHERE src = ?1".into()],
-    }
-}
-
-fn growth(args: &[String]) -> R<()> {
-    let (src, d, types, rep, out) = (
-        &args[0],
-        D::parse(&args[1])?,
-        args[2].parse::<i64>()?,
-        &args[3],
-        &args[4],
-    );
-    let labels = types / 2;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(out)?;
-    let rss0 = rss_kib();
-    let t0 = Instant::now();
-    let c = Connection::open(src)?;
-    c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON")?;
-    let _: String = c.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-    // the first query on a new connection: one node by its key
-    let g = labels / 2 * PER_LABEL + 5;
-    let first_sql = match d {
-        D::A => format!("SELECT name FROM l{} WHERE id = ?1", labels / 2),
-        D::C | D::C2 => format!("SELECT name FROM l{} WHERE _id = 5", labels / 2),
-        _ => "SELECT props ->> 'name' FROM node WHERE id = ?1".into(),
-    };
-    {
-        let mut st = c.prepare(&first_sql)?;
-        let _: String = if d.registry() {
-            st.query_row([], |r| r.get(0))?
-        } else {
-            st.query_row([g], |r| r.get(0))?
-        };
-    }
-    let first_ns = t0.elapsed().as_nanos();
-    let rss1 = rss_kib();
-    let objects: i64 = c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
-    let (mut vm, mut rows, mut ns) = (0i64, 0u64, 0u128);
-    let t1 = Instant::now();
-    for sql in growth_anyhop(d, types) {
-        let mut st = c.prepare(&sql)?;
-        let mut q = st.query([g])?;
-        while q.next()?.is_some() {
-            rows += 1;
-        }
-        drop(q);
-        vm += i64::from(st.get_status(StatementStatus::VmStep));
-    }
-    ns += t1.elapsed().as_nanos();
-    // delete one node, with what the design needs to keep the rest consistent
-    let victim = labels / 3 * PER_LABEL + 2;
-    let del: Vec<(String, i64)> = match d {
-        D::A => (0..types)
-            .filter(|t| t % labels == labels / 3 || (t + 1) % labels == labels / 3)
-            .flat_map(|t| {
-                [(
-                    format!("DELETE FROM t{t} WHERE src = ?1 OR dst = ?1"),
-                    victim,
-                )]
-            })
-            .chain([(format!("DELETE FROM l{} WHERE id = ?1", labels / 3), victim)])
-            .collect(),
-        D::C | D::C2 => vec![("DELETE FROM _node WHERE nid = ?1".into(), victim)],
-        _ => vec![("DELETE FROM node WHERE id = ?1".into(), victim)],
-    };
-    let mut dvm = 0i64;
-    let t2 = Instant::now();
-    for (sql, p) in &del {
-        let mut st = c.prepare(sql)?;
-        st.execute([p])?;
-        dvm += i64::from(st.get_status(StatementStatus::VmStep));
-    }
-    let del_ns = t2.elapsed().as_nanos();
-    writeln!(
-        f,
-        "{{\"design\":\"{}\",\"types\":{types},\"rep\":{},\"schema_objects\":{objects},\"first_query_ns\":{first_ns},\"rss_open_to_first_kib\":{},\"anyhop_vm_steps\":{vm},\"anyhop_ns\":{ns},\"anyhop_rows\":{rows},\"delete_vm_steps\":{dvm},\"delete_ns\":{del_ns},\"peak_rss_kib\":{}}}",
-        args[1],
-        json_str(rep),
-        rss1.saturating_sub(rss0),
-        peak_kib()
-    )?;
-    Ok(())
-}
-
 fn main() -> R<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.first().map(String::as_str) {
         Some("make") if a.len() == 4 => make(D::parse(&a[1])?, a[2].parse()?, &a[3]),
         Some("run") if a.len() >= 7 => run(&a[1..]),
-        Some("make-growth") if a.len() == 4 => make_growth(D::parse(&a[1])?, a[2].parse()?, &a[3]),
-        Some("growth") if a.len() == 6 => growth(&a[1..]),
+        Some("make-growth") if a.len() == 5 => {
+            growth::make(D::parse(&a[1])?, a[2].parse()?, a[3].parse()?, &a[4])
+        }
+        Some("growth") if a.len() == 7 => growth::run(&a[1..]),
         _ => Err("usage: graph-scale make <design> <nodes> <out.db> | run <db> <design> <nodes> <sql|hdb> <rep> <out.jsonl> [--k-scale F]".into()),
     }
 }

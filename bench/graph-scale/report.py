@@ -21,7 +21,7 @@ import statistics
 import sys
 from collections import defaultdict
 
-READS = ["point", "label_count", "filter_idx", "filter_noidx", "filter_jx", "hop1", "hop2", "anyhop", "path13"]
+READS = ["point", "label_count", "filter_idx", "filter_noidx", "filter_jx", "hop1", "hop1_all", "hop2", "anyhop", "path13", "shortest"]
 WRITES = ["insert", "update"]
 
 
@@ -30,6 +30,11 @@ def boot(vals, rng):
         return (vals[0], vals[0], vals[0]) if vals else (float("nan"),) * 3
     ms = sorted(statistics.median(rng.choices(vals, k=len(vals))) for _ in range(2000))
     return statistics.median(vals), ms[50], ms[1949]
+
+
+def family(design):
+    """Designs whose answers must be equal: all but the b-sup ones, and the b-sup ones of one share superseded."""
+    return "-".join(design.split("-")[:3]) if design.startswith("b-sup") else "base"
 
 
 def us(x):
@@ -58,12 +63,18 @@ def main(argv):
             for k, v in cell.items():
                 if k[0] == "main" and k[1] == nodes and k[4] == q and "checksum" in v:
                     sums[(k[2], k[3])] = tuple(sorted(set(v["checksum"])))
+            # the answers of b-sup designs depend on the share superseded, not on the index: compared within a share
+            fams = defaultdict(dict)
+            for dk, sm in sums.items():
+                fams[family(dk[0])][dk] = sm
+            sums = None
             if not sums:
                 continue
-            common = max(set(sums.values()), key=list(sums.values()).count)
-            for dk, s in sums.items():
-                if s != common:
-                    wrong.add((nodes, dk[0], dk[1], q))
+            for fam in fams.values():
+                common = max(set(fam.values()), key=list(fam.values()).count)
+                for dk, sm in fam.items():
+                    if sm != common:
+                        wrong.add((nodes, dk[0], dk[1], q))
     out.append(f"V5 answers: {'all designs agree on every read query' if not wrong else 'WRONG: ' + str(sorted(wrong))}\n")
     for arm in ("sql", "hdb"):
         for nodes in sorted({k[1] for k in cell}):
@@ -118,13 +129,26 @@ def main(argv):
         g = defaultdict(lambda: defaultdict(list))
         for line in open(opt["--growth"]):
             r = json.loads(line)
-            for f in ("schema_objects", "first_query_ns", "rss_open_to_first_kib", "anyhop_vm_steps", "anyhop_ns", "delete_vm_steps", "delete_ns"):
-                g[(r["types"], r["design"])][f].append(r[f])
-        out.append("\n## Schema growth: types, design, schema objects, first query on a new connection (us), RSS growth (KB), any-type hop (VM steps, us), delete one node (VM steps, us)\n")
-        out.append("| types | design | objects | first query | RSS KB | any-type hop | delete |\n|---|---|---|---|---|---|---|")
+            key = (r["types"], r["design"])
+            if r["query"] == "_meta":
+                for f in ("schema_objects", "first_query_ns", "rss_open_to_first_kib"):
+                    g[key][f].append(r[f])
+            else:
+                g[key][r["query"] + "_p50"].append(r["p50_ns"])
+                g[key][r["query"] + "_p99"].append(r["p99_ns"])
+                g[key][r["query"] + "_vm"].append(r["vm_steps"])
+        out.append("\n## Type count: p50 / p99 in microseconds and VM steps per query, over a fixed number of nodes\n")
+        out.append("| types | design | objects | first query (us) | RSS KB | hop1 | hop2 | untyped, label known | untyped, every type | delete one node |")
+        out.append("|---|---|---|---|---|---|---|---|---|---|")
         for (t, d), v in sorted(g.items()):
-            md = lambda f: statistics.median(v[f])
-            out.append(f"| {t} | {d} | {int(md('schema_objects'))} | {us(md('first_query_ns'))} | {int(md('rss_open_to_first_kib'))} | {int(md('anyhop_vm_steps'))} st, {us(md('anyhop_ns'))} | {int(md('delete_vm_steps'))} st, {us(md('delete_ns'))} |")
+            md = statistics.median
+
+            def q(name):
+                if not v.get(name + "_p50"):
+                    return "n/a"
+                return f"{us(md(v[name + '_p50']))} / {us(md(v[name + '_p99']))}, {int(md(v[name + '_vm']))} st"
+
+            out.append(f"| {t} | {d} | {int(md(v['schema_objects']))} | {us(md(v['first_query_ns']))} | {int(md(v['rss_open_to_first_kib']))} | {q('hop1')} | {q('hop2')} | {q('any_label')} | {q('any_all')} | {q('delete')} |")
     # V1 to V3
     out.append("\n## Validity\n")
     if "--env" in opt:

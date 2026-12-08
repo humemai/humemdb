@@ -179,11 +179,15 @@ def snake(text):
 
 # Neo4j's internal node and relationship numbers in an error message change from run to run.
 ENTITY_NUMBER = re.compile(r"\b(Node|Relationship)\(\d+\)")
+# A value from a row in an error message (`predicate: Long(30)`) is the first row Neo4j happens to scan, and that
+# row changes from run to run (run 48050672589 got Long(25) where the recording has Long(30)).
+ROW_VALUE = re.compile(r"((?:predicate|but got): )Long\(-?\d+\)")
 
 
 def error_message(e):
     """The error's message as a case keeps it: no internal numbers, then cut to 400 characters."""
-    return ENTITY_NUMBER.sub(r"\1(_)", e.message or "")[:400]
+    message = ROW_VALUE.sub(r"\1Long(_)", ENTITY_NUMBER.sub(r"\1(_)", e.message or ""))
+    return message[:400]
 
 
 def run_statement(driver, statement, params):

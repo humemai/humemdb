@@ -163,7 +163,8 @@ The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/or
 ### The grammar
 
     CREATE [OR REPLACE] PROPERTY GRAPH [IF NOT EXISTS] name
-      VERTEX TABLES ( table [AS alias] [KEY (column, ...)] [LABEL label] [properties], ... )
+      VERTEX TABLES ( table [AS alias] [KEY (column, ...)] [LABEL label] [properties]
+                      [DYNAMIC LABEL (column)] [DYNAMIC PROPERTIES (column)], ... )
       [EDGE TABLES ( table [AS alias] [KEY (column, ...)]
                      SOURCE [KEY (column, ...) REFERENCES] vertex [(column, ...)]
                      DESTINATION [KEY (column, ...) REFERENCES] vertex [(column, ...)]
@@ -183,6 +184,7 @@ The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/or
 | `SOURCE` and `DESTINATION` | `KEY (columns)` of the edge table `REFERENCES` a vertex table and its columns (its key when left out). Left out, the one foreign key of the edge table to that vertex table. A vertex table that appears here may also be a vertex table the statement does not list, if inference maps it. |
 | an edge table that is also a vertex table | a foreign key of a node table, written with an alias: `person AS lives_in SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (town_id) REFERENCES town (id)`. |
 | `PROPERTIES` | the columns that are properties, each under its own name or `AS name`. `CAST(column AS type) AS name` gives a column a property type that its SQL type cannot say: `DATE`, `TIMESTAMP` (a datetime without an offset), `TIMESTAMP WITH TIME ZONE` (a datetime in UTC), `JSON` (a list or a map), or `INTEGER`, `DOUBLE`, `VARCHAR`, `BOOLEAN`, `BLOB`. |
+| `DYNAMIC LABEL (column)`, `DYNAMIC PROPERTIES (column)` | the open graph of Spanner Graph, [see below](#a-label-and-properties-in-columns). Vertex tables only. |
 | `CREATE OR REPLACE`, `DROP` | replace or remove the graph. A database has one graph, since a Cypher statement names none. Dropping it returns to inference. |
 
 `NODE TABLES` and `RELATIONSHIP TABLES` are accepted for `VERTEX TABLES` and `EDGE TABLES`, as the standard has them. A `PROPERTIES` clause may come before or after its `LABEL`: the standard and Oracle write `LABEL x PROPERTIES (...)`, and DuckPGQ writes `PROPERTIES (...) LABEL x`.
@@ -250,6 +252,28 @@ print(graph.execute("SELECT * FROM knows ORDER BY src").fetchall())
 [('p1', 'p2', 2020), ('p2', 'p1', 2021)]
 ```
 
+### A label and properties in columns
+
+Tools such as graphiti and cognee store a graph in one table: a column that says what kind of node a row is, and a JSON column that holds the rest. `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` map that table, with the syntax of [Spanner Graph](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/graph-schema-statements) (the clauses come after the element's `LABEL` and `PROPERTIES`). The label column is text and the properties column is JSON text whose top-level keys are the properties.
+
+    CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT, title TEXT);
+    INSERT INTO thing VALUES (1, 'Person', '{"name": "Ada", "age": 36}', 'a'), (2, 'Place', '{"name": "Delft"}', 'b');
+
+    CREATE PROPERTY GRAPH g VERTEX TABLES (
+      thing LABEL Thing PROPERTIES (id, title) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props));
+
+| Cypher | What it reads |
+|---|---|
+| `MATCH (p:Person)` | the rows where `kind = 'Person'`. A label the mapping lists (`Thing`) matches every row of the table, and a label no row has matches none. |
+| `p.title` | the column, as any listed property |
+| `p.age`, `p.name` | `json_extract(props, '$."age"')`: a property that the mapping does not list. It is any value (a number stays a number), and null when the key is missing. A listed property wins over a key of the same name. |
+| `labels(p)` | the mapping's labels and the value of `kind` |
+| `RETURN p`, `properties(p)`, `keys(p)` | the listed properties only. Name an unlisted one to read it. |
+
+Without `PROPERTIES`, the dynamic columns are not properties of their own (the other columns are). A label is compared exactly, as Cypher does, where Spanner compares labels without regard to case. An edge table with either clause is refused: an edge type is a fixed name, so give each type its own table. Spanner allows one node table with a dynamic label per graph; HumemDB does not limit it, and refuses only a label that is a fixed label of one table and a dynamic label of another in the same pattern.
+
+A Cypher write sets what the mapping lists. `CREATE (:Person ...)` and `SET p.age = 3` on an unlisted property are refused, with the SQL that does it: Spanner's page writes these rows with SQL as well, `INSERT INTO thing (id, kind, props) VALUES (3, 'Person', '{"name": "Grace"}')` and `UPDATE thing SET props = json_set(props, '$.age', 3)`. `SET`, `REMOVE`, and `DELETE` of a node matched by a dynamic label work on the listed properties and on the key, and a new property is listed in `PROPERTIES` first.
+
 ### Reading the mapping back
 
 `conn.property_graph()` returns the mapping now in force as one `CREATE PROPERTY GRAPH` statement: what inference made of the tables, with the stored graph on top. It is the statement to read before you write an override, and the one to run to pin what inference proposed. When no graph is stored, its name is `inferred`.
@@ -280,6 +304,7 @@ CREATE PROPERTY GRAPH social
 | several `LABEL` clauses on one table | one `LABEL` |
 | `REFERENCES vertex` with no columns, and `SOURCE vertex` with no `KEY` | `REFERENCES vertex (columns)` is required |
 | `NODE TABLES` and `RELATIONSHIP TABLES` | `VERTEX TABLES` and `EDGE TABLES` only |
+| `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` | not in its grammar: it has no label or property that comes from a column's value. A table that uses them cannot be mapped there. |
 
 `conn.property_graph()` writes `KEY` only where the table's own key is not the key, leaves `PROPERTIES` out when it would list every column, and writes `PROPERTIES (...)` before `LABEL`, so its text for tables with primary keys parses in DuckPGQ as it is.
 
@@ -291,7 +316,8 @@ The type of a property is the SQL type of its column, unless `CAST(column AS typ
 
 | Statement | Why |
 |---|---|
-| `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` of Spanner Graph | the mapping has no label or property that comes from a column's value yet ([#444](https://github.com/humemai/humemdb/issues/444)) |
+| `DYNAMIC LABEL (column)` and `DYNAMIC PROPERTIES (column)` on an edge table | an edge type is a fixed name |
+| a Cypher `CREATE` with a dynamic label, `SET` or `MERGE` of an unlisted property | a write sets the mapping's columns; the error gives the SQL |
 | several `LABEL` clauses with different `PROPERTIES` on one table | a row has one set of properties whatever its labels |
 | several `LABEL` clauses on an edge table | an edge has one type |
 | an expression other than `CAST(column AS type)` in `PROPERTIES`, a `WHERE` filter on an element, `ALTER PROPERTY GRAPH` | a view that computes the value, or `CREATE OR REPLACE`, does the same |

@@ -1088,7 +1088,7 @@ impl<'a> Typer<'a> {
             Func::Keys | Func::Labels => is(Type::List(Box::new(Type::String))),
             Func::Type => is(Type::String),
             Func::Properties => is(Type::Map),
-            Func::Id => None,
+            Func::Id | Func::HasLabel => None,
         }
     }
 
@@ -2359,14 +2359,7 @@ impl<'a> Writer<'a> {
     }
 
     fn no_property(&self, table: &str, name: &str, span: Span) -> Error {
-        self.refuse(
-            span,
-            format!(
-                "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
-                quote(table),
-                quote(name),
-            ),
-        )
+        self.refuse(span, crate::resolve::no_column(self.m, table, name))
     }
 
     /// The condition on which a rule stops the statement, with the code and message of that.

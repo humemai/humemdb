@@ -886,6 +886,13 @@ fn json_strings(items: &[String]) -> String {
     format!("[{}]", quoted.join(","))
 }
 
+/// The hidden members of a node's layout on a table with `DYNAMIC PROPERTIES` and `DYNAMIC
+/// LABEL`: the JSON column that holds the properties the mapping does not list, and the column
+/// that holds the label. They go through the relations of a statement as columns, like a
+/// property, and no property of a statement has these names.
+const OPEN_PROPS: &str = "\0props";
+const OPEN_KIND: &str = "\0kind";
+
 /// The columns of one variable in the current relation.
 #[derive(Debug, Clone)]
 struct Layout {
@@ -1608,6 +1615,7 @@ impl Planner<'_> {
                 .properties(self.m, v)
                 .into_iter()
                 .map(|(n, _)| n)
+                .chain(self.open_names(v))
                 .collect();
             let (id, label) = (self.name("c"), self.name("c"));
             let props = props.into_iter().map(|n| (n, self.name("c"))).collect();
@@ -1920,8 +1928,32 @@ impl Planner<'_> {
         }
     }
 
+    /// The hidden members that a node variable has in every layout when one of its tables is
+    /// a table with dynamic columns.
+    fn open_names(&self, v: VarId) -> Vec<String> {
+        let VarKind::Node { labels } = &self.b.vars[v].kind else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        type Has = fn(&crate::mapping::DynamicColumns) -> bool;
+        let both: [(&str, Has); 2] = [
+            (OPEN_PROPS, |d| d.properties.is_some()),
+            (OPEN_KIND, |d| d.label.is_some()),
+        ];
+        for (name, has) in both {
+            if labels
+                .iter()
+                .any(|&i| self.m.dynamic_of(i).is_some_and(has))
+            {
+                out.push(name.to_string());
+            }
+        }
+        out
+    }
+
     fn node_layout(&self, v: VarId, alias: &str, label: usize) -> Layout {
         let n = &self.m.nodes[label];
+        let dynamic = self.m.dynamic_of(label);
         let multi = self.labels(v).len() > 1;
         let mut key: Vec<SExpr> = n
             .key
@@ -1939,25 +1971,44 @@ impl Planner<'_> {
             a.extend(key);
             SExpr::Call(SqlFn::JsonArray, a)
         };
-        let props = self
+        let open = dynamic.and_then(|d| d.properties.as_ref());
+        let mut props: Vec<(String, SExpr)> = self
             .b
             .properties(self.m, v)
             .into_iter()
             .map(|(name, _)| {
-                let e = n
-                    .properties
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map_or(SExpr::Null, |p| self.read(&n.table, alias, &p.column));
+                let e = match n.properties.iter().find(|p| p.name == name) {
+                    Some(p) => self.read(&n.table, alias, &p.column),
+                    // a property of another table, read from the JSON column of this one
+                    None => open.map_or(SExpr::Null, |c| {
+                        SExpr::Call(
+                            SqlFn::JsonGet,
+                            vec![col(alias, c), SExpr::Str(key_path(&name))],
+                        )
+                    }),
+                };
                 (name, e)
             })
             .collect();
-        Layout {
-            id,
-            // the labels as JSON text, which `json()` turns back into a list
-            label: SExpr::Str(json_strings(&sorted(&n.labels))),
-            props,
+        for name in self.open_names(v) {
+            let column = if name == OPEN_PROPS {
+                open
+            } else {
+                dynamic.and_then(|d| d.label.as_ref())
+            };
+            props.push((name, column.map_or(SExpr::Null, |c| col(alias, c))));
         }
+        // the labels as JSON text, which `json()` turns back into a list; with a label column,
+        // the labels of the mapping and the column's value
+        let label = match dynamic.and_then(|d| d.label.as_ref()) {
+            Some(c) => {
+                let mut a: Vec<SExpr> = sorted(&n.labels).into_iter().map(SExpr::Str).collect();
+                a.push(col(alias, c));
+                SExpr::Call(SqlFn::JsonArray, a)
+            }
+            None => SExpr::Str(json_strings(&sorted(&n.labels))),
+        };
+        Layout { id, label, props }
     }
 
     fn rel_layout(&self, v: VarId, at: &RelAt) -> Layout {
@@ -2582,11 +2633,15 @@ impl Planner<'_> {
             Expr::Var(v) => self.layout(*v)?.id.clone(),
             Expr::Prop(v, name) => {
                 self.no_point(*v, Some(name))?;
-                self.layout(*v)?
-                    .props
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map_or(SExpr::Null, |(_, e)| e.clone())
+                let lay = self.layout(*v)?;
+                let hidden = |h: &str| lay.props.iter().find(|(n, _)| n == h);
+                match lay.props.iter().find(|(n, _)| n == name) {
+                    Some((_, e)) => e.clone(),
+                    // a property the mapping does not list, read from the JSON column
+                    None => hidden(OPEN_PROPS).map_or(SExpr::Null, |(_, e)| {
+                        SExpr::Call(SqlFn::JsonGet, vec![e.clone(), SExpr::Str(key_path(name))])
+                    }),
+                }
             }
             Expr::Field(base, key) => {
                 self.no_tagged_read(base, key)?;
@@ -2925,6 +2980,18 @@ impl Planner<'_> {
                     SqlFn::JsonGet,
                     vec![self.list(&args[0])?, SExpr::Str(path.into())],
                 )
+            }
+            Func::HasLabel => {
+                let (_, lay) = var(self)?;
+                let Some(Expr::Str(label)) = args.get(1) else {
+                    return Err(self.refuse("read.functions.graph", "write the label as a name"));
+                };
+                // a table with a label column is tested by it; any other table matched the label
+                // by being chosen
+                match lay.props.iter().find(|(n, _)| n == OPEN_KIND) {
+                    Some((_, k)) => eq(k.clone(), SExpr::Str(label.clone())),
+                    None => SExpr::Bool(true),
+                }
             }
             Func::Labels => {
                 let (_, lay) = var(self)?;

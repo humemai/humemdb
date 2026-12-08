@@ -294,7 +294,13 @@ def test_a_property_graph_in_a_script_and_in_a_block():
             "KEY columns for 1 REFERENCES",
         ),
         ("CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (CAST(name AS money) AS name))", "not a property type"),
-        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person DYNAMIC PROPERTIES (name))", "DYNAMIC PROPERTIES"),
+        (
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (knows KEY (src, dst) "
+            "SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) "
+            "DYNAMIC LABEL (src))",
+            "DYNAMIC LABEL on the edge table",
+        ),
+        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person DYNAMIC PROPERTIES (nope))", "nope"),
         ("CREATE PROPERTY GRAPH g VERTEX TABLES person", "expected `\\(`"),
         ("DROP PROPERTY GRAPH g", "nothing to drop"),
     ],

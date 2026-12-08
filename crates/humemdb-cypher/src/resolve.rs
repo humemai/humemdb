@@ -358,6 +358,9 @@ pub enum Expr {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Func {
+    /// `(n:Label)` on a table whose label is a column: a test of that column, written by the
+    /// resolver, never by a statement.
+    HasLabel,
     Coalesce,
     ToLower,
     ToUpper,
@@ -490,6 +493,16 @@ impl Bound {
     }
 }
 
+/// Whether a node variable may stand for a table with a `DYNAMIC PROPERTIES` column.
+fn open_node(m: &Mapping, vars: &[Var], v: VarId) -> bool {
+    match &vars[v].kind {
+        VarKind::Node { labels } => labels
+            .iter()
+            .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some())),
+        _ => false,
+    }
+}
+
 fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {
     let lists: Vec<&Vec<crate::mapping::Property>> = match &vars[v].kind {
         VarKind::Node { labels } => labels.iter().map(|&i| &m.nodes[i].properties).collect(),
@@ -572,7 +585,17 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
         Expr::Prop(v, name) => properties(m, vars, *v)
             .into_iter()
             .find(|(n, _)| n == name)
-            .map_or(Type::Null, |(_, t)| t),
+            .map_or_else(
+                // a property the mapping does not list, in a JSON column: any value
+                || {
+                    if open_node(m, vars, *v) {
+                        Type::Any
+                    } else {
+                        Type::Null
+                    }
+                },
+                |(_, t)| t,
+            ),
         // the type of the base once: asking for it in the guard and again in the arm made a chain
         // of n subscripts cost 2^n (#406)
         Expr::Index(base, key) => {
@@ -630,6 +653,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
+            Func::HasLabel => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
         },
@@ -755,7 +779,15 @@ fn reads_graph(e: &Expr) -> bool {
 const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of the same statement binds yet: bind the value with WITH before the writes, SET it after the MERGE, or send separate statements in one transaction block";
 
 /// The fix of a property that the table has no column for.
-fn no_column(table: &str, name: &str) -> String {
+pub(crate) fn no_column(m: &Mapping, table: &str, name: &str) -> String {
+    if let Some(column) = m.dynamic.get(table).and_then(|d| d.properties.as_ref()) {
+        return format!(
+            "the table {table} keeps a property it does not list in its JSON column {column}, and a Cypher write sets only the listed ones: list {name} in the mapping (PROPERTIES), or write it in SQL, as in UPDATE {} SET {} = json_set({}, '$.{name}', value)",
+            quote(table),
+            quote(column),
+            quote(column),
+        );
+    }
     format!(
         "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
         quote(table),
@@ -992,7 +1024,7 @@ impl Resolver<'_> {
                 return Err(self.refuse_with(
                     MERGE_NODE,
                     key.span,
-                    no_column(&node.table, &key.text),
+                    no_column(m, &node.table, &key.text),
                 ));
             };
             properties.push((i, value));
@@ -1166,7 +1198,11 @@ impl Resolver<'_> {
             }
             let Some(i) = mapped.iter().position(|p| p.name == key.text) else {
                 if value != Expr::Null {
-                    return Err(self.refuse_with(feature, key.span, no_column(table, &key.text)));
+                    return Err(self.refuse_with(
+                        feature,
+                        key.span,
+                        no_column(self.m, table, &key.text),
+                    ));
                 }
                 self.notices.push(Notice::UnknownProperty {
                     variable: variable.text.clone(),
@@ -1545,7 +1581,11 @@ impl Resolver<'_> {
                 }
                 Some(i) => properties.push((i, value)),
                 None => {
-                    return Err(self.refuse_with(feature, key.span, no_column(table, &key.text)));
+                    return Err(self.refuse_with(
+                        feature,
+                        key.span,
+                        no_column(self.m, table, &key.text),
+                    ));
                 }
             }
         }
@@ -1721,7 +1761,18 @@ impl Resolver<'_> {
                     .copied()
                     .filter(|&i| written.is_subset(&set(i)))
                     .collect();
-                if wider.is_empty() {
+                let open = every
+                    .iter()
+                    .copied()
+                    .find(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()));
+                if let (true, Some(i)) = (wider.is_empty(), open) {
+                    let t = &self.m.nodes[i].table;
+                    format!(
+                        "the table {t} takes its label from a column, and a Cypher write sets only the labels the mapping lists ({}): insert the row in SQL with the label in that column, as in INSERT INTO {} (...) VALUES (...)",
+                        listed(&[i]),
+                        quote(t)
+                    )
+                } else if wider.is_empty() {
                     let name = written.iter().copied().collect::<Vec<_>>().join("_");
                     format!(
                         "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}",
@@ -1761,7 +1812,7 @@ impl Resolver<'_> {
     fn label_sources(&mut self, labels: &[ast::Name]) -> BTreeSet<usize> {
         let mut out: Option<BTreeSet<usize>> = None;
         for l in labels {
-            let set: BTreeSet<usize> = self.m.sources_of(&l.text).collect();
+            let set: BTreeSet<usize> = self.m.sources_reading(&l.text).collect();
             if set.is_empty() {
                 let hint = self
                     .m
@@ -2090,9 +2141,14 @@ impl Resolver<'_> {
         let mut labels: Labels = BTreeMap::new();
         let mut fresh: Vec<(VarId, Span)> = Vec::new();
         let mut maps: Vec<(VarId, &ast::Properties)> = Vec::new();
+        let mut written: Vec<(VarId, Vec<String>)> = Vec::new();
         let mut paths = Vec::new();
         for p in patterns {
             let start = self.node(&p.start, predicate, &mut labels, &mut fresh)?;
+            written.push((
+                start,
+                p.start.labels.iter().map(|l| l.text.clone()).collect(),
+            ));
             if let Some(props) = &p.start.properties {
                 maps.push((start, props));
             }
@@ -2104,6 +2160,7 @@ impl Resolver<'_> {
                 }
                 let choices = self.choices(rp)?;
                 let node = self.node(np, predicate, &mut labels, &mut fresh)?;
+                written.push((node, np.labels.iter().map(|l| l.text.clone()).collect()));
                 if let Some(props) = &np.properties {
                     maps.push((node, props));
                 }
@@ -2163,6 +2220,35 @@ impl Resolver<'_> {
             }
         }
         let mut filter = Vec::new();
+        // a label that a table gives in a column is a test of that column
+        for (v, names) in written {
+            let VarKind::Node { labels: sources } = &self.vars[v].kind else {
+                continue;
+            };
+            for name in names {
+                let open = sources.iter().any(|&i| {
+                    self.m.dynamic_of(i).is_some_and(|d| d.label.is_some())
+                        && !self.m.nodes[i].labels.contains(&name)
+                });
+                let fixed = sources.iter().any(|&i| {
+                    self.m.dynamic_of(i).is_some_and(|d| d.label.is_some())
+                        && self.m.nodes[i].labels.contains(&name)
+                });
+                if open && fixed {
+                    return Err(self.refuse_with(
+                        "read.match.multi_label",
+                        Span::default(),
+                        format!("the label {name} is a fixed label of one table and a dynamic label of another: match the tables in separate statements, or give them different fixed labels"),
+                    ));
+                }
+                if open {
+                    filter.push(Expr::Call(
+                        Func::HasLabel,
+                        vec![Expr::Var(v), Expr::Str(name)],
+                    ));
+                }
+            }
+        }
         for (v, props) in maps {
             match props {
                 ast::Properties::Parameter(p) => {
@@ -2418,12 +2504,19 @@ impl Resolver<'_> {
         }
     }
 
+    /// Whether a node variable may stand for a table with a `DYNAMIC PROPERTIES` column, which
+    /// holds the properties that the mapping does not list.
+    fn reads_open(&self, v: VarId) -> bool {
+        open_node(self.m, &self.vars, v)
+    }
+
     /// A property of a node or relationship variable, or null with a notice when its sources
     /// have no such property.
     fn property(&mut self, v: VarId, name: &str) -> Expr {
         if properties(self.m, &self.vars, v)
             .iter()
             .any(|(n, _)| n == name)
+            || self.reads_open(v)
         {
             Expr::Prop(v, name.to_string())
         } else {

@@ -187,6 +187,17 @@ pub struct Mapping {
     /// What the database says of each node table that a write needs, set by
     /// [`Mapping::describe`]. A write to a table that is not described is refused.
     pub tables: BTreeMap<String, TableFacts>,
+    /// The node tables whose rows carry their label or their properties in a column, by table
+    /// (`DYNAMIC LABEL` and `DYNAMIC PROPERTIES` of the mapping DDL, #444).
+    pub dynamic: BTreeMap<String, DynamicColumns>,
+}
+
+/// The columns of an open-graph node table: a column whose value is the node's label, and a JSON
+/// column whose top-level keys are properties that the mapping does not list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DynamicColumns {
+    pub label: Option<String>,
+    pub properties: Option<String>,
 }
 
 /// What a write has to know of the table it writes.
@@ -893,6 +904,28 @@ impl Mapping {
             .enumerate()
             .filter(move |(_, n)| n.labels.iter().any(|l| l == label))
             .map(|(i, _)| i)
+    }
+
+    /// The node sources that a pattern `(n:label)` may read: those that carry `label`, and those
+    /// whose label is a column, which hold a node of any label (a row matches when the column
+    /// says `label`).
+    pub fn sources_reading<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(move |(_, n)| {
+                n.labels.iter().any(|l| l == label)
+                    || self
+                        .dynamic
+                        .get(&n.table)
+                        .is_some_and(|d| d.label.is_some())
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// The dynamic columns of a node source, when it has any.
+    pub fn dynamic_of(&self, source: usize) -> Option<&DynamicColumns> {
+        self.dynamic.get(&self.nodes.get(source)?.table)
     }
 
     /// The node source of a table, if it is one.

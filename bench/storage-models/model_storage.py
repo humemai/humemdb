@@ -74,7 +74,7 @@ def mib(p):
 
 # ---- key-value: 24 byte keys, 100 byte values
 def kv(rng):
-    keys = [f"user:{i:012d}:pref" for i in range(size)]
+    keys = [f"user:{i:014d}:pref" for i in range(size)]
     val = lambda i: (f"v{i}" * 40)[:100].encode()
     cands = {
         "rowid_blob": ("CREATE TABLE kv(k TEXT PRIMARY KEY, v BLOB)", "INSERT INTO kv VALUES(?,?)", lambda i: (keys[i], val(i)), "kv"),

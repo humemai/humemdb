@@ -32,4 +32,7 @@ d = lambda k: m("P", k) - m("R", k)
 read_gain = (-d("read_out_us") - d("read_back_us")) / 2
 over = sum(d(k) for k in writes)
 print(f"P reads faster than R by {read_gain:.1f} us per read on average; P writes slower by {over:.1f} us per insert+key change+delete set")
-print(f"P wins when there are more than {over / read_gain:.1f} reads per set of one insert, one key change and one delete")
+if read_gain > 0 and over > 0:
+    print(f"P wins when there are more than {over / read_gain:.1f} reads per set of one insert, one key change and one delete (forward and back reads in equal numbers)")
+else:
+    print("no crossover: one way is better on both reads and writes, or the figures do not give a sign")

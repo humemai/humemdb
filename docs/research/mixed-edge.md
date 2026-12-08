@@ -4,9 +4,9 @@ Research note, 2026-12-08, for [#427](https://github.com/humemai/humemdb/issues/
 
 ## The answer
 
-- **Both ways are correct** in all 6 cases of plain SQL writes (key change, delete, a deleted key that comes back, insert). Correctness does not decide.
+- **Both ways are correct** in the 6 tested cases of plain SQL writes (key change, delete, a deleted key that comes back, insert). Correctness does not decide. Not tested: `INSERT OR REPLACE` (with recursive triggers off, a replacing write does not fire the delete trigger, so it can strand edges in both ways), and a user trigger that rewrites keys (it can run before the key trigger of the registry or the pair). Both belong to the build, not to this choice, and need tests there.
 - **By the rule written in #427 (lower read latency plus write overhead), the registry with triggers wins**: 150.8 µs against 256.3 µs, summed over the five statements below.
-- **The result is sensitive to one thing: how often the key of a linked row changes.** The table and key pair reads about twice as fast (14.8 against 29.2 µs for the two reads) and adds no cost to an insert, but its key change costs 145.4 µs against 23.6 µs, because the trigger rewrites every edge of the row in two indexes (10 edges per row here, so the cost grows with the number of edges of the row). Leave the key change out of the sum and the pair wins (122.8 against 139.1 µs). With the key change in, the pair wins only above 16.7 reads per insert, key change and delete.
+- **The result is sensitive to one thing: how often the key of a linked row changes.** The table and key pair reads about twice as fast (14.8 against 29.2 µs for the two reads) and adds no cost to an insert, but its key change costs 145.4 µs against 23.6 µs, because the trigger rewrites every edge of the row in two indexes (10 edges per row here, so the cost grows with the number of edges of the row). Leave the key change out of the sum and the pair wins (122.8 against 139.1 µs). With the key change in, the pair wins only above 16.7 reads per insert, key change and delete (forward and back reads in equal numbers).
 - The pair does not need a registry row per mapped row, and it keeps the registry out of the user's tables, which was the reason for the tie-break in #427. The registry puts a `graph_node` row and a trigger on every insert into the mapped table (+4.9 µs, +53 percent over a plain insert).
 
 ## What ran
@@ -45,6 +45,7 @@ The A/A copies differ by at most 2.2 percent, far below every difference that th
 - Shared runner, untimed: read the ratios and the sign of the differences, not the microseconds. The timed rerun belongs on a Tower lane if the choice is reopened.
 - SQLite 3.46.1 through Python, not the 3.54.1 inside HumemDB. One degree (10 edges per row), one edge type, no properties on the edge.
 - The reads are hand-written SQL in the shape of the compiled form. The registry read has two joins more than the pair read (the registry row of the person and of the open node), which is the cost in the table above.
+- The registry reads do not test that the far end is an open node; the pair reads do. Every destination in the data is open, so the figures are not affected, but a graph with other destinations would need the test in both.
 - GraphQLite and LadybugDB beside SQLite (the optional arm of #427) were not run.
 
 ## Decision (by the rule of #427)

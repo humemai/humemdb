@@ -81,6 +81,9 @@ def connect(path):
 
 def build(path, way, persons, edges, seed):
     rng = random.Random(seed)
+    for suffix in ("", "-wal", "-shm"):  # a workspace that holds an earlier run starts clean
+        if os.path.exists(path + suffix):
+            os.remove(path + suffix)
     con = connect(path)
     con.execute(PERSON)
     if way == "R":

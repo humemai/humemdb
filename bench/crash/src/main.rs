@@ -17,7 +17,11 @@ const USAGE: &str = "usage:
       with the class (default relaxed); a process kill loses no acknowledged commit in either.
   humemdb-crash worker --dir PATH --seed N [--stop POINT --at COMMIT] [--max N] [--keep-going] [--rollback-every N] [--durability strict|relaxed]
       the process the driver starts and kills; --keep-going counts a failed commit and goes on,
-      --rollback-every makes every Nth block end in a rollback (the failpoints test, #158)";
+      --rollback-every makes every Nth block end in a rollback (the failpoints test, #158)
+  humemdb-crash outside --dir PATH --sql STATEMENTS
+      a writer that is not HumemDB (#158): a plain SQLite connection, as the sqlite3 shell is, in
+      a process of its own; runs the statements on the database file of the directory and exits 1
+      with SQLite's error when one fails";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter()
@@ -96,10 +100,26 @@ fn run_main(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The writer that is not HumemDB: no checksum layer, no `vec1`, no HumemDB functions.
+fn outside_main(args: &[String]) -> Result<ExitCode, String> {
+    let dir = PathBuf::from(flag(args, "--dir").ok_or("--dir is required")?);
+    let sql = flag(args, "--sql").ok_or("--sql is required")?;
+    let conn =
+        rusqlite::Connection::open(dir.join(humemdb_crash::FILE)).map_err(|e| e.to_string())?;
+    match conn.execute_batch(sql) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(e) => {
+            eprintln!("outside: {e}");
+            Ok(ExitCode::from(1))
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = match args.first().map(String::as_str) {
         Some("worker") => worker_main(&args[1..]),
+        Some("outside") => outside_main(&args[1..]),
         Some("run") => run_main(&args[1..]),
         _ => {
             eprintln!("{USAGE}");

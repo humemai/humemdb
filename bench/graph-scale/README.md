@@ -1,0 +1,26 @@
+# Latency at scale of the graph storage designs (humemdb#429, part of #430)
+
+Measures the four designs of the [graph storage designs note](../../docs/research/graph-storage-designs.md) on SQLite, at 100k and 1M nodes (relationships about three times the nodes), with an agent memory workload. The timed study is a kit under the benchmark notes; its figures go to #429.
+
+| design | what it is | where it runs |
+|---|---|---|
+| `a` | a table per label and per relationship type, the junction tables HumemDB maps today | hand-written SQL (`sql` arm) and HumemDB's Cypher (`hdb` arm) |
+| `b-json`, `b-jsonb`, `b-genstored`, `b-genvirtual`, `b-typed` | generic tables `node`, `node_label`, `edge`; properties as JSON text, JSONB, JSON plus a `STORED` or `VIRTUAL` generated column with an index, or typed columns | hand-written SQL |
+| `c` | typed tables behind a registry `_node`, a table per relationship type | hand-written SQL |
+| `c2` | typed node tables behind `_node`, one `_edge` table, a property table per type | hand-written SQL |
+
+Only `a` exists in HumemDB, so only `a` has the `hdb` arm (the same questions as Cypher through `Database::cypher`, answers checked against the SQL). The others are plain SQL, as written for the note. Triggers of C and C2 are not in the 100k and 1M fixtures; the schema-growth fixtures (`make-growth`) have them.
+
+| file | what it is |
+|---|---|
+| `src/main.rs` | `make <design> <nodes> <out.db>` (deterministic fixture, byte for byte), `run <db> <design> <nodes> <sql\|hdb> <rep> <out.jsonl> [--k-scale F]` (one repetition: first query after open, then every query, the samples in nanoseconds, VM steps, checksum, file size, peak RSS), `make-growth` and `growth` (many labels and types: schema objects, first query on a new connection, an untyped hop, a node delete) |
+| `report.py` | the tables, the bootstrap intervals and the validity checks |
+| `smoke.sh` | the smallest scale, as CI runs it (`.github/workflows/graph-scale.yml`) |
+
+Queries (every design returns the same answer, by checksum): `point` (one message by id), `label_count`, `filter_idx` and `filter_noidx` (a property filter with and without an index: `name` is indexed, `alias` never), `filter_jx` (B with JSON: `json_extract` against an index made on `->>`), `hop1` (a person's messages), `hop2` (their sessions), `anyhop` (every relationship out of a person, whatever its type), `path13` (`KNOWS*1..3`), `insert` (a message and its `in_session` edge, one transaction) and `update` (one property of one message). The first query after open is the first `point`, timed from the open of the file (page cache warm: not a disk read).
+
+A new design is a variant of `D` in `src/main.rs`: its schema in `make`, its statements in `read_sql` and `write_stmts`. Nothing else knows the designs.
+
+## Validity (written before any timed run)
+
+A repetition counts only when: V1 it ran on the cores of its lane (`Cpus_allowed_list` equals the lane's cpus); V2 the throttle counters of those cpus did not grow during the run; V3 no other lane or job ran at its start; V4 in the A/A arm (the same designs and fixtures again, as separate repetitions), the medians of the p50 of every cell with a p50 of at least 100 microseconds differ by less than 10 percent from the main arm, else the cell is marked noisy and not read; V5 every design gives the same answer to every read query, else the query is reported wrong for that design and not timed. Figures are the median over repetitions of the per-repetition p50 and p99, with a bootstrap 95 percent interval of the repetitions. Smoke and dry runs make no timing claim. Each repetition runs on a fresh copy of the fixture (the file is written by the run), the designs in turn within a repetition so drift is spread.

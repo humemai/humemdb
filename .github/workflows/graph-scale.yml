@@ -1,0 +1,46 @@
+name: graph-scale
+
+# The harness of #429 (bench/graph-scale): the graph storage designs on SQLite. Builds it, checks the format and
+# lints, and runs the smallest scale once (every design, the schema-growth arm, the report; it fails when the
+# designs disagree on an answer). Shared runners: not a timed study (that runs on a Tower lane from the kit of the
+# study). Runs when the harness changes, or by hand.
+
+on:
+  pull_request:
+    paths:
+      - "bench/graph-scale/**"
+      - ".github/workflows/graph-scale.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graph-scale-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      - name: Format and lint
+        working-directory: bench/graph-scale
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -- -D warnings
+          uvx pyflakes==3.4.0 report.py
+          python3 -c "compile(open('report.py').read(), 'report.py', 'exec')"
+      - name: Smoke
+        run: bench/graph-scale/smoke.sh "$RUNNER_TEMP/graph-scale"

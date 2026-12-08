@@ -91,7 +91,6 @@ For the vendors' SQL property graphs (Oracle takes no DML on them, Spanner write
 | Cytosm | last commit 2017 | [source] a mapping-discovery module "to be open-sourced soon"; a text search of the [paper](https://event.cwi.nl/grades/2017/04-Steer.pdf) found no mention of variable length, uniqueness, optional matches, shortest paths, or writes |
 | [Morpheus](https://github.com/opencypher/morpheus#readme) (Cypher on Spark) | unmaintained | [source] "no longer actively maintained"; the Spark proposal [SPARK-25994](https://issues.apache.org/jira/browse/SPARK-25994) is still open and unresolved |
 | [sqlite-graph](https://github.com/agentflare-ai/sqlite-graph) | quiet since 2025-12 | [source] alpha Cypher extension for SQLite |
-| [Kùzu](https://github.com/kuzudb/kuzu) (embedded graph database) | archived 2025-10 | [source] "Kuzu is working on something new!"; [search] [LadybugDB is a fork](https://news.ycombinator.com/item?id=45753863) |
 
 None of the first three states why it stopped. [inferred] The documented translator among them, openCypherTranspiler, never reached variable length or writes, which is where the cost is.
 
@@ -256,7 +255,6 @@ Read from the GitHub API on 2026-11-30. "Commits" counts the default branch sinc
 | [Cytosm](https://github.com/cytosm/cytosm) | 2017-10-31 | 0 | none on GitHub | 7 | other |
 | [Morpheus](https://github.com/opencypher/morpheus) | 2026-01-14 | 0 | 0.4.2 (2019-06-03) | 25 | Apache-2.0 |
 | [sqlite-graph](https://github.com/agentflare-ai/sqlite-graph) | 2025-12-12 | 0 | none on GitHub | 3 | MIT |
-| [Kùzu](https://github.com/kuzudb/kuzu) | 2025-10-10, archived | 0 | v0.11.3 (2025-10-10) | 307 | MIT |
 | [LadybugDB](https://github.com/LadybugDB/ladybug) | 2026-11-29 | 762 | v0.23.1 (2026-11-29) | 155 | MIT |
 | [LadybugDB extensions](https://github.com/LadybugDB/extensions) | 2026-11-22 | 95 | none on GitHub | 6 | MIT |
 | [openCypher](https://github.com/opencypher/openCypher) | 2026-03-20 | 0 | 2024.3 (2026-03-20) | 41 | Apache-2.0 |
@@ -288,4 +286,4 @@ SQLite is public domain. Microsoft Fabric, BigQuery, Spanner, and Oracle are ven
 
 ## Not covered
 
-I did not read the ISO texts, the code of Cytosm, the Spanner and Oracle pages again, or any translator's source beyond the files linked here. I did not read the papers on Kùzu, predefined joins, or Free Join, or [Raqlet](https://arxiv.org/pdf/2508.03978), which compiles Cypher to SQL through Datalog and appeared in a search. Nothing was run, so every conflict or failure marked inferred needs a test.
+I did not read the ISO texts, the code of Cytosm, the Spanner and Oracle pages again, or any translator's source beyond the files linked here. I did not read the papers on predefined joins or Free Join, or [Raqlet](https://arxiv.org/pdf/2508.03978), which compiles Cypher to SQL through Datalog and appeared in a search. Nothing was run, so every conflict or failure marked inferred needs a test.

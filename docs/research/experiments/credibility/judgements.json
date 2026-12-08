@@ -3,7 +3,6 @@
   "ladybugdb/extensions": "LadybugDB extensions",
   "ladybugdb/ladybug-docs": "LadybugDB docs",
   "velr-ai/velr-rust-driver": "Velr Rust driver",
-  "vela-engineering/kuzu": "Vela's Kuzu fork",
   "opencypher/opencypher": "openCypher",
   "opengql/grammar": "OpenGQL grammar",
   "duckdb/duckdb-sqlite": "DuckDB sqlite extension",

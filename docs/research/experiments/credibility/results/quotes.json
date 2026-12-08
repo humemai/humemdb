@@ -117,39 +117,11 @@
   "found": {
    "author": "NONE",
    "bot": false,
-   "date": "2026-06-30",
-   "thread": "topoteretes/cognee#3708",
-   "where": "opening post or title"
-  },
-  "line": 102,
-  "line_urls": [],
-  "quote": "Kuzu worker crash leaves orphaned database lock",
-  "thread_info": [
-   {
-    "created": "2026-06-30",
-    "opener": "NONE",
-    "people_in_thread": 1,
-    "reactions": 0,
-    "state": "closed",
-    "state_reason": "completed",
-    "thread": "topoteretes/cognee#3708"
-   }
-  ],
-  "threads": [
-   "topoteretes/cognee#3708"
-  ]
- },
- {
-  "document": "docs/research/landscape.md",
-  "forum": [],
-  "found": {
-   "author": "NONE",
-   "bot": false,
    "date": "2026-08-30",
    "thread": "langchain-ai/langgraph#8757",
    "where": "opening post or title"
   },
-  "line": 103,
+  "line": 102,
   "line_urls": [],
   "quote": "The embeddings of deleted items persist in the database indefinitely.",
   "thread_info": [
@@ -177,7 +149,7 @@
    "thread": "langchain-ai/langgraph#8590",
    "where": "opening post or title"
   },
-  "line": 104,
+  "line": 103,
   "line_urls": [],
   "quote": "can partially persist changes when a later operation in the same batch raises",
   "thread_info": [
@@ -205,7 +177,7 @@
    "thread": "NousResearch/hermes-agent#346",
    "where": "opening post or title"
   },
-  "line": 105,
+  "line": 104,
   "line_urls": [],
   "quote": "it cannot express relationships between memories",
   "thread_info": [
@@ -233,7 +205,7 @@
    "thread": "mem0ai/mem0#4956",
    "where": "opening post or title"
   },
-  "line": 106,
+  "line": 105,
   "line_urls": [],
   "quote": "contradictory memories accumulate over time instead of the newer fact superseding the older",
   "thread_info": [
@@ -261,7 +233,7 @@
    "thread": "getzep/graphiti#467",
    "where": "opening post or title"
   },
-  "line": 107,
+  "line": 106,
   "line_urls": [],
   "quote": "LLM inference expenses are pretty high",
   "thread_info": [
@@ -289,7 +261,7 @@
    "thread": "thedotmack/claude-mem#2793",
    "where": "opening post or title"
   },
-  "line": 108,
+  "line": 107,
   "line_urls": [],
   "quote": "Database grows unbounded",
   "thread_info": [
@@ -317,7 +289,7 @@
    "thread": "openclaw/openclaw#114612",
    "where": "opening post or title"
   },
-  "line": 109,
+  "line": 108,
   "line_urls": [],
   "quote": "tables have no retention policy",
   "thread_info": [
@@ -345,7 +317,7 @@
    "thread": "anthropics/claude-code#99403",
    "where": "opening post or title"
   },
-  "line": 110,
+  "line": 109,
   "line_urls": [],
   "quote": "MEMORY.md silently truncated when over size limit",
   "thread_info": [
@@ -373,7 +345,7 @@
    "thread": "cozodb/cozo#301",
    "where": "opening post or title"
   },
-  "line": 223,
+  "line": 216,
   "line_urls": [
    "https://github.com/shuruheel/mnestic"
   ],
@@ -423,24 +395,6 @@
  },
  {
   "document": "docs/research/engine-prior-work.md",
-  "forum": [
-   "45753863"
-  ],
-  "found": {
-   "date": "",
-   "thread": "https://github.com/kuzudb/kuzu",
-   "where": "linked page, not the thread"
-  },
-  "line": 94,
-  "line_urls": [
-   "https://github.com/kuzudb/kuzu",
-   "https://news.ycombinator.com/item?id=45753863"
-  ],
-  "quote": "Kuzu is working on something new!",
-  "threads": []
- },
- {
-  "document": "docs/research/engine-prior-work.md",
   "forum": [],
   "found": {
    "author": "NONE",
@@ -449,7 +403,7 @@
    "thread": "SpecterOps/BloodHound#2415",
    "where": "comment"
   },
-  "line": 191,
+  "line": 190,
   "line_urls": [],
   "quote": "we use some more complex Cypher-Queries, which do not (yet) work with postgres",
   "thread_info": [
@@ -477,7 +431,7 @@
    "thread": "apache/age#195",
    "where": "opening post or title"
   },
-  "line": 192,
+  "line": 191,
   "line_urls": [],
   "quote": "It works very slowly. Do you have any idea how to debug this?",
   "thread_info": [
@@ -505,7 +459,7 @@
    "thread": "hn:45756024",
    "where": "forum post"
   },
-  "line": 193,
+  "line": 192,
   "line_urls": [
    "https://news.ycombinator.com/item?id=45756024"
   ],
@@ -522,7 +476,7 @@
    "thread": "hn:46167399",
    "where": "forum post"
   },
-  "line": 194,
+  "line": 193,
   "line_urls": [
    "https://news.ycombinator.com/item?id=46167399"
   ],
@@ -723,95 +677,11 @@
   "found": {
    "author": "NONE",
    "bot": false,
-   "date": "2024-05-14",
-   "thread": "kuzudb/kuzu#3488",
-   "where": "comment"
-  },
-  "line": 123,
-  "line_urls": [],
-  "quote": "With graph databases, though, the concept of schema is not as relevant.",
-  "thread_info": [
-   {
-    "created": "2024-05-14",
-    "opener": "NONE",
-    "people_in_thread": 4,
-    "reactions": 0,
-    "state": "closed",
-    "state_reason": "completed",
-    "thread": "kuzudb/kuzu#3488"
-   }
-  ],
-  "threads": [
-   "kuzudb/kuzu#3488"
-  ]
- },
- {
-  "document": "docs/research/graph-first-use.md",
-  "forum": [],
-  "found": {
-   "author": "CONTRIBUTOR",
-   "bot": false,
-   "date": "2024-05-14",
-   "thread": "kuzudb/kuzu#3488",
-   "where": "comment"
-  },
-  "line": 124,
-  "line_urls": [],
-  "quote": "we are very explicit that graphs in Kuzu have schema",
-  "thread_info": [
-   {
-    "created": "2024-05-14",
-    "opener": "NONE",
-    "people_in_thread": 4,
-    "reactions": 0,
-    "state": "closed",
-    "state_reason": "completed",
-    "thread": "kuzudb/kuzu#3488"
-   }
-  ],
-  "threads": [
-   "kuzudb/kuzu#3488"
-  ]
- },
- {
-  "document": "docs/research/graph-first-use.md",
-  "forum": [],
-  "found": {
-   "author": "NONE",
-   "bot": false,
-   "date": "2024-04-05",
-   "thread": "kuzudb/kuzu#3117",
-   "where": "comment"
-  },
-  "line": 125,
-  "line_urls": [],
-  "quote": "I found it a very elegant way of modelling data",
-  "thread_info": [
-   {
-    "created": "2024-03-22",
-    "opener": "NONE",
-    "people_in_thread": 6,
-    "reactions": 14,
-    "state": "open",
-    "state_reason": null,
-    "thread": "kuzudb/kuzu#3117"
-   }
-  ],
-  "threads": [
-   "kuzudb/kuzu#3117"
-  ]
- },
- {
-  "document": "docs/research/graph-first-use.md",
-  "forum": [],
-  "found": {
-   "author": "NONE",
-   "bot": false,
    "date": "2026-06-16",
    "thread": "LadybugDB/ladybug#593",
    "where": "opening post or title"
   },
-  "line": 126,
+  "line": 123,
   "line_urls": [],
   "quote": "Users coming from Neo4j may assume standard Cypher semantics",
   "thread_info": [
@@ -839,7 +709,7 @@
    "thread": "LadybugDB/ladybug#712",
    "where": "comment"
   },
-  "line": 127,
+  "line": 124,
   "line_urls": [],
   "quote": "an ANY graph's schema is runtime-only",
   "thread_info": [
@@ -867,7 +737,7 @@
    "thread": "getzep/graphiti#1181",
    "where": "opening post or title"
   },
-  "line": 128,
+  "line": 125,
   "line_urls": [],
   "quote": "This causes all other signatures to be silently discarded",
   "thread_info": [

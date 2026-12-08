@@ -93,7 +93,7 @@ Every table-first system here reads the user's tables directly, so SQL users los
 
 **GraphQLite** is Cypher inside SQLite over [entity, attribute, value tables](https://colliery-io.github.io/graphqlite/explanation/storage-model/): any new property needs no migration, a node with a few properties costs "7 or more inserts", and "correlated subqueries become the bottleneck" on large results (docs). Other SQLite graph layers look quiet: [sqlite-graph](https://github.com/agentflare-ai/sqlite-graph) has one alpha release (2025-11-14), and [simple-graph](https://github.com/dpapathanasiou/simple-graph) was last pushed 2025-02-15.
 
-**LadybugDB**, the successor fork of Kuzu, started typed and added open type graphs for "users migrating from GQL or Neo4j" ([docs](https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/data-definition/create-graph.md)). Several labels per node work [only there](https://github.com/LadybugDB/ladybug/issues/593). An open graph is stored in `_nodes` and `_edges` tables with a label list and a JSON `data` column, and those internal names have leaked into results ([#712](https://github.com/LadybugDB/ladybug/issues/712), open). A contributor found that the property names are known only at run time and that typed output would need a type policy: widen to JSON, first seen wins, or an error. The maintainer's stated aim in that thread is that an open graph can later move to typed tables without the user noticing. That is a goal, not a feature (code). The documentation also says typed node tables can still be declared inside an open graph, which is the nearest thing I found to mixing the two, over LadybugDB's own storage (docs).
+**LadybugDB** started typed and added open type graphs for "users migrating from GQL or Neo4j" ([docs](https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/data-definition/create-graph.md)). Several labels per node work [only there](https://github.com/LadybugDB/ladybug/issues/593). An open graph is stored in `_nodes` and `_edges` tables with a label list and a JSON `data` column, and those internal names have leaked into results ([#712](https://github.com/LadybugDB/ladybug/issues/712), open). A contributor found that the property names are known only at run time and that typed output would need a type policy: widen to JSON, first seen wins, or an error. The maintainer's stated aim in that thread is that an open graph can later move to typed tables without the user noticing. That is a goal, not a feature (code). The documentation also says typed node tables can still be declared inside an open graph, which is the nearest thing I found to mixing the two, over LadybugDB's own storage (docs).
 
 **SurrealDB**'s `RELATE` creates a schemaless edge table, and creates the relation even when the end records do not exist unless the table is `ENFORCED` ([docs](https://surrealdb.com/docs/reference/query-language/statements/relate.md)). A relation table can be limited to [several pairs](https://surrealdb.com/docs/learn/data-models/graph/creating-relations) (excerpt).
 
@@ -120,14 +120,9 @@ So even where a new type costs nothing (LightRAG on Neo4j), a framework may keep
 | "We hit this in production" (the label race) | [AGE #2465](https://github.com/apache/age/issues/2465) |
 | "We're currently blocked by the segfault on GENERATED ALWAYS columns" | [AGE #2450](https://github.com/apache/age/issues/2450) |
 | "'agtype' cannot cast to other Data Type" | [AGE #1225](https://github.com/apache/age/issues/1225) |
-| "With graph databases, though, the concept of schema is not as relevant." | [Kuzu #3488](https://github.com/kuzudb/kuzu/issues/3488) |
-| maintainer: "we are very explicit that graphs in Kuzu have schema" | [Kuzu #3488](https://github.com/kuzudb/kuzu/issues/3488) |
-| "I found it a very elegant way of modelling data" (multiple labels) | [Kuzu #3117](https://github.com/kuzudb/kuzu/issues/3117) |
 | "Users coming from Neo4j may assume standard Cypher semantics" | [LadybugDB #593](https://github.com/LadybugDB/ladybug/issues/593) |
 | "an ANY graph's schema is runtime-only" | [LadybugDB #712](https://github.com/LadybugDB/ladybug/issues/712) |
 | "This causes all other signatures to be silently discarded" | [Graphiti #1181](https://github.com/getzep/graphiti/issues/1181) |
-
-The Kuzu thread is worth keeping in mind for error messages: a query that only asked for the absence of a relationship failed because no relationship table existed yet.
 
 I searched for complaints in users' own words about Oracle, Spanner, SAP HANA, SQL Server, and PuppyGraph graphs and did not find any I could quote. I found no system that lets one Cypher writer use both a user's existing tables and a schemaless area.
 
@@ -136,7 +131,6 @@ I searched for complaints in users' own words about Oracle, Spanner, SAP HANA, S
 | what | what happened | evidence |
 |---|---|---|
 | RedisGraph | [end of life](https://redis.io/blog/redisgraph-eol/), support ended 2025-01-31; FalkorDB is the fork | excerpt |
-| Kuzu | [archived](https://github.com/kuzudb/kuzu), last release 2025-10-10 | code |
 | Gel | company [closed](https://www.geldata.com/p/sunset), 2025-12 | docs |
 | PostgreSQL SQL/PGQ | [reverted](https://github.com/postgres/postgres/commit/b1f106c80cbeb18d3a0219994d98a51a6eca8ede) before 19 | code |
 | Mem0 open source graph store | [removed](https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/docs/migration/oss-v2-to-v3.mdx) | docs |

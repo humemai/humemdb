@@ -28,7 +28,6 @@ PROJECTS = {
     "omnilib/aiosqlite": ("aiosqlite", None),
     "duckdb/duckdb-python": ("duckdb", None),
     "LadybugDB/ladybug-python": ("ladybug", None),
-    "kuzudb/kuzu": ("kuzu", None),
     "neo4j/neo4j-python-driver": ("neo4j", None),
     "neo4j/neo4j-python-driver-rust-ext": ("neo4j-rust-ext", None),
     "pola-rs/polars": ("polars", None),

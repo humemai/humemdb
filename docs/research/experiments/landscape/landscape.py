@@ -60,11 +60,7 @@ PROJECTS = {
         ("Dolt", "dolthub/dolt", None, None, None),
     ],
     "stopped": [
-        ("Kuzu", "kuzudb/kuzu", "kuzu", "kuzu", "kuzu"),
         ("CozoDB", "cozodb/cozo", "pycozo", "cozo-node", "cozo"),
-        ("RyuGraph", "predictable-labs/ryugraph", None, None, None),
-        ("Bighorn", "Kineviz/bighorn", None, None, None),
-        ("Vela's Kuzu fork", "Vela-Engineering/kuzu", None, None, None),
         ("sqlite-graph", "agentflare-ai/sqlite-graph", None, None, None),
         ("GraphLite", "GraphLite-AI/GraphLite", None, None, None),
         ("CortexaDB", "anaslimem/CortexaDB", "cortexadb", None, None),
@@ -209,7 +205,6 @@ LICENSES = {  # GitHub reports NOASSERTION or nothing for these; read from the l
     "velr-ai/velr": "binary runtime",
     "surrealdb/surrealdb": "BSL 1.1",
     "FalkorDB/falkordblite": "BSD wrapper, SSPL or AGPL engine",
-    "predictable-labs/ryugraph": "MIT",
     "hvrcharon1/agentdb": "public domain",
     "FalkorDB/FalkorDB": "SSPL or AGPL",
     "anthropics/claude-code": "all rights reserved",
@@ -238,7 +233,11 @@ def table(figures, group):
 
 def dependents(figures):
     lines = ["| crate | crates that depend on it |", "|---|---|"]
+    # figures.json is a record of earlier fetches and may hold crates that PROJECTS no longer lists
+    listed = {crate for group in PROJECTS.values() for *_, crate in group if crate}
     for name, total in sorted(figures["crate_dependents"].items(), key=lambda kv: -(kv[1] or 0)):
+        if name not in listed:
+            continue
         lines.append("| `%s` | %s |" % (name, "?" if total is None else total))
     return "\n".join(lines)
 

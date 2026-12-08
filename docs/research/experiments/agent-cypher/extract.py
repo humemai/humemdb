@@ -7,7 +7,7 @@ parsed with `ast` (never imported or run), notebooks are read as JSON. A string 
 when it starts with a Cypher clause, after its f-string fields are shown as «field». Only the
 outermost string expression is kept (an f-string, or a chain of `+`). Each hit records the
 enclosing function and the `if` conditions on its path, so that branches for other databases
-(Kuzu, FalkorDB, Neptune, Memgraph) can be dropped. The output is the raw material for
+(FalkorDB, Neptune, Memgraph) can be dropped. The output is the raw material for
 `build.py`, not the corpus.
 """
 

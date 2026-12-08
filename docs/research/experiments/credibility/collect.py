@@ -52,7 +52,6 @@ PACKAGES = {
     "chroma-core/chroma": {"pypi": ["chromadb"], "npm": ["chromadb"]},
     "duckdb/duckdb": {"pypi": ["duckdb"], "npm": ["@duckdb/node-api"]},
     "duckdb/duckdb-rs": {"crates": ["duckdb"]},
-    "kuzudb/kuzu": {"pypi": ["kuzu"], "npm": ["kuzu"], "crates": ["kuzu"]},
     "cozodb/cozo": {"pypi": ["pycozo"], "npm": ["cozo-node"], "crates": ["cozo"]},
     "anaslimem/cortexadb": {"pypi": ["cortexadb"]},
     "sochdb/sochdb": {"pypi": ["sochdb"]},

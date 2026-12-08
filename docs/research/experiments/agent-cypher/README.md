@@ -150,7 +150,7 @@ An error is still an expected answer: a translation must fail where Neo4j fails.
 ## How the corpus was made
 
 1. `fetch.sh` reads the files that hold Cypher at the pinned commits through the GitHub API. Nothing is installed or run. `extract.py` parses them with Python's `ast` (notebooks as JSON) and keeps every string expression that starts with a Cypher clause, with its function and the `if` or `match` branch it sits in.
-2. `build.py` drops the branches for Kuzu, FalkorDB, Neptune, Memgraph, and Relate, fills each f-string field with what the framework puts there for Neo4j with default settings (`concretize.json`), and keeps identical statements once. 35 strings are fragments of larger statements and are kept but not run.
+2. `build.py` drops the branches for other databases (FalkorDB, Neptune, Memgraph, and Relate), fills each f-string field with what the framework puts there for Neo4j with default settings (`concretize.json`), and keeps identical statements once. 35 strings are fragments of larger statements and are kept but not run.
 3. `fixtures.cypher` has one small graph per source, with the labels, types, properties, and index names the framework uses. `run.sh` starts Neo4j, and `run_neo4j.py` runs each statement with parameters from `concretize.json` or a default by name.
 4. `classify.py` tags features with regular expressions after string literals are removed, as the TCK census does, so it is a census and not a parser. `render.py` writes this page.
 
@@ -182,7 +182,7 @@ Flags: `mcp-neo4j` and `agent-memory` had no commit on the default branch in the
 
 ## The case against
 
-These frameworks talk to Neo4j through a driver of their own, and several already have drivers for other stores: Graphiti has Kuzu, FalkorDB, and Neptune branches beside Neo4j, and users asked for more ([embedded FalkorDB Lite](https://github.com/getzep/graphiti/issues/1240), [Postgres with Apache AGE](https://github.com/getzep/graphiti/issues/1095)). A HumemDB driver per framework could send SQL and skip Cypher compatibility. Mem0 went further and dropped its graph store. The corpus also shows how much of what frameworks send is Neo4j and not openCypher (procedures, APOC, schema commands, `elementId()`), so "works with the frameworks" and "standard openCypher" pull in different directions.
+These frameworks talk to Neo4j through a driver of their own, and several already have drivers for other stores: Graphiti has FalkorDB and Neptune branches beside Neo4j, and users asked for more ([embedded FalkorDB Lite](https://github.com/getzep/graphiti/issues/1240), [Postgres with Apache AGE](https://github.com/getzep/graphiti/issues/1095)). A HumemDB driver per framework could send SQL and skip Cypher compatibility. Mem0 went further and dropped its graph store. The corpus also shows how much of what frameworks send is Neo4j and not openCypher (procedures, APOC, schema commands, `elementId()`), so "works with the frameworks" and "standard openCypher" pull in different directions.
 
 ## Reproduce
 

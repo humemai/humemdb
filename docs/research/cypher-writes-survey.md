@@ -66,9 +66,7 @@ GitHub figures were read on 2026-12-01 and measure use and activity, not correct
 |---|---|---|---|
 | [Neo4j](https://github.com/neo4j/neo4j) | its own graph store | the reference | 17,518, 2026-11-23 |
 | [Apache AGE](https://github.com/apache/age) | its own tables inside PostgreSQL | `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`; open write bugs below | 4,962, 2026-11-23 |
-| [Kuzu](https://github.com/kuzudb/kuzu) | its own columnar store, schema first | archived; the schema-first rules continue in the forks | 4,021, archived (2025-10-10) |
-| [LadybugDB](https://github.com/LadybugDB/ladybug) (Kuzu fork) | own store, schema first | primary key required and non-`NULL` on `CREATE`; no `REMOVE`; [differences](https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/difference.md) say `+=` is not supported | 1,969, 2026-12-01, active |
-| [RyuGraph](https://github.com/predictable-labs/ryugraph), [Vela's fork](https://github.com/Vela-Engineering/kuzu), [Bighorn](https://github.com/Kineviz/bighorn) | Kuzu forks | little recent activity, or archived (Bighorn) | 149, 53, 136 |
+| [LadybugDB](https://github.com/LadybugDB/ladybug) | own store, schema first | primary key required and non-`NULL` on `CREATE`; no `REMOVE`; [differences](https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/difference.md) say `+=` is not supported | 1,969, 2026-12-01, active |
 | [DuckPGQ](https://duckpgq.org/documentation/property_graph/) | nothing: SQL/PGQ queries over tables; "a property graph does not copy any data" | writes go to the tables in SQL (no graph write is documented) | 517, 2026-12-01 |
 | [Spanner Graph](https://docs.cloud.google.com/spanner/docs/graph/insert-update-delete-data) | "mutate data in the corresponding input tables" | closed service | n/a |
 | [GraphQLite](https://github.com/colliery-io/graphqlite) | its own entity, attribute, value tables in SQLite, `AUTOINCREMENT` ids, `ON DELETE CASCADE` | full write clauses; `cypher_executor.c` wraps a writing query in a savepoint | 538, 2026-11-23, 5 contributors |

@@ -120,6 +120,8 @@ DataError
 
 The price is the index: an ordering comparison on a column of numbers is wrapped in a test of the stored type, and `ORDER BY` has a sort key that tells text from numbers first, so SQLite no longer uses an index of that column for them (it sorts, or scans). Equality, `IN`, and `+` are not changed. This is not timed yet.
 
+A column that cannot hold text needs none of this, and gets none of it: a column declared `INTEGER`, `INT`, or `REAL` in a `STRICT` table, and the `INTEGER PRIMARY KEY` that is the rowid. HumemDB reads that from the table when it opens the database, and compiles `WHERE`, `ORDER BY`, `min()`, `max()`, `sum()`, and `avg()` over it as plain SQL. A number that `WITH` carries from such columns is also plain.
+
 ### A list column
 
 A column declared `list` or `json` holds a list of numbers, strings, or booleans as JSON text, and a Cypher property of it is the list itself. Write or pass the list (`embedding: [0.0, 0.6, 0.8, 0.0]`, or a parameter whose value is that list, in JSON too), not the text of one: the text is a string in Cypher, and a write of it is refused with this fix.

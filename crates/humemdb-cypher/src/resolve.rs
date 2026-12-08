@@ -455,6 +455,39 @@ impl Bound {
     pub fn type_of(&self, m: &Mapping, e: &Expr) -> Type {
         type_of(m, &self.vars, e)
     }
+
+    /// Whether the property `name` of `v` is read from a column that cannot hold text, in every
+    /// table the variable may stand for (`Mapping::numbers_only`).
+    pub fn holds_only_numbers(&self, m: &Mapping, v: VarId, name: &str) -> bool {
+        let found: Vec<bool> = match &self.vars[v].kind {
+            VarKind::Node { labels } => labels
+                .iter()
+                .flat_map(|&i| {
+                    let n = &m.nodes[i];
+                    n.properties
+                        .iter()
+                        .filter(|p| p.name == name)
+                        .map(|p| m.numbers_only(&n.table, &p.column))
+                })
+                .collect(),
+            VarKind::Relationship { sources, .. } => sources
+                .iter()
+                .flat_map(|&i| {
+                    let r = &m.relationships[i];
+                    let table = match &r.origin {
+                        crate::mapping::RelationshipOrigin::Table { table, .. }
+                        | crate::mapping::RelationshipOrigin::ForeignKey { table } => table,
+                    };
+                    r.properties
+                        .iter()
+                        .filter(|p| p.name == name)
+                        .map(|p| m.numbers_only(table, &p.column))
+                })
+                .collect(),
+            VarKind::Value(_) => Vec::new(),
+        };
+        !found.is_empty() && found.iter().all(|&b| b)
+    }
 }
 
 fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {

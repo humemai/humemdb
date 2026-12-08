@@ -27,6 +27,13 @@ if not no_rules:
     for f in files:
         if f["runs"] != 5 or f["ops"] != 2000:
             problems.append(f"size {f['size']}: runs {f['runs']}, ops {f['ops']} (rule 1 needs exactly 5 and 2000)")
+if not no_rules:
+    for f in files:
+        t, w = f.get("throttle_ms"), f.get("wall_s")
+        if t is None or w is None:
+            problems.append(f"size {f['size']}: no throttle counters in the run file (rule 3 reads them)")
+        elif t > 10 * w:  # 1 percent of the wall time, in ms
+            problems.append(f"size {f['size']}: throttled {t} ms of {w:.0f} s (rule 3 allows 1 percent)")
 if problems:
     print("INVALID: " + "; ".join(problems))
     sys.exit(1)

@@ -91,11 +91,11 @@ def kv(rng):
         if name == "typed_columns":
             r["get"] = timeit(lambda i: c.execute("SELECT t,i,r,s,b FROM kv WHERE k=?", (keys[i],)).fetchone(), pick)
             r["put_existing"] = timeit(lambda i: c.execute("UPDATE kv SET b=? WHERE k=?", (val(i + 1), keys[i])), pick)
-            r["put_new"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?,?,?,?,?)", (f"new:{i}", 3, None, None, None, val(i))), range(ops))
+            r["put_new"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?,?,?,?,?)", (f"new:{i:020d}", 3, None, None, None, val(i))), range(ops))
         else:
             r["get"] = timeit(lambda i: c.execute("SELECT v FROM kv WHERE k=?", (keys[i],)).fetchone(), pick)
             r["put_existing"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (keys[i], val(i + 1))), pick)
-            r["put_new"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?)", (f"new:{i}", val(i))), range(ops))
+            r["put_new"] = timeit(lambda i: c.execute("INSERT INTO kv VALUES(?,?)", (f"new:{i:020d}", val(i))), range(ops))
         r["prefix_scan_100"] = timeit(lambda i: c.execute("SELECT k FROM kv WHERE k >= ? AND k < ? LIMIT 100", (keys[i][:-7], keys[i][:-7] + "~")).fetchall(), pick[: ops // 4])
         r["delete"] = timeit(lambda i: c.execute("DELETE FROM kv WHERE k=?", (keys[i],)), list(dict.fromkeys(pick))[: ops // 2])
         res[name] = r
@@ -208,9 +208,24 @@ def ts(rng):
     return res
 
 
+def throttle_ms():
+    """Thermal throttle time (ms) of the cores this process may run on: the largest core counter
+    and the largest package counter, summed; None where the counters are not readable."""
+    core, pkg = [], []
+    for c in os.sched_getaffinity(0):
+        d = f"/sys/devices/system/cpu/cpu{c}/thermal_throttle/"
+        try:
+            core.append(int(open(d + "core_throttle_total_time_ms").read()))
+            pkg.append(int(open(d + "package_throttle_total_time_ms").read()))
+        except OSError:
+            return None
+    return max(core) + max(pkg) if core else None
+
+
 models = os.environ.get("MODELS", "kv,doc,ts").split(",")
 assert all(m in ("kv", "doc", "ts") for m in models), models
 report = {"sqlite": sqlite3.sqlite_version, "python": sys.version.split()[0], "size": size, "runs": runs, "ops": ops, "models": models, "results": {}}
+t_start, throttle_start = time.time(), throttle_ms()
 for r in range(runs):
     rng = random.Random(1000 + r)
     for model, fn in (("kv", kv), ("doc", doc), ("ts", ts)):
@@ -231,5 +246,8 @@ for model, rl in report["results"].items():
             else:
                 summ[model][cand][k] = statistics.median([x[cand][k] for x in rl])
 report["summary"] = summ
+report["wall_s"] = time.time() - t_start
+end = throttle_ms()
+report["throttle_ms"] = None if end is None or throttle_start is None else end - throttle_start
 json.dump(report, open(out, "w"), indent=1)
 print("done")

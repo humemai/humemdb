@@ -29,8 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: install-from-index${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: install-from-index
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -45,6 +45,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         include:
           - {name: manylinux-x86_64, os: ubuntu-24.04, alpine: false}

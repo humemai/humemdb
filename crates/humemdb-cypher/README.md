@@ -4,7 +4,7 @@ Status: pre-alpha, restarted from scratch on 2026-11-15. `compile(query, &mappin
 
 `humemdb-cypher` is meant to be a Rust library that compiles Cypher, reads and writes, to SQL for SQLite, DuckDB and PostgreSQL over ordinary tables. Existing tables and rows can then be queried and changed as a property graph, without special vertex, edge or property tables.
 
-The decisions on the mapping, the writes, the first subset, and the result types are on the state page, `docs/README.md` at the repository root. The DuckDB and PostgreSQL renderers wait in milestone M5, until users from outside the project want the Cypher path.
+The decisions on the mapping, the writes, the first subset, and the result types are on the state page, `docs/README.md` at the repository root. The DuckDB and PostgreSQL renderers are in milestone M5, which follows the first release.
 
 The crate lives in the HumemDB repository and does not depend on `humemdb`, so it can be published on its own. The research notes are in `docs/research` at the repository root; start with `docs/README.md` there.
 

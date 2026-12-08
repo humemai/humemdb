@@ -727,6 +727,28 @@ fn set_plus_equals_chains_many_keys_and_keeps_json_types() {
 }
 
 #[test]
+fn merge_refuses_a_repeated_unlisted_key_and_a_stale_on_create_read() {
+    let db = open_database();
+    // a null does not hide a repeated key: x is given twice
+    assert!(
+        db.cypher(
+            "MERGE (p:Robot {id: 50}) ON CREATE SET p.x = 1, p.x = null, p.y = p.x",
+            &[],
+        )
+        .is_err()
+    );
+    // ON CREATE reads a node that ON MATCH of an earlier row changes: refused
+    let e = db
+        .cypher(
+            "MATCH (a:Person {id: 1}) UNWIND [1, 40] AS i MERGE (b:Person {id: i}) ON CREATE SET b.copy = a.title ON MATCH SET b.title = 'changed'",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("reads another"), "{e}");
+}
+
+#[test]
 fn merge_on_create_and_on_match_set_unlisted_properties() {
     let db = open_database();
     let text = |s: &str| Value::Text(s.into());

@@ -218,7 +218,8 @@ struct Order<'x> {
     created: Vec<String>,
     /// A condition over the held row `h` that says the table has the entity.
     exists: String,
-    /// The values of the pattern's properties that the mapping does not list.
+    /// The values of the properties that the mapping does not list, of the pattern and of
+    /// `ON CREATE SET`: the dependency check reads all of them.
     extra: &'x [(String, Expr)],
     /// The JSON paths of those properties.
     paths: Vec<String>,
@@ -611,7 +612,7 @@ impl<'a> Writer<'a> {
                 )
                 .collect(),
             exists,
-            extra: &node.open[..node.pattern_open],
+            extra: &node.open,
             paths,
         };
         let (items, more) = self.merge_items(&order, on_match, s, &found)?;

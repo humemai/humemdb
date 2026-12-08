@@ -1225,14 +1225,14 @@ impl Resolver<'_> {
             }
             let Some(i) = mapped.iter().position(|p| p.name == key.text) else {
                 // a property that the table keeps in its JSON column goes there, as in the pattern
+                if dynamic && !seen.insert(key.text.as_str()) {
+                    return Err(self.refuse(
+                        feature,
+                        key.span,
+                        "ON CREATE SET writes a property that the pattern or an earlier item gives: write each property once",
+                    ));
+                }
                 if dynamic && value != Expr::Null {
-                    if !seen.insert(key.text.as_str()) {
-                        return Err(self.refuse(
-                            feature,
-                            key.span,
-                            "ON CREATE SET writes a property that the pattern or an earlier item gives: write each property once",
-                        ));
-                    }
                     holds.insert(key.text.clone(), value.clone());
                     open.push((key.text.clone(), value));
                     continue;

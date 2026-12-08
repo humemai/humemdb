@@ -114,7 +114,7 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     })
     .unwrap();
     // the library's own file, with Litestream still attached
-    let own = check(&path, &mut model(COMMITS), COMMITS, Some(COMMITS), true);
+    let own = check(&path, &mut Model::new(SEED), COMMITS, Some(COMMITS), true);
     println!("the file with Litestream attached: {own:?}");
     std::thread::sleep(Duration::from_secs(3)); // it syncs the last commits
     let pid = child.id().to_string();

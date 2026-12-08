@@ -1,0 +1,45 @@
+name: filtered-vector-timing
+
+# The kit of the timing half of filtered vector search (#160, bench/filtered-vector-timing): the
+# smallest scale, 2,000 rows and 10 queries, checks that both plans return the same rows, that the
+# JSON parses, and that the summary runs. It reads no time and is not a result; the timed run is a
+# job of the Tower queue. By hand, or when the test, the summary, or this file changes.
+
+on:
+  pull_request:
+    paths:
+      - "crates/humemdb/tests/filtered_vector_timing.rs"
+      - "crates/humemdb/tests/filtered_vector/**"
+      - "bench/filtered-vector-timing/**"
+      - ".github/workflows/filtered-vector-timing.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: filtered-vector-timing-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: uv
+        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+      - name: Smoke run
+        env:
+          HUMEMDB_FVT_ROWS: "2000"
+          HUMEMDB_FVT_QUERIES: "10"
+          HUMEMDB_FVT_OUT: ${{ runner.temp }}/fvt.json
+        run: cargo test --release --locked -p humemdb --test filtered_vector_timing -- --ignored --nocapture
+      - name: Summary
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project python -I -B bench/filtered-vector-timing/summarize.py "$RUNNER_TEMP/fvt.json" --no-rules | tee -a "$GITHUB_STEP_SUMMARY"'

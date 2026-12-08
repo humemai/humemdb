@@ -97,7 +97,7 @@ Each cell is recall@10 / median milliseconds. A row count is shown when a plan r
 - A streaming query reaches full recall and becomes slow, slower than scanning at 0.1%.
 - Selecting the rows with an ordinary index and scanning them is exact, and among the SQLite arms it is the cheapest exact plan at 1% (990 rows) and 0.1% (99 rows).
 - The tiervec numbers do not include the SQL query that would produce the allowed ids.
-- The recall of the rows "exact scan of the rows an ordinary index selects" and "`vec1` IVF, filter in a join after the search", and of the `SEARCH ... WHERE` plan, is rebuilt on generated 768-dimension vectors by `crates/humemdb/tests/filtered_vector_recall.rs`, which `filtered-vector-recall.yml` runs by hand and when the test changes ([#160](https://github.com/humemai/humemdb/issues/160)). Only recall is read there; the times above stay a measurement of the timed lane.
+- The recall of the rows "exact scan of the rows an ordinary index selects" and "`vec1` IVF, filter in a join after the search", and of the `SEARCH ... WHERE` plan, is rebuilt on generated 768-dimension vectors by `crates/humemdb/tests/filtered_vector_recall.rs`, which `filtered-vector-recall.yml` runs by hand and when the test changes ([#160](https://github.com/humemai/humemdb/issues/160)). Only recall is read there; the times above stay a measurement of the timed lane. The timing of the two plans of `SEARCH ... WHERE` on the flat index is a kit with its rules written first: `bench/filtered-vector-timing` (`filtered_vector_timing.rs`, `summarize.py`, `filtered-vector-timing.yml` for the smallest scale), the timed run is a job of the Tower queue.
 
 ### Writes
 

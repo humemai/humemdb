@@ -181,7 +181,9 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     parent.expect("the block of this process commits whole");
     assert!(
         !out.status.success(),
-        "the worker wrote through a held lock"
+        "the worker wrote through a held lock: stdout {}, stderr {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(busy(&stderr), "an error that does not say busy: {stderr}");

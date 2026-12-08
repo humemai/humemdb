@@ -1,0 +1,90 @@
+name: crash-platforms
+
+# The crash tests of #18 and #158 (docs/research/crash-testing.md) on macOS and Windows. crash.yml and
+# crash-soak.yml run on Linux only; this runs the same tests of bench/crash, the kill loop,
+# power cuts, the I/O errors, the damage tests, the second-process tests, and the named points, on the other
+# two platforms of the wheels, with the default sizes of the tests. Linux runs beside them as the control,
+# so a failure that shows on one leg only is a platform difference.
+
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
+# code it kills, once a day, by hand, and on a pull request only when the label `run-slow` is put on it
+# or the change is to this workflow.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "bench/crash/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/crash-platforms.yml"
+  pull_request:
+    types: [labeled]
+    paths:
+      - ".github/workflows/crash-platforms.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crash-platforms-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: The tests of bench/crash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          # on macOS a second process wrote through a held write lock in 2 of 3 runs (#446): skipped
+          # there until that is answered, so that the rest of the leg is a check
+          SKIP: ${{ matrix.os == 'macos-15' && '--skip a_block_that_outlasts_the_busy_timeout' || '' }}
+        run: cargo test --release --locked -p humemdb-crash -- --nocapture --test-threads 1 $SKIP 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Named points inside the crate (feature failpoints)
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: cargo test --release --locked -p humemdb-crash --features failpoints --test points -- --nocapture 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  report:
+    needs: test
+    if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.test.result }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$RESULT" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: crash-platforms failed" "$body" bug area:durability
+          elif [ "$RESULT" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: crash-platforms failed" "$body"
+          fi

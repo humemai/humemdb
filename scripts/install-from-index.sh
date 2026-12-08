@@ -3,8 +3,8 @@
 # gate 3), run by .github/workflows/install-from-index.yml on each wheel target. In a clean `uv init`
 # project, `uv add --no-build humemdb` (`humemdb==VERSION --prerelease allow` for a dev VERSION; a
 # VERSION without `dev` must be the one installed), refusing a source build, then
-# the quickstart example. The docs snippets run too when the installed version is the one of this
-# checkout (a page of main may show what a later release does).
+# the quickstart example and the docs snippets, both taken from the git tag of the installed version
+# (a page of main may show what a later release does).
 set -euxo pipefail
 uv="$1"
 project="$2"
@@ -20,19 +20,23 @@ run() { "$uv" run --project "$project" --no-sync python "$@"; }
 "$uv" init --python 3.12 "$project"
 "$uv" add --project "$project" "${flags[@]}" "$spec"
 run -c "import humemdb; print(humemdb.__version__, humemdb.sqlite_version)"
-run crates/humemdb-python/examples/quickstart.py
 installed=$(run -c "import humemdb; print(humemdb.__version__)")
 if [ -n "$version" ] && [ "$installed" != "$version" ]; then
   echo "asked for $version, installed $installed" >&2
   exit 1
 fi
-checkout=$("$uv" run --no-project --python 3.12 python -c "import tomllib; print(tomllib.load(open('crates/humemdb-python/pyproject.toml','rb'))['project']['version'])")
-if [ "$installed" = "$checkout" ]; then
-  run docs-site/run_snippets.py python
-  ran="the docs snippets pass"
-else
-  ran="docs snippets skipped: this checkout is $checkout"
-fi
+# the quickstart and the docs of the release come from its tag (bare version, no `v`), not from
+# this checkout: a page of main may show what a later release does (main's docs run against main's
+# build in the docs-commands job). The workflow fetches the tags.
+src="$(dirname "$project")/release-src-$$"
+rm -rf "$src"
+mkdir -p "$src"
+git -c safe.directory='*' rev-parse --verify --quiet "refs/tags/$installed^{commit}" >/dev/null \
+  || { echo "no tag $installed in this checkout: fetch the tags" >&2; exit 1; }
+git -c safe.directory='*' archive "refs/tags/$installed" docs docs-site crates/humemdb-python/examples crates/humemdb/src/lib.rs | (cd "$src" && tar -x)
+run "$src/crates/humemdb-python/examples/quickstart.py"
+run "$src/docs-site/run_snippets.py" python
+ran="the docs snippets of tag $installed pass"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   echo "| ${TARGET:-local} | \`humemdb==$installed\` | quickstart passes, $ran |" >> "$GITHUB_STEP_SUMMARY"
 fi

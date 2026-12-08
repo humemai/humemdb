@@ -1673,7 +1673,7 @@ impl<'a> Writer<'a> {
                     format!("the property {name} has a quote, a backslash, or a control character in its name, which a JSON path does not find in every case: rename it"),
                 ));
             }
-            let mut json_type = String::new();
+            let json_type: String;
             let (value_sql, read, rules) = match self.typer.entry(value) {
                 Some(entry) => {
                     if odd_key(entry.key) {

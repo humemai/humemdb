@@ -11,7 +11,7 @@ Fetched 2026-11-30 02:41 UTC.
 <!-- table:counts -->
 | sources | weak or unusable | caution | no flag or solid | total |
 |---|---|---|---|---|
-| projects | 16 | 40 | 38 | 94 |
+| projects | 14 | 38 | 38 | 90 |
 | papers | 0 | 5 | 0 | 5 |
 <!-- /table:counts -->
 
@@ -103,7 +103,7 @@ A research note is corrected only where a flag changes what a reader should conc
 
 ### Projects
 
-Every project that the five notes link to a repository, plus one package named without a repository. Projects the notes call stopped (Kuzu, CozoDB, and others) get a weak grade by the rules, as they should.
+Every project that the five notes link to a repository, plus one package named without a repository. Projects the notes call stopped (CozoDB and others) get a weak grade by the rules, as they should.
 
 <!-- table:weak-projects -->
 | project | flags |
@@ -116,8 +116,6 @@ Every project that the five notes link to a repository, plus one package named w
 | [simple-graph](https://github.com/dpapathanasiou/simple-graph) | `dormant`, `one-person`, `old-release`, `little-use` |
 | [GraphLite](https://github.com/GraphLite-AI/GraphLite) | `one-person`, `quiet`, `old-release`, `little-use` |
 | [selene-db](https://github.com/jscott3201/selene-db) | `one-person`, `young`, `little-use` |
-| [bighorn](https://github.com/Kineviz/bighorn) | `archived`, `old-release` |
-| [kuzu](https://github.com/kuzudb/kuzu) | `archived`, `dormant`, `old-release` |
 | [openCypherTranspiler](https://github.com/microsoft/openCypherTranspiler) | `archived`, `dormant`, `one-person`, `old-release` |
 | [OpenGQL grammar](https://github.com/opengql/grammar) | `dormant`, `one-person`, `old-release` |
 | [minigraf](https://github.com/project-minigraf/minigraf) | `one-person`, `young`, `little-use` |
@@ -131,12 +129,12 @@ How often each flag was raised:
 <!-- table:flag-counts -->
 | sources | flag | count |
 |---|---|---|
-| projects | `archived` | 3 |
-| projects | `dormant` | 6 |
+| projects | `archived` | 1 |
+| projects | `dormant` | 5 |
 | projects | `no-licence` | 0 |
-| projects | `quiet` | 8 |
-| projects | `young` | 27 |
-| projects | `old-release` | 18 |
+| projects | `quiet` | 7 |
+| projects | `young` | 26 |
+| projects | `old-release` | 16 |
 | projects | `one-person` | 31 |
 | projects | `little-use` | 9 |
 | projects | `backlog` | 4 |
@@ -164,8 +162,6 @@ How often each flag was raised:
 | [simple-graph](https://github.com/dpapathanasiou/simple-graph) | weak | `dormant`, `one-person`, `old-release`, `little-use` |
 | [GraphLite](https://github.com/GraphLite-AI/GraphLite) | weak | `one-person`, `quiet`, `old-release`, `little-use` |
 | [selene-db](https://github.com/jscott3201/selene-db) | weak | `one-person`, `young`, `little-use` |
-| [bighorn](https://github.com/Kineviz/bighorn) | weak | `archived`, `old-release` |
-| [kuzu](https://github.com/kuzudb/kuzu) | weak | `archived`, `dormant`, `old-release` |
 | [openCypherTranspiler](https://github.com/microsoft/openCypherTranspiler) | weak | `archived`, `dormant`, `one-person`, `old-release` |
 | [OpenGQL grammar](https://github.com/opengql/grammar) | weak | `dormant`, `one-person`, `old-release` |
 | [minigraf](https://github.com/project-minigraf/minigraf) | weak | `one-person`, `young`, `little-use` |
@@ -198,7 +194,6 @@ How often each flag was raised:
 | [morpheus](https://github.com/opencypher/morpheus) | caution | `quiet`, `old-release` |
 | [openCypher](https://github.com/opencypher/openCypher) | caution | `one-person`, `quiet` |
 | [frogql](https://github.com/pleiad/frogql) | caution | `young`, `little-use` |
-| [ryugraph](https://github.com/predictable-labs/ryugraph) | caution | `quiet` |
 | [relate](https://github.com/relatedb/relate) | caution | `young` |
 | [apsw](https://github.com/rogerbinns/apsw) | caution | `one-person` |
 | [Uni](https://github.com/rustic-ai/uni-db) | caution | `one-person`, `young` |
@@ -209,7 +204,6 @@ How often each flag was raised:
 | [qmd](https://github.com/tobi/qmd) | caution | `young` |
 | [libsql](https://github.com/tursodatabase/libsql) | caution | `backlog` |
 | [hindsight](https://github.com/vectorize-io/hindsight) | caution | `young` |
-| [Vela's Kuzu fork](https://github.com/Vela-Engineering/kuzu) | caution | `young` |
 | [cr-sqlite](https://github.com/vlcn-io/cr-sqlite) | caution | `one-person`, `old-release` |
 | [cypher-sql-go](https://github.com/vmikhailov/cypher-sql-go) | caution | `one-person`, `young` |
 | [age](https://github.com/apache/age) | no flag | - |
@@ -270,8 +264,6 @@ The columns follow the rules: last commit on the default branch, last release (a
 | [simple-graph](https://github.com/dpapathanasiou/simple-graph) | weak | 2020-12-19 | 2025-02-15 | 2023-04-16 | 1 / 99% | 1 / 13 | MIT | 338 / - / - | - / - | 1.5k |
 | [GraphLite](https://github.com/GraphLite-AI/GraphLite) | weak | 2025-11-15 | 2026-01-30 | 2025-11-21 | 2 / 43% | 19 / 8 | Apache-2.0 | - / - / 85 | - / 2 | 235 |
 | [selene-db](https://github.com/jscott3201/selene-db) | weak | 2026-05-07 | 2026-09-13 | 2026-09-13 | 1 / 100% | 1 / 30 | Apache-2.0 | - / - / 294 | - / 1 | 4 |
-| [bighorn](https://github.com/Kineviz/bighorn) | weak | 2025-10-10 | 2026-08-07 | none | 32 / 24% | 0 / 0 | MIT | - / - / - | - / - | 136 |
-| [kuzu](https://github.com/kuzudb/kuzu) | weak | 2020-09-26 | 2025-10-10 | 2025-10-10 | 32 / 24% | 307 / 1687 | MIT | 483k / 19k / 80k | - / 4 | 4.0k |
 | [openCypherTranspiler](https://github.com/microsoft/openCypherTranspiler) | weak | 2019-07-22 | 2022-11-28 | none | 1 / 60% | 1 / 1 | MIT | - / - / - | - / - | 95 |
 | [OpenGQL grammar](https://github.com/opengql/grammar) | weak | 2023-11-20 | 2025-06-17 | 2025-06-17 | 2 / 87% | 4 / 14 | Apache-2.0 | - / - / - | - / - | 51 |
 | [minigraf](https://github.com/project-minigraf/minigraf) | weak | 2023-07-02 | 2026-11-26 | 2026-11-18 | 1 / 100% | 20 / 334 | Apache-2.0 | - / - / 2.2k | - / 0 | 230 |
@@ -304,7 +296,6 @@ The columns follow the rules: last commit on the default branch, last release (a
 | [morpheus](https://github.com/opencypher/morpheus) | caution | 2016-08-02 | 2026-01-14 | 2019-06-03 | 12 / 24% | 25 / 303 | Apache-2.0 | - / - / - | - / - | 351 |
 | [openCypher](https://github.com/opencypher/openCypher) | caution | 2015-02-06 | 2026-03-20 | 2026-03-20 | 1 / 100% | 41 / 125 | Apache-2.0 | - / - / - | - / - | 1.0k |
 | [frogql](https://github.com/pleiad/frogql) | caution | 2026-04-01 | 2026-11-15 | 2026-10-25 | 4 / 74% | 14 / 11 | MIT | - / - / 266 | - / 0 | 16 |
-| [ryugraph](https://github.com/predictable-labs/ryugraph) | caution | 2025-10-13 | 2025-12-06 | 2025-12-06 | 34 / 24% | 13 / 5 | MIT | - / - / - | - / - | 149 |
 | [relate](https://github.com/relatedb/relate) | caution | 2026-11-04 | 2026-11-30 | 2026-11-27 | 4 / 80% | 9 / 28 | Apache-2.0 | 18k / - / - | - / - | 515 |
 | [apsw](https://github.com/rogerbinns/apsw) | caution | 2013-12-29 | 2026-11-23 | 2026-10-19 | 1 / 100% | 29 / 502 | custom (APSW licence) | 2.6M / - / - | - / - | 958 |
 | [Uni](https://github.com/rustic-ai/uni-db) | caution | 2026-01-19 | 2026-11-24 | 2026-11-24 | 1 / 100% | 13 / 205 | Apache-2.0 | 1.4k / - / 1.5k | - / 6 | 61 |
@@ -315,7 +306,6 @@ The columns follow the rules: last commit on the default branch, last release (a
 | [qmd](https://github.com/tobi/qmd) | caution | 2025-12-08 | 2026-11-20 | 2026-11-18 | 7 / 71% | 141 / 335 | MIT | - / 310k / - | 31 / - | 32k |
 | [libsql](https://github.com/tursodatabase/libsql) | caution | 2022-09-29 | 2026-11-07 | 2026-10-13 | 29 / 33% | 428 / 231 | MIT | - / 24.5M / 844k | 809 / 155 | 17k |
 | [hindsight](https://github.com/vectorize-io/hindsight) | caution | 2025-10-30 | 2026-11-27 | 2026-11-27 | 24 / 60% | 160 / 2044 | MIT | 52k / - / - | - / - | 64k |
-| [Vela's Kuzu fork](https://github.com/Vela-Engineering/kuzu) | caution | 2026-02-13 | 2026-06-14 | 2026-06-14 | 33 / 24% | 0 / 0 | MIT | - / - / - | - / - | 53 |
 | [cr-sqlite](https://github.com/vlcn-io/cr-sqlite) | caution | 2022-07-24 | 2026-08-10 | 2024-01-17 | 4 / 97% | 48 / 96 | MIT | - / - / - | - / - | 3.8k |
 | [cypher-sql-go](https://github.com/vmikhailov/cypher-sql-go) | caution | 2026-09-30 | 2026-11-24 | 2026-11-24 | 1 / 100% | 0 / 0 | MIT | - / - / - | - / - | 2 |
 | [age](https://github.com/apache/age) | no flag | 2020-07-01 | 2026-11-23 | 2026-09-19 | 21 / 33% | 244 / 706 | Apache-2.0 | - / - / - | - / - | 5.0k |
@@ -414,7 +404,7 @@ A package counts for a project only if its registry entry links back to the repo
 ### User quotations
 
 <!-- table:quote-counts -->
-32 of 32 quotations in the notes that cite a thread or forum post were found there, in 30 threads.
+27 of 27 quotations in the notes that cite a thread or forum post were found there, in 26 threads.
 <!-- /table:quote-counts -->
 
 A quotation that sits in a document or a README rather than the thread is marked "linked page". People in thread counts everyone who posted, bots excluded. These are single voices (see the rules): they show that a need exists, not its size.
@@ -429,34 +419,29 @@ A quotation that sits in a document or a README rather than the thread is marked
 | landscape.md:99 | "Embedded, local-first Graphiti applications currently need a separate graph service" | [getzep/graphiti#2158](https://github.com/getzep/graphiti/issues/2158) | yes, opening post or title | closed, 4 people |
 | landscape.md:100 | "ChromaDB's local PersistentClient is fundamentally single-process" | [MemPalace/mempalace#1963](https://github.com/MemPalace/mempalace/issues/1963) | yes, opening post or title | open, 9 people |
 | landscape.md:101 | "a semantic search that is silently degraded" | [thedotmack/claude-mem#3610](https://github.com/thedotmack/claude-mem/issues/3610) | yes, opening post or title | open, 6 people |
-| landscape.md:102 | "Kuzu worker crash leaves orphaned database lock" | [topoteretes/cognee#3708](https://github.com/topoteretes/cognee/issues/3708) | yes, opening post or title | closed, 1 people |
-| landscape.md:103 | "The embeddings of deleted items persist in the database indefinitely." | [langchain-ai/langgraph#8757](https://github.com/langchain-ai/langgraph/issues/8757) | yes, opening post or title | open, 7 people |
-| landscape.md:104 | "can partially persist changes when a later operation in the same batch raises" | [langchain-ai/langgraph#8590](https://github.com/langchain-ai/langgraph/issues/8590) | yes, opening post or title | open, 7 people |
-| landscape.md:105 | "it cannot express relationships between memories" | [NousResearch/hermes-agent#346](https://github.com/NousResearch/hermes-agent/issues/346) | yes, opening post or title | closed, 5 people |
-| landscape.md:106 | "contradictory memories accumulate over time instead of the newer fact superseding the olde" | [mem0ai/mem0#4956](https://github.com/mem0ai/mem0/issues/4956) | yes, opening post or title | open, 11 people |
-| landscape.md:107 | "LLM inference expenses are pretty high" | [getzep/graphiti#467](https://github.com/getzep/graphiti/issues/467) | yes, opening post or title | closed, 3 people |
-| landscape.md:108 | "Database grows unbounded" | [thedotmack/claude-mem#2793](https://github.com/thedotmack/claude-mem/issues/2793) | yes, opening post or title | closed, 5 people |
-| landscape.md:109 | "tables have no retention policy" | [openclaw/openclaw#114612](https://github.com/openclaw/openclaw/issues/114612) | yes, opening post or title | closed, 14 people |
-| landscape.md:110 | "MEMORY.md silently truncated when over size limit" | [anthropics/claude-code#99403](https://github.com/anthropics/claude-code/issues/99403) | yes, opening post or title | open, 5 people |
-| landscape.md:223 | "Is cozo still being maintained?" | [cozodb/cozo#301](https://github.com/cozodb/cozo/issues/301) | yes, opening post or title | open, 12 people |
+| landscape.md:102 | "The embeddings of deleted items persist in the database indefinitely." | [langchain-ai/langgraph#8757](https://github.com/langchain-ai/langgraph/issues/8757) | yes, opening post or title | open, 7 people |
+| landscape.md:103 | "can partially persist changes when a later operation in the same batch raises" | [langchain-ai/langgraph#8590](https://github.com/langchain-ai/langgraph/issues/8590) | yes, opening post or title | open, 7 people |
+| landscape.md:104 | "it cannot express relationships between memories" | [NousResearch/hermes-agent#346](https://github.com/NousResearch/hermes-agent/issues/346) | yes, opening post or title | closed, 5 people |
+| landscape.md:105 | "contradictory memories accumulate over time instead of the newer fact superseding the olde" | [mem0ai/mem0#4956](https://github.com/mem0ai/mem0/issues/4956) | yes, opening post or title | open, 11 people |
+| landscape.md:106 | "LLM inference expenses are pretty high" | [getzep/graphiti#467](https://github.com/getzep/graphiti/issues/467) | yes, opening post or title | closed, 3 people |
+| landscape.md:107 | "Database grows unbounded" | [thedotmack/claude-mem#2793](https://github.com/thedotmack/claude-mem/issues/2793) | yes, opening post or title | closed, 5 people |
+| landscape.md:108 | "tables have no retention policy" | [openclaw/openclaw#114612](https://github.com/openclaw/openclaw/issues/114612) | yes, opening post or title | closed, 14 people |
+| landscape.md:109 | "MEMORY.md silently truncated when over size limit" | [anthropics/claude-code#99403](https://github.com/anthropics/claude-code/issues/99403) | yes, opening post or title | open, 5 people |
+| landscape.md:216 | "Is cozo still being maintained?" | [cozodb/cozo#301](https://github.com/cozodb/cozo/issues/301) | yes, opening post or title | open, 12 people |
 | engine-prior-work.md:82 | "is therefore incorrect, not merely faster" | [linked page](https://github.com/apache/age/blob/master/src/backend/utils/adt/age_vle.c) | yes, linked page, not the thread | - |
-| engine-prior-work.md:94 | "Kuzu is working on something new!" | [linked page](https://github.com/kuzudb/kuzu) | yes, linked page, not the thread | - |
-| engine-prior-work.md:191 | "we use some more complex Cypher-Queries, which do not (yet) work with postgres" | [SpecterOps/BloodHound#2415](https://github.com/SpecterOps/BloodHound/issues/2415) | yes, comment | open, 3 people |
-| engine-prior-work.md:192 | "It works very slowly. Do you have any idea how to debug this?" | [apache/age#195](https://github.com/apache/age/issues/195) | yes, opening post or title | closed, 5 people |
-| engine-prior-work.md:193 | "Could I put a unique constraint on property" | [forum 45756024](https://news.ycombinator.com/item?id=45756024) | yes, forum post | - |
-| engine-prior-work.md:194 | "unconvinced that an embedded graph database is solving the right problem for most" | [forum 46167399](https://news.ycombinator.com/item?id=46167399) | yes, forum post | - |
+| engine-prior-work.md:190 | "we use some more complex Cypher-Queries, which do not (yet) work with postgres" | [SpecterOps/BloodHound#2415](https://github.com/SpecterOps/BloodHound/issues/2415) | yes, comment | open, 3 people |
+| engine-prior-work.md:191 | "It works very slowly. Do you have any idea how to debug this?" | [apache/age#195](https://github.com/apache/age/issues/195) | yes, opening post or title | closed, 5 people |
+| engine-prior-work.md:192 | "Could I put a unique constraint on property" | [forum 45756024](https://news.ycombinator.com/item?id=45756024) | yes, forum post | - |
+| engine-prior-work.md:193 | "unconvinced that an embedded graph database is solving the right problem for most" | [forum 46167399](https://news.ycombinator.com/item?id=46167399) | yes, forum post | - |
 | graph-first-use.md:92 | "Creating vertices and edges with Cypher will automatically make these tables" | [linked page](https://age.apache.org/age-manual/master/intro/graphs.html) | yes, linked page, not the thread | - |
 | graph-first-use.md:96 | "users migrating from GQL or Neo4j" | [linked page](https://github.com/LadybugDB/ladybug-docs/blob/main/src/content/docs/cypher/data-definition/create-graph.md) | yes, linked page, not the thread | - |
 | graph-first-use.md:118 | "CREATE (:Label1:Label2) not working" | [apache/age#234](https://github.com/apache/age/issues/234) | yes, opening post or title | open, 2 people |
 | graph-first-use.md:119 | "an early design decision to not explicitly allow multiple labels" | [apache/age#234](https://github.com/apache/age/issues/234) | yes, comment | open, 2 people |
 | graph-first-use.md:120 | "We hit this in production" | [apache/age#2465](https://github.com/apache/age/issues/2465) | yes, opening post or title | open, 1 people |
 | graph-first-use.md:121 | "We're currently blocked by the segfault on GENERATED ALWAYS columns" | [apache/age#2450](https://github.com/apache/age/issues/2450) | yes, comment | closed, 4 people |
-| graph-first-use.md:123 | "With graph databases, though, the concept of schema is not as relevant." | [kuzudb/kuzu#3488](https://github.com/kuzudb/kuzu/issues/3488) | yes, comment | closed, 4 people |
-| graph-first-use.md:124 | "we are very explicit that graphs in Kuzu have schema" | [kuzudb/kuzu#3488](https://github.com/kuzudb/kuzu/issues/3488) | yes, comment | closed, 4 people |
-| graph-first-use.md:125 | "I found it a very elegant way of modelling data" | [kuzudb/kuzu#3117](https://github.com/kuzudb/kuzu/issues/3117) | yes, comment | open, 6 people |
-| graph-first-use.md:126 | "Users coming from Neo4j may assume standard Cypher semantics" | [LadybugDB/ladybug#593](https://github.com/LadybugDB/ladybug/issues/593) | yes, opening post or title | closed, 2 people |
-| graph-first-use.md:127 | "an ANY graph's schema is runtime-only" | [LadybugDB/ladybug#712](https://github.com/LadybugDB/ladybug/issues/712) | yes, comment | open, 2 people |
-| graph-first-use.md:128 | "This causes all other signatures to be silently discarded" | [getzep/graphiti#1181](https://github.com/getzep/graphiti/issues/1181) | yes, opening post or title | open, 3 people |
+| graph-first-use.md:123 | "Users coming from Neo4j may assume standard Cypher semantics" | [LadybugDB/ladybug#593](https://github.com/LadybugDB/ladybug/issues/593) | yes, opening post or title | closed, 2 people |
+| graph-first-use.md:124 | "an ANY graph's schema is runtime-only" | [LadybugDB/ladybug#712](https://github.com/LadybugDB/ladybug/issues/712) | yes, comment | open, 2 people |
+| graph-first-use.md:125 | "This causes all other signatures to be silently discarded" | [getzep/graphiti#1181](https://github.com/getzep/graphiti/issues/1181) | yes, opening post or title | open, 3 people |
 <!-- /table:quotes -->
 
 </details>
@@ -470,7 +455,7 @@ A quotation that sits in a document or a README rather than the thread is marked
 | own-claim: vendor or project blog, announcement, or press release | 9 | 9 | blog.ladybugdb.com, duckdb.org, neo4j.com, redis.io, www.aboutamazon.com, www.geldata.com, www.postgresql.org, www.prnewswire.com |
 | package registry | 14 | 14 | crates.io, pypi.org |
 | paper (judged in the paper table) | 3 | 3 | event.cwi.nl, www.vldb.org |
-| single-voice: press or forum | 4 | 4 | betakit.com, news.ycombinator.com |
+| single-voice: press or forum | 2 | 2 | news.ycombinator.com |
 <!-- /table:web -->
 
 <!-- table:web-failed -->

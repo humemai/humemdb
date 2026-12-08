@@ -35,7 +35,7 @@ How each binding is built and what it returns (source, unless marked).
 | `sqlite3` | C, in CPython | PEP 249 | tuples, optional `Row` | none ([`aiosqlite`](https://github.com/omnilib/aiosqlite): a thread per connection) |
 | `apsw` | C | its own, the whole SQLite API | tuples | a worker thread per connection, since 3.51.3.0 |
 | `duckdb` | C++, nanobind since 2.0 | PEP 249 and a lazy relational API | tuples, NumPy, pandas, Polars, Arrow | none |
-| `ladybug` (Kuzu fork) | C++, pybind11, and a ctypes fallback | its own | lists or dicts; nodes as dicts | `AsyncConnection` over a thread pool |
+| `ladybug` | C++, pybind11, and a ctypes fallback | its own | lists or dicts; nodes as dicts | `AsyncConnection` over a thread pool |
 | `neo4j` | pure Python, optional Rust codec | its own, sessions and `execute_query` | `Record` (tuple and mapping), `Node`, `Relationship`, `Path` | both, sync generated from async |
 | `pyturso` | Rust, PyO3 | PEP 249 | tuples | a worker thread |
 | `grafeo` | Rust, PyO3 | its own | dicts; nodes as dicts with `_id`, `_labels` (measured here) | `execute_async` |
@@ -167,12 +167,12 @@ Read at `duckdb/duckdb-python` [`v2.0.1`](https://github.com/duckdb/duckdb-pytho
 - **Threads.** The lock is released around prepare, execute, and the fetch of each chunk ([pyconnection.cpp](https://github.com/duckdb/duckdb-python/blob/v2.0.1/src/pyconnection.cpp), [pyresult.cpp](https://github.com/duckdb/duckdb-python/blob/v2.0.1/src/pyresult.cpp)); [duckdb-python#87](https://github.com/duckdb/duckdb-python/issues/87) was a `fetchall` that released and retook it per row. A connection serves one call at a time and raises `ResourceInUseException` for a second; each thread takes `cursor()` ([threads guide](https://duckdb.org/docs/2.0/guides/python/multiple_threads.html)). Every blocking wait takes a signal check, so Ctrl-C works (source).
 - **Values.** Built in C++ ([python_objects.cpp](https://github.com/duckdb/duckdb-python/blob/v2.0.1/src/native/python_objects.cpp)); Arrow leaves through the Arrow C stream interface ([pyresult.cpp](https://github.com/duckdb/duckdb-python/blob/v2.0.1/src/pyresult.cpp)). The exception tree maps engine errors onto PEP 249 classes ([exceptions.cpp](https://github.com/duckdb/duckdb-python/blob/v2.0.1/src/common/exceptions.cpp)). Stubs ship as `_duckdb-stubs/*.pyi` (checked in the installed package). No persistent statement cache was found (inferred from `PrepareQuery`).
 
-### LadybugDB and Kuzu
+### LadybugDB
 
-LadybugDB's Python package read at [`LadybugDB/ladybug-python@6c73671`](https://github.com/LadybugDB/ladybug-python/tree/6c73671) (main, 2026-11-29; the repository has no tags), PyPI `ladybug` 0.23.1; Kuzu at its last tag [`v0.11.3`](https://github.com/kuzudb/kuzu/tree/v0.11.3/tools/python_api) (archived 2025-10-10).
+LadybugDB's Python package read at [`LadybugDB/ladybug-python@6c73671`](https://github.com/LadybugDB/ladybug-python/tree/6c73671) (main, 2026-11-29; the repository has no tags), PyPI `ladybug` 0.23.1.
 
-- **Shape.** `Database`, `Connection`, `execute(query, params)` returning a `QueryResult` with `get_next`, `get_all`, `get_as_df`, `get_as_pl`, `get_as_arrow`, and `get_as_networkx` (source). Kuzu's API carried over nearly unchanged. LadybugDB now has two backends, pybind11 and a ctypes one over its C API, and `plan.md` plans to keep only the C API ([_backend.py](https://github.com/LadybugDB/ladybug-python/blob/6c73671/src_py/_backend.py)).
-- **Nodes.** A node is a plain dict with reserved keys beside the properties: `_ID` and `_LABEL` in LadybugDB, `_id` (a dict of offset and table) and `_label` in Kuzu ([py_query_result.cpp](https://github.com/LadybugDB/ladybug-python/blob/6c73671/src_cpp/py_query_result.cpp)). A property named `_id` collides with the key, and Kuzu's id cannot be a set or dict key (inferred).
+- **Shape.** `Database`, `Connection`, `execute(query, params)` returning a `QueryResult` with `get_next`, `get_all`, `get_as_df`, `get_as_pl`, `get_as_arrow`, and `get_as_networkx` (source). LadybugDB has two backends, pybind11 and a ctypes one over its C API, and `plan.md` plans to keep only the C API ([_backend.py](https://github.com/LadybugDB/ladybug-python/blob/6c73671/src_py/_backend.py)).
+- **Nodes.** A node is a plain dict with reserved keys beside the properties: `_ID` (a dict of offset and table) and `_LABEL` in LadybugDB ([py_query_result.cpp](https://github.com/LadybugDB/ladybug-python/blob/6c73671/src_cpp/py_query_result.cpp)). A property named `_ID` collides with the key, and the id cannot be a set or dict key (inferred).
 - **Threads.** The lock is released around `execute` but not `prepare` ([PR #86](https://github.com/LadybugDB/ladybug-python/pull/86) open). The documentation gives no rule for sharing a connection; a shared connection gave "corrupted bound parameter values" ([ladybug#934](https://github.com/LadybugDB/ladybug/issues/934), closed) and a deadlock ([ladybug-python#85](https://github.com/LadybugDB/ladybug-python/issues/85), open). Importing on a free-threaded build turns the lock back on ([ladybug-python#68](https://github.com/LadybugDB/ladybug-python/issues/68)). Ctrl-C was added in October 2026 ([PR #66](https://github.com/LadybugDB/ladybug-python/pull/66)).
 - **Cost.** Statements are cached only when parameters are given; [ladybug#1624](https://github.com/LadybugDB/ladybug/issues/1624) (open, 2026-11-17) measured compiling at 37 percent of an LDBC run (the reporter's figure). Every engine error is a `RuntimeError`. Wheels are per Python version, with musllinux ([packaging table](#sources-and-flags)); `py.typed` but no `.pyi` (checked in the installed package).
 
@@ -334,7 +334,6 @@ Fetched 2026-11-30 15:34 UTC, flags as of 2026-12-01.
 | `aiosqlite` | [omnilib/aiosqlite](https://github.com/omnilib/aiosqlite) | 2025-12-23 | MIT | 76,823,454 | `quiet` | caution |
 | `duckdb` | [duckdb/duckdb-python](https://github.com/duckdb/duckdb-python) | 2026-11-20 | MIT | 89,895,675 | `one-person` | caution |
 | `ladybug` | [LadybugDB/ladybug-python](https://github.com/LadybugDB/ladybug-python) | 2026-11-29 | MIT | 479,433 | `young` | caution |
-| `kuzu` | [kuzudb/kuzu](https://github.com/kuzudb/kuzu) | 2025-10-10 | MIT | 482,964 | `archived`, `dormant`, `old-release` | weak |
 | `neo4j` | [neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver) | 2026-10-15 | Apache-2.0 AND Python-2.0 | 14,940,990 | none | no flag |
 | `neo4j-rust-ext` | [neo4j/neo4j-python-driver-rust-ext](https://github.com/neo4j/neo4j-python-driver-rust-ext) | 2026-10-15 | Apache-2.0 AND MIT | 416,001 | `one-person` | caution |
 | `polars` | [pola-rs/polars](https://github.com/pola-rs/polars) | 2026-11-24 | MIT | 70,794,586 | none | no flag |
@@ -367,7 +366,6 @@ Wheels of the latest release on PyPI (the Linux x86-64 size is the manylinux whe
 | `aiosqlite` | 0.22.1, 2025-12-23 | 1 | pure Python | pure Python | pure Python | pure Python | pure Python | 0.0 |
 | `duckdb` | 2.0.1, 2026-11-20 | 14 | yes | no | no | yes, yes | yes | 24.9 |
 | `ladybug` | 0.23.1, 2026-11-29 | 39 | no | no | yes | yes, yes | yes | 10.4 |
-| `kuzu` | 0.11.3, 2025-10-10 | 37 | no | yes | no | yes, yes | yes | 7.6 |
 | `neo4j` | 6.4.1, 2026-10-15 | 1 | pure Python | pure Python | pure Python | pure Python | pure Python | 0.4 |
 | `neo4j-rust-ext` | 6.4.1.0, 2026-10-15 | 54 | no | no | yes | yes, yes | yes | 0.3 |
 | `polars` | 2.2.0, 2026-11-24 | 1 | pure Python | pure Python | pure Python | pure Python | pure Python | 1.0 |

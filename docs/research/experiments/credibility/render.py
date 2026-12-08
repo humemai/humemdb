@@ -144,9 +144,14 @@ def project(key, entry, registries):
     return out
 
 
+# Repositories that the notes no longer cite. results/ is a record of earlier fetches and keeps them;
+# the note does not show them, and collect.py does not fetch them again (they are no longer linked).
+DROPPED = {"kuzudb/kuzu", "vela-engineering/kuzu", "kineviz/bighorn", "predictable-labs/ryugraph"}
+
+
 def projects():
     github, registries = read("github.json"), read("registries.json")
-    out = {k: project(k, v, registries) for k, v in github.items() if "graphql" in v}
+    out = {k: project(k, v, registries) for k, v in github.items() if "graphql" in v and k.lower() not in DROPPED}
     for key in registries:
         if key.startswith("crate:") and packages(key, registries):
             pk = packages(key, registries)
@@ -411,7 +416,10 @@ def block_weakest(pr, pa):
 
 
 def blocks():
-    pr, pa, quotes, web = projects(), papers(), read("quotes.json"), read("web.json")
+    # pages fetched only for a dropped repository (a news item, a forum thread about it) are not shown either
+    web = {u: v for u, v in read("web.json").items()
+           if "kuzu" not in u.lower() and "kuzu" not in (v.get("title") or "").lower()}
+    pr, pa, quotes = projects(), papers(), read("quotes.json")
     return {
         "counts": block_counts(pr, pa, quotes, web), "flag-counts": block_flag_counts(pr, pa),
         "weak-projects": block_projects(pr, "weak"), "caution-projects": block_projects(pr, "caution"),

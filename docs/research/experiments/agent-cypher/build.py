@@ -5,7 +5,7 @@ Run: uv run --no-project python -I build.py <fetched sources> <work>/extracted.j
 Writes corpus/statements.jsonl (one statement per line) and sources.json (pin, licence and whether
 the licence lets us keep the text). Steps for a framework string:
 
-1. Drop strings on a branch for another database (Kuzu, FalkorDB, Neptune, Memgraph, Relate), and strings
+1. Drop strings on a branch for another database (FalkorDB, Neptune, Memgraph, Relate), and strings
    that use only another database's functions.
 2. Fill each f-string field from concretize.json, else from the source's module-level string
    constants. A string with a field left over stays a `template` and is not run.

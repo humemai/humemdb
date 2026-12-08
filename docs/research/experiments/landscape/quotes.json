@@ -3,7 +3,6 @@
  {"issue": "getzep/graphiti#2158", "quote": "Embedded, local-first Graphiti applications currently need a separate graph service"},
  {"issue": "MemPalace/mempalace#1963", "quote": "ChromaDB's local PersistentClient is fundamentally single-process"},
  {"issue": "thedotmack/claude-mem#3610", "quote": "a semantic search that is silently degraded"},
- {"issue": "topoteretes/cognee#3708", "quote": "Kuzu worker crash leaves orphaned database lock"},
  {"issue": "langchain-ai/langgraph#8757", "quote": "The embeddings of deleted items persist in the database indefinitely."},
  {"issue": "langchain-ai/langgraph#8590", "quote": "can partially persist changes when a later operation in the same batch raises"},
  {"issue": "NousResearch/hermes-agent#346", "quote": "it cannot express relationships between memories"},

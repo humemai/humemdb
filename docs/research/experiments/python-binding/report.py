@@ -20,7 +20,7 @@ ARMS = [("sqlite3", "`sqlite3` (C, stdlib)"), ("apsw", "`apsw` (C)"), ("turso", 
         ("duckdb", "`duckdb` (C++, nanobind)"), ("ladybug", "`ladybug` (C++, pybind11)"),
         ("grafeo", "`grafeo` (Rust, PyO3)"), ("falkordblite", "`falkordblite` (server over a socket)")]
 PACKAGES = [("python/cpython", "`sqlite3`"), ("rogerbinns/apsw", "`apsw`"), ("omnilib/aiosqlite", "`aiosqlite`"),
-            ("duckdb/duckdb-python", "`duckdb`"), ("LadybugDB/ladybug-python", "`ladybug`"), ("kuzudb/kuzu", "`kuzu`"),
+            ("duckdb/duckdb-python", "`duckdb`"), ("LadybugDB/ladybug-python", "`ladybug`"),
             ("neo4j/neo4j-python-driver", "`neo4j`"), ("neo4j/neo4j-python-driver-rust-ext", "`neo4j-rust-ext`"),
             ("pola-rs/polars", "`polars`"), ("lancedb/lancedb", "`lancedb`"), ("pydantic/pydantic", "`pydantic-core`"),
             ("tursodatabase/turso", "`pyturso`"), ("GrafeoDB/grafeo", "`grafeo`"), ("velr-ai/velr", "`velr`"),

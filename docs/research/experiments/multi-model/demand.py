@@ -66,7 +66,7 @@ DB_REPOS = [
     "surrealdb/surrealdb", "arangodb/arangodb", "orientechnologies/orientdb",
     "ArcadeData/arcadedb", "duckdb/duckdb", "lancedb/lancedb",
     "tursodatabase/turso", "tursodatabase/libsql", "asg017/sqlite-vec",
-    "LadybugDB/ladybug", "kuzudb/kuzu", "cozodb/cozo", "GrafeoDB/grafeo",
+    "LadybugDB/ladybug", "cozodb/cozo", "GrafeoDB/grafeo",
     "HelixDB/helix-db",
 ]
 TOPICS = {

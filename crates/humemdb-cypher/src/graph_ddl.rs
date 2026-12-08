@@ -10,11 +10,12 @@
 //!
 //! ```text
 //! CREATE [OR REPLACE] PROPERTY GRAPH [IF NOT EXISTS] name
-//!   VERTEX TABLES ( table [AS alias] [KEY (col, ...)] [LABEL name] [properties] ... , ... )
+//!   VERTEX TABLES ( table [AS alias] [KEY (col, ...)] [LABEL name] [properties] ... [dynamic] , ... )
 //!   [EDGE TABLES ( table [AS alias] [KEY (col, ...)]
 //!        SOURCE [KEY (col, ...) REFERENCES] vertex [(col, ...)]
 //!        DESTINATION [KEY (col, ...) REFERENCES] vertex [(col, ...)]
 //!        [LABEL name] [properties] ... , ... )]
+//! dynamic    := [DYNAMIC LABEL (col)] [DYNAMIC PROPERTIES (col)]   (vertex tables only)
 //! properties := PROPERTIES ARE ALL COLUMNS [EXCEPT (col, ...)] | NO PROPERTIES
 //!             | PROPERTIES ( item [, item]... )
 //! item       := col [AS name] | CAST(col AS type) AS name
@@ -24,13 +25,14 @@
 //! `NODE TABLES` and `RELATIONSHIP TABLES` are the standard's other names for the two lists.
 //! `CAST(col AS type)` is the standard's expression, used for the one thing a property needs
 //! that a column's SQL type cannot say (a date, a datetime, a JSON list). Spanner's `DYNAMIC
-//! LABEL` and `DYNAMIC PROPERTIES` are read and refused with the reason.
+//! LABEL (col)` and `DYNAMIC PROPERTIES (col)` map a table that stores a node's kind in a column
+//! and its other properties in a JSON column; an edge table with either is refused with the reason.
 
 use crate::mapping::{
-    Catalog, End, Mapping, MappingError, NodeSource, Property, RelationshipOrigin,
+    Catalog, DynamicColumns, End, Mapping, MappingError, NodeSource, Property, RelationshipOrigin,
     RelationshipSource, Table, ValueType, key_of,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A statement of this module.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +65,10 @@ pub struct Element {
     pub source: Option<EndRef>,
     pub destination: Option<EndRef>,
     pub labels: Vec<LabelDef>,
+    /// `DYNAMIC LABEL (col)`: the column that holds the label of each row.
+    pub dynamic_label: Option<String>,
+    /// `DYNAMIC PROPERTIES (col)`: the JSON column that holds the properties the list leaves out.
+    pub dynamic_properties: Option<String>,
 }
 
 impl Element {
@@ -448,6 +454,32 @@ impl Parser {
             ));
         }
         let labels = self.labels(&table)?;
+        let (mut dynamic_label, mut dynamic_properties) = (None, None);
+        while self.is_kw("dynamic") {
+            self.at += 1;
+            let (what, slot) = if self.kw("label") {
+                ("DYNAMIC LABEL", &mut dynamic_label)
+            } else if self.kw("properties") {
+                ("DYNAMIC PROPERTIES", &mut dynamic_properties)
+            } else {
+                return self.fail("`LABEL (column)` or `PROPERTIES (column)` after DYNAMIC");
+            };
+            if edge {
+                return Err(format!(
+                    "{what} on the edge table {table} is not supported: an edge type is a fixed \
+                     name. Give each type its own table with LABEL, or keep the edges in a vertex \
+                     table's foreign key"
+                ));
+            }
+            if slot.is_some() {
+                return Err(format!("{table} has {what} twice: write it once"));
+            }
+            let cols = self.names("a column name")?;
+            let [col] = cols.as_slice() else {
+                return Err(format!("{what} takes one column: {what} (column)"));
+            };
+            *slot = Some(col.clone());
+        }
         Ok(Element {
             table,
             alias,
@@ -455,6 +487,8 @@ impl Parser {
             source,
             destination,
             labels,
+            dynamic_label,
+            dynamic_properties,
         })
     }
 
@@ -503,20 +537,6 @@ impl Parser {
                         properties: Some(list),
                     }),
                 }
-            } else if self.is_kw("dynamic") {
-                let what = {
-                    self.at += 1;
-                    if self.is_kw("label") {
-                        "DYNAMIC LABEL"
-                    } else {
-                        "DYNAMIC PROPERTIES"
-                    }
-                };
-                return Err(format!(
-                    "{what} on {table} is not supported yet: the mapping has no label or \
-                     property that comes from a column's value (design on humemai/humemdb#444). \
-                     Name the label with LABEL and list the columns with PROPERTIES"
-                ));
             } else if self.is_kw("default") {
                 return self.fail(
                     "`LABEL name` (there is no DEFAULT LABEL: omit LABEL to use the table's name)",
@@ -754,6 +774,26 @@ fn same_set(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| eq(x, y)))
 }
 
+/// The columns of `el` that `DYNAMIC LABEL` and `DYNAMIC PROPERTIES` name, checked against `t`.
+fn dynamic_columns(t: &Table, el: &Element) -> Result<DynamicColumns, String> {
+    let mut d = DynamicColumns::default();
+    if let Some(c) = &el.dynamic_label {
+        d.label = Some(find_column(t, c)?);
+    }
+    if let Some(c) = &el.dynamic_properties {
+        d.properties = Some(find_column(t, c)?);
+    }
+    if d.label.is_some() && d.label == d.properties {
+        return Err(format!(
+            "{} uses the column {} for DYNAMIC LABEL and DYNAMIC PROPERTIES: the label is a text \
+             column and the properties a JSON column, so name two columns",
+            el.name(),
+            d.label.unwrap_or_default()
+        ));
+    }
+    Ok(d)
+}
+
 /// The properties a label of `el` lists, over the table `t`.
 fn properties(
     t: &Table,
@@ -773,6 +813,9 @@ fn properties(
             value_type: cast.unwrap_or_else(|| ValueType::from_declared(declared)),
         }
     };
+    // the dynamic columns are read as the label and the open properties, not as properties of
+    // their own, unless a list names them
+    let dynamic = dynamic_columns(t, el)?;
     Ok(match spec {
         None | Some(PropertyList::AllColumns { .. }) => {
             let except = match spec {
@@ -782,6 +825,8 @@ fn properties(
             t.columns
                 .iter()
                 .filter(|c| !except.contains(&c.name))
+                .filter(|c| dynamic.label.as_ref() != Some(&c.name))
+                .filter(|c| dynamic.properties.as_ref() != Some(&c.name))
                 .map(|c| typed(&c.name, c.name.clone(), None))
                 .collect()
         }
@@ -887,6 +932,7 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
     }
     // vertex tables
     let mut nodes: Vec<(NodeSource, String)> = Vec::new();
+    let mut dynamics: BTreeMap<String, DynamicColumns> = BTreeMap::new();
     for el in &def.vertex_tables {
         let t = find_table(catalog, &el.table)?;
         let key = match &el.key {
@@ -899,6 +945,10 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
             })?,
         };
         let (labels, properties) = labelled(t, el)?;
+        let dynamic = dynamic_columns(t, el)?;
+        if dynamic != DynamicColumns::default() {
+            dynamics.insert(t.name.clone(), dynamic);
+        }
         nodes.push((
             NodeSource {
                 labels,
@@ -1060,6 +1110,8 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
         .map(|s| (*s).to_owned())
         .collect();
     m.nodes.retain(|n| !named.contains(&n.table));
+    m.dynamic.retain(|table, _| !named.contains(table));
+    m.dynamic.extend(dynamics);
     m.relationships.retain(|r| {
         let holder = match &r.origin {
             RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
@@ -1195,14 +1247,33 @@ pub fn render(name: &str, mapping: &Mapping, catalog: &Catalog) -> String {
         used.insert(n.table.to_ascii_lowercase());
     }
     for n in &mapping.nodes {
-        let props = properties_clause(&n.properties, table(&n.table));
+        let dynamic = mapping.dynamic.get(&n.table);
+        // the dynamic columns are not properties in the short form, so the table as it is read
+        // back leaves them out
+        let own: Option<Table> = table(&n.table).map(|t| {
+            let mut t = t.clone();
+            if let Some(d) = dynamic {
+                t.columns.retain(|c| {
+                    d.label.as_ref() != Some(&c.name) && d.properties.as_ref() != Some(&c.name)
+                });
+            }
+            t
+        });
+        let props = properties_clause(&n.properties, own.as_ref());
         let labels: Vec<String> = n
             .labels
             .iter()
             .map(|l| with_label(&props, &ident(l)))
             .collect();
+        let mut tail = String::new();
+        if let Some(c) = dynamic.and_then(|d| d.label.as_ref()) {
+            tail.push_str(&format!(" DYNAMIC LABEL ({})", ident(c)));
+        }
+        if let Some(c) = dynamic.and_then(|d| d.properties.as_ref()) {
+            tail.push_str(&format!(" DYNAMIC PROPERTIES ({})", ident(c)));
+        }
         vertex.push(format!(
-            "    {}{} {}",
+            "    {}{} {}{tail}",
             ident(&n.table),
             key_clause(&n.key, table(&n.table)),
             labels.join(" ")
@@ -1326,9 +1397,11 @@ mod tests {
 
     #[test]
     fn errors_name_the_fix() {
-        let e =
-            parse("CREATE PROPERTY GRAPH g VERTEX TABLES (p DYNAMIC LABEL (kind))").unwrap_err();
-        assert!(e.contains("DYNAMIC LABEL") && e.contains("LABEL"), "{e}");
+        let e = parse(
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (p) EDGE TABLES (e SOURCE p DESTINATION p DYNAMIC LABEL (kind))",
+        )
+        .unwrap_err();
+        assert!(e.contains("DYNAMIC LABEL") && e.contains("edge"), "{e}");
         let e = parse("CREATE PROPERTY GRAPH g VERTEX TABLES (p) EDGE TABLES (e)").unwrap_err();
         assert!(e.contains("SOURCE"), "{e}");
         let e = parse("CREATE PROPERTY GRAPH g VERTEX TABLES (p PROPERTIES (a + b))").unwrap_err();

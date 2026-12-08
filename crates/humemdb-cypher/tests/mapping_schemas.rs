@@ -639,3 +639,59 @@ fn a_declared_type_reads_back_as_a_cast() {
     assert!(ddl.contains("CAST(tags AS JSON) AS tags"), "{ddl}");
     assert!(!ddl.contains("CAST(id"), "{ddl}");
 }
+
+#[test]
+fn a_label_column_and_a_json_column_compile_to_a_test_and_json_extract() {
+    let c = Catalog {
+        tables: vec![table(
+            "thing",
+            &[
+                ("id", I),
+                ("kind", "TEXT"),
+                ("props", "TEXT"),
+                ("title", "TEXT"),
+            ],
+            &["id"],
+            &[],
+        )],
+    };
+    let ddl = "CREATE PROPERTY GRAPH g VERTEX TABLES (thing LABEL Thing PROPERTIES (id, title)
+        DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))";
+    let m = declared(&c, ddl).unwrap();
+    assert_eq!(m.dynamic["thing"].label.as_deref(), Some("kind"));
+    assert_eq!(m.dynamic["thing"].properties.as_deref(), Some("props"));
+    let sql = |q: &str| {
+        let p = humemdb_cypher::compile(
+            q,
+            &m,
+            humemdb_cypher::Dialect::Sqlite,
+            &humemdb_cypher::Options::default(),
+        )
+        .unwrap();
+        match &p.steps[0] {
+            humemdb_cypher::Step::Query { sql, .. } => sql.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let s = sql("MATCH (p:Person) WHERE p.age > 3 RETURN p.name");
+    // the column is read in the scan and tested by the label, and a property that the mapping
+    // does not list is read from the JSON column
+    assert!(
+        s.contains("\"n7\".\"kind\"") || s.contains(".\"kind\""),
+        "{s}"
+    );
+    assert!(s.contains("= 'Person'"), "{s}");
+    assert!(
+        s.contains("json_extract(") && s.contains("'$.\"age\"'"),
+        "{s}"
+    );
+    // the mapping's own label tests nothing
+    assert!(!sql("MATCH (t:Thing) RETURN t.title").contains("kind"));
+    // the DDL reads back as the same text
+    let back = graph_ddl::render("g", &m, &c);
+    assert!(
+        back.contains("DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props)"),
+        "{back}"
+    );
+    assert_eq!(declared(&c, &back).unwrap().dynamic, m.dynamic);
+}

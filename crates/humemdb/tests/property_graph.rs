@@ -151,12 +151,12 @@ fn a_statement_that_does_not_fit_the_tables_stores_nothing() {
     );
     let e = misuse(
         db.execute(
-            "CREATE PROPERTY GRAPH g VERTEX TABLES (person DYNAMIC LABEL (name))",
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (person DYNAMIC LABEL (nope))",
             &[],
         )
         .unwrap_err(),
     );
-    assert!(e.contains("DYNAMIC LABEL") && e.contains("#444"), "{e}");
+    assert!(e.contains("nope"), "{e}");
     let e = misuse(
         db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES person", &[])
             .unwrap_err(),
@@ -251,4 +251,118 @@ fn the_graph_lives_in_the_file_and_every_connection_sees_it() {
     assert_eq!(names(&db, "MATCH (p:person) RETURN p.name AS n").len(), 2);
     drop(db);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const OPEN: &str = "
+CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT, title TEXT);
+INSERT INTO thing VALUES (1, 'Person', '{\"name\": \"Ada\", \"age\": 36}', 'a');
+INSERT INTO thing VALUES (2, 'Person', '{\"name\": \"Grace\"}', 'b');
+INSERT INTO thing VALUES (3, 'Place', '{\"name\": \"Delft\"}', 'c');
+CREATE TABLE link(id INTEGER PRIMARY KEY, src INTEGER REFERENCES thing(id), dst INTEGER REFERENCES thing(id));
+INSERT INTO link VALUES (1, 1, 3), (2, 2, 3);
+";
+
+const OPEN_GRAPH: &str = "CREATE PROPERTY GRAPH g
+    VERTEX TABLES (thing LABEL Thing PROPERTIES (id, title) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))
+    EDGE TABLES (link SOURCE KEY (src) REFERENCES thing (id)
+                 DESTINATION KEY (dst) REFERENCES thing (id) LABEL LIVES)";
+
+fn open_database() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(OPEN).unwrap();
+    db.execute(OPEN_GRAPH, &[]).unwrap();
+    db
+}
+
+#[test]
+fn a_label_column_and_a_json_column_map_the_open_graph() {
+    let db = open_database();
+    let text = |s: &str| Value::Text(s.into());
+    // a label that is not the mapping's is a test of the label column
+    assert_eq!(
+        names(&db, "MATCH (p:Person) RETURN p.name AS n ORDER BY n"),
+        [text("Ada"), text("Grace")]
+    );
+    assert_eq!(
+        names(&db, "MATCH (p:Place) RETURN p.name AS n"),
+        [text("Delft")]
+    );
+    assert!(names(&db, "MATCH (p:Nobody) RETURN p.name AS n").is_empty());
+    // the mapping's own label is every row; a listed property is read from its column, and a
+    // property the mapping does not list from the JSON column
+    assert_eq!(names(&db, "MATCH (t:Thing) RETURN t.title AS n").len(), 3);
+    assert_eq!(
+        names(&db, "MATCH (t:Thing) WHERE t.age > 30 RETURN t.name AS n"),
+        [text("Ada")]
+    );
+    assert_eq!(
+        names(&db, "MATCH (p:Person {name: 'Grace'}) RETURN p.title AS n"),
+        [text("b")]
+    );
+    // labels() has the mapping's labels and the column's value
+    let Value::List(mut l) = names(&db, "MATCH (p:Place) RETURN labels(p) AS l").remove(0) else {
+        panic!("not a list")
+    };
+    l.sort_by_key(|v| format!("{v:?}"));
+    assert_eq!(l, [text("Place"), text("Thing")]);
+    // a relationship ends at a labelled row
+    assert_eq!(
+        names(
+            &db,
+            "MATCH (p:Person)-[:LIVES]->(c:Place) RETURN p.name AS n ORDER BY n"
+        ),
+        [text("Ada"), text("Grace")]
+    );
+}
+
+#[test]
+fn the_open_graph_reads_back_and_a_write_it_cannot_make_names_the_fix() {
+    let db = open_database();
+    let ddl = db.property_graph().unwrap();
+    assert!(
+        ddl.contains("DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props)"),
+        "{ddl}"
+    );
+    // the text parses again and gives the same text
+    db.execute(
+        &ddl.replace("CREATE PROPERTY GRAPH", "CREATE OR REPLACE PROPERTY GRAPH"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(db.property_graph().unwrap(), ddl);
+    // a listed property is written as any other
+    db.cypher("MATCH (t:Thing {id: 3}) SET t.title = 'z'", &[])
+        .unwrap();
+    assert_eq!(
+        names(&db, "MATCH (t:Place) RETURN t.title AS n"),
+        [Value::Text("z".into())]
+    );
+    // a node found by its dynamic label is deleted by its key
+    db.execute("INSERT INTO thing VALUES (4, 'Person', '{}', 'd')", &[])
+        .unwrap();
+    db.cypher("MATCH (p:Person {id: 4}) DELETE p", &[]).unwrap();
+    assert_eq!(names(&db, "MATCH (t:Thing) RETURN t.id AS n").len(), 3);
+    // a new label and a property that is not listed are SQL, and the error says so
+    let e = db
+        .cypher("CREATE (:Person {id: 9})", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("takes its label from a column") && e.contains("INSERT INTO"),
+        "{e}"
+    );
+    let e = db
+        .cypher("MATCH (t:Thing {id: 3}) SET t.name = 'x'", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("props") && e.contains("json_set"), "{e}");
+    // an edge table has a fixed type
+    let e = misuse(
+        db.execute(
+            "CREATE OR REPLACE PROPERTY GRAPH g VERTEX TABLES (thing) EDGE TABLES (link SOURCE KEY (src) REFERENCES thing (id) DESTINATION KEY (dst) REFERENCES thing (id) DYNAMIC LABEL (id))",
+            &[],
+        )
+        .unwrap_err(),
+    );
+    assert!(e.contains("edge"), "{e}");
 }

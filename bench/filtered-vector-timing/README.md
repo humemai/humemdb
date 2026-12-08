@@ -24,4 +24,4 @@ Run by hand, as the study does: `HUMEMDB_FVT_ROWS=99000 HUMEMDB_FVT_QUERIES=200 
 5. If the scan is faster at every share up to 49,500 rows, or slower at every share, the shares are widened and the run repeated once, and the threshold follows the crossover found.
 6. The index plan on the flat index is exact, so no recall is read. A change of the index to IVF is a different study and not decided here.
 
-**Host.** The Tower queue, a solo-lane job, no other work on the host's other lanes counted as noise by `throttle_ms`; two runs on two days are not needed, the drift rule is the check. The queue parameters go with the issue.
+**Host.** The Tower queue, on the laptop lane `compare4` (cores 10 and 11, E cores, turbo off), beside whatever the other lanes run. Noise is measured, not excluded: the co-runners at the start and the end of the run, and the throttle counters of the lane's cores, are written into the run files, and the drift rule (rule 3) is the validity check. Two runs on two days are not needed. The queue parameters go with the issue.

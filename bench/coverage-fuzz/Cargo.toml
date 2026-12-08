@@ -18,7 +18,7 @@ cargo-fuzz = true
 [dependencies]
 humemdb-conformance = { path = "../../crates/humemdb-conformance" }
 libfuzzer-sys = "0.4.13"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 # the seed corpus: every statement of the conformance suites, in the form the target reads
 [[bin]]

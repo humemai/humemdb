@@ -164,18 +164,23 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     setup(&path).unwrap();
     let db = Database::open(&path).unwrap();
     let (held, release) = std::sync::mpsc::channel::<()>();
-    // Timing diagnostics (#446): when the block starts and ends, when the worker is spawned, when its
-    // first commit is acknowledged (side log polled every 2 ms) and when it exits, all as offsets from
-    // the start of the block. Printed with --nocapture, on every platform.
-    let t0 = Instant::now();
-    let ms = |t: Instant| t.duration_since(t0).as_millis() as i64;
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let (parent, out, block_end, spawned, first_ack, exited) = std::thread::scope(|s| {
-        let hold = s.spawn(|| {
-            let r = db
+    let (opened, worker_opened) = std::sync::mpsc::channel::<()>();
+    // The block is held for BUSY_TIMEOUT + 3 s from the moment the worker says it has opened the
+    // file (marker `R`, just before its first `BEGIN IMMEDIATE`), not from the start of the test:
+    // on a fresh macOS runner the worker process once started so late that the block was over
+    // before it asked for the lock (#446). Timing diagnostics, printed with --nocapture on every
+    // platform: when the worker was spawned, opened the file, began its first block (`B 1`),
+    // acknowledged its first commit (`A 1`), exited, and when the block ended, in ms from the spawn.
+    let db_ref = &db;
+    let (parent, out, block_end, marks, spawned) = std::thread::scope(|s| {
+        let hold = s.spawn(move || {
+            let r = db_ref
                 .transaction(|tx| {
                     tx.execute(TOUCH, &[])?;
                     held.send(()).unwrap();
+                    worker_opened
+                        .recv_timeout(Duration::from_secs(120))
+                        .expect("the worker opened the file");
                     std::thread::sleep(BUSY_TIMEOUT + Duration::from_secs(3));
                     Ok(())
                 })
@@ -184,31 +189,39 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
         });
         release.recv().unwrap();
         let spawned = Instant::now();
-        let child = worker(&d, &["--max", "3"]);
-        let poll = s.spawn(|| {
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                if last_ack(&d).unwrap_or(0) > 0 {
-                    return Some(Instant::now());
+        let mut child = worker(&d, &["--max", "3"]);
+        let stdout = child.stdout.take().unwrap();
+        let reader = s.spawn(move || {
+            let mut marks: Vec<(String, Instant)> = Vec::new();
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line == "R" {
+                    let _ = opened.send(());
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                marks.push((line, Instant::now()));
             }
-            None
+            marks
         });
         let out = child.wait_with_output().unwrap();
-        let exited = Instant::now();
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let first_ack = poll.join().unwrap();
+        let marks = reader.join().unwrap();
         let (parent, block_end) = hold.join().unwrap();
-        (parent, out, block_end, spawned, first_ack, exited)
+        (parent, out, block_end, marks, spawned)
     });
+    let ms = |t: Instant| t.duration_since(spawned).as_millis() as i64;
+    let at = |m: &str| {
+        marks
+            .iter()
+            .find(|(l, _)| l == m)
+            .map_or("never".to_string(), |(_, t)| ms(*t).to_string())
+    };
     println!(
-        "#446 timing (ms from the start of the test): worker spawned {}, first commit acknowledged {}, \
-         worker exited {} (success: {}), block ended {}, busy timeout {}",
-        ms(spawned),
-        first_ack.map_or("never".to_string(), |t| ms(t).to_string()),
-        ms(exited),
-        out.status.success(),
+        "#446 timing (ms from the spawn of the worker): opened {}, first block entered with the lock {}, first commit \
+         acknowledged {}, block ended {}, worker exited with success {}, busy timeout {}",
+        at("R"),
+        at("B 1"),
+        at("A 1"),
         ms(block_end),
+        out.status.success(),
         BUSY_TIMEOUT.as_millis()
     );
     parent.expect("the block of this process commits whole");

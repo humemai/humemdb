@@ -57,6 +57,13 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: cargo test --release --locked -p humemdb-crash -- --nocapture --test-threads 1 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measurement of #446, removed before the merge, the busy test 12 times
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          for i in $(seq 12); do
+            cargo test --release --locked -p humemdb-crash --test processes outlasts -- --nocapture 2>&1 | grep -a '#446\|test result'
+          done
       - name: Named points inside the crate (feature failpoints)
         env:
           TMPDIR: ${{ runner.temp }}

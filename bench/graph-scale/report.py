@@ -76,7 +76,7 @@ def main(argv):
                     if sm != common:
                         wrong.add((nodes, dk[0], dk[1], q))
     out.append(f"V5 answers: {'all designs agree on every read query' if not wrong else 'WRONG: ' + str(sorted(wrong))}\n")
-    for arm in ("sql", "sqla", "hdb"):
+    for arm in ("sql", "sqla", "hdb", "ladybug", "duckpgq"):
         for nodes in sorted({k[1] for k in cell}):
             qs = [q for q in READS + WRITES if any(k[0] == "main" and k[1] == nodes and k[3] == arm and k[4] == q for k in cell)]
             if not qs:

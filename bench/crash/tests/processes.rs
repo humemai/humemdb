@@ -164,21 +164,85 @@ fn a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name()
     setup(&path).unwrap();
     let db = Database::open(&path).unwrap();
     let (held, release) = std::sync::mpsc::channel::<()>();
-    let (parent, out) = std::thread::scope(|s| {
-        let hold = s.spawn(|| {
-            db.transaction(|tx| {
-                tx.execute(TOUCH, &[])?;
-                held.send(()).unwrap();
-                std::thread::sleep(BUSY_TIMEOUT + Duration::from_secs(3));
-                Ok(())
-            })
-            .map_err(|e| e.to_string())
+    let (opened, worker_opened) = std::sync::mpsc::channel::<()>();
+    let (done, worker_done) = std::sync::mpsc::channel::<()>();
+    // The block is held for BUSY_TIMEOUT + 3 s from the moment the worker says it has opened the
+    // file (marker `R`, just before its first `BEGIN IMMEDIATE`), not from the start of the test:
+    // on a fresh macOS runner the worker process once started so late that the block was over
+    // before it asked for the lock (#446). Timing diagnostics, printed with --nocapture on every
+    // platform: when the worker was spawned, opened the file, began its first block (`B 1`),
+    // acknowledged its first commit (`A 1`), exited, and when the block ended, in ms from the spawn.
+    let db_ref = &db;
+    let (parent, out, block_end, marks, spawned, exited) = std::thread::scope(|s| {
+        let hold = s.spawn(move || {
+            let r = db_ref
+                .transaction(|tx| {
+                    tx.execute(TOUCH, &[])?;
+                    held.send(()).unwrap();
+                    // a worker that fails before it opened the file ends the wait (the sender is
+                    // gone): its stderr is then in the assertions below
+                    let _ = worker_opened.recv_timeout(Duration::from_secs(120));
+                    // held until the worker has failed (or 60 s): the busy timeout is the sum of the
+                    // sleeps SQLite asked for, not a clock, and on a macOS runner the worker waited
+                    // 8.3 s for a 5 s timeout (#446), so a fixed 8 s block ended before it gave up
+                    let _ = worker_done.recv_timeout(Duration::from_secs(60));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string());
+            (r, Instant::now())
         });
         release.recv().unwrap();
-        let out = worker(&d, &["--max", "3"]).wait_with_output().unwrap();
-        (hold.join().unwrap(), out)
+        let spawned = Instant::now();
+        let mut child = worker(&d, &["--max", "3"]);
+        let stdout = child.stdout.take().unwrap();
+        let reader = s.spawn(move || {
+            let mut marks: Vec<(String, Instant)> = Vec::new();
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line == "R" {
+                    let _ = opened.send(());
+                }
+                marks.push((line, Instant::now()));
+            }
+            marks
+        });
+        let out = child.wait_with_output().unwrap();
+        let exited = Instant::now();
+        let _ = done.send(());
+        let marks = reader.join().unwrap();
+        let (parent, block_end) = hold.join().unwrap();
+        (parent, out, block_end, marks, spawned, exited)
     });
+    let ms = |t: Instant| t.duration_since(spawned).as_millis() as i64;
+    let at = |m: &str| {
+        marks
+            .iter()
+            .find(|(l, _)| l == m)
+            .map_or("never".to_string(), |(_, t)| ms(*t).to_string())
+    };
+    println!(
+        "#446 timing (ms from the spawn of the worker): opened {}, first block entered with the lock {}, first commit \
+         acknowledged {}, worker exited {}, block ended {}, worker succeeded {}, busy timeout {}",
+        at("R"),
+        at("B 1"),
+        at("A 1"),
+        ms(exited),
+        ms(block_end),
+        out.status.success(),
+        BUSY_TIMEOUT.as_millis()
+    );
     parent.expect("the block of this process commits whole");
+    // the wait is counted from the worker's opened marker, not from the spawn (the start of a
+    // process is not a wait for the lock)
+    let opened_at = marks
+        .iter()
+        .find(|(l, _)| l == "R")
+        .map_or(spawned, |(_, t)| *t);
+    assert!(
+        exited.duration_since(opened_at) >= BUSY_TIMEOUT - Duration::from_millis(500),
+        "the worker gave up after {:?}, before the busy timeout",
+        exited.duration_since(opened_at)
+    );
     assert!(
         !out.status.success(),
         "the worker wrote through a held lock: stdout {}, stderr {}",

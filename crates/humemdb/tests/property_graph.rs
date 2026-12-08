@@ -614,3 +614,183 @@ fn merge_on_the_json_column_tells_types_and_bad_json_apart() {
         .to_string();
     assert!(e.contains("MERGE after a SET"), "{e}");
 }
+
+#[test]
+fn set_plus_equals_with_unlisted_keys_writes_them_to_the_json_column() {
+    let db = open_database();
+    let text = |s: &str| Value::Text(s.into());
+    // listed and unlisted keys together, a number, a boolean, a list, and a null that removes
+    db.cypher(
+        "MATCH (p:Person {id: 1}) SET p += {title: 'T', nickname: 'Ad', age: 37, ok: true, tags: ['a', 'b'], name: null}",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.title AS n"),
+        text("T")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.nickname AS n"),
+        text("Ad")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.age + 1 AS n"),
+        Value::Integer(38)
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.name AS n"),
+        Value::Null
+    );
+    let row = db
+        .query(
+            "SELECT json_type(props, '$.ok'), json_extract(props, '$.tags') FROM thing WHERE id = 1",
+            &[],
+        )
+        .unwrap()
+        .to_values()
+        .remove(0);
+    assert_eq!(row, [text("true"), text("[\"a\",\"b\"]")]);
+    // a parameter's map with a key that is not listed is still refused, and the error names the way
+    let e = db
+        .cypher(
+            "MATCH (p:Person {id: 1}) SET p += $m",
+            &[(
+                "m",
+                Value::Map([("city".to_owned(), Value::Text("Delft".into()))].into()),
+            )],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("SET n += {key: $value}"), "{e}");
+    // a row whose JSON column is empty takes the keys
+    db.execute("INSERT INTO thing VALUES (30, 'Person', NULL, 'z')", &[])
+        .unwrap();
+    db.cypher("MATCH (p:Person {id: 30}) SET p += {city: 'Delft'}", &[])
+        .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 30}) RETURN p.city AS n"),
+        text("Delft")
+    );
+    // a column that is not a JSON object is refused with the fix
+    db.execute(
+        "INSERT INTO thing VALUES (31, 'Person', 'not json', 'y')",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher("MATCH (p:Person {id: 31}) SET p += {x: 1}", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("not a JSON object") && e.contains("json_valid"),
+        "{e}"
+    );
+}
+
+#[test]
+fn set_plus_equals_chains_many_keys_and_keeps_json_types() {
+    let db = open_database();
+    // twenty unlisted keys in one SET: the SQL grows linearly with the keys, so this is quick
+    let keys: Vec<String> = (0..20).map(|i| format!("k{i}: {i}")).collect();
+    db.cypher(
+        &format!(
+            "MATCH (p:Person {{id: 1}}) SET p += {{{}}}",
+            keys.join(", ")
+        ),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.k19 AS n"),
+        Value::Integer(19)
+    );
+    // two rows that write the same values to different keys of one column do not conflict
+    db.cypher(
+        "UNWIND [1, 1] AS id MATCH (p:Person {id: id}) SET p += {a: 1, b: $m.v}",
+        &[(
+            "m",
+            Value::Map([("v".to_owned(), Value::Integer(2))].into()),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.b AS n"),
+        Value::Integer(2)
+    );
+    // a value read from an unlisted key would lose its JSON type (true would become 1): refused
+    db.cypher("MATCH (p:Person {id: 1}) SET p += {ok: true}", &[])
+        .unwrap();
+    assert!(
+        db.cypher("MATCH (p:Person {id: 1}) SET p += {copy: p.ok}", &[])
+            .is_err()
+    );
+}
+
+#[test]
+fn merge_refuses_a_repeated_unlisted_key_and_a_stale_on_create_read() {
+    let db = open_database();
+    // a null does not hide a repeated key: x is given twice
+    assert!(
+        db.cypher(
+            "MERGE (p:Robot {id: 50}) ON CREATE SET p.x = 1, p.x = null, p.y = p.x",
+            &[],
+        )
+        .is_err()
+    );
+    // ON CREATE reads a node that ON MATCH of an earlier row changes: refused
+    let e = db
+        .cypher(
+            "MATCH (a:Person {id: 1}) UNWIND [1, 40] AS i MERGE (b:Person {id: i}) ON CREATE SET b.copy = a.title ON MATCH SET b.title = 'changed'",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("reads another"), "{e}");
+}
+
+#[test]
+fn merge_on_create_and_on_match_set_unlisted_properties() {
+    let db = open_database();
+    let text = |s: &str| Value::Text(s.into());
+    let q = "MERGE (p:Robot {id: 40}) ON CREATE SET p.created = 'yes', p.name = 'New' ON MATCH SET p.seen = 'again'";
+    db.cypher(q, &[]).unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Robot {id: 40}) RETURN p.created AS n"),
+        text("yes")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Robot {id: 40}) RETURN p.name AS n"),
+        text("New")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Robot {id: 40}) RETURN p.seen AS n"),
+        Value::Null
+    );
+    db.cypher(q, &[]).unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Robot {id: 40}) RETURN p.seen AS n"),
+        text("again")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Robot {id: 40}) RETURN p.created AS n"),
+        text("yes")
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Robot) WHERE p.id = 40 RETURN count(p) AS n"),
+        Value::Integer(1)
+    );
+    // a match on an existing row leaves ON CREATE alone
+    db.cypher(
+        "MERGE (p:Person {id: 1}) ON CREATE SET p.fresh = 1 ON MATCH SET p.stale = 1",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.fresh AS n"),
+        Value::Null
+    );
+    assert_eq!(
+        one(&db, "MATCH (p:Person {id: 1}) RETURN p.stale AS n"),
+        Value::Integer(1)
+    );
+}

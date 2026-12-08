@@ -264,6 +264,9 @@ pub struct NewNode {
     /// On a table with `DYNAMIC PROPERTIES`: the properties written that the mapping does not
     /// list, each with its value. They go into the JSON column, as one key each.
     pub open: Vec<(String, Expr)>,
+    /// The first `pattern_open` of `open` are of the pattern of a `MERGE`, which finds a row by
+    /// them; the rest are of its `ON CREATE SET`, written only into a new row.
+    pub pattern_open: usize,
     /// On a table with `DYNAMIC LABEL`: the label written that the mapping does not list. It
     /// goes into the label column.
     pub kind: Option<String>,
@@ -1042,6 +1045,7 @@ impl Resolver<'_> {
             properties.push((i, value));
         }
         let pattern = properties.len();
+        let pattern_open = open.len();
         let name = np.variable.as_ref().map_or("", |n| n.text.as_str());
         let var = self.push(
             name,
@@ -1059,7 +1063,10 @@ impl Resolver<'_> {
             var,
             (&node.properties, &node.table),
             &mut properties,
-            &open,
+            (
+                &mut open,
+                m.dynamic_of(source).is_some_and(|d| d.properties.is_some()),
+            ),
             &mut seen,
         )?;
         let new = NewNode {
@@ -1067,6 +1074,7 @@ impl Resolver<'_> {
             source,
             properties,
             open,
+            pattern_open,
             kind,
             span: np.span,
         };
@@ -1137,7 +1145,7 @@ impl Resolver<'_> {
             rel.var,
             (&source.properties, table),
             &mut rel.properties,
-            &[],
+            (&mut Vec::new(), false),
             &mut seen,
         )?;
         let on_match = self.merge_on_match(MERGE_REL, c, rel.var)?;
@@ -1162,7 +1170,7 @@ impl Resolver<'_> {
         var: VarId,
         (mapped, table): (&[Property], &str),
         properties: &mut Vec<(usize, Expr)>,
-        open: &[(String, Expr)],
+        (open, dynamic): (&mut Vec<(String, Expr)>, bool),
         seen: &mut BTreeSet<&'x str>,
     ) -> Result<(), Error> {
         // what the new row holds, property by property, as `ON CREATE SET` reads it
@@ -1216,6 +1224,19 @@ impl Resolver<'_> {
                 return Err(self.refuse(feature, *span, MERGE_READS_FIX));
             }
             let Some(i) = mapped.iter().position(|p| p.name == key.text) else {
+                // a property that the table keeps in its JSON column goes there, as in the pattern
+                if dynamic && !seen.insert(key.text.as_str()) {
+                    return Err(self.refuse(
+                        feature,
+                        key.span,
+                        "ON CREATE SET writes a property that the pattern or an earlier item gives: write each property once",
+                    ));
+                }
+                if dynamic && value != Expr::Null {
+                    holds.insert(key.text.clone(), value.clone());
+                    open.push((key.text.clone(), value));
+                    continue;
+                }
                 if value != Expr::Null {
                     return Err(self.refuse_with(
                         feature,
@@ -1392,6 +1413,7 @@ impl Resolver<'_> {
             var,
             source,
             properties,
+            pattern_open: open.len(),
             open,
             kind,
             span: np.span,

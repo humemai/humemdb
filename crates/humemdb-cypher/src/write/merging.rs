@@ -218,7 +218,8 @@ struct Order<'x> {
     created: Vec<String>,
     /// A condition over the held row `h` that says the table has the entity.
     exists: String,
-    /// The values of the pattern's properties that the mapping does not list.
+    /// The values of the properties that the mapping does not list, of the pattern and of
+    /// `ON CREATE SET`: the dependency check reads all of them.
     extra: &'x [(String, Expr)],
     /// The JSON paths of those properties.
     paths: Vec<String>,
@@ -460,7 +461,7 @@ impl<'a> Writer<'a> {
         // a pattern with a property of the JSON column is found by its values, and one
         // row of the table is what the run requires
         let open = &insert.open;
-        if !node.open.is_empty() {
+        if node.pattern_open > 0 {
             // nothing to say: the run refuses a pattern that more than one row has
         } else if columns.is_empty() || constraints.is_empty() {
             let name = |column: &str| {
@@ -516,7 +517,10 @@ impl<'a> Writer<'a> {
             .join(" AND ");
         let mut key_where = listed_where.clone();
         let mut paths = Vec::new();
-        for e in open.iter().flat_map(|o| &o.entries) {
+        for e in open
+            .iter()
+            .flat_map(|o| o.entries.iter().take(node.pattern_open))
+        {
             checks.push(check_step(format!(
                 "SELECT '{NULL}', {} FROM {HELD_SQL} AS h WHERE h.{} IS NULL LIMIT 1",
                 text(&format!(
@@ -557,7 +561,7 @@ impl<'a> Writer<'a> {
             held.push(e.held.clone());
             paths.push(path);
         }
-        if let Some(o) = open.as_ref().filter(|_| !node.open.is_empty()) {
+        if let Some(o) = open.as_ref().filter(|_| node.pattern_open > 0) {
             // the JSON column must be an object in the rows that the pattern reads
             let (t, c) = (quote(table), quote(&o.column));
             let of_label = match &insert.kind {
@@ -633,7 +637,7 @@ impl<'a> Writer<'a> {
         let mut before = Vec::new();
         // a row with the key of the pattern and another label: the table could not hold a
         // second node with the key
-        if let (Some((column, label)), true) = (&insert.kind, node.open.is_empty()) {
+        if let (Some((column, label)), true) = (&insert.kind, node.pattern_open == 0) {
             before.push(RowCheck {
                 sql: format!(
                     "SELECT 1 FROM {HELD_SQL} AS h JOIN main.{} AS w ON {listed_where} WHERE h.rowid = ?1",

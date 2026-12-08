@@ -9,6 +9,11 @@ name: filtered-vector-recall
 # when the test or this file changes. By hand: gh workflow run filtered-vector-recall.yml -f rows=99000
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/humemdb/tests/filtered_vector_recall.rs"
+      - ".github/workflows/filtered-vector-recall.yml"
   pull_request:
     paths:
       - "crates/humemdb/tests/filtered_vector_recall.rs"
@@ -25,7 +30,7 @@ permissions:
 
 concurrency:
   group: filtered-vector-recall-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
 # command, so a failure before `| tee` or `| sh` was lost (#241)

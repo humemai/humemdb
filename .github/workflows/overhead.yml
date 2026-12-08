@@ -5,6 +5,11 @@ name: overhead
 # Tower compare lane, bench/overhead/study.sh). Runs when the harness changes, or by hand.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "bench/overhead/**"
+      - ".github/workflows/overhead.yml"
   pull_request:
     paths:
       - "bench/overhead/**"
@@ -16,7 +21,7 @@ permissions:
 
 concurrency:
   group: overhead-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
 # command, so a failure before `| tee` or `| sh` was lost (#241)
@@ -29,8 +34,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
-      # the humemai org shares 20 job slots
-      max-parallel: 4
       fail-fast: false
       matrix:
         part: [conformance, tpch-small, tpch-large, ldbc-small, ldbc-large, labels-small, labels-large]

@@ -6,6 +6,13 @@ name: filtered-vector-timing
 # job of the Tower queue. By hand, or when the test, the summary, or this file changes.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/humemdb/tests/filtered_vector_timing.rs"
+      - "crates/humemdb/tests/filtered_vector/**"
+      - "bench/filtered-vector-timing/**"
+      - ".github/workflows/filtered-vector-timing.yml"
   pull_request:
     paths:
       - "crates/humemdb/tests/filtered_vector_timing.rs"
@@ -19,7 +26,7 @@ permissions:
 
 concurrency:
   group: filtered-vector-timing-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:

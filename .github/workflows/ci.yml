@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
 # command, so a failure before `| tee` or `| sh` was lost (#241)

@@ -6,6 +6,11 @@ name: graph-scale
 # study). Runs when the harness changes, or by hand.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "bench/graph-scale/**"
+      - ".github/workflows/graph-scale.yml"
   pull_request:
     paths:
       - "bench/graph-scale/**"
@@ -17,7 +22,7 @@ permissions:
 
 concurrency:
   group: graph-scale-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:

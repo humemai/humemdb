@@ -41,8 +41,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: security
-  cancel-in-progress: false
+  group: security${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
 # command, so a failure before `| tee` or `| sh` was lost (#241)

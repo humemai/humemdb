@@ -134,15 +134,9 @@ fn litestream_beside_the_library_loses_no_commit_and_its_replica_restores() {
     .expect("the restored file holds every commit");
     // HumemDB refuses it by name (humemdb#472)
     match Database::open(&restored) {
-        Ok(db) => match db.query("SELECT count(*) FROM ledger", &[]) {
-            Err(e) => assert!(
-                names_the_fix(&e.to_string()),
-                "an error that does not name the fix: {e}"
-            ),
-            Ok(_) => panic!(
-                "the restored file reads: humemdb#472 is fixed, update this test and the note"
-            ),
-        },
+        Ok(_) => {
+            panic!("the restored file opens: humemdb#472 is fixed, update this test and the note")
+        }
         Err(e) => {
             println!("the restored file: {e}");
             assert!(

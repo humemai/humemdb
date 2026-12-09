@@ -249,6 +249,8 @@ pub enum SqlFn {
     CastText,
     CastInteger,
     CastReal,
+    /// `CAST(x AS BLOB)`: with `''`, the smallest blob, which every number and text sorts before.
+    CastBlob,
     StartsWith,
     EndsWith,
     Contains,
@@ -3330,10 +3332,24 @@ fn cannot_fail(e: &SExpr) -> bool {
 
 /// The rank of a value's type in Cypher's order between types, for a sort key whose type is not
 /// known: strings (0), then numbers (1), then null. SQLite keeps booleans as integers, lists and
-/// maps as text, so those rank as numbers and strings. It is `is_number` as a key: false (0) for
-/// text, true (1) for a number, null for null, in place of a `CASE typeof(..)` (#432).
+/// maps as text, so those rank as numbers and strings; a blob, which a plain table can hold,
+/// ranks as null. `CASE WHEN v < x'' THEN v < '' END`: SQLite orders numbers, then text, then
+/// blobs, so the first test is false for a blob and null for null, and the second is
+/// `is_number`. Two comparisons in place of a `CASE typeof(..)` (#432).
 fn type_rank(e: SExpr) -> SExpr {
-    is_number(e)
+    let not_blob = SExpr::Binary(
+        SqlOp::Lt,
+        Box::new(e.clone()),
+        Box::new(SExpr::Call(
+            SqlFn::CastBlob,
+            vec![SExpr::Str(String::new())],
+        )),
+    );
+    SExpr::Case {
+        subject: None,
+        branches: vec![(not_blob, is_number(e))],
+        otherwise: None,
+    }
 }
 
 /// A value as it goes into a JSON list or map: JSON text marked as JSON, booleans as JSON.

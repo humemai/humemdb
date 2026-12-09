@@ -114,6 +114,18 @@ fn the_test_of_the_stored_type_is_one_comparison_not_a_call() {
 }
 
 #[test]
+fn a_blob_sorts_after_the_numbers_as_a_null_does() {
+    // a plain column can hold a blob: its rank is null, as before #432, not the rank of text
+    let plain = database("");
+    plain
+        .execute_batch("UPDATE t SET n = x'01' WHERE id = 1; UPDATE t SET n = 'abc' WHERE id = 3")
+        .unwrap();
+    let order = ids(&plain, "MATCH (x:t) RETURN x.id AS id ORDER BY x.n");
+    let expected: Vec<Value> = [3, 2, 1, 4].into_iter().map(Value::from).collect();
+    assert_eq!(order, expected);
+}
+
+#[test]
 fn a_where_tests_the_comparison_then_the_stored_type_without_a_case() {
     let plain = database("");
     let query = "MATCH (x:t) WHERE x.n > 3 RETURN x.id AS id ORDER BY id";

@@ -842,6 +842,7 @@ impl Renderer {
             SqlFn::CastText => named(functions::TEXT),
             SqlFn::CastInteger => format!("CAST({} AS INTEGER)", a(0)),
             SqlFn::CastReal => format!("CAST({} AS REAL)", a(0)),
+            SqlFn::CastBlob => format!("CAST({} AS BLOB)", a(0)),
             // case-sensitive, and no LIKE wildcards
             SqlFn::StartsWith => format!("(substr({0}, 1, length({1})) = {1})", a(0), a(1)),
             SqlFn::EndsWith => format!(

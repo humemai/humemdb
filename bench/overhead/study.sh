@@ -17,6 +17,8 @@ reps=${2:-10}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 commit=$(git rev-parse HEAD)
+# the harness loads vec1 on its own connections, as HumemDB has it on its own
+bash crates/humemdb-conformance/tools/vec1.sh
 cargo build --release --locked -p humemdb-overhead
 bin="${CARGO_TARGET_DIR:-$root/target}/release/humemdb-overhead"
 read -r -a parts <<<"${OVERHEAD_PARTS:-conformance tpch-small tpch-large ldbc-small ldbc-large labels-small labels-large}"

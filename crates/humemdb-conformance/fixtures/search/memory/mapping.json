@@ -48,7 +48,7 @@
     {
      "name": "embedding",
      "column": "embedding",
-     "type": "list"
+     "type": "vector"
     }
    ]
   }

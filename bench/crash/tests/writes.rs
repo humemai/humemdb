@@ -67,34 +67,34 @@ fn pick(r: &mut Rng, n: i64) -> Stmt {
     match r.below(24) {
         0 | 1 => sql(
             "insert",
-            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, :emb)",
+            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
             p(id),
         ),
         2 => sql(
             "insert or replace",
-            "INSERT OR REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, :emb)",
+            "INSERT OR REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
             p(id),
         ),
         3 => sql(
             "replace into",
-            "REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, :emb)",
+            "REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
             p(id),
         ),
         4 => sql(
             "upsert",
-            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, :emb) \
+            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb)) \
              ON CONFLICT(id) DO UPDATE SET body = excluded.body, embedding = excluded.embedding",
             p(id),
         ),
         5 => sql(
             "upsert of the body",
-            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, :emb) \
+            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb)) \
              ON CONFLICT(id) DO UPDATE SET body = excluded.body",
             p(id),
         ),
         6 => sql(
             "insert or ignore",
-            "INSERT OR IGNORE INTO doc(id, body, embedding) VALUES (:id, :body, :emb)",
+            "INSERT OR IGNORE INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
             p(id),
         ),
         7 => sql(
@@ -104,12 +104,12 @@ fn pick(r: &mut Rng, n: i64) -> Stmt {
         ),
         8 => sql(
             "update of the vector",
-            "UPDATE doc SET embedding = :emb WHERE id = :id",
+            "UPDATE doc SET embedding = vec1_from_json(:emb) WHERE id = :id",
             p(id),
         ),
         9 => sql(
             "update of both",
-            "UPDATE doc SET body = :body, embedding = :emb WHERE id = :id",
+            "UPDATE doc SET body = :body, embedding = vec1_from_json(:emb) WHERE id = :id",
             p(id),
         ),
         10 => sql(
@@ -229,7 +229,7 @@ fn run_in(tx: &humemdb::Transaction<'_>, s: &Stmt) -> humemdb::Result<()> {
 /// Every table that the statements write, as rows.
 fn snapshot(db: &Database) -> Vec<Vec<Vec<Value>>> {
     [
-        "SELECT id, body, embedding FROM doc ORDER BY id",
+        "SELECT id, body, vec1_to_json(embedding) FROM doc ORDER BY id",
         "SELECT id, doc FROM note ORDER BY id",
     ]
     .iter()
@@ -284,7 +284,7 @@ fn no_way_to_write_a_row_leaves_an_index_apart_from_its_table() {
                 s.kind = "batch that fails half way";
                 db.execute_batch(
                     "INSERT OR REPLACE INTO doc(id, body, embedding) \
-                     VALUES (99, 'half batch', '[0,0,0,0,0,0,0,1]'); \
+                     VALUES (99, 'half batch', vec1_from_json('[0,0,0,0,0,0,0,1]')); \
                      INSERT INTO doc(id) VALUES (98)",
                 )
                 .map_err(|e| e.to_string())
@@ -359,7 +359,7 @@ fn recursive_triggers_off_is_the_documented_hazard() {
     let make = || {
         let db = Database::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL, vec TEXT NOT NULL)",
+            "CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL, vec BLOB NOT NULL)",
         )
         .unwrap();
         db.cypher(
@@ -367,11 +367,14 @@ fn recursive_triggers_off_is_the_documented_hazard() {
             &[],
         )
         .unwrap();
-        db.execute("INSERT INTO note VALUES (1, 'alpha beta', '[0, 1]')", &[])
-            .unwrap();
+        db.execute(
+            "INSERT INTO note VALUES (1, 'alpha beta', vec1_from_json('[0, 1]'))",
+            &[],
+        )
+        .unwrap();
         db
     };
-    let replace = "INSERT OR REPLACE INTO note VALUES (1, 'gamma delta', '[1, 0]')";
+    let replace = "INSERT OR REPLACE INTO note VALUES (1, 'gamma delta', vec1_from_json('[1, 0]'))";
     // as HumemDB opens a connection
     let db = make();
     db.execute(replace, &[]).unwrap();
@@ -396,7 +399,7 @@ fn recursive_triggers_off_is_the_documented_hazard() {
     );
     // and a vector index fails the statement
     let db = Database::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding TEXT NOT NULL)")
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB NOT NULL)")
         .unwrap();
     db.cypher(
         "CREATE VECTOR INDEX doc_vec IF NOT EXISTS FOR (d:doc) ON d.embedding \
@@ -404,14 +407,20 @@ fn recursive_triggers_off_is_the_documented_hazard() {
         &[],
     )
     .unwrap();
-    db.execute("INSERT INTO doc VALUES (1, '[0, 1]')", &[])
+    db.execute("INSERT INTO doc VALUES (1, vec1_from_json('[0, 1]'))", &[])
         .unwrap();
-    db.execute("INSERT OR REPLACE INTO doc VALUES (1, '[1, 0]')", &[])
-        .unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO doc VALUES (1, vec1_from_json('[1, 0]'))",
+        &[],
+    )
+    .unwrap();
     db.execute("PRAGMA recursive_triggers = OFF", &[]).unwrap();
     assert!(
-        db.execute("INSERT OR REPLACE INTO doc VALUES (1, '[0, 0]')", &[])
-            .is_err(),
+        db.execute(
+            "INSERT OR REPLACE INTO doc VALUES (1, vec1_from_json('[0, 0]'))",
+            &[]
+        )
+        .is_err(),
         "documented: INSERT OR REPLACE on a table with a vector index fails"
     );
 }

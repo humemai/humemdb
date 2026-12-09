@@ -339,8 +339,9 @@ fn memory(reset: bool) -> (i64, i64) {
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
-    // the functions the compiled SQL calls, as HumemDB registers them on its connections
+    // the functions the compiled SQL calls, and vec1, as HumemDB registers them on its connections
     humemdb_conformance::register_functions(&db)?;
+    humemdb_conformance::load_vec1(&db)?;
     db.execute_batch("PRAGMA foreign_keys = ON;")?;
     Ok(db)
 }
@@ -349,6 +350,8 @@ fn build(dir: &Path, w: &Workload) -> rusqlite::Result<PathBuf> {
     let path = dir.join(format!("humemdb-overhead-{}.sqlite", w.name));
     let _ = std::fs::remove_file(&path);
     let db = Connection::open(&path)?;
+    // a fixture may write its vectors with vec1_from_json
+    humemdb_conformance::load_vec1(&db)?;
     // loaded in any order, then checked as a whole
     db.execute_batch("PRAGMA foreign_keys = OFF;")?;
     db.execute_batch(&w.schema)?;
@@ -964,12 +967,8 @@ fn run_conformance(cx: &mut Ctx<'_>) -> Result<(), String> {
     };
     for suite in Suite::all()? {
         for (name, fx) in &suite.fixtures {
-            // the search fixtures need vec1, which the harness's own connections do not load,
-            // and search is not a version 0 read with a hand-written pair
-            if fx.mapping["needs"]
-                .as_array()
-                .is_some_and(|n| n.iter().any(|x| x == "vec1"))
-            {
+            // search is not a version 0 read with a hand-written pair
+            if suite.name == "search" {
                 continue;
             }
             let w = Workload {

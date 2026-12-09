@@ -706,7 +706,7 @@ fn type_name(t: ValueType) -> Option<&'static str> {
         ValueType::Float => "DOUBLE",
         ValueType::String => "VARCHAR",
         ValueType::Boolean => "BOOLEAN",
-        ValueType::Bytes => "BLOB",
+        ValueType::Bytes | ValueType::Vector => "BLOB",
         ValueType::Json => "JSON",
         ValueType::Date => "DATE",
         ValueType::DateTime => "TIMESTAMP WITH TIME ZONE",

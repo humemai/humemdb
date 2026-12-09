@@ -1,4 +1,4 @@
-CREATE TABLE "memory" (_key INTEGER PRIMARY KEY, "created_at" TEXT, "embedding" TEXT, "id" TEXT, "importance" INTEGER, "kind" TEXT, "text" TEXT);
+CREATE TABLE "memory" (_key INTEGER PRIMARY KEY, "created_at" TEXT, "embedding" BLOB, "id" TEXT, "importance" INTEGER, "kind" TEXT, "text" TEXT);
 CREATE TABLE "message" (_key INTEGER PRIMARY KEY, "content" TEXT, "id" TEXT, "role" TEXT, "ts" TEXT);
 CREATE TABLE "person" (_key INTEGER PRIMARY KEY, "name" TEXT, "role" TEXT);
 CREATE TABLE "session" (_key INTEGER PRIMARY KEY, "id" TEXT, "started_at" TEXT);

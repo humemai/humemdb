@@ -55,7 +55,7 @@ impl Type {
             ValueType::Boolean => Type::Boolean,
             ValueType::Bytes => Type::Bytes,
             ValueType::Any => Type::Any,
-            ValueType::Json => Type::Json,
+            ValueType::Json | ValueType::Vector => Type::Json,
             ValueType::Date => Type::Date,
             ValueType::DateTime => Type::DateTime,
             ValueType::LocalDateTime => Type::LocalDateTime,
@@ -471,6 +471,24 @@ impl Bound {
     /// Whether the property `name` of `v` is read from a column that cannot hold text, in every
     /// table the variable may stand for (`Mapping::numbers_only`).
     pub fn holds_only_numbers(&self, m: &Mapping, v: VarId, name: &str) -> bool {
+        self.every_column(m, v, name, |table, column| m.numbers_only(table, column))
+    }
+
+    /// Whether the property `name` of `v` is a vector column in every table the variable may
+    /// stand for (`Mapping::is_vector`).
+    pub fn holds_vector(&self, m: &Mapping, v: VarId, name: &str) -> bool {
+        self.every_column(m, v, name, |table, column| m.is_vector(table, column))
+    }
+
+    /// Whether `test` holds for the column of the property `name` in every table the variable
+    /// may stand for, and there is at least one.
+    fn every_column(
+        &self,
+        m: &Mapping,
+        v: VarId,
+        name: &str,
+        test: impl Fn(&str, &str) -> bool,
+    ) -> bool {
         let found: Vec<bool> = match &self.vars[v].kind {
             VarKind::Node { labels } => labels
                 .iter()
@@ -479,7 +497,7 @@ impl Bound {
                     n.properties
                         .iter()
                         .filter(|p| p.name == name)
-                        .map(|p| m.numbers_only(&n.table, &p.column))
+                        .map(|p| test(&n.table, &p.column))
                 })
                 .collect(),
             VarKind::Relationship { sources, .. } => sources
@@ -493,7 +511,7 @@ impl Bound {
                     r.properties
                         .iter()
                         .filter(|p| p.name == name)
-                        .map(|p| m.numbers_only(table, &p.column))
+                        .map(|p| test(table, &p.column))
                 })
                 .collect(),
             VarKind::Value(_) => Vec::new(),

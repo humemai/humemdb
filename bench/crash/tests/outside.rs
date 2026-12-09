@@ -147,13 +147,13 @@ fn an_outside_rewrite_that_changes_nothing_is_not_refused_and_the_workload_goes_
 
 #[test]
 fn a_write_the_outside_writer_cannot_make_fails_by_name_and_leaves_the_file_whole() {
-    // a table with a vector index: a plain connection has no `vec1`, so the write fails by name,
+    // a table with a vector index: a plain connection has no `vec1`, so the index trigger cannot run, so the write fails by name,
     // as a whole statement, and the file is still the run's
     let d = made("vec", 20);
     let path = d.join(FILE);
     let e = outside(
         &d,
-        "INSERT INTO doc(id, body, embedding) VALUES (900, 'outside', '[1,1,1,1,1,1,1,1]');",
+        "INSERT INTO doc(id, body, embedding) VALUES (900, 'outside', x'0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f');",
     )
     .expect_err("a table with a vector index cannot be written by a program without vec1");
     println!("an outside insert: {e}");

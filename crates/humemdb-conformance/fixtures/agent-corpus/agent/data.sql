@@ -1,7 +1,7 @@
-INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (1, '2026-03-01T09:00:00+00:00', '[0.9, 0.1, 0.0, 0.0]', 'mem1', 5, 'preference', 'Taylor prefers vegetarian food');
-INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (2, '2026-03-02T09:00:00+00:00', '[0.1, 0.9, 0.0, 0.0]', 'mem2', 4, 'fact', 'Alice is Taylor''s manager');
-INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (3, '2026-03-05T18:00:00+00:00', '[0.0, 0.1, 0.9, 0.0]', 'mem3', 2, 'event', 'Bob and Taylor play chess on Fridays');
-INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (4, '2026-03-07T12:00:00+00:00', '[0.0, 0.8, 0.2, 0.0]', 'mem4', 3, 'fact', 'Project deadline moved to April');
+INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (1, '2026-03-01T09:00:00+00:00', vec1_from_json('[0.9, 0.1, 0.0, 0.0]'), 'mem1', 5, 'preference', 'Taylor prefers vegetarian food');
+INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (2, '2026-03-02T09:00:00+00:00', vec1_from_json('[0.1, 0.9, 0.0, 0.0]'), 'mem2', 4, 'fact', 'Alice is Taylor''s manager');
+INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (3, '2026-03-05T18:00:00+00:00', vec1_from_json('[0.0, 0.1, 0.9, 0.0]'), 'mem3', 2, 'event', 'Bob and Taylor play chess on Fridays');
+INSERT INTO "memory" ("_key", "created_at", "embedding", "id", "importance", "kind", "text") VALUES (4, '2026-03-07T12:00:00+00:00', vec1_from_json('[0.0, 0.8, 0.2, 0.0]'), 'mem4', 3, 'fact', 'Project deadline moved to April');
 INSERT INTO "message" ("_key", "content", "id", "role", "ts") VALUES (1, 'When is the deadline?', 'msg1', 'user', '2026-03-07T12:00:00+00:00');
 INSERT INTO "message" ("_key", "content", "id", "role", "ts") VALUES (2, 'It moved to April.', 'msg2', 'assistant', '2026-03-07T12:00:05+00:00');
 INSERT INTO "message" ("_key", "content", "id", "role", "ts") VALUES (3, 'Thanks, remind me next week.', 'msg3', 'user', '2026-03-07T12:00:20+00:00');

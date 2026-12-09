@@ -459,15 +459,15 @@ not supported yet (schema.drop.user): HumemDB drops only the indexes and constra
 
 ## Keyword and vector search
 
-A full-text index is an FTS5 table, and a vector index is a `vec1` table. Both cover one node table with a key of one column, of any type, and triggers keep them in step with the table. The vectors are JSON text in a column. You search with the procedures named as in Neo4j.
+A full-text index is an FTS5 table, and a vector index is a `vec1` table. A full-text index covers one node table and a vector index covers one node table or, with the relationship syntax of [A vector index on relationships](#a-vector-index-on-relationships), one edge table; each needs a key of one column, of any type, and triggers keep it in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats in the format of `vec1` (machine byte order, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vec1_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j.
 
 ```python
 conn.executescript(
     """
-    CREATE TABLE doc(id INTEGER PRIMARY KEY, title TEXT, embedding TEXT);
+    CREATE TABLE doc(id INTEGER PRIMARY KEY, title TEXT, embedding BLOB);
     INSERT INTO doc VALUES
-        (1, 'red apple', '[1.0, 0.0, 0.0]'),
-        (2, 'green pear', '[0.0, 1.0, 0.0]');
+        (1, 'red apple', vec1_from_json('[1.0, 0.0, 0.0]')),
+        (2, 'green pear', vec1_from_json('[0.0, 1.0, 0.0]'));
     """
 )
 conn.cypher("CREATE FULLTEXT INDEX doc_title IF NOT EXISTS FOR (d:doc) ON EACH [d.title]")
@@ -504,12 +504,12 @@ A search that filters after it ranks loses most of its hits when the filter is s
 ```python
 conn.executescript(
     """
-    CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, note TEXT, embedding TEXT);
+    CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, note TEXT, embedding BLOB);
     INSERT INTO memory VALUES
-        (1, 'ada', 'likes tea', '[1.0, 0.0]'),
-        (2, 'ada', 'likes trains', '[0.9, 0.1]'),
-        (3, 'bob', 'likes tea', '[0.99, 0.01]'),
-        (4, 'bob', 'likes jazz', '[0.0, 1.0]');
+        (1, 'ada', 'likes tea', vec1_from_json('[1.0, 0.0]')),
+        (2, 'ada', 'likes trains', vec1_from_json('[0.9, 0.1]')),
+        (3, 'bob', 'likes tea', vec1_from_json('[0.99, 0.01]')),
+        (4, 'bob', 'likes jazz', vec1_from_json('[0.0, 1.0]'));
     """
 )
 conn.cypher(
@@ -566,11 +566,11 @@ conn.executescript(
     """
     CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
     INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
-    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding TEXT);
+    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding BLOB);
     INSERT INTO fact VALUES
-        (1, 1, 2, 'ada', '[1.0, 0.0]'),
-        (2, 1, 3, 'ada', '[0.0, 1.0]'),
-        (3, 2, 3, 'bob', '[0.9, 0.1]');
+        (1, 1, 2, 'ada', vec1_from_json('[1.0, 0.0]')),
+        (2, 1, 3, 'ada', vec1_from_json('[0.0, 1.0]')),
+        (3, 2, 3, 'bob', vec1_from_json('[0.9, 0.1]'));
     CREATE PROPERTY GRAPH g
         VERTEX TABLES (entity LABEL Entity)
         EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
@@ -614,7 +614,7 @@ The index is the node index with the edge table in place of the node table: a `v
 
 ### Similarity of two vectors in a query
 
-`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a JSON array (a text column that holds one, or a column that the mapping declares as `json`). The example is the table of [the search above](#keyword-and-vector-search):
+`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a vector (a column under a vector index, or a column that the mapping declares as `json`). The example is the table of [the search above](#keyword-and-vector-search):
 
 ```python
 ranked = conn.cypher(
@@ -706,14 +706,14 @@ import humemdb
 notes = humemdb.connect(":memory:")
 notes.executescript(
     """
-    CREATE TABLE note(id TEXT PRIMARY KEY, body TEXT, embedding TEXT);
+    CREATE TABLE note(id TEXT PRIMARY KEY, body TEXT, embedding BLOB);
     INSERT INTO note VALUES
-        ('n1', 'apple pie', '[1, 0, 0]'), ('n2', 'pear tart', '[0, 1, 0]'), ('n3', 'plum jam', NULL);
+        ('n1', 'apple pie', vec1_from_json('[1, 0, 0]')), ('n2', 'pear tart', vec1_from_json('[0, 1, 0]')), ('n3', 'plum jam', NULL);
     """
 )
 nearest = notes.execute(
     """
-    SELECT id, vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?)) AS distance
+    SELECT id, vec1_cos_distance(embedding, vec1_from_json(?)) AS distance
     FROM note
     WHERE embedding IS NOT NULL
     ORDER BY distance

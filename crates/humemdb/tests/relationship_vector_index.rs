@@ -17,8 +17,8 @@ fn database(key_type: &str) -> Database {
     db.execute_batch(&format!(
         "CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
          INSERT INTO entity VALUES (1, 'a'), (2, 'b');
-         CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding TEXT);
-         INSERT INTO fact VALUES ({}, 1, 2, 'x', '[1, 0, 0]');",
+         CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding BLOB);
+         INSERT INTO fact VALUES ({}, 1, 2, 'x', vec1_from_json('[1, 0, 0]'));",
         id(key_type, 1)
     ))
     .unwrap();
@@ -52,7 +52,14 @@ fn table(db: &Database) -> Vec<(String, Vec<f64>)> {
         .filter_map(|r| {
             // a row with no vector is not in the index
             match &r[1] {
-                Value::Text(e) => Some((show(&r[0]), serde_json::from_str(e).unwrap())),
+                Value::Blob(b) => Some((
+                    show(&r[0]),
+                    b.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f64::from(f32::from_ne_bytes(*c)))
+                        .collect(),
+                )),
                 _ => None,
             }
         })
@@ -115,14 +122,17 @@ fn writes(key_type: &str) {
     let k = |i| id(key_type, i);
     // SQL
     db.execute(
-        &format!("INSERT INTO fact VALUES ({}, 1, 2, 'x', '[0, 1, 0]')", k(2)),
+        &format!(
+            "INSERT INTO fact VALUES ({}, 1, 2, 'x', vec1_from_json('[0, 1, 0]'))",
+            k(2)
+        ),
         &[],
     )
     .unwrap();
     in_step(&db, "SQL insert");
     db.execute(
         &format!(
-            "UPDATE fact SET embedding = '[0, 0, 1]' WHERE id = {}",
+            "UPDATE fact SET embedding = vec1_from_json('[0, 0, 1]') WHERE id = {}",
             k(2)
         ),
         &[],
@@ -131,7 +141,7 @@ fn writes(key_type: &str) {
     in_step(&db, "SQL update");
     db.execute(
         &format!(
-            "INSERT OR REPLACE INTO fact VALUES ({}, 2, 1, 'y', '[0.5, 0.5, 0]')",
+            "INSERT OR REPLACE INTO fact VALUES ({}, 2, 1, 'y', vec1_from_json('[0.5, 0.5, 0]'))",
             k(2)
         ),
         &[],
@@ -149,14 +159,14 @@ fn writes(key_type: &str) {
     db.cypher(
         &format!(
             "MATCH (a:Entity {{id: 1}}), (b:Entity {{id: 2}}) \
-             CREATE (a)-[:FACT {{id: {a}, owner: 'z', embedding: '[0.2, 0.9, 0.1]'}}]->(b)"
+             CREATE (a)-[:FACT {{id: {a}, owner: 'z', embedding: [0.2, 0.9, 0.1]}}]->(b)"
         ),
         &[],
     )
     .unwrap();
     in_step(&db, &format!("Cypher create {b}"));
     db.cypher(
-        &format!("MATCH ()-[r:FACT {{id: {a}}}]->() SET r.embedding = '[1, 1, 1]'"),
+        &format!("MATCH ()-[r:FACT {{id: {a}}}]->() SET r.embedding = [1.0, 1.0, 1.0]"),
         &[],
     )
     .unwrap();
@@ -183,7 +193,7 @@ fn every_write_keeps_a_relationship_index_right_for_a_text_key() {
 fn the_search_clause_ranks_the_relationships_that_pass_its_filter() {
     let db = database("INTEGER");
     db.execute_batch(
-        "INSERT INTO fact VALUES (2, 1, 2, 'y', '[0.9, 0.1, 0]'), (3, 2, 1, 'x', '[0.8, 0.2, 0]')",
+        "INSERT INTO fact VALUES (2, 1, 2, 'y', vec1_from_json('[0.9, 0.1, 0]')), (3, 2, 1, 'x', vec1_from_json('[0.8, 0.2, 0]'))",
     )
     .unwrap();
     let rows = db
@@ -252,10 +262,10 @@ fn refusal(db: &Database, statement: &str) -> String {
 fn the_cases_the_mapping_cannot_serve_are_refused_with_the_fix() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, embedding TEXT);
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, embedding BLOB);
          CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE links(a INTEGER, b INTEGER, embedding TEXT, PRIMARY KEY (a, b));
-         INSERT INTO person VALUES (1, 'a', '[1, 0]');",
+         CREATE TABLE links(a INTEGER, b INTEGER, embedding BLOB, PRIMARY KEY (a, b));
+         INSERT INTO person VALUES (1, 'a', vec1_from_json('[1, 0]'));",
     )
     .unwrap();
     db.execute(
@@ -305,7 +315,7 @@ fn a_foreign_key_relationship_is_refused() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE city(id INTEGER PRIMARY KEY);
-         CREATE TABLE person(id INTEGER PRIMARY KEY, city_id INTEGER REFERENCES city(id), embedding TEXT);
+         CREATE TABLE person(id INTEGER PRIMARY KEY, city_id INTEGER REFERENCES city(id), embedding BLOB);
          INSERT INTO city VALUES (1); INSERT INTO person VALUES (1, 1, NULL);",
     )
     .unwrap();
@@ -341,9 +351,9 @@ fn an_edge_table_that_two_types_share_is_refused() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
-         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding TEXT);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
-         INSERT INTO fact VALUES (1, 1, 1, '[1, 0]');",
+         INSERT INTO fact VALUES (1, 1, 1, vec1_from_json('[1, 0]'));",
     )
     .unwrap();
     db.execute(

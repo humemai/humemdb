@@ -95,7 +95,7 @@ fn each_check_fails_on_the_damage_it_is_for() {
     let db = Database::open(&path).unwrap();
     let row = db
         .query(
-            "SELECT id, body, embedding FROM doc ORDER BY id LIMIT 1",
+            "SELECT id, body, vec1_to_json(embedding) FROM doc ORDER BY id LIMIT 1",
             &[],
         )
         .unwrap()

@@ -500,15 +500,19 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         if !fulltext
             && !matches!(
                 p.value_type,
-                ValueType::Json | ValueType::Any | ValueType::String
+                ValueType::Json
+                    | ValueType::Any
+                    | ValueType::String
+                    | ValueType::Bytes
+                    | ValueType::Vector
             )
         {
             return Err(refuse(
                 query,
                 SEARCH_ROW,
                 k.span,
-                "a vector index reads a list of numbers stored as JSON text; map the column as a \
-                 list",
+                "a vector index reads a list of numbers stored as a BLOB of 32-bit floats, or as \
+                 JSON text; map the column as a BLOB",
             ));
         }
         if !columns.contains(&p.column) {
@@ -549,11 +553,30 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     let trigger = |suffix: &str| format!("{search_table}_{suffix}");
     let list = cols.join(", ");
     // the vector of a row is valid when it is a JSON array of the declared length
+    // a blob of that many 32-bit floats
+    let blob_valid = |v: &str| {
+        // vec1 itself refuses a value that is not finite, on insert
+        dimensions.map_or(format!("length({v}) % 4 = 0 AND length({v}) > 0"), |d| {
+            format!("length({v}) = {}", d * 4)
+        })
+    };
     let valid = |v: &str| {
-        let len = dimensions.map_or(String::new(), |d| {
-            format!(" AND json_array_length({v}) = {d}")
+        format!(
+            "CASE WHEN typeof({v}) = 'blob' THEN {} ELSE 0 END",
+            blob_valid(v)
+        )
+    };
+    // `vec1` is given the blob as it is
+    let packed = |v: &str| v.to_owned();
+    // a value that is not a blob of the index's vectors is refused
+    let refuse_blob = |v: &str| {
+        let what = dimensions.map_or("a multiple of 4 bytes".to_owned(), |d| {
+            format!("{} bytes ({d} floats)", d * 4)
         });
-        format!("CASE WHEN json_valid({v}) THEN json_type({v}) = 'array'{len} ELSE 0 END")
+        format!(
+            "SELECT RAISE(ABORT, 'the vector column holds {what} of finite 32-bit floats, as a blob: write it with vec1_from_json(''[...]'') or bind a float32 blob of that length') WHERE {v} IS NOT NULL AND NOT ({});",
+            valid(v)
+        )
     };
     let distance = match similarity {
         Similarity::Cosine => "cos",
@@ -618,14 +641,16 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         let c = &cols[0];
         if direct {
             fill.push(format!(
-                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {key}, vec1_from_json({c}) \
+                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {key}, {} \
                  FROM {t} WHERE {} AND {not_recorded}",
+                packed(c),
                 valid(c)
             ));
         } else {
             fill.push(format!(
-                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {kt}.rid, vec1_from_json({t}.{c}) \
+                "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT {kt}.rid, {} \
                  FROM {kt} JOIN {t} ON {t}.{key} = {kt}.key WHERE {} AND {not_recorded}",
+                packed(&format!("{t}.{c}")),
                 valid(&format!("{t}.{c}"))
             ));
         }
@@ -657,8 +682,9 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             let c = &cols[0];
             (
                 format!(
-                    "INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT new.{key}, \
-                     vec1_from_json(new.{c}) WHERE {};",
+                    "{} INSERT INTO {st}(rowid, {VECTOR_COLUMN}) SELECT new.{key}, {} WHERE {};",
+                    refuse_blob(&format!("new.{c}")),
+                    packed(&format!("new.{c}")),
                     valid(&format!("new.{c}"))
                 ),
                 format!("DELETE FROM {st} WHERE rowid = old.{key};"),
@@ -690,7 +716,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             } else {
                 (
                     VECTOR_COLUMN.to_owned(),
-                    format!("vec1_from_json({t}.{})", cols[0]),
+                    packed(&format!("{t}.{}", cols[0])),
                 )
             };
             let when = if fulltext {
@@ -699,9 +725,14 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 format!(" AND {}", valid(&format!("{t}.{}", cols[0])))
             };
             format!(
-                "INSERT INTO {kt}(key) SELECT {t}.{key} FROM {t} WHERE {t}.{key} = {k}; \
+                "{} INSERT INTO {kt}(key) SELECT {t}.{key} FROM {t} WHERE {t}.{key} = {k}; \
                  INSERT INTO {st}(rowid, {what}) SELECT {kt}.rid, {values} FROM {kt} JOIN {t} ON \
-                 {t}.{key} = {kt}.key WHERE {kt}.key = {k}{when};"
+                 {t}.{key} = {kt}.key WHERE {kt}.key = {k}{when};",
+                if fulltext {
+                    String::new()
+                } else {
+                    refuse_blob(&format!("new.{}", cols[0]))
+                }
             )
         };
         let (new, old) = (format!("new.{key}"), format!("old.{key}"));
@@ -750,6 +781,18 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         tokenizer: fulltext.then_some(tokenizer),
     };
     let mut steps = vec![extension_check(&index)];
+    if !fulltext {
+        // a vector stored as JSON text would be left out of the index without a word
+        let c = &cols[0];
+        steps.push(check(format!(
+            "SELECT {} AS code, {} AS message FROM {t} WHERE typeof({t}.{c}) = 'text' LIMIT 1",
+            literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
+            literal(&format!(
+                "the column {} of {} holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE {t} SET {c} = vec1_from_json({c}) WHERE typeof({c}) = 'text'",
+                columns[0], n.table
+            ))
+        )));
+    }
     steps.push(exec(RECORD_DDL.to_owned()));
     steps.extend(create.iter().cloned().map(exec));
     steps.extend(fill.into_iter().map(exec));

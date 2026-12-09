@@ -130,7 +130,7 @@ fn ids(rows: &humemdb::Rows) -> Vec<i64> {
 fn a_full_disk_leaves_the_search_indexes_equal_to_their_table() {
     let file = TempFile::new("full-indexes");
     let db = Database::open(&file.0).unwrap();
-    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT, embedding TEXT);")
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT, embedding BLOB);")
         .unwrap();
     db.cypher(
         "CREATE FULLTEXT INDEX ft IF NOT EXISTS FOR (n:doc) ON EACH [n.body]",
@@ -156,7 +156,7 @@ fn a_full_disk_leaves_the_search_indexes_equal_to_their_table() {
             (i % 5) as f64 / 5.0
         );
         match db.query(
-            "INSERT INTO doc VALUES (?, ?, ?)",
+            "INSERT INTO doc VALUES (?, ?, vec1_from_json(?))",
             &[Value::Integer(i), Value::Text(body), Value::Text(embedding)],
         ) {
             Ok(_) => acknowledged += 1,

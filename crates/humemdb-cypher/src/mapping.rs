@@ -98,6 +98,11 @@ pub enum ValueType {
     /// A point stored as JSON text, `{"srid": 4326, "coordinates": [x, y]}`. Declared, never
     /// inferred. Point values are later: a statement that reads one is refused.
     Point,
+    /// A list of numbers that a vector index covers: a BLOB of packed 32-bit floats, in the
+    /// format of `vec1`. Never declared or inferred: reading a mapping that records a vector
+    /// index sets it on the indexed property. A text column that holds a JSON array is read as
+    /// before.
+    Vector,
 }
 
 impl ValueType {
@@ -894,7 +899,30 @@ impl Mapping {
                 columns,
             });
         }
+        for r in rows
+            .iter()
+            .filter(|r| r.kind == "VECTOR" && r.object_type == "table")
+        {
+            let column = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
+            let node = self.nodes.iter_mut().find(|n| n.table == r.table);
+            if let (Some(column), Some(node)) = (column, node) {
+                for p in node.properties.iter_mut().filter(|p| p.column == column) {
+                    p.value_type = ValueType::Vector;
+                }
+            }
+        }
         self.record.extend(rows);
+    }
+
+    /// The declared dimensions of the vector index over a column of a table, if it has one.
+    pub fn vector_dimensions(&self, table: &str, column: &str) -> Option<i64> {
+        self.record.iter().find_map(|r| {
+            let covers = r.kind == "VECTOR" && r.object_type == "table" && r.table == table;
+            let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
+            (covers && first.as_deref() == Some(column))
+                .then_some(r.dimensions)
+                .flatten()
+        })
     }
 
     /// The search index of a name, as the statement wrote it.

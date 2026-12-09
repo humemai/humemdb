@@ -309,6 +309,10 @@ pub enum SqlFn {
     /// `vector.similarity.cosine()` and `.euclidean()` (`functions::VECTOR_COSINE`).
     VectorCosine,
     VectorEuclidean,
+    /// A vector column as the JSON list it holds (`functions::VECTOR_TEXT`).
+    VectorText,
+    /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
+    VectorBlob,
     /// The whole days from the first date to the second.
     DaysBetween,
     /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
@@ -720,6 +724,9 @@ pub(crate) enum Keep<'a> {
     Entry(&'a Expr, Vec<&'a str>),
     /// The JSON type of what a map holds at a path of keys.
     EntryType(&'a Expr, Vec<&'a str>),
+    /// A value to write to a vector column, packed as a blob of that many dimensions (any
+    /// number for `None`) and checked.
+    Vector(Box<Keep<'a>>, Option<i64>),
 }
 
 /// A value that a write computes while it runs, from the held row and the tables as they are.
@@ -730,6 +737,9 @@ pub(crate) struct Compute<'a> {
     /// The variables the value reads, each with the held column of its key (a node or a
     /// relationship) or of its value.
     pub vars: Vec<(VarId, String)>,
+    /// A value for a vector column: packed as a blob of that many dimensions (any number for
+    /// `Some(None)`), and checked.
+    pub pack: Option<Option<i64>>,
 }
 
 /// The two queries of a write.
@@ -765,8 +775,8 @@ pub(crate) fn plan_write(
     let mut p = Planner::new(text, bound, mapping);
     let rel = p.run(reading)?;
     let mut items = vec![(SExpr::Int(1), "one".to_owned())];
-    for (k, name) in keep {
-        let e = match k {
+    fn kept(p: &mut Planner<'_>, k: &Keep<'_>) -> Result<SExpr, Error> {
+        Ok(match k {
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
@@ -778,8 +788,14 @@ pub(crate) fn plan_write(
                 SqlFn::JsonType,
                 vec![p.list(base)?, SExpr::Str(keys_path(path))],
             ),
-        };
-        items.push((e, name.clone()));
+            Keep::Vector(inner, dimensions) => SExpr::Call(
+                SqlFn::VectorBlob,
+                vec![kept(p, inner)?, dimensions.map_or(SExpr::Null, SExpr::Int)],
+            ),
+        })
+    }
+    for (k, name) in keep {
+        items.push((kept(&mut p, k)?, name.clone()));
     }
     let mut read = Plan::Project {
         input: Box::new(rel),
@@ -804,6 +820,13 @@ pub(crate) fn plan_write(
             p.list(c.expr)?
         } else {
             p.value(c.expr)?
+        };
+        let value = match c.pack {
+            Some(d) => SExpr::Call(
+                SqlFn::VectorBlob,
+                vec![value, d.map_or(SExpr::Null, SExpr::Int)],
+            ),
+            None => value,
         };
         let mut plan = Plan::Project {
             input: Box::new(rel),
@@ -1967,6 +1990,9 @@ impl Planner<'_> {
     /// The value of a table's column: as it is, or compared exactly when the column is
     /// declared with another collation (#235).
     fn read(&self, table: &str, alias: &str, column: &str) -> SExpr {
+        if self.m.vector_dimensions(table, column).is_some() {
+            return SExpr::Call(SqlFn::VectorText, vec![col(alias, column)]);
+        }
         match self.m.collation(table, column) {
             Collation::Binary => col(alias, column),
             own => SExpr::Exact(Box::new(col(alias, column)), own),

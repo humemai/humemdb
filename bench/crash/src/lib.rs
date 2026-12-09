@@ -51,6 +51,19 @@ CREATE TABLE acct(id INTEGER PRIMARY KEY, balance INTEGER NOT NULL);
 ";
 const CREATE_FULLTEXT: &str =
     "CREATE FULLTEXT INDEX doc_text IF NOT EXISTS FOR (d:doc) ON EACH [d.body]";
+/// The vector column as JSON text, whether it holds a blob or JSON text.
+const CANON: &str = "vec1_to_json(CASE typeof(embedding) WHEN 'blob' THEN embedding ELSE vec1_from_json(embedding) END)";
+
+/// A vector written as JSON text, as the list that Cypher takes.
+fn as_list(text: &str) -> Value {
+    Value::List(
+        text.trim_matches(|c| c == '[' || c == ']')
+            .split(',')
+            .map(|n| Value::Real(n.trim().parse().expect("a number")))
+            .collect(),
+    )
+}
+
 const CREATE_VECTOR: &str = "CREATE VECTOR INDEX doc_vec IF NOT EXISTS FOR (d:doc) ON d.embedding \
      OPTIONS {indexConfig: {`vector.dimensions`: 8, `vector.similarity_function`: 'euclidean'}}";
 
@@ -352,7 +365,7 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
                     let both = [
                         ("id", Value::from(s.doc)),
                         ("body", body.into()),
-                        ("embedding", embedding.into()),
+                        ("embedding", as_list(embedding)),
                     ];
                     match s.change {
                         Change::Insert => {
@@ -641,18 +654,23 @@ fn check_with(
     }
 
     // I4: the rows and the balances are exactly those of the commits present
-    let docs = q("SELECT id, body, embedding FROM doc ORDER BY id", &[])?;
-    let want: Vec<Vec<Value>> = model
-        .docs
-        .iter()
-        .map(|(id, d)| {
-            vec![
-                (*id).into(),
-                d.body.as_str().into(),
-                d.embedding.as_str().into(),
-            ]
-        })
-        .collect();
+    // a vector is a blob when Cypher wrote it and JSON text when SQL did: both as one JSON text
+    let docs = q(
+        &format!("SELECT id, body, {CANON} FROM doc ORDER BY id"),
+        &[],
+    )?;
+    let mut want: Vec<Vec<Value>> = Vec::new();
+    for (id, d) in &model.docs {
+        let canon = q(
+            "SELECT vec1_to_json(vec1_from_json(?1))",
+            &[d.embedding.as_str().into()],
+        )?;
+        want.push(vec![
+            (*id).into(),
+            d.body.as_str().into(),
+            canon.to_values()[0][0].clone(),
+        ]);
+    }
     if docs.to_values() != want {
         let first = docs
             .to_values()
@@ -762,7 +780,10 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
         &[],
     )
     .map_err(|e| format!("FTS5 integrity-check: {e}"))?;
-    let docs = q("SELECT id, body, embedding FROM doc ORDER BY id", &[])?;
+    let docs = q(
+        &format!("SELECT id, body, {CANON} FROM doc ORDER BY id"),
+        &[],
+    )?;
     let mut rows = Vec::new();
     let mut words: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
     for r in &docs.to_values() {

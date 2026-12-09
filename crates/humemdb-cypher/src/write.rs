@@ -1327,6 +1327,7 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
         ValueType::DateTime => "datetime",
         ValueType::LocalDateTime => "localdatetime",
         ValueType::Point => "point",
+        ValueType::Vector => "vector",
     };
     if *certain == Certain::Is(Type::Null) {
         return Ok(Rule::None);
@@ -1411,6 +1412,13 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
                 ),
             ))
         }
+        ValueType::Vector => match certain {
+            // the list is packed, and checked, when it is held
+            Certain::Is(Type::Json | Type::List(_)) => Ok(Rule::None),
+            _ => Err(format!(
+                "the property {name} is a vector and takes a list of numbers: pass the list itself (in a JSON reply, \"{name}\": [0.5, 0.5]), not the text of one"
+            )),
+        },
         ValueType::Json => match certain {
             Certain::Is(Type::Json) => Ok(()),
             Certain::Is(Type::List(t)) if scalar(t) && **t != Type::Bytes => Ok(()),
@@ -1469,7 +1477,7 @@ fn entry_rules(
             format!("({t} IN ('true', 'false') AND typeof({c}) = 'integer')"),
             "a boolean",
         ),
-        ValueType::Json => ("a list", is("array", "text"), "a list"),
+        ValueType::Json | ValueType::Vector => ("a list", is("array", "text"), "a list"),
         ValueType::Any => (
             "an integer, a float, or a string (the property has no declared type, so a boolean or a list would read back as another type)",
             [
@@ -1536,6 +1544,8 @@ struct Writer<'a> {
     feature: &'static str,
     /// The nodes and relationships whose keys the writes need.
     keys: BTreeSet<VarId>,
+    /// The held columns of values written to a vector column, with the dimensions of its index.
+    packs: BTreeMap<String, Option<i64>>,
 }
 
 impl<'a> Writer<'a> {
@@ -1633,6 +1643,10 @@ impl<'a> Writer<'a> {
                 ));
             }
             let held = held_value(var, i);
+            if p.value_type == ValueType::Vector {
+                self.packs
+                    .insert(held.clone(), self.m.vector_dimensions(table, &p.column));
+            }
             let rules = match self.typer.entry(value) {
                 Some(entry) => {
                     // SQLite does not find every such key in a JSON path
@@ -2596,6 +2610,10 @@ impl<'a> Writer<'a> {
                 open: None,
             };
             let mut assigned = assigned;
+            if p.value_type == ValueType::Vector && !opened {
+                self.packs
+                    .insert(held.clone(), self.m.vector_dimensions(&table, &p.column));
+            }
             // a null in a column that takes none would fail where Neo4j removes the property
             let required = facts_column.not_null && !fixed && !opened;
             let not_null = format!(
@@ -3259,6 +3277,7 @@ pub(crate) fn compile(
         entries: BTreeMap::new(),
         feature: CREATE_NODE,
         keys: BTreeSet::new(),
+        packs: BTreeMap::new(),
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
     // whether an earlier clause changes properties, so a value read before the first write
@@ -3683,10 +3702,21 @@ pub(crate) fn compile(
                     expr,
                     list: *list,
                     vars,
+                    pack: w.packs.get(held).copied(),
                 });
             }
         }
     }
+    // a value for a vector column is packed as it is held
+    let keep: Vec<(Keep<'_>, String)> = keep
+        .into_iter()
+        .map(|(k, name)| match w.packs.get(&name) {
+            Some(d) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
+                (Keep::Vector(Box::new(k), *d), name)
+            }
+            _ => (k, name),
+        })
+        .collect();
     let planned = plan::plan_write(
         text_,
         bound,

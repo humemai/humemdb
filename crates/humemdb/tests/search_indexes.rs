@@ -125,10 +125,18 @@ impl Fixture {
         rows.to_values()
             .iter()
             .map(|r| {
-                let Value::Text(e) = &r[2] else {
-                    panic!("{:?}", r[2])
+                let v: Vec<f64> = match &r[2] {
+                    Value::Text(e) => serde_json::from_str(e).unwrap(),
+                    // a blob of 32-bit floats, rounded as the vectors of the test are
+                    Value::Blob(b) => b
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_ne_bytes(*c))
+                        .map(|x| (f64::from(x) * 1e4).round() / 1e4)
+                        .collect(),
+                    other => panic!("{other:?}"),
                 };
-                let v: Vec<f64> = serde_json::from_str(e).unwrap();
                 let Value::Text(b) = &r[1] else {
                     panic!("{:?}", r[1])
                 };
@@ -295,13 +303,24 @@ const WRITES: &[(&str, Write)] = &[
     ("a write by Cypher", |f| {
         let id = f.id(7);
         let (body, embedding, vector) = f.version();
+        // Cypher writes the list, which a vector column stores as a blob; the SQL writes of the
+        // other cases keep JSON text, as a file from before the blobs does
+        let has_vector =
+            f.db.query(
+                "SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%vec1%'",
+                &[],
+            )
+            .unwrap()
+            .to_values()[0][0]
+                != Value::from(0);
+        let embedding = if has_vector {
+            Value::List(vector.iter().map(|x| Value::Real(*x)).collect())
+        } else {
+            embedding.into()
+        };
         f.db.cypher(
             "CREATE (:doc {id: $id, slug: 's7', body: $body, embedding: $embedding})",
-            &[
-                ("id", id),
-                ("body", body.into()),
-                ("embedding", embedding.into()),
-            ],
+            &[("id", id), ("body", body.into()), ("embedding", embedding)],
         )
         .unwrap();
         assert_eq!(vector.len(), 4);

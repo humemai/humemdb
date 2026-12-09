@@ -70,17 +70,17 @@ A node comes back as a dict of its properties with `_labels`.
 
 ## Search, with a filter
 
-A vector index covers a column that holds a vector as JSON text, and `SEARCH` ranks the rows by their distance to a vector. The filter goes inside the search, so the hits are the nearest of the rows that pass it, here the notes of one owner.
+A vector index covers a column that holds a vector as a BLOB of 32-bit floats (`vec1_from_json` makes one from a JSON array), and `SEARCH` ranks the rows by their distance to a vector. The filter goes inside the search, so the hits are the nearest of the rows that pass it, here the notes of one owner.
 
 ```python
 conn.executescript(
     """
-    CREATE TABLE note(id INTEGER PRIMARY KEY, owner TEXT, text TEXT, embedding TEXT);
+    CREATE TABLE note(id INTEGER PRIMARY KEY, owner TEXT, text TEXT, embedding BLOB);
     INSERT INTO note VALUES
-        (1, 'ada', 'tea', '[1.0, 0.0]'),
-        (2, 'ada', 'trains', '[0.9, 0.1]'),
-        (3, 'bob', 'tea', '[0.99, 0.01]'),
-        (4, 'bob', 'jazz', '[0.0, 1.0]');
+        (1, 'ada', 'tea', vec1_from_json('[1.0, 0.0]')),
+        (2, 'ada', 'trains', vec1_from_json('[0.9, 0.1]')),
+        (3, 'bob', 'tea', vec1_from_json('[0.99, 0.01]')),
+        (4, 'bob', 'jazz', vec1_from_json('[0.0, 1.0]'));
     """
 )
 conn.cypher(

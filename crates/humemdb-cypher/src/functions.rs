@@ -136,6 +136,10 @@ pub const NEG: &str = "humemdb_neg";
 pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
 /// `vector.similarity.euclidean()`.
 pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
+/// The blob that a list of numbers is stored as in a vector column, checked: `(list, dimensions)`.
+pub const VECTOR_BLOB: &str = "humemdb_vector_blob";
+/// The list, as JSON text, that a vector column holds: a blob is unpacked, text is passed on.
+pub const VECTOR_TEXT: &str = "humemdb_vector_text";
 
 /// A value that a sum or an average reads from a column of numbers: it passes when it is a number
 /// or null, and raises Neo4j's `TypeError` when SQLite holds text or bytes there (#316).
@@ -172,6 +176,19 @@ pub const FUNCTIONS: &[Function] = &[
         name: VECTOR_EUCLIDEAN,
         arity: 2,
         call: |a| similarity("euclidean", a[0], a[1]),
+    },
+    Function {
+        name: VECTOR_BLOB,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1]),
+    },
+    Function {
+        name: VECTOR_TEXT,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Blob(b) => Ok(Out::Text(unpack(b))),
+            other => Ok(other.into()),
+        },
     },
     Function {
         name: NUMBER_ONLY,
@@ -310,7 +327,7 @@ fn refused(fix: &str) -> Raised {
 fn similarity(kind: &str, a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
     let (a, b) = match (a, b) {
         (Arg::Null, _) | (_, Arg::Null) => return Ok(Out::Null),
-        (Arg::Text(a), Arg::Text(b)) => (a, b),
+        (Arg::Text(_) | Arg::Blob(_), Arg::Text(_) | Arg::Blob(_)) => (a, b),
         _ => {
             return Err(type_error(&format!(
                 "vector.similarity.{kind}() takes two lists of numbers"
@@ -324,8 +341,8 @@ fn similarity(kind: &str, a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
         ),
     };
     let cosine = kind == "cosine";
-    let x = vector(a, cosine).ok_or_else(|| invalid("a"))?;
-    let y = vector(b, cosine).ok_or_else(|| invalid("b"))?;
+    let x = elements(a, cosine).ok_or_else(|| invalid("a"))?;
+    let y = elements(b, cosine).ok_or_else(|| invalid("b"))?;
     if x.len() != y.len() {
         return Err(Raised {
             code: ARGUMENT_ERROR,
@@ -343,6 +360,74 @@ fn similarity(kind: &str, a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
         1.0 / (1.0 + d)
     };
     Ok(Out::Real(f64::from(score as f32)))
+}
+
+/// The elements of a vector column's value: a blob of packed 32-bit floats, or a JSON list.
+fn elements(a: Arg<'_>, not_zero: bool) -> Option<Vec<f64>> {
+    match a {
+        Arg::Blob(b) => {
+            let out: Vec<f64> = floats(b).map(f64::from).collect();
+            let ok = b.len() % 4 == 0 && out.iter().all(|n| n.is_finite());
+            (ok && !out.is_empty() && !(not_zero && out.iter().all(|n| *n == 0.0))).then_some(out)
+        }
+        Arg::Text(t) => vector(t, not_zero),
+        _ => None,
+    }
+}
+
+/// The 32-bit floats of a blob, in machine byte order, as `vec1` stores them.
+fn floats(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c))
+}
+
+/// A blob of packed 32-bit floats as the JSON list of its elements.
+fn unpack(b: &[u8]) -> String {
+    let items: Vec<String> = floats(b).map(|f| format!("{f:?}")).collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// The stored form of a list written to a vector column: a blob of `dimensions` 32-bit floats,
+/// in the format of `vec1`. A value that is not a list of that length of finite numbers is
+/// refused with the fix.
+fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
+    let refuse = |why: String| Raised {
+        code: ARGUMENT_ERROR,
+        message: format!("{why}: pass a list of the declared number of finite numbers"),
+    };
+    // an index with no declared dimensions takes any length
+    let d = match dimensions {
+        Arg::Integer(d) => Some(d),
+        _ => None,
+    };
+    let text = match a {
+        Arg::Null => return Ok(Out::Null),
+        Arg::Blob(b) => {
+            let n = b.len() / 4;
+            let finite = floats(b).all(f32::is_finite);
+            if b.len() % 4 != 0 || d.is_some_and(|d| n as i64 != d) || !finite {
+                return Err(refuse(format!(
+                    "a vector column takes {} bytes of finite 32-bit floats, and this value has {}",
+                    d.map_or_else(|| "a multiple of 4".to_owned(), |d| (d * 4).to_string()),
+                    b.len()
+                )));
+            }
+            return Ok(Out::Blob(b.to_vec()));
+        }
+        Arg::Text(t) => t,
+        _ => return Err(refuse("a vector column takes a list of numbers".into())),
+    };
+    let x = vector(text, false).ok_or_else(|| {
+        refuse("the value is not a list of finite numbers, or it is empty".into())
+    })?;
+    if let Some(d) = d.filter(|d| *d != x.len() as i64) {
+        return Err(refuse(format!(
+            "the vector has {} elements and its index declares {d}",
+            x.len()
+        )));
+    }
+    Ok(Out::Blob(
+        x.iter().flat_map(|n| (*n as f32).to_ne_bytes()).collect(),
+    ))
 }
 
 /// The elements of a JSON list of numbers as 32-bit floats, widened. `None` for anything else:

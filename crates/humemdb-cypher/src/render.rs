@@ -899,6 +899,8 @@ impl Renderer {
             ),
             SqlFn::VectorCosine => named(functions::VECTOR_COSINE),
             SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
+            SqlFn::VectorText => named(functions::VECTOR_TEXT),
+            SqlFn::VectorBlob => named(functions::VECTOR_BLOB),
             SqlFn::SumNan => named(functions::SUM_NAN),
             SqlFn::CheckedAvg => named(functions::AVG),
             SqlFn::CheckedNeg => named(functions::NEG),

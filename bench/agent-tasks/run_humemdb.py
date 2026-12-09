@@ -16,6 +16,7 @@ import argparse
 import datetime
 import importlib.metadata
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ import score
 
 # Longest time for one reply, set-up included. A reply that takes longer is an error of the reply.
 TIMEOUT_SECONDS = 60
-COLUMN_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT", "vector4": "TEXT"}
+COLUMN_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT", "vector4": "BLOB"}
 CAST_TYPES = {"datetime": "TIMESTAMP WITH TIME ZONE", "vector4": "JSON"}
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
@@ -77,7 +78,7 @@ def create_tables(conn, spec, fixture):
         conn.execute(f"CREATE TABLE `{r['table']}` ({columns})")
     vectors = vector_columns(spec)
     for table, columns in common.tables(spec).items():
-        rows = [[json.dumps([float(x) for x in row[c]]) if (table, c) in vectors and row[c] is not None else row[c]
+        rows = [[struct.pack(f"={len(row[c])}f", *row[c]) if (table, c) in vectors and row[c] is not None else row[c]
                  for c in columns] for row in fixture[table]]
         names = ", ".join(f"`{c}`" for c in columns)
         conn.executemany(f"INSERT INTO `{table}` ({names}) VALUES ({', '.join('?' * len(columns))})", rows)
@@ -173,6 +174,8 @@ def state(conn, spec):
 
 
 def vector(value):
+    if isinstance(value, bytes):
+        return list(struct.unpack(f"={len(value) // 4}f", value))
     if isinstance(value, str):
         try:
             return json.loads(value)

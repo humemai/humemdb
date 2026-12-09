@@ -1547,7 +1547,8 @@ struct Writer<'a> {
     /// The nodes and relationships whose keys the writes need.
     keys: BTreeSet<VarId>,
     /// The held columns of values written to a vector column, with the dimensions of its index.
-    packs: BTreeMap<String, Option<i64>>,
+    /// and the target whose absence leaves the value unpacked (none for a created row).
+    packs: BTreeMap<String, (Option<i64>, Option<VarId>)>,
 }
 
 impl<'a> Writer<'a> {
@@ -1648,7 +1649,7 @@ impl<'a> Writer<'a> {
             if p.value_type == ValueType::Vector {
                 self.packs.insert(
                     held.clone(),
-                    self.m.vector_dimensions(table, &p.column).flatten(),
+                    (self.m.vector_dimensions(table, &p.column).flatten(), None),
                 );
             }
             let rules = match self.typer.entry(value) {
@@ -2617,7 +2618,10 @@ impl<'a> Writer<'a> {
             if p.value_type == ValueType::Vector && !opened {
                 self.packs.insert(
                     held.clone(),
-                    self.m.vector_dimensions(&table, &p.column).flatten(),
+                    (
+                        self.m.vector_dimensions(&table, &p.column).flatten(),
+                        (!every).then_some(target),
+                    ),
                 );
             }
             // a null in a column that takes none would fail where Neo4j removes the property
@@ -3708,7 +3712,7 @@ pub(crate) fn compile(
                     expr,
                     list: *list,
                     vars,
-                    pack: w.packs.get(held).copied(),
+                    pack: w.packs.get(held).map(|(d, _)| *d),
                 });
             }
         }
@@ -3717,8 +3721,8 @@ pub(crate) fn compile(
     let keep: Vec<(Keep<'_>, String)> = keep
         .into_iter()
         .map(|(k, name)| match w.packs.get(&name) {
-            Some(d) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
-                (Keep::Vector(Box::new(k), *d), name)
+            Some((d, target)) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
+                (Keep::Vector(Box::new(k), *d, *target), name)
             }
             _ => (k, name),
         })

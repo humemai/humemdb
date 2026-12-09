@@ -727,8 +727,9 @@ pub(crate) enum Keep<'a> {
     /// The JSON type of what a map holds at a path of keys.
     EntryType(&'a Expr, Vec<&'a str>),
     /// A value to write to a vector column, packed as a blob of that many dimensions (any
-    /// number for `None`) and checked.
-    Vector(Box<Keep<'a>>, Option<i64>),
+    /// number for `None`) and checked. With a target, only on the rows where that node or
+    /// relationship exists: no row of an absent target is packed (OPTIONAL MATCH).
+    Vector(Box<Keep<'a>>, Option<i64>, Option<VarId>),
 }
 
 /// A value that a write computes while it runs, from the held row and the tables as they are.
@@ -790,10 +791,16 @@ pub(crate) fn plan_write(
                 SqlFn::JsonType,
                 vec![p.list(base)?, SExpr::Str(keys_path(path))],
             ),
-            Keep::Vector(inner, dimensions) => SExpr::Call(
-                SqlFn::VectorBlob,
-                vec![kept(p, inner)?, dimensions.map_or(SExpr::Null, SExpr::Int)],
-            ),
+            Keep::Vector(inner, dimensions, target) => {
+                let packed = SExpr::Call(
+                    SqlFn::VectorBlob,
+                    vec![kept(p, inner)?, dimensions.map_or(SExpr::Null, SExpr::Int)],
+                );
+                match target {
+                    Some(t) => null_if_absent(&p.layout(*t)?.id.clone(), packed),
+                    None => packed,
+                }
+            }
         })
     }
     for (k, name) in keep {

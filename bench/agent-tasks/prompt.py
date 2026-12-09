@@ -20,7 +20,7 @@ from pathlib import Path
 import common
 
 HERE = Path(__file__).resolve().parent
-SQL_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT (datetime)", "vector4": "TEXT (vector)"}
+SQL_TYPES = {"text": "TEXT", "integer": "INTEGER", "datetime": "TEXT (datetime)", "vector4": "BLOB (vector)"}
 
 INTRO = """You answer one request against a HumemDB database. The same data is available as SQL tables and as a property graph. Write either SQL (SQLite's dialect) or Cypher. Your statements run through HumemDB's Python package.
 
@@ -29,7 +29,7 @@ The documentation of HumemDB comes first, then the schema of this database and t
 
 CONVENTIONS = """Conventions:
 - A datetime is in UTC. SQL tables store it as text in the form 2026-01-31T09:30:00+00:00. In the graph it is a datetime value.
-- A vector is 4 floating-point numbers. SQL tables store it as JSON text, as in [0.6, 0.0, 0.8, 0.0]. In the graph it is a list of 4 floats.
+- A vector is 4 floating-point numbers. SQL tables store it as a BLOB of 4 32-bit floats: write it with vec1_from_json('[0.6, 0.0, 0.8, 0.0]'). Compare it with vec1_cos_distance(column, vec1_from_json('[...]')). In the graph it is a list of 4 floats.
 """
 
 ANSWER_FORMAT = """Reply with one JSON object and nothing else:

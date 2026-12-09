@@ -296,3 +296,29 @@ fn a_list_read_under_a_key_of_a_map_is_stored_as_a_blob() {
     );
     assert_eq!(ids(&db, &[0.0, 0.5, 0.5])[0], Value::from(2));
 }
+
+#[test]
+fn a_set_on_an_absent_target_does_not_pack_its_value() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1.0, 0.0, 0.0]})",
+        &[],
+    )
+    .unwrap();
+    let row = Value::Map([("embedding".to_owned(), list(&[1.0, 2.0]))].into());
+    // no node matches: the list of the wrong length is not read, and nothing is written
+    db.cypher(
+        "OPTIONAL MATCH (d:doc {id: 999}) SET d.embedding = $row.embedding",
+        &[("row", row.clone())],
+    )
+    .unwrap();
+    // a node that matches still has its value checked
+    let error = db
+        .cypher(
+            "OPTIONAL MATCH (d:doc {id: 1}) SET d.embedding = $row.embedding",
+            &[("row", row)],
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("2 elements"), "{error}");
+    assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
+}

@@ -187,7 +187,7 @@ So a case lists its score columns under `scores`: their values are not compared,
 
 The `created` group of the search suite runs the same searches on indexes that its setup creates with `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX`, and a search of a dropped index.
 
-Not built yet: the relationship forms (refused, `read.call.search`), an index name passed as a parameter, a search whose arguments read a variable of an earlier clause, the `skip` option, and a search index over a label on several tables. No check reads the distance of a `vec1` table that the mapping declares, so it must match the declared similarity; an index that `CREATE VECTOR INDEX` built has the distance of its record.
+Not built yet: the full-text relationship forms (refused, `read.call.search`; the vector relationship forms are tested in `tests/created_indexes.rs` on an edge table that the test adds to the fixture, not recorded from Neo4j), an index name passed as a parameter, a search whose arguments read a variable of an earlier clause, the `skip` option, and a search index over a label on several tables. No check reads the distance of a `vec1` table that the mapping declares, so it must match the declared similarity; an index that `CREATE VECTOR INDEX` built has the distance of its record.
 
 ## Today
 

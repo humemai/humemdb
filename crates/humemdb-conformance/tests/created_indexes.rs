@@ -449,3 +449,134 @@ fn what_the_triggers_cost_on_inserts() {
         f.write_all(table.as_bytes()).unwrap();
     }
 }
+
+/// The fixture with an edge table of facts between memories and topics, mapped as the
+/// relationship type FACT, whose key is an integer or text.
+fn fact_fixture(key_type: &str) -> (Connection, Value) {
+    let (db, mut m) = fixture();
+    db.execute_batch(&format!(
+        "CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER NOT NULL, dst INTEGER NOT NULL, kind TEXT, embedding TEXT);
+         INSERT INTO fact VALUES ({k1}, 1, 1, 'a', '[1.0, 0.5, 0.0, 0.25]'), ({k2}, 2, 2, 'b', '[0.75, 0.5, 0.25, 0.125]'), ({k3}, 3, 1, 'a', '[0.5, 1.0, 0.25, 0.5]');",
+        k1 = fact_key(key_type, 1),
+        k2 = fact_key(key_type, 2),
+        k3 = fact_key(key_type, 3)
+    ))
+    .unwrap();
+    let kind = if key_type == "TEXT" {
+        "string"
+    } else {
+        "integer"
+    };
+    m["relationships"].as_array_mut().unwrap().push(json!({
+        "type": "FACT", "kind": "junction", "table": "fact", "key": ["id"],
+        "from": {"table": "memory", "columns": ["src"]},
+        "to": {"table": "topic", "columns": ["dst"]},
+        "properties": [
+            {"name": "id", "column": "id", "type": kind},
+            {"name": "kind", "column": "kind", "type": "string"},
+            {"name": "embedding", "column": "embedding", "type": "list"}
+        ]
+    }));
+    (db, m)
+}
+
+fn fact_key(key_type: &str, i: i64) -> String {
+    if key_type == "TEXT" {
+        format!("'f{i}'")
+    } else {
+        i.to_string()
+    }
+}
+
+#[test]
+fn a_created_relationship_vector_index_follows_writes() {
+    for key_type in ["INTEGER", "TEXT"] {
+        let (db, m) = fact_fixture(key_type);
+        let create = "CREATE VECTOR INDEX created_facts IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}";
+        ok(run(&db, &m, create, json!({})));
+        let q = "CALL db.index.vector.queryRelationships('created_facts', $k, $e) YIELD relationship, score RETURN relationship.id AS id, score ORDER BY score DESC, id";
+        let exact = |db: &Connection, e: &str, k: i64| -> Vec<(String, f64)> {
+            let mut st = db
+                .prepare(
+                    "SELECT id, 1.0 - vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?1)) / 2.0 AS s FROM fact WHERE CASE WHEN json_valid(embedding) THEN json_array_length(embedding) = 4 ELSE 0 END ORDER BY s DESC, id LIMIT ?2",
+                )
+                .unwrap();
+            st.query_map(rusqlite::params![e, k], |r| {
+                let id: rusqlite::types::Value = r.get(0)?;
+                let id = match id {
+                    rusqlite::types::Value::Integer(i) => i.to_string(),
+                    rusqlite::types::Value::Text(t) => t,
+                    other => panic!("{other:?}"),
+                };
+                Ok((id, r.get::<_, f64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let e = "[1.0, 0.5, 0.0, 0.26]";
+        let e_json: Value = serde_json::from_str(e).unwrap();
+        let got = |db: &Connection| -> Vec<(String, f64)> {
+            rows(&run(db, &m, q, json!({"k": 20, "e": e_json.clone()})))
+                .iter()
+                .map(|r| {
+                    let id = match &r[0] {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    (id, r[1].as_f64().unwrap())
+                })
+                .collect()
+        };
+        let same = |a: &[(String, f64)], b: &[(String, f64)]| {
+            assert_eq!(
+                a.iter().map(|x| &x.0).collect::<Vec<_>>(),
+                b.iter().map(|x| &x.0).collect::<Vec<_>>()
+            );
+            for (x, y) in a.iter().zip(b) {
+                assert!((x.1 - y.1).abs() < 1e-6, "{x:?} {y:?}");
+            }
+        };
+        same(&got(&db), &exact(&db, e, 20));
+        db.execute_batch(&format!(
+            "INSERT INTO fact VALUES ({n}, 1, 1, 'a', '[1.0, 0.5, 0.0, 0.27]'), ({o}, 1, 1, 'a', '[1.0, 0.5, 0.0]'), ({p}, 1, 1, 'a', 'none');
+             UPDATE fact SET embedding = '[-1.0, -0.5, 0.0, -0.25]' WHERE id = {a};
+             DELETE FROM fact WHERE id = {b};",
+            n = fact_key(key_type, 40),
+            o = fact_key(key_type, 41),
+            p = fact_key(key_type, 42),
+            a = fact_key(key_type, 1),
+            b = fact_key(key_type, 2)
+        ))
+        .unwrap();
+        let after = got(&db);
+        same(&after, &exact(&db, e, 20));
+        assert_eq!(after.len(), 3, "{after:?}");
+        // the SEARCH clause ranks the relationships that pass its filter
+        let s = "MATCH ()-[r:FACT]-() SEARCH r IN (VECTOR INDEX created_facts FOR $e WHERE r.kind = 'a' LIMIT 5) SCORE AS score RETURN r.id AS id, score ORDER BY score DESC, id";
+        let by_search: Vec<String> = rows(&run(&db, &m, s, json!({"e": e_json.clone()})))
+            .iter()
+            .map(|r| r[0].to_string())
+            .collect();
+        assert_eq!(by_search.len(), 3, "{by_search:?}");
+        ok(run(&db, &m, "DROP INDEX created_facts", json!({})));
+        assert!(objects(&db, "humemdb\\_vec\\_%").is_empty());
+        assert!(objects(&db, "humemdb\\_key\\_%").is_empty());
+    }
+}
+
+#[test]
+fn a_relationship_vector_index_is_refused_where_the_mapping_has_no_edge_table() {
+    let (db, m) = fixture();
+    // ABOUT is a foreign key of the memory table
+    let r = run(
+        &db,
+        &m,
+        "CREATE VECTOR INDEX created_about IF NOT EXISTS FOR ()-[r:ABOUT]-() ON r.embedding",
+        json!({}),
+    );
+    let Response::Refused { fix, .. } = &r else {
+        panic!("{r:?}")
+    };
+    assert!(fix.contains("foreign key of a node table"), "{fix}");
+}

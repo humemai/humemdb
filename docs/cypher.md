@@ -554,8 +554,62 @@ How search differs from Neo4j:
 - The full-text query uses FTS5's query syntax, not Lucene's, and `field:value` is not understood.
 - The full-text score is FTS5's `bm25()` with the sign flipped, so higher is still better, but the values differ from Neo4j's.
 - Vector scores use Neo4j's formulas for `cosine` and `euclidean`.
-- The index name is a literal in the statement, and the relationship forms of the procedures are not supported.
+- The index name is a literal in the statement. `db.index.fulltext.queryRelationships` and a full-text index on a relationship type are not supported.
 - Once a table has a vector index, only a connection with `vec1` can write to it, since the triggers write the `vec1` table. HumemDB has it built in.
+
+### A vector index on relationships
+
+An agent that stores each fact as an edge between two entities searches the facts by an embedding on the edge. The same index works on an edge table, with Neo4j's syntax: the relationship type of an `EDGE TABLES` entry of [`CREATE PROPERTY GRAPH`](mapping.md), whose vector is a column of the edge table.
+
+```python
+conn.executescript(
+    """
+    CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
+    INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
+    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding TEXT);
+    INSERT INTO fact VALUES
+        (1, 1, 2, 'ada', '[1.0, 0.0]'),
+        (2, 1, 3, 'ada', '[0.0, 1.0]'),
+        (3, 2, 3, 'bob', '[0.9, 0.1]');
+    CREATE PROPERTY GRAPH g
+        VERTEX TABLES (entity LABEL Entity)
+        EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
+                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL LIKES);
+    """
+)
+conn.cypher(
+    """
+    CREATE VECTOR INDEX fact_embedding IF NOT EXISTS FOR ()-[r:LIKES]-() ON r.embedding
+    OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}
+    """
+)
+
+near = conn.cypher(
+    "CALL db.index.vector.queryRelationships('fact_embedding', 2, $vector) "
+    "YIELD relationship, score RETURN relationship.id AS id",
+    vector=[1.0, 0.0],
+)
+print(near.data())
+
+inside = conn.cypher(
+    "MATCH ()-[r:LIKES]-() "
+    "SEARCH r IN (VECTOR INDEX fact_embedding FOR $vector WHERE r.owner = $owner LIMIT 1) "
+    "SCORE AS score RETURN r.id AS id",
+    vector=[1.0, 0.0],
+    owner="bob",
+)
+print(inside.data())
+```
+
+```text
+[{'id': 1}, {'id': 3}]
+[{'id': 3}]
+```
+
+The index is the node index with the edge table in place of the node table: a `vec1` table, three triggers on the edge table, and, for a key that is not an integer, the key table of [Text keys](#text-keys). Rows follow every write to the edge table, through Cypher or through SQL, and `DROP INDEX fact_embedding` removes it. `queryRelationships(name, k, vector)` yields `relationship` and `score`, with the scores of `queryNodes`. The `SEARCH` form is `MATCH ()-[r:TYPE]-() SEARCH r IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`: Neo4j's grammar takes a relationship variable there, and the filter reads the properties of `r`.
+
+- The relationship type must be the one of an edge table of the mapping, with a key of one column. A relationship that is a foreign key of a node table has no table of its own and holds no properties, so the command is refused with that fix, as is a type that no table carries, a type on several tables, and an edge table with a composite key.
+- The relationship is yielded alone: `startNode(r)` and `endNode(r)` of it are not supported, and the pattern of the `SEARCH` has bare nodes at both ends. Match the relationship by its key afterwards to reach its ends.
 
 ### Similarity of two vectors in a query
 

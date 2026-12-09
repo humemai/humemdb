@@ -606,9 +606,10 @@ print(inside.data())
 [{'id': 3}]
 ```
 
-The index is the node index with the edge table in place of the node table: a `vec1` table, three triggers on the edge table, and, for a key that is not an integer, the key table of [Text keys](#text-keys). Rows follow every write to the edge table, through Cypher or through SQL, and `DROP INDEX fact_embedding` removes it. `queryRelationships(name, k, vector)` yields `relationship` and `score`, with the scores of `queryNodes`. The `SEARCH` form is `MATCH ()-[r:TYPE]-() SEARCH r IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`: Neo4j's grammar takes a relationship variable there, and the filter reads the properties of `r`.
+The index is the node index with the edge table in place of the node table: a `vec1` table, three triggers on the edge table, and, for a key that is not an integer, the key table of [Text keys](#text-keys). Rows follow every write to the edge table, through Cypher or through SQL (with the exception of `INSERT OR REPLACE` through a second unique column when recursive triggers are off, see [Recursive triggers](#recursive-triggers)), and `DROP INDEX fact_embedding` removes it. `queryRelationships(name, k, vector)` yields `relationship` and `score`, with the scores of `queryNodes`. The `SEARCH` form is `MATCH ()-[r:TYPE]-() SEARCH r IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`: Neo4j's grammar takes a relationship variable there, and the filter reads the properties of `r`.
 
 - The relationship type must be the one of an edge table of the mapping, with a key of one column. A relationship that is a foreign key of a node table has no table of its own and holds no properties, so the command is refused with that fix, as is a type that no table carries, a type on several tables, and an edge table with a composite key.
+- A row of the edge table whose `src` or `dst` has no node (an edge table without foreign keys) is a hit of the search, and takes one of the `k` places, though `MATCH ()-[r:TYPE]-()` does not bind it. With foreign keys on both ends this cannot happen.
 - The relationship is yielded alone: `startNode(r)` and `endNode(r)` of it are not supported, and the pattern of the `SEARCH` has bare nodes at both ends. Match the relationship by its key afterwards to reach its ends.
 
 ### Similarity of two vectors in a query

@@ -363,6 +363,18 @@ fn indexed<'a>(
                 "no table of the mapping carries this relationship type; map a table to it first",
             ),
             [one] => match &one.origin {
+                RelationshipOrigin::Table { table, .. }
+                    if mapping.relationships.iter().any(|r| {
+                        r.rel_type != name.text
+                            && matches!(&r.origin, RelationshipOrigin::Table { table: t, .. } if t == table)
+                    }) =>
+                {
+                    Err(
+                        "this relationship type shares its table with another type, and a search \
+                         index ranks the rows of one table as one type; give the type a table of \
+                         its own",
+                    )
+                }
                 RelationshipOrigin::Table { table, key } => Ok(Indexed {
                     table,
                     key,

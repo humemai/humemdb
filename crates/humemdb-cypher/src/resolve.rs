@@ -2182,6 +2182,13 @@ impl Resolver<'_> {
                     format!("write the relationship as [r:{wanted}], the type of the edge table that the index covers, with no length and no properties"),
                 ));
             }
+            if self.scope.contains_key(&s.variable.text) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Variable `{}` already declared", s.variable.text),
+                    s.variable.span,
+                ));
+            }
             let id = self.push(&s.variable.text, ranked, false);
             self.scope.insert(s.variable.text.clone(), id);
             id

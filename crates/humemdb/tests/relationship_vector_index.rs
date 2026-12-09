@@ -325,3 +325,37 @@ fn a_foreign_key_relationship_is_refused() {
     );
     assert!(e.contains("foreign key of a node table"), "{e}");
 }
+
+#[test]
+fn a_search_variable_that_is_bound_already_is_refused() {
+    let db = database("INTEGER");
+    let e = refusal(
+        &db,
+        "MATCH ()-[r:FACT]->() MATCH ()-[r:FACT]-() SEARCH r IN (VECTOR INDEX fe FOR [1, 0, 0] LIMIT 1) RETURN r.id",
+    );
+    assert!(e.contains("already declared"), "{e}");
+}
+
+#[test]
+fn an_edge_table_that_two_types_share_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id INTEGER PRIMARY KEY);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding TEXT);
+         INSERT INTO entity VALUES (1);
+         INSERT INTO fact VALUES (1, 1, 1, '[1, 0]');",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity) \
+         EDGE TABLES (fact AS f1 SOURCE KEY (src) REFERENCES entity (id) DESTINATION KEY (dst) REFERENCES entity (id) LABEL FIRST, \
+                      fact AS f2 SOURCE KEY (src) REFERENCES entity (id) DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)",
+        &[],
+    )
+    .unwrap();
+    let e = refusal(
+        &db,
+        "CREATE VECTOR INDEX v IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding",
+    );
+    assert!(e.contains("shares its table"), "{e}");
+}

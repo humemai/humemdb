@@ -322,3 +322,37 @@ fn a_set_on_an_absent_target_does_not_pack_its_value() {
     assert!(error.to_string().contains("2 elements"), "{error}");
     assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
 }
+
+#[test]
+fn an_index_over_json_text_vectors_is_refused_with_the_fix() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO doc VALUES (1, 'a', '[1,0,0]')")
+        .unwrap();
+    let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
+    assert!(
+        error.contains("JSON text") && error.contains("vec1_from_json"),
+        "{error}"
+    );
+    // the fix the message names makes the index possible
+    db.execute_batch(
+        "UPDATE doc SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text'",
+    )
+    .unwrap();
+    db.cypher(INDEX, &[]).unwrap();
+    assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
+}
+
+#[test]
+fn a_merge_upsert_with_a_vector_in_a_map_compiles_and_writes() {
+    let db = db();
+    let row = Value::Map([("embedding".to_owned(), list(&[1.0, 0.0, 0.0]))].into());
+    db.cypher(
+        "MERGE (d:doc {id: 1}) SET d += $row",
+        &[("row", row.clone())],
+    )
+    .unwrap();
+    db.cypher("MERGE (d:doc {id: 1}) SET d += $row", &[("row", row)])
+        .unwrap();
+    assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
+}

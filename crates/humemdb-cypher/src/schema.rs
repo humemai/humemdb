@@ -781,6 +781,18 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         tokenizer: fulltext.then_some(tokenizer),
     };
     let mut steps = vec![extension_check(&index)];
+    if !fulltext {
+        // a vector stored as JSON text would be left out of the index without a word
+        let c = &cols[0];
+        steps.push(check(format!(
+            "SELECT {} AS code, {} AS message FROM {t} WHERE typeof({t}.{c}) = 'text' LIMIT 1",
+            literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
+            literal(&format!(
+                "the column {} of {} holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE {t} SET {c} = vec1_from_json({c}) WHERE typeof({c}) = 'text'",
+                columns[0], n.table
+            ))
+        )));
+    }
     steps.push(exec(RECORD_DDL.to_owned()));
     steps.extend(create.iter().cloned().map(exec));
     steps.extend(fill.into_iter().map(exec));

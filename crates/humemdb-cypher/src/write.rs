@@ -3722,7 +3722,9 @@ pub(crate) fn compile(
         .into_iter()
         .map(|(k, name)| match w.packs.get(&name) {
             Some((d, target)) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
-                (Keep::Vector(Box::new(k), *d, *target), name)
+                // a MERGE binds its node while it runs: no reading column to test
+                let target = target.filter(|t| !merged.contains(t));
+                (Keep::Vector(Box::new(k), *d, target), name)
             }
             _ => (k, name),
         })

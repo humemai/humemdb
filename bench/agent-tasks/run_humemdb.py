@@ -174,7 +174,8 @@ def state(conn, spec):
 
 
 def vector(value):
-    if isinstance(value, bytes):
+    # a reply may recreate the table and write bytes that are no vector: record them as they are
+    if isinstance(value, bytes) and len(value) % 4 == 0:
         return list(struct.unpack(f"={len(value) // 4}f", value))
     if isinstance(value, str):
         try:

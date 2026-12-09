@@ -1990,7 +1990,7 @@ impl Planner<'_> {
     /// The value of a table's column: as it is, or compared exactly when the column is
     /// declared with another collation (#235).
     fn read(&self, table: &str, alias: &str, column: &str) -> SExpr {
-        if self.m.vector_dimensions(table, column).is_some() {
+        if self.m.is_vector(table, column) {
             return SExpr::Call(SqlFn::VectorText, vec![col(alias, column)]);
         }
         match self.m.collation(table, column) {

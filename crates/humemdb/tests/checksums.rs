@@ -43,7 +43,7 @@ fn fill(db: &Database) {
     db.transaction(|tx| {
         for i in 1..=400i64 {
             tx.execute(
-                "INSERT INTO note VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO note VALUES (?1, ?2, ?3, vec1_from_json(?4))",
                 &[
                     i.into(),
                     format!("o{}", i % 7).into(),
@@ -161,8 +161,11 @@ fn a_file_without_checksums_gets_them_and_keeps_its_data_and_indexes() {
         5
     );
     // writes after it keep the checksums
-    db.execute("INSERT INTO note VALUES (1000, 'x', 'y', '[1, 1]')", &[])
-        .unwrap();
+    db.execute(
+        "INSERT INTO note VALUES (1000, 'x', 'y', vec1_from_json('[1, 1]'))",
+        &[],
+    )
+    .unwrap();
     db.query("PRAGMA wal_checkpoint(TRUNCATE)", &[]).unwrap();
     drop(db);
     assert_eq!(header(&d.file())[20], 8);
@@ -319,10 +322,9 @@ fn repair_checksums_refuses_with_an_uncheckpointed_log_and_changes_nothing() {
         std::fs::copy(live.file(), d.file()).unwrap();
         std::fs::copy(&wal, d.0.join("c.db-wal")).unwrap();
     }
-    // damage in the main file: the last page is zeroed, and the log holds no frame of it
+    // damage in the main file: the second page is zeroed, and the log holds no frame of it
     let mut bytes = std::fs::read(d.file()).unwrap();
-    let n = bytes.len();
-    bytes[n - 4096..].fill(0);
+    bytes[4096..8192].fill(0);
     std::fs::write(d.file(), &bytes).unwrap();
     let wal = d.0.join("c.db-wal");
     let (file_before, wal_before) = (

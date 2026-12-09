@@ -185,9 +185,15 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         name: VECTOR_TEXT,
         arity: 1,
-        call: |a| match a[0] {
+        call: |a| {
+            match a[0] {
             Arg::Blob(b) => Ok(Out::Text(unpack(b))),
-            other => Ok(other.into()),
+            Arg::Null => Ok(Out::Null),
+            _ => Err(Raised {
+                code: ARGUMENT_ERROR,
+                message: "a vector column holds a float32 blob: write it as a list in Cypher, or bind a blob or call vec1_from_json('[...]') in SQL".into(),
+            }),
+        }
         },
     },
     Function {
@@ -383,7 +389,7 @@ fn floats(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
 /// A blob of packed 32-bit floats as the JSON list of its elements.
 fn unpack(b: &[u8]) -> String {
     let items: Vec<String> = floats(b).map(|f| format!("{f:?}")).collect();
-    format!("[{}]", items.join(", "))
+    format!("[{}]", items.join(","))
 }
 
 /// The stored form of a list written to a vector column: a blob of `dimensions` 32-bit floats,

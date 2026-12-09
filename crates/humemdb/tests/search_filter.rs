@@ -36,14 +36,9 @@ fn vectors() -> Vec<Vec<f64>> {
         .collect()
 }
 
-fn list(v: &[f64]) -> String {
-    format!(
-        "[{}]",
-        v.iter()
-            .map(|x| x.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+/// A vector as the blob that the column holds: packed 32-bit floats.
+fn vec1_blob(v: &[f64]) -> Value {
+    Value::Blob(v.iter().flat_map(|x| (*x as f32).to_ne_bytes()).collect())
 }
 
 /// `tenant`: 6 rows of 'rare', 56 of 'some', the rest 'many'; `topic` is `id % 5`.
@@ -65,7 +60,7 @@ fn open(scan_up_to: i64, text_key: bool) -> Database {
     };
     db.execute(
         &format!(
-            "CREATE TABLE memory(id {key}, tenant TEXT NOT NULL, topic INTEGER NOT NULL, embedding TEXT NOT NULL)"
+            "CREATE TABLE memory(id {key}, tenant TEXT NOT NULL, topic INTEGER NOT NULL, embedding BLOB NOT NULL)"
         ),
         &[],
     )
@@ -89,7 +84,7 @@ fn open(scan_up_to: i64, text_key: bool) -> Database {
                 id,
                 tenant(i as i64 + 1).into(),
                 ((i as i64 + 1) % 5).into(),
-                list(v).into(),
+                vec1_blob(v),
             ],
         )
         .unwrap();

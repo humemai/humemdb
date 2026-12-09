@@ -64,6 +64,7 @@ fn value_type(t: &str) -> Option<ValueType> {
         "float" => ValueType::Float,
         "boolean" => ValueType::Boolean,
         "list" | "map" => ValueType::Json,
+        "vector" => ValueType::Vector,
         "date" => ValueType::Date,
         "datetime" => ValueType::DateTime,
         "localdatetime" => ValueType::LocalDateTime,

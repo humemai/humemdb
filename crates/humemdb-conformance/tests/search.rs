@@ -60,7 +60,7 @@ fn a_search_sees_the_rows_of_the_callers_open_transaction() {
     let ad = adapt(&m);
     db.execute_batch(
         "BEGIN;
-         INSERT INTO memory VALUES(20, 'a fresh database memory', 'fact', 1, '[0.5, 0.5, 0.5, 0.5]');
+         INSERT INTO memory VALUES(20, 'a fresh database memory', 'fact', 1, vec1_from_json('[0.5, 0.5, 0.5, 0.5]'));
          INSERT INTO memory_text(rowid, text) VALUES(20, 'a fresh database memory');
          INSERT INTO memory_vec(rowid, vector) VALUES(20, vec1_from_json('[0.5, 0.5, 0.5, 0.5]'));",
     )
@@ -83,7 +83,7 @@ fn a_missing_extension_or_table_raises_the_error_that_names_the_fix() {
     db.execute_batch(
         "CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
          CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL,
-           topic_id INTEGER NOT NULL REFERENCES topic(id), embedding TEXT NOT NULL);",
+           topic_id INTEGER NOT NULL REFERENCES topic(id), embedding BLOB NOT NULL);",
     )
     .unwrap();
     let error = |q: &str| match Compiler.answer(q, &json!({"e": [1.0, 0.0, 0.0, 0.0]}), &ad, &db) {

@@ -153,7 +153,7 @@ fn a_write_the_outside_writer_cannot_make_fails_by_name_and_leaves_the_file_whol
     let path = d.join(FILE);
     let e = outside(
         &d,
-        "INSERT INTO doc(id, body, embedding) VALUES (900, 'outside', '[1,1,1,1,1,1,1,1]');",
+        "INSERT INTO doc(id, body, embedding) VALUES (900, 'outside', vec1_from_json('[1,1,1,1,1,1,1,1]'));",
     )
     .expect_err("a table with a vector index cannot be written by a program without vec1");
     println!("an outside insert: {e}");

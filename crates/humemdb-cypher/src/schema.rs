@@ -553,34 +553,29 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     let trigger = |suffix: &str| format!("{search_table}_{suffix}");
     let list = cols.join(", ");
     // the vector of a row is valid when it is a JSON array of the declared length
-    // or a blob of that many 32-bit floats, all finite: `vec1_to_json` writes `inf` and `nan`
-    // for the others, and no number has an `n`
+    // a blob of that many 32-bit floats
     let blob_valid = |v: &str| {
-        let len = dimensions.map_or(format!("length({v}) % 4 = 0 AND length({v}) > 0"), |d| {
+        // vec1 itself refuses a value that is not finite, on insert
+        dimensions.map_or(format!("length({v}) % 4 = 0 AND length({v}) > 0"), |d| {
             format!("length({v}) = {}", d * 4)
-        });
-        format!("{len} AND instr(lower(vec1_to_json({v})), 'n') = 0")
+        })
     };
     let valid = |v: &str| {
-        let len = dimensions.map_or(String::new(), |d| {
-            format!(" AND json_array_length({v}) = {d}")
-        });
-        let blob = blob_valid(v);
         format!(
-            "CASE typeof({v}) WHEN 'blob' THEN {blob} WHEN 'text' THEN CASE WHEN json_valid({v}) THEN json_type({v}) = 'array'{len} ELSE 0 END ELSE 0 END"
+            "CASE WHEN typeof({v}) = 'blob' THEN {} ELSE 0 END",
+            blob_valid(v)
         )
     };
-    // what `vec1` is given: a blob as it is, JSON text parsed
-    let packed =
-        |v: &str| format!("CASE typeof({v}) WHEN 'blob' THEN {v} ELSE vec1_from_json({v}) END");
-    // a blob that is not a vector of the index is refused, where a text that is not is skipped
+    // `vec1` is given the blob as it is
+    let packed = |v: &str| v.to_owned();
+    // a value that is not a blob of the index's vectors is refused
     let refuse_blob = |v: &str| {
         let what = dimensions.map_or("a multiple of 4 bytes".to_owned(), |d| {
             format!("{} bytes ({d} floats)", d * 4)
         });
         format!(
-            "SELECT RAISE(ABORT, 'the vector column holds {what} of finite 32-bit floats: write it with vec1_from_json(''[...]'') or bind a blob of that length') WHERE typeof({v}) = 'blob' AND NOT ({});",
-            blob_valid(v)
+            "SELECT RAISE(ABORT, 'the vector column holds {what} of finite 32-bit floats, as a blob: write it with vec1_from_json(''[...]'') or bind a float32 blob of that length') WHERE {v} IS NOT NULL AND NOT ({});",
+            valid(v)
         )
     };
     let distance = match similarity {

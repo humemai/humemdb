@@ -100,7 +100,11 @@ fn sql_binds_a_blob_or_calls_vec1_from_json_and_the_trigger_checks_it() {
             .execute("INSERT INTO doc VALUES (3, 'c', ?1)", &[bad])
             .unwrap_err()
             .to_string();
-        assert!(err.contains("vec1_from_json"), "{err}");
+        // the length is the trigger's, and `vec1` itself refuses a value that is not finite
+        assert!(
+            err.contains("vec1_from_json") || err.contains("non-finite"),
+            "{err}"
+        );
     }
     let err = db
         .execute(
@@ -127,24 +131,130 @@ fn cypher_refuses_a_list_of_the_wrong_length_with_the_fix() {
 }
 
 #[test]
-fn json_text_in_a_column_is_still_read() {
+fn json_text_in_a_vector_column_is_refused_with_the_fix() {
+    let db = db();
+    let err = db
+        .execute("INSERT INTO doc VALUES (1, 'a', '[1.0, 0.0, 0.0]')", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("vec1_from_json"), "{err}");
+}
+
+const EDGES: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+    INSERT INTO person VALUES (1, 'a'), (2, 'b');
+    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);";
+const GRAPH: &str = "CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL person) \
+    EDGE TABLES (fact SOURCE KEY (src) REFERENCES person (id) \
+    DESTINATION KEY (dst) REFERENCES person (id) LABEL FACT)";
+const EDGE_INDEX: &str = "CREATE VECTOR INDEX fact_embedding IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding \
+    OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}";
+
+#[test]
+fn a_relationship_property_under_a_vector_index_is_a_blob_and_reads_as_a_list() {
     let db = Database::open_in_memory().unwrap();
-    db.execute_batch(
-        "CREATE TABLE doc(id INTEGER PRIMARY KEY, title TEXT, embedding TEXT);
-         INSERT INTO doc VALUES (1, 'a', '[1.0, 0.0, 0.0]'), (2, 'b', '[0.0, 1.0, 0.0]');",
+    db.execute_batch(EDGES).unwrap();
+    db.execute(GRAPH, &[]).unwrap();
+    db.cypher(EDGE_INDEX, &[]).unwrap();
+    db.cypher(
+        "MATCH (a:person {id: 1}), (b:person {id: 2}) CREATE (a)-[:FACT {id: 1, embedding: $v}]->(b)",
+        &[("v", list(&[1.0, 0.0, 0.0]))],
     )
     .unwrap();
-    db.cypher(INDEX, &[]).unwrap();
-    assert_eq!(
-        ids(&db, &[1.0, 0.0, 0.0]),
-        vec![Value::from(1), Value::from(2)]
-    );
-    db.execute_batch("INSERT INTO doc VALUES (3, 'c', '[0.9, 0.1, 0.0]')")
-        .unwrap();
-    assert_eq!(ids(&db, &[0.9, 0.1, 0.0])[0], Value::from(3));
-    let back = db
-        .cypher("MATCH (d:doc {id: 1}) RETURN d.embedding AS e", &[])
+    db.cypher(
+        "MATCH ()-[r:FACT {id: 1}]->() SET r.embedding = $v",
+        &[("v", list(&[0.0, 1.0, 0.5]))],
+    )
+    .unwrap();
+    let kind = db
+        .query("SELECT typeof(embedding), length(embedding) FROM fact", &[])
         .unwrap()
         .to_values();
-    assert_eq!(back[0][0], list(&[1.0, 0.0, 0.0]));
+    assert_eq!(kind[0], vec![Value::from("blob"), Value::from(12)]);
+    let back = db
+        .cypher("MATCH ()-[r:FACT {id: 1}]->() RETURN r.embedding AS e", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(back[0][0], list(&[0.0, 1.0, 0.5]));
+    let err = db
+        .cypher(
+            "MATCH ()-[r:FACT {id: 1}]->() SET r.embedding = $v",
+            &[("v", list(&[1.0, 0.0]))],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("declares 3"), "{err}");
+}
+
+#[test]
+fn a_list_equals_the_vector_that_was_written() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1.0, 0.0, 0.0]})",
+        &[],
+    )
+    .unwrap();
+    let rows = db
+        .cypher(
+            "MATCH (d:doc) WHERE d.embedding = [1.0, 0.0, 0.0] RETURN d.id AS id",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(rows, vec![vec![Value::from(1)]]);
+}
+
+#[test]
+fn an_index_with_no_declared_dimensions_reads_back_what_it_stored() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.cypher(
+        "CREATE VECTOR INDEX any_dim IF NOT EXISTS FOR (d:doc) ON d.embedding \
+         OPTIONS {indexConfig: {`vector.similarity_function`: 'cosine'}}",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: $v})",
+        &[("v", list(&[1.0, 2.0, 3.0]))],
+    )
+    .unwrap();
+    let back = db
+        .cypher("MATCH (d:doc) RETURN d.embedding AS e", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(back[0][0], list(&[1.0, 2.0, 3.0]));
+}
+
+#[test]
+fn a_list_read_under_a_key_of_a_map_is_stored_as_a_blob() {
+    let db = db();
+    let row = |id: i64, v: &[f64]| {
+        Value::Map(
+            [
+                ("id".to_owned(), Value::from(id)),
+                ("embedding".to_owned(), list(v)),
+            ]
+            .into(),
+        )
+    };
+    let rows = Value::List(vec![row(1, &[1.0, 0.0, 0.0]), row(2, &[0.0, 1.0, 0.0])]);
+    db.cypher(
+        "UNWIND $rows AS row CREATE (:doc {id: row.id, title: 't', embedding: row.embedding})",
+        &[("rows", rows)],
+    )
+    .unwrap();
+    db.cypher(
+        "UNWIND $rows AS row MATCH (d:doc {id: row.id}) SET d.embedding = row.embedding",
+        &[("rows", Value::List(vec![row(2, &[0.0, 0.5, 0.5])]))],
+    )
+    .unwrap();
+    let kinds = db
+        .query("SELECT typeof(embedding) FROM doc ORDER BY id", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(
+        kinds,
+        vec![vec![Value::from("blob")], vec![Value::from("blob")]]
+    );
+    assert_eq!(ids(&db, &[0.0, 0.5, 0.5])[0], Value::from(2));
 }

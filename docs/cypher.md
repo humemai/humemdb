@@ -459,7 +459,7 @@ not supported yet (schema.drop.user): HumemDB drops only the indexes and constra
 
 ## Keyword and vector search
 
-A full-text index is an FTS5 table, and a vector index is a `vec1` table. Both cover one node table with a key of one column, of any type, and triggers keep them in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats in the format of `vec1` (machine byte order, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vec1_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. A column that still holds JSON text from an older file is read as before, and the triggers take both forms. You search with the procedures named as in Neo4j.
+A full-text index is an FTS5 table, and a vector index is a `vec1` table. Both cover one node table with a key of one column, of any type, and triggers keep them in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats in the format of `vec1` (machine byte order, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vec1_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j.
 
 ```python
 conn.executescript(
@@ -614,7 +614,7 @@ The index is the node index with the edge table in place of the node table: a `v
 
 ### Similarity of two vectors in a query
 
-`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a vector (a column under a vector index, as a blob or as JSON text, or a column that the mapping declares as `json`). The example is the table of [the search above](#keyword-and-vector-search):
+`vector.similarity.cosine(a, b)` and `vector.similarity.euclidean(a, b)` are the functions of Neo4j. They give the score that a vector index gives (`(1 + cos) / 2` for cosine, `1 / (1 + d^2)` for euclidean, where `d` is the distance), so a statement can order or filter by the similarity of a column, a parameter, or a list, with or without an index. Each argument is a list of numbers: a list literal, a parameter, or a property that holds a vector (a column under a vector index, or a column that the mapping declares as `json`). The example is the table of [the search above](#keyword-and-vector-search):
 
 ```python
 ranked = conn.cypher(

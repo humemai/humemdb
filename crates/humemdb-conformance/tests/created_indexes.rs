@@ -79,7 +79,7 @@ fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
         );
     }
     db.execute_batch(
-        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'a database of trains', 'fact', 1, '[0, 0, 0, 1]');
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'a database of trains', 'fact', 1, vec1_from_json('[0, 0, 0, 1]'));
          UPDATE memory SET text = 'nothing here' WHERE id = 1;
          DELETE FROM memory WHERE id = 2;",
     )
@@ -114,7 +114,7 @@ fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
 }
 
 #[test]
-fn a_created_vector_index_follows_writes_and_skips_other_dimensions() {
+fn a_created_vector_index_follows_writes_and_refuses_other_dimensions() {
     let (db, m) = fixture();
     let create = "CREATE VECTOR INDEX created_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}";
     ok(run(&db, &m, create, json!({})));
@@ -122,7 +122,7 @@ fn a_created_vector_index_follows_writes_and_skips_other_dimensions() {
     let exact = |db: &Connection, e: &str, k: i64| -> Vec<i64> {
         let mut st = db
             .prepare(
-                "SELECT id FROM memory WHERE CASE WHEN json_valid(embedding) THEN json_array_length(embedding) = 4 ELSE 0 END ORDER BY vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?1)), id LIMIT ?2",
+                "SELECT id FROM memory WHERE length(embedding) = 16 ORDER BY vec1_cos_distance(embedding, vec1_from_json(?1)), id LIMIT ?2",
             )
             .unwrap();
         st.query_map(rusqlite::params![e, k], |r| r.get(0))
@@ -137,17 +137,26 @@ fn a_created_vector_index_follows_writes_and_skips_other_dimensions() {
         exact(&db, e, 5)
     );
     db.execute_batch(
-        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'new', 'fact', 1, '[1.0, 0.5, 0.0, 0.26]');
-         INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (41, 'three dimensions', 'fact', 1, '[1.0, 0.5, 0.0]');
-         INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (42, 'not a vector', 'fact', 1, 'none');
-         UPDATE memory SET embedding = '[-1.0, -0.5, 0.0, -0.25]' WHERE id = 1;
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'new', 'fact', 1, vec1_from_json('[1.0, 0.5, 0.0, 0.26]'));
+         UPDATE memory SET embedding = vec1_from_json('[-1.0, -0.5, 0.0, -0.25]') WHERE id = 1;
          DELETE FROM memory WHERE id = 2;",
     )
     .unwrap();
     let got = ids(&run(&db, &m, q, json!({"k": 20, "e": e_json})));
     assert_eq!(got, exact(&db, e, 20));
     assert_eq!(got[0], 40);
-    assert!(!got.contains(&41) && !got.contains(&42) && !got.contains(&2));
+    assert!(!got.contains(&2));
+    // a vector of another length, and a value that is not a blob, are refused
+    for bad in [
+        "vec1_from_json('[1.0, 0.5, 0.0]')",
+        "'[1.0, 0.5, 0.0, 0.0]'",
+    ] {
+        let sql = format!(
+            "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (41, 'bad', 'fact', 1, {bad})"
+        );
+        let err = db.execute_batch(&sql).unwrap_err().to_string();
+        assert!(err.contains("vec1_from_json"), "{err}");
+    }
     // euclidean: the vec1 table is built with the l2 distance
     ok(run(
         &db,
@@ -164,7 +173,7 @@ fn a_created_vector_index_follows_writes_and_skips_other_dimensions() {
     assert!(l2.sql.contains("vec1(vector)"), "{}", l2.sql);
     let q2 = "CALL db.index.vector.queryNodes('created_l2', 3, $e) YIELD node, score RETURN node.id AS id ORDER BY score DESC, id";
     let mut st = db
-        .prepare("SELECT id FROM memory WHERE CASE WHEN json_valid(embedding) THEN json_array_length(embedding) = 4 ELSE 0 END ORDER BY vec1_l2_distance(vec1_from_json(embedding), vec1_from_json(?1)), id LIMIT 3")
+        .prepare("SELECT id FROM memory WHERE length(embedding) = 16 ORDER BY vec1_l2_distance(embedding, vec1_from_json(?1)), id LIMIT 3")
         .unwrap();
     let want: Vec<i64> = st
         .query_map([e], |r| r.get(0))
@@ -213,7 +222,7 @@ fn drop_removes_exactly_what_was_recorded() {
     assert!(objects(&db, "memory\\_kind").is_empty());
     assert!(read_record(&db).unwrap().is_empty());
     // writes work without the triggers, and a search of a dropped index fails as in Neo4j
-    db.execute_batch("INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'x', 'fact', 1, '[0, 0, 0, 1]')")
+    db.execute_batch("INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'x', 'fact', 1, vec1_from_json('[0, 0, 0, 1]'))")
         .unwrap();
     let r = run(
         &db,
@@ -297,7 +306,7 @@ fn a_vector_index_without_vec1_names_the_fix() {
     let (_, m) = fixture();
     db.execute_batch(
         "CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
-         CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL, topic_id INTEGER NOT NULL REFERENCES topic(id), embedding TEXT NOT NULL);",
+         CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL, topic_id INTEGER NOT NULL REFERENCES topic(id), embedding BLOB NOT NULL);",
     )
     .unwrap();
     let r = run(
@@ -327,7 +336,7 @@ fn a_vector_index_without_vec1_names_the_fix() {
     ));
     db.execute_batch(
         "INSERT INTO topic VALUES (1, 't');
-         INSERT INTO memory VALUES (1, 'first row', 'fact', 1, '[1, 0]'), (2, 'second row', 'fact', 1, '[0, 1]');",
+         INSERT INTO memory VALUES (1, 'first row', 'fact', 1, vec1_from_json('[1, 0]')), (2, 'second row', 'fact', 1, vec1_from_json('[0, 1]'));",
     )
     .unwrap();
     let r = run(
@@ -365,7 +374,7 @@ fn what_the_triggers_cost_on_inserts() {
         let db = Connection::open_in_memory().unwrap();
         load_vec1(&db).unwrap();
         db.execute_batch(
-            "CREATE TABLE doc(id INTEGER PRIMARY KEY, text TEXT, kind TEXT, embedding TEXT)",
+            "CREATE TABLE doc(id INTEGER PRIMARY KEY, text TEXT, kind TEXT, embedding BLOB)",
         )
         .unwrap();
         let m = json!({"nodes": [{"table": "doc", "labels": ["Doc"], "key": ["id"], "properties": [
@@ -409,7 +418,7 @@ fn what_the_triggers_cost_on_inserts() {
         db.execute_batch("BEGIN").unwrap();
         {
             let mut st = db
-                .prepare("INSERT INTO doc(id, text, kind, embedding) VALUES (?1, ?2, 'fact', ?3)")
+                .prepare("INSERT INTO doc(id, text, kind, embedding) VALUES (?1, ?2, 'fact', vec1_from_json(?3))")
                 .unwrap();
             for (i, (text, e)) in rows.iter().enumerate() {
                 st.execute(rusqlite::params![i as i64 + 1, text, e])
@@ -455,8 +464,8 @@ fn what_the_triggers_cost_on_inserts() {
 fn fact_fixture(key_type: &str) -> (Connection, Value) {
     let (db, mut m) = fixture();
     db.execute_batch(&format!(
-        "CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER NOT NULL, dst INTEGER NOT NULL, kind TEXT, embedding TEXT);
-         INSERT INTO fact VALUES ({k1}, 1, 1, 'a', '[1.0, 0.5, 0.0, 0.25]'), ({k2}, 2, 2, 'b', '[0.75, 0.5, 0.25, 0.125]'), ({k3}, 3, 1, 'a', '[0.5, 1.0, 0.25, 0.5]');",
+        "CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER NOT NULL, dst INTEGER NOT NULL, kind TEXT, embedding BLOB);
+         INSERT INTO fact VALUES ({k1}, 1, 1, 'a', vec1_from_json('[1.0, 0.5, 0.0, 0.25]')), ({k2}, 2, 2, 'b', vec1_from_json('[0.75, 0.5, 0.25, 0.125]')), ({k3}, 3, 1, 'a', vec1_from_json('[0.5, 1.0, 0.25, 0.5]'));",
         k1 = fact_key(key_type, 1),
         k2 = fact_key(key_type, 2),
         k3 = fact_key(key_type, 3)
@@ -498,7 +507,7 @@ fn a_created_relationship_vector_index_follows_writes() {
         let exact = |db: &Connection, e: &str, k: i64| -> Vec<(String, f64)> {
             let mut st = db
                 .prepare(
-                    "SELECT id, 1.0 - vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?1)) / 2.0 AS s FROM fact WHERE CASE WHEN json_valid(embedding) THEN json_array_length(embedding) = 4 ELSE 0 END ORDER BY s DESC, id LIMIT ?2",
+                    "SELECT id, 1.0 - vec1_cos_distance(embedding, vec1_from_json(?1)) / 2.0 AS s FROM fact WHERE length(embedding) = 16 ORDER BY s DESC, id LIMIT ?2",
                 )
                 .unwrap();
             st.query_map(rusqlite::params![e, k], |r| {
@@ -539,12 +548,10 @@ fn a_created_relationship_vector_index_follows_writes() {
         };
         same(&got(&db), &exact(&db, e, 20));
         db.execute_batch(&format!(
-            "INSERT INTO fact VALUES ({n}, 1, 1, 'a', '[1.0, 0.5, 0.0, 0.27]'), ({o}, 1, 1, 'a', '[1.0, 0.5, 0.0]'), ({p}, 1, 1, 'a', 'none');
-             UPDATE fact SET embedding = '[-1.0, -0.5, 0.0, -0.25]' WHERE id = {a};
+            "INSERT INTO fact VALUES ({n}, 1, 1, 'a', vec1_from_json('[1.0, 0.5, 0.0, 0.27]'));
+             UPDATE fact SET embedding = vec1_from_json('[-1.0, -0.5, 0.0, -0.25]') WHERE id = {a};
              DELETE FROM fact WHERE id = {b};",
             n = fact_key(key_type, 40),
-            o = fact_key(key_type, 41),
-            p = fact_key(key_type, 42),
             a = fact_key(key_type, 1),
             b = fact_key(key_type, 2)
         ))

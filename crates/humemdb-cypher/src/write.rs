@@ -1477,7 +1477,9 @@ fn entry_rules(
             format!("({t} IN ('true', 'false') AND typeof({c}) = 'integer')"),
             "a boolean",
         ),
-        ValueType::Json | ValueType::Vector => ("a list", is("array", "text"), "a list"),
+        ValueType::Json => ("a list", is("array", "text"), "a list"),
+        // the held value is packed to a blob (`Keep::Vector`), which checks length and finiteness
+        ValueType::Vector => ("a list", format!("({t} = 'array')"), "a list"),
         ValueType::Any => (
             "an integer, a float, or a string (the property has no declared type, so a boolean or a list would read back as another type)",
             [
@@ -1644,8 +1646,10 @@ impl<'a> Writer<'a> {
             }
             let held = held_value(var, i);
             if p.value_type == ValueType::Vector {
-                self.packs
-                    .insert(held.clone(), self.m.vector_dimensions(table, &p.column));
+                self.packs.insert(
+                    held.clone(),
+                    self.m.vector_dimensions(table, &p.column).flatten(),
+                );
             }
             let rules = match self.typer.entry(value) {
                 Some(entry) => {
@@ -2611,8 +2615,10 @@ impl<'a> Writer<'a> {
             };
             let mut assigned = assigned;
             if p.value_type == ValueType::Vector && !opened {
-                self.packs
-                    .insert(held.clone(), self.m.vector_dimensions(&table, &p.column));
+                self.packs.insert(
+                    held.clone(),
+                    self.m.vector_dimensions(&table, &p.column).flatten(),
+                );
             }
             // a null in a column that takes none would fail where Neo4j removes the property
             let required = facts_column.not_null && !fixed && !opened;

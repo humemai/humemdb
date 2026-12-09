@@ -1,5 +1,6 @@
 //! Rough local record for #482: file size, 1,000 inserts through the trigger path, and an exact
-//! SQL ranking, for JSON text and for blobs. Not a published figure.
+//! SQL ranking over blobs. Not a published figure. The JSON text arm of the record ran on the
+//! commit before the hard cut, which stored JSON text.
 use humemdb::{Database, Value};
 use std::time::Instant;
 
@@ -18,7 +19,7 @@ fn vec_of(i: usize, d: usize) -> Vec<f32> {
 fn main() {
     let rows = 3000usize;
     for d in [384usize, 1536] {
-        for blob in [false, true] {
+        for blob in [true] {
             let path = std::env::temp_dir().join(format!("hdb482-{d}-{blob}.db"));
             let _ = std::fs::remove_file(&path);
             let db = Database::open(&path).unwrap();
@@ -62,6 +63,28 @@ fn main() {
             })
             .unwrap();
             let ins = t.elapsed().as_secs_f64() * 1000.0;
+            // the same 1,000 rows again through Cypher, as lists, one transaction
+            let t = Instant::now();
+            db.transaction(|tx| {
+                for i in 0..1000usize {
+                    let l = Value::List(
+                        vec_of(i, d)
+                            .iter()
+                            .map(|f| Value::Real(f64::from(*f)))
+                            .collect(),
+                    );
+                    tx.cypher(
+                        "CREATE (:doc {id: $id, embedding: $v})",
+                        &[("id", ((i + 100_000) as i64).into()), ("v", l)],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            println!(
+                "{d}\tcypher_insert_1000_ms={:.0}",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
             let q = vec_of(99_999, d);
             let qj = format!(
                 "[{}]",

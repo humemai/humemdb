@@ -45,14 +45,14 @@ pub const FTS: &str = "humemdb_fts_doc_text";
 pub const VEC: &str = "humemdb_vec_doc_vec";
 
 const SCHEMA: &str = "
-CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT NOT NULL, embedding TEXT NOT NULL);
+CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT NOT NULL, embedding BLOB NOT NULL);
 CREATE TABLE ledger(seq INTEGER PRIMARY KEY, op TEXT NOT NULL, doc INTEGER NOT NULL);
 CREATE TABLE acct(id INTEGER PRIMARY KEY, balance INTEGER NOT NULL);
 ";
 const CREATE_FULLTEXT: &str =
     "CREATE FULLTEXT INDEX doc_text IF NOT EXISTS FOR (d:doc) ON EACH [d.body]";
 /// The vector column as JSON text, whether it holds a blob or JSON text.
-const CANON: &str = "vec1_to_json(CASE typeof(embedding) WHEN 'blob' THEN embedding ELSE vec1_from_json(embedding) END)";
+const CANON: &str = "vec1_to_json(embedding)";
 
 /// A vector written as JSON text, as the list that Cypher takes.
 fn as_list(text: &str) -> Value {
@@ -393,11 +393,11 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
                     )?;
                     (match s.change {
                         Change::Insert => tx.execute(
-                            "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, ?3)",
+                            "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, vec1_from_json(?3))",
                             &[s.doc.into(), body.into(), embedding.into()],
                         )?,
                         Change::Update => tx.execute(
-                            "UPDATE doc SET body = ?2, embedding = ?3 WHERE id = ?1",
+                            "UPDATE doc SET body = ?2, embedding = vec1_from_json(?3) WHERE id = ?1",
                             &[s.doc.into(), body.into(), embedding.into()],
                         )?,
                         Change::Delete => {
@@ -654,7 +654,7 @@ fn check_with(
     }
 
     // I4: the rows and the balances are exactly those of the commits present
-    // a vector is a blob when Cypher wrote it and JSON text when SQL did: both as one JSON text
+    // the vector column as JSON text
     let docs = q(
         &format!("SELECT id, body, {CANON} FROM doc ORDER BY id"),
         &[],

@@ -188,23 +188,23 @@ def write_fixture():
     (d / "schema.sql").write_text(
         "CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n"
         "CREATE TABLE memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL,\n"
-        "  topic_id INTEGER NOT NULL REFERENCES topic(id), embedding TEXT NOT NULL);\n"
+        "  topic_id INTEGER NOT NULL REFERENCES topic(id), embedding BLOB NOT NULL);\n"
         "-- the indexes that the search procedures read, by the names of the mapping\n"
         "CREATE VIRTUAL TABLE memory_text USING fts5(text, content='memory', content_rowid='id');\n"
         "CREATE VIRTUAL TABLE memory_cjk USING fts5(text, kind, content='memory', content_rowid='id', tokenize='trigram');\n"
         "CREATE VIRTUAL TABLE memory_vec USING vec1(vector);\n")
     rows = [f"INSERT INTO topic VALUES({i}, {lit(n)});" for i, n in TOPICS]
-    rows += [f"INSERT INTO memory VALUES({i}, {lit(t)}, {lit(k)}, {tp}, {lit(json.dumps(e))});" for i, t, k, tp, e in MEMORIES]
+    rows += [f"INSERT INTO memory VALUES({i}, {lit(t)}, {lit(k)}, {tp}, vec1_from_json({lit(json.dumps(e))}));" for i, t, k, tp, e in MEMORIES]
     rows += ["INSERT INTO memory_text(memory_text) VALUES('rebuild');",
              "INSERT INTO memory_cjk(memory_cjk) VALUES('rebuild');",
-             "INSERT INTO memory_vec(rowid, vector) SELECT id, vec1_from_json(embedding) FROM memory;",
+             "INSERT INTO memory_vec(rowid, vector) SELECT id, embedding FROM memory;",
              "INSERT INTO memory_vec(cmd, arg) VALUES('rebuild', '{index:\"flat\", distance:\"cos\"}');"]
     (d / "data.sql").write_text("\n".join(rows) + "\n")
     prop = lambda n, t: {"name": n, "column": n, "type": t}
     mapping = {
         "nodes": [
             {"table": "topic", "labels": ["Topic"], "key": ["id"], "properties": [prop("id", "integer"), prop("name", "string")]},
-            {"table": "memory", "labels": ["Memory"], "key": ["id"], "properties": [prop("id", "integer"), prop("text", "string"), prop("kind", "string"), prop("embedding", "list")]},
+            {"table": "memory", "labels": ["Memory"], "key": ["id"], "properties": [prop("id", "integer"), prop("text", "string"), prop("kind", "string"), prop("embedding", "vector")]},
         ],
         "relationships": [{"type": "ABOUT", "kind": "foreign_key", "table": "memory", "key": ["id"], "from": {"table": "memory", "columns": ["id"]}, "to": {"table": "topic", "columns": ["topic_id"]}, "properties": []}],
         "search": [

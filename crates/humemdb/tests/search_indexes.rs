@@ -53,7 +53,7 @@ impl Fixture {
         };
         db.execute(
             &format!(
-                "CREATE TABLE doc(id {key_type}, slug TEXT UNIQUE, body TEXT, embedding TEXT)"
+                "CREATE TABLE doc(id {key_type}, slug TEXT UNIQUE, body TEXT, embedding BLOB)"
             ),
             &[],
         )
@@ -110,7 +110,7 @@ impl Fixture {
         let (body, embedding, _) = self.version();
         self.db
             .execute(
-                &format!("{verb} INTO doc(id, slug, body, embedding) VALUES (?, ?, ?, ?) {tail}"),
+                &format!("{verb} INTO doc(id, slug, body, embedding) VALUES (?, ?, ?, vec1_from_json(?)) {tail}"),
                 &[self.id(i), slug.into(), body.into(), embedding.into()],
             )
             .unwrap();
@@ -126,7 +126,6 @@ impl Fixture {
             .iter()
             .map(|r| {
                 let v: Vec<f64> = match &r[2] {
-                    Value::Text(e) => serde_json::from_str(e).unwrap(),
                     // a blob of 32-bit floats, rounded as the vectors of the test are
                     Value::Blob(b) => b
                         .as_chunks::<4>()
@@ -248,7 +247,7 @@ const WRITES: &[(&str, Write)] = &[
         let (body, embedding, _) = f.version();
         let id = f.id(2);
         f.db.execute(
-            "UPDATE doc SET body = ?, embedding = ? WHERE id = ?",
+            "UPDATE doc SET body = ?, embedding = vec1_from_json(?) WHERE id = ?",
             &[body.into(), embedding.into(), id],
         )
         .unwrap();
@@ -302,7 +301,7 @@ const WRITES: &[(&str, Write)] = &[
     }),
     ("a write by Cypher", |f| {
         let id = f.id(7);
-        let (body, embedding, vector) = f.version();
+        let (body, _, vector) = f.version();
         // Cypher writes the list, which a vector column stores as a blob; the SQL writes of the
         // other cases keep JSON text, as a file from before the blobs does
         let has_vector =
@@ -316,7 +315,12 @@ const WRITES: &[(&str, Write)] = &[
         let embedding = if has_vector {
             Value::List(vector.iter().map(|x| Value::Real(*x)).collect())
         } else {
-            embedding.into()
+            Value::Blob(
+                vector
+                    .iter()
+                    .flat_map(|x| (*x as f32).to_ne_bytes())
+                    .collect(),
+            )
         };
         f.db.cypher(
             "CREATE (:doc {id: $id, slug: 's7', body: $body, embedding: $embedding})",

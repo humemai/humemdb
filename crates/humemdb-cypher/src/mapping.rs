@@ -904,24 +904,53 @@ impl Mapping {
             .filter(|r| r.kind == "VECTOR" && r.object_type == "table")
         {
             let column = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
-            let node = self.nodes.iter_mut().find(|n| n.table == r.table);
-            if let (Some(column), Some(node)) = (column, node) {
-                for p in node.properties.iter_mut().filter(|p| p.column == column) {
-                    p.value_type = ValueType::Vector;
-                }
+            let Some(column) = column else { continue };
+            let nodes = self
+                .nodes
+                .iter_mut()
+                .filter(|n| n.table == r.table)
+                .flat_map(|n| n.properties.iter_mut());
+            // an index over an edge table covers a property of the relationship
+            let edges = self
+                .relationships
+                .iter_mut()
+                .filter(|e| {
+                    matches!(&e.origin, RelationshipOrigin::Table { table, .. } if *table == r.table)
+                })
+                .flat_map(|e| e.properties.iter_mut());
+            for p in nodes.chain(edges).filter(|p| p.column == column) {
+                p.value_type = ValueType::Vector;
             }
         }
         self.record.extend(rows);
     }
 
-    /// The declared dimensions of the vector index over a column of a table, if it has one.
-    pub fn vector_dimensions(&self, table: &str, column: &str) -> Option<i64> {
+    /// Whether a property of a node table or an edge table, by its column, is a vector.
+    pub fn is_vector(&self, table: &str, column: &str) -> bool {
+        let nodes = self
+            .nodes
+            .iter()
+            .filter(|n| n.table == table)
+            .flat_map(|n| &n.properties);
+        let edges = self
+            .relationships
+            .iter()
+            .filter(
+                |e| matches!(&e.origin, RelationshipOrigin::Table { table: t, .. } if t == table),
+            )
+            .flat_map(|e| &e.properties);
+        nodes
+            .chain(edges)
+            .any(|p| p.column == column && p.value_type == ValueType::Vector)
+    }
+
+    /// The vector index over a column of a table: `None` when there is none, else its declared
+    /// dimensions (`Some(None)` for an index that declares none).
+    pub fn vector_dimensions(&self, table: &str, column: &str) -> Option<Option<i64>> {
         self.record.iter().find_map(|r| {
             let covers = r.kind == "VECTOR" && r.object_type == "table" && r.table == table;
             let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
-            (covers && first.as_deref() == Some(column))
-                .then_some(r.dimensions)
-                .flatten()
+            (covers && first.as_deref() == Some(column)).then_some(r.dimensions)
         })
     }
 

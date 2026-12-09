@@ -412,7 +412,7 @@ impl Renderer {
             }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
-                wheres.push(self.expr(predicate));
+                wheres.push(self.expr(&crate::plan::for_where(predicate)));
                 f
             }
             Plan::Derived { input, alias } => {

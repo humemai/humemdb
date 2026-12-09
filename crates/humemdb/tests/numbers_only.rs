@@ -26,6 +26,10 @@ fn sql(db: &Database, query: &str) -> String {
         .collect()
 }
 
+/// The test of the stored type: one comparison, `v < ''`, true for a number (#432). Not a call of
+/// `typeof()` with a list: that tripled the VM steps of a scan and a top-k sort.
+const GUARD: &str = " < ''";
+
 const ORDER: &str = "MATCH (x:t) RETURN x.id AS id ORDER BY x.n DESC, x.r, x.id";
 const FILTER: &str = "MATCH (x:t) WHERE x.n > 3 AND NOT (x.r < 2.0) RETURN x.id AS id ORDER BY id";
 
@@ -43,9 +47,9 @@ fn a_strict_table_needs_no_test_of_the_stored_type() {
     let plain = database("");
     let strict = database("STRICT");
     for query in [ORDER, FILTER] {
-        assert!(sql(&plain, query).contains("typeof"), "{query}");
+        assert!(sql(&plain, query).contains(GUARD), "{query}");
         assert!(
-            !sql(&strict, query).contains("typeof"),
+            !sql(&strict, query).contains(GUARD),
             "{query}: {}",
             sql(&strict, query)
         );
@@ -58,7 +62,7 @@ fn the_rowid_needs_no_test_of_the_stored_type() {
     let plain = database("");
     let query = "MATCH (x:t) RETURN x.id AS id ORDER BY x.id DESC";
     assert!(
-        !sql(&plain, query).contains("typeof"),
+        !sql(&plain, query).contains(GUARD),
         "{}",
         sql(&plain, query)
     );
@@ -70,9 +74,9 @@ fn a_number_carried_by_with_keeps_the_guard_only_when_it_may_hold_text() {
     let plain = database("");
     let strict = database("STRICT");
     let query = "MATCH (x:t) WITH x.n AS a WHERE a > 3 RETURN a ORDER BY a";
-    assert!(sql(&plain, query).contains("typeof"));
+    assert!(sql(&plain, query).contains(GUARD));
     assert!(
-        !sql(&strict, query).contains("typeof"),
+        !sql(&strict, query).contains(GUARD),
         "{}",
         sql(&strict, query)
     );
@@ -86,4 +90,46 @@ fn a_strict_table_of_text_is_not_a_table_of_numbers() {
         .unwrap();
     let query = "MATCH (x:s) WHERE x.v > 3 RETURN x.id AS id";
     assert_eq!(ids(&db, query), [Value::from(2)].to_vec());
+}
+
+#[test]
+fn the_test_of_the_stored_type_is_one_comparison_not_a_call() {
+    let plain = database("");
+    for query in [ORDER, FILTER] {
+        let text = sql(&plain, query);
+        assert!(!text.contains("typeof"), "{query}: {text}");
+        assert!(!text.contains(" IN ("), "{query}: {text}");
+    }
+    // the guard still does its job on a plain column that holds text (#316)
+    plain
+        .execute_batch("UPDATE t SET n = 'abc' WHERE id = 1")
+        .unwrap();
+    let kept = ids(
+        &plain,
+        "MATCH (x:t) WHERE x.n > 0 RETURN x.id AS id ORDER BY id",
+    );
+    assert!(!kept.contains(&Value::from(1)), "{kept:?}");
+    let order = ids(&plain, "MATCH (x:t) RETURN x.id AS id ORDER BY x.n, x.id");
+    assert_eq!(order[0], Value::from(1), "{order:?}");
+}
+
+#[test]
+fn a_where_tests_the_comparison_then_the_stored_type_without_a_case() {
+    let plain = database("");
+    let query = "MATCH (x:t) WHERE x.n > 3 RETURN x.id AS id ORDER BY id";
+    let text = sql(&plain, query);
+    assert!(!text.contains("CASE"), "{text}");
+    assert!(
+        text.contains("> 3) AND (") && text.contains(GUARD),
+        "{text}"
+    );
+    // under NOT a null and a false differ, so the guard stays a CASE there, and a row that holds
+    // text is in neither the answer of `n > 0` nor the answer of its negation
+    plain
+        .execute_batch("UPDATE t SET n = 'abc' WHERE id = 1")
+        .unwrap();
+    let not = "MATCH (x:t) WHERE NOT (x.n > 3) RETURN x.id AS id ORDER BY id";
+    assert!(sql(&plain, not).contains("CASE"), "{}", sql(&plain, not));
+    assert_eq!(ids(&plain, not), [2].map(Value::from).to_vec());
+    assert_eq!(ids(&plain, query), [3].map(Value::from).to_vec());
 }

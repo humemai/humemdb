@@ -2773,10 +2773,7 @@ impl Planner<'_> {
         let mut guarded = plain;
         for property in props {
             let column = self.value(property)?;
-            let number = SExpr::InValues(
-                Box::new(SExpr::Call(SqlFn::TypeOf, vec![column])),
-                vec![SExpr::Str("integer".into()), SExpr::Str("real".into())],
-            );
+            let number = is_number(column);
             guarded = SExpr::Case {
                 subject: None,
                 branches: vec![(number, guarded)],
@@ -3274,16 +3271,47 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
     }
 }
 
-/// The rank of a value's type in Cypher's order between types, for a sort key whose type is not
-/// known: strings, then numbers, then null. SQLite keeps booleans as integers, lists and maps as
-/// text, so those rank as numbers and strings.
-fn type_rank(e: SExpr) -> SExpr {
-    let rank = |t: &str, r: i64| (SExpr::Str(t.into()), SExpr::Int(r));
-    SExpr::Case {
-        subject: Some(Box::new(SExpr::Call(SqlFn::TypeOf, vec![e]))),
-        branches: vec![rank("text", 0), rank("integer", 1), rank("real", 1)],
-        otherwise: None,
+/// "The value is a number", as one comparison: SQLite orders every number before every text
+/// (and text before blobs), so `v < ''` holds for an integer or a real, is false for text and
+/// blobs, and is null for null. The same answer as `typeof(v) IN ('integer', 'real')` in three
+/// values, for one operator in place of a call and a list (#432).
+fn is_number(v: SExpr) -> SExpr {
+    SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
+}
+
+/// A predicate where only "true" keeps a row (a `WHERE`): `CASE WHEN g THEN p END` is true when
+/// `g` and `p` are both true and null or false otherwise, which `p AND g` is too, so each guard of
+/// a comparison (`is_number`) becomes a second test after the comparison itself. The comparison
+/// comes first and fails for most rows, which skips the guard, and a column that has an index
+/// can be searched by it (#432). Only through `AND` and `OR`: under `NOT`, a null and a false
+/// differ.
+pub(crate) fn for_where(e: &SExpr) -> SExpr {
+    match e {
+        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => {
+            SExpr::Binary(*op, Box::new(for_where(a)), Box::new(for_where(b)))
+        }
+        SExpr::Case {
+            subject: None,
+            branches,
+            otherwise: None,
+        } if branches.len() == 1 => {
+            let (guard, then) = &branches[0];
+            SExpr::Binary(
+                SqlOp::And,
+                Box::new(for_where(then)),
+                Box::new(guard.clone()),
+            )
+        }
+        e => e.clone(),
     }
+}
+
+/// The rank of a value's type in Cypher's order between types, for a sort key whose type is not
+/// known: strings (0), then numbers (1), then null. SQLite keeps booleans as integers, lists and
+/// maps as text, so those rank as numbers and strings. It is `is_number` as a key: false (0) for
+/// text, true (1) for a number, null for null, in place of a `CASE typeof(..)` (#432).
+fn type_rank(e: SExpr) -> SExpr {
+    is_number(e)
 }
 
 /// A value as it goes into a JSON list or map: JSON text marked as JSON, booleans as JSON.

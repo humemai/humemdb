@@ -1,5 +1,7 @@
 # Vector path: vec1, tiervec, or both
 
+Update 2026-12-09: the Rust write path is being ported (humemai/tiervec#418); open decision 2 is closed; see humemai/tiervec#499, #500, #502.
+
 Research note for [#14](https://github.com/humemai/humemdb/issues/14), 2026-11-30. One dataset, one size, one laptop, one run per arm.
 
 ## Recommendation

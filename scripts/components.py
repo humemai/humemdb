@@ -62,7 +62,7 @@ Pins that move together:
 # Components the plans name that are not in the tree yet: (what, first needed, issues).
 PLANNED = {
     "duckdb": ("DuckDB, through the `duckdb` crate behind a feature", "M5, the database layer", "#22"),
-    "tiervec": ("tiervec, through the vector contract", "later", "#24"),
+    "tiervec": ("tiervec, through the vector contract", "later", "see humemai/tiervec#499, #500 and #479"),
     "pyo3": ("the Python glue: the binding crate (`pyo3`) and its build tool", "M2 bindings", "#51"),
 }
 

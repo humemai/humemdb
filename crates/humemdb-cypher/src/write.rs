@@ -2620,7 +2620,19 @@ impl<'a> Writer<'a> {
             let mut assigned = assigned;
             if p.value_type == ValueType::Vector && !opened {
                 if let Some(fix) = self.m.legacy_vector_index(&table, &p.column) {
-                    return Err(self.refuse(op.span, fix));
+                    // a map may leave the key out: refuse only when a row takes the vector
+                    if matches!(value, NewValue::Entry(..)) {
+                        item.values.push(check_step(refusal(
+                            self.feature,
+                            &fix,
+                            &format!(
+                                "FROM {HELD_SQL} AS h WHERE {has_target} AND {}",
+                                assigned.named
+                            ),
+                        )));
+                    } else {
+                        return Err(self.refuse(op.span, fix));
+                    }
                 }
                 self.packs.insert(
                     held.clone(),

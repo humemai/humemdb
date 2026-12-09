@@ -795,20 +795,23 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 columns[0], n.table
             ))
         )));
-        // so would a blob of the wrong length: the backfill skips it and a search omits it
-        let (bytes, wrong) = dimensions.map_or(
-            (
-                "a multiple of 4 bytes".to_owned(),
-                format!("length({c}) % 4 <> 0 OR length({c}) = 0"),
-            ),
-            |d| {
+        // so would a blob of the wrong length: the backfill skips it and a search omits it.
+        // An index that exists is left as it is (IF NOT EXISTS), whatever dimensions this one names.
+        let exists = mapping.record.iter().any(|r| r.name == name);
+        if !exists {
+            let (bytes, wrong) = dimensions.map_or(
                 (
-                    format!("{} bytes ({d} floats)", d * 4),
-                    format!("length({c}) <> {}", d * 4),
-                )
-            },
-        );
-        steps.push(check(format!(
+                    "a multiple of 4 bytes".to_owned(),
+                    format!("length({c}) % 4 <> 0 OR length({c}) = 0"),
+                ),
+                |d| {
+                    (
+                        format!("{} bytes ({d} floats)", d * 4),
+                        format!("length({c}) <> {}", d * 4),
+                    )
+                },
+            );
+            steps.push(check(format!(
             "SELECT {} AS code, {} AS message FROM {t} WHERE typeof({c}) = 'blob' AND ({wrong}) LIMIT 1",
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
             literal(&format!(
@@ -816,6 +819,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 columns[0], n.table
             ))
         )));
+        }
     }
     steps.push(exec(RECORD_DDL.to_owned()));
     steps.extend(create.iter().cloned().map(exec));

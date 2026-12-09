@@ -157,6 +157,9 @@ pub struct Var {
     pub kind: VarKind,
     /// Not written in the query (an anonymous node, or the ends of a relationship).
     pub hidden: bool,
+    /// A vector column projected unchanged (`WITH d.embedding AS e`): it reads as floats, as
+    /// the property does.
+    pub vector: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -471,53 +474,57 @@ impl Bound {
     /// Whether the property `name` of `v` is read from a column that cannot hold text, in every
     /// table the variable may stand for (`Mapping::numbers_only`).
     pub fn holds_only_numbers(&self, m: &Mapping, v: VarId, name: &str) -> bool {
-        self.every_column(m, v, name, |table, column| m.numbers_only(table, column))
+        every_column(&self.vars, m, v, name, |table, column| {
+            m.numbers_only(table, column)
+        })
     }
 
     /// Whether the property `name` of `v` is a vector column in every table the variable may
     /// stand for (`Mapping::is_vector`).
     pub fn holds_vector(&self, m: &Mapping, v: VarId, name: &str) -> bool {
-        self.every_column(m, v, name, |table, column| m.is_vector(table, column))
+        every_column(&self.vars, m, v, name, |table, column| {
+            m.is_vector(table, column)
+        })
     }
+}
 
-    /// Whether `test` holds for the column of the property `name` in every table the variable
-    /// may stand for, and there is at least one.
-    fn every_column(
-        &self,
-        m: &Mapping,
-        v: VarId,
-        name: &str,
-        test: impl Fn(&str, &str) -> bool,
-    ) -> bool {
-        let found: Vec<bool> = match &self.vars[v].kind {
-            VarKind::Node { labels } => labels
-                .iter()
-                .flat_map(|&i| {
-                    let n = &m.nodes[i];
-                    n.properties
-                        .iter()
-                        .filter(|p| p.name == name)
-                        .map(|p| test(&n.table, &p.column))
-                })
-                .collect(),
-            VarKind::Relationship { sources, .. } => sources
-                .iter()
-                .flat_map(|&i| {
-                    let r = &m.relationships[i];
-                    let table = match &r.origin {
-                        crate::mapping::RelationshipOrigin::Table { table, .. }
-                        | crate::mapping::RelationshipOrigin::ForeignKey { table } => table,
-                    };
-                    r.properties
-                        .iter()
-                        .filter(|p| p.name == name)
-                        .map(|p| test(table, &p.column))
-                })
-                .collect(),
-            VarKind::Value(_) => Vec::new(),
-        };
-        !found.is_empty() && found.iter().all(|&b| b)
-    }
+/// Whether `test` holds for the column of the property `name` in every table the variable
+/// may stand for, and there is at least one.
+fn every_column(
+    vars: &[Var],
+    m: &Mapping,
+    v: VarId,
+    name: &str,
+    test: impl Fn(&str, &str) -> bool,
+) -> bool {
+    let found: Vec<bool> = match &vars[v].kind {
+        VarKind::Node { labels } => labels
+            .iter()
+            .flat_map(|&i| {
+                let n = &m.nodes[i];
+                n.properties
+                    .iter()
+                    .filter(|p| p.name == name)
+                    .map(|p| test(&n.table, &p.column))
+            })
+            .collect(),
+        VarKind::Relationship { sources, .. } => sources
+            .iter()
+            .flat_map(|&i| {
+                let r = &m.relationships[i];
+                let table = match &r.origin {
+                    crate::mapping::RelationshipOrigin::Table { table, .. }
+                    | crate::mapping::RelationshipOrigin::ForeignKey { table } => table,
+                };
+                r.properties
+                    .iter()
+                    .filter(|p| p.name == name)
+                    .map(|p| test(table, &p.column))
+            })
+            .collect(),
+        VarKind::Value(_) => Vec::new(),
+    };
+    !found.is_empty() && found.iter().all(|&b| b)
 }
 
 /// Whether a node variable may stand for a table with a `DYNAMIC PROPERTIES` column.
@@ -1893,6 +1900,7 @@ impl Resolver<'_> {
             name: name.to_string(),
             kind,
             hidden,
+            vector: false,
         });
         self.vars.len() - 1
     }
@@ -2712,6 +2720,7 @@ impl Resolver<'_> {
         for (expr, name) in written {
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
+            self.vars[var].vector = self.carries_vector(&expr);
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
@@ -2848,6 +2857,7 @@ impl Resolver<'_> {
                         if !self.scope.contains_key(name) && !self.vars[v].hidden {
                             let kind = self.carry(&Expr::Var(v));
                             let h = self.push(name, kind, true);
+                            self.vars[h].vector = self.vars[v].vector;
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
                         }
@@ -2929,6 +2939,17 @@ impl Resolver<'_> {
             ),
             span,
         )
+    }
+
+    /// Whether a projected expression is a vector column, or a variable that holds one.
+    fn carries_vector(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Prop(v, name) => every_column(&self.vars, self.m, *v, name, |table, column| {
+                self.m.is_vector(table, column)
+            }),
+            Expr::Var(v) => self.vars[*v].vector,
+            _ => false,
+        }
     }
 
     fn copy(&mut self, v: VarId) -> VarId {

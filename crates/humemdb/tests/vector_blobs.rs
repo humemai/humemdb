@@ -366,13 +366,13 @@ fn make_legacy(db: &Database) {
          DROP TRIGGER humemdb_vec_doc_embedding_update;
          CREATE TRIGGER humemdb_vec_doc_embedding_insert AFTER INSERT ON doc BEGIN
            INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
-           SELECT new.id, vec1_from_json(new.embedding) WHERE json_valid(new.embedding); END;
+           SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
          CREATE TRIGGER humemdb_vec_doc_embedding_delete AFTER DELETE ON doc BEGIN
            DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id; END;
          CREATE TRIGGER humemdb_vec_doc_embedding_update AFTER UPDATE OF id, embedding ON doc BEGIN
            DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id;
            INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
-           SELECT new.id, vec1_from_json(new.embedding) WHERE json_valid(new.embedding); END;
+           SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
          UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
            WHERE type = 'trigger';",
     )
@@ -461,4 +461,95 @@ fn a_vector_equals_a_list_after_a_projection() {
     ] {
         assert_eq!(count(query), vec![vec![Value::Boolean(want)]], "{query}");
     }
+}
+
+#[test]
+fn an_ordinary_list_keeps_its_precision() {
+    let db = db();
+    let rows = db
+        .cypher("RETURN [16777216] = [16777217] AS r", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(rows, vec![vec![Value::Boolean(false)]]);
+}
+
+#[test]
+fn a_projected_vector_equals_a_json_list_property() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB, tags TEXT);
+         INSERT INTO doc VALUES (1, vec1_from_json('[1,0,0]'), '[1,0,0]');",
+    )
+    .unwrap();
+    db.cypher(INDEX, &[]).unwrap();
+    for query in [
+        "MATCH (d:doc) RETURN d.embedding = d.tags AS r",
+        "MATCH (d:doc) WITH d.embedding AS e, d RETURN e = d.tags AS r",
+    ] {
+        let rows = db.cypher(query, &[]).unwrap().to_values();
+        assert_eq!(rows, vec![vec![Value::Boolean(true)]], "{query}");
+    }
+}
+
+#[test]
+fn a_current_index_with_json_valid_in_its_name_is_not_legacy() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.cypher(
+        &INDEX.replace("doc_embedding", "doc_json_valid_embedding"),
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
+        .unwrap();
+}
+
+#[test]
+fn a_repeated_if_not_exists_with_other_dimensions_leaves_the_index_alone() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    db.cypher(&INDEX.replace("dimensions`: 3", "dimensions`: 8"), &[])
+        .unwrap();
+    assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
+}
+
+#[test]
+fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    db.cypher(
+        "MATCH (d:doc {id: 1}) SET d += $p",
+        &[(
+            "p",
+            Value::Map([("title".to_owned(), Value::from("b"))].into()),
+        )],
+    )
+    .unwrap();
+    let title = db.query("SELECT title FROM doc", &[]).unwrap().to_values();
+    assert_eq!(title, vec![vec![Value::from("b")]]);
+    let error = db
+        .cypher(
+            "MATCH (d:doc {id: 1}) SET d += $p",
+            &[(
+                "p",
+                Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into()),
+            )],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("DROP INDEX doc_embedding"), "{error}");
 }

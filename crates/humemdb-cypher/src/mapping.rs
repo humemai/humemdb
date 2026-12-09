@@ -962,7 +962,7 @@ impl Mapping {
             let old = r.kind == "VECTOR"
                 && r.object_type == "trigger"
                 && r.table == table
-                && r.sql.contains("json_valid");
+                && r.sql.contains("CASE WHEN json_valid(");
             let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
             (old && first.as_deref() == Some(column)).then(|| {
                 format!(

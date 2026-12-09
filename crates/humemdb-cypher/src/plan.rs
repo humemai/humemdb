@@ -105,6 +105,21 @@ pub struct KeyTable {
     pub column: String,
 }
 
+/// The table a search index ranks: a node table (an index of `mapping.nodes`) or an edge table
+/// (an index of `mapping.relationships`), whose rows are relationships.
+#[derive(Debug, Clone, Copy)]
+enum Ranked {
+    Node(usize),
+    Edge(usize),
+}
+
+fn ranked(mapping: &Mapping, index: &SearchIndex) -> Ranked {
+    match mapping.node_of(&index.table) {
+        Some(label) => Ranked::Node(label),
+        None => Ranked::Edge(mapping.edge_of(&index.table).unwrap_or(usize::MAX)),
+    }
+}
+
 /// One search over an FTS5 or `vec1` table.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SearchPlan {
@@ -682,9 +697,7 @@ pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Opti
         return Ok(None);
     };
     let mut p = Planner::new(text, bound, mapping);
-    let label = mapping
-        .node_of(&mapping.search[s.index].table)
-        .unwrap_or(usize::MAX);
+    let label = ranked(mapping, &mapping.search[s.index]);
     let filter = s.prefilter.as_ref().expect("a filtered search");
     let selection = p.selection(s, label, filter)?;
     Ok(Some(Probe {
@@ -1452,26 +1465,52 @@ impl Planner<'_> {
         Ok(rel)
     }
 
-    fn key_table(&self, idx: &SearchIndex, label: usize) -> Option<KeyTable> {
-        let n = self.m.nodes.get(label)?;
+    /// The table a search index ranks, and its one key column: a node table, or an edge table.
+    fn ranked_key(&self, ranked: Ranked) -> (String, String) {
+        match ranked {
+            Ranked::Node(label) => {
+                let n = &self.m.nodes[label];
+                (n.table.clone(), n.key[0].clone())
+            }
+            Ranked::Edge(source) => match &self.m.relationships[source].origin {
+                RelationshipOrigin::Table { table, key } => (table.clone(), key[0].clone()),
+                RelationshipOrigin::ForeignKey { .. } => unreachable!("an edge table has a key"),
+            },
+        }
+    }
+
+    /// The layout of a variable over a row of the table a search index ranks.
+    fn ranked_layout(&self, v: VarId, alias: &str, ranked: Ranked) -> Layout {
+        match ranked {
+            Ranked::Node(label) => self.node_layout(v, alias, label),
+            Ranked::Edge(source) => {
+                let (table, key) = self.ranked_key(ranked);
+                let own = self.read(&table, alias, &key);
+                self.rel_layout(v, &(source, alias.to_owned(), vec![own], v, v))
+            }
+        }
+    }
+
+    fn key_table(&self, idx: &SearchIndex, ranked: Ranked) -> Option<KeyTable> {
+        let (node, column) = self.ranked_key(ranked);
         idx.key_table.as_ref().map(|table| KeyTable {
             table: table.clone(),
-            node: n.table.clone(),
-            column: n.key[0].clone(),
+            node,
+            column,
         })
     }
 
     /// The filter inside a `SEARCH` subclause, planned over its own alias of the node table.
-    fn selection(&mut self, s: &Search, label: usize, filter: &Expr) -> Result<Selection, Error> {
-        let n = &self.m.nodes[label];
+    fn selection(&mut self, s: &Search, ranked: Ranked, filter: &Expr) -> Result<Selection, Error> {
+        let (table, key) = self.ranked_key(ranked);
         let alias = self.name("f");
-        let lay = self.node_layout(s.node, &alias, label);
+        let lay = self.ranked_layout(s.node, &alias, ranked);
         self.cols.insert(s.node, lay);
         let filter = self.value(filter)?;
         Ok(Selection {
-            node: n.table.clone(),
+            node: table,
             alias,
-            key: n.key[0].clone(),
+            key,
             column: self.m.search[s.index].columns[0].clone(),
             filter,
             method: self.search_method,
@@ -1482,7 +1521,7 @@ impl Planner<'_> {
     /// read no variable, so the search runs once).
     fn search_clause(&mut self, rel: Plan, s: &Search) -> Result<Plan, Error> {
         let idx = &self.m.search[s.index];
-        let label = self.m.node_of(&idx.table).unwrap_or(usize::MAX);
+        let label = ranked(self.m, idx);
         let search = match idx.kind {
             SearchKind::FullText => SearchPlan::FullText {
                 table: idx.search_table.clone(),
@@ -1508,17 +1547,17 @@ impl Planner<'_> {
             },
         };
         let (q, t) = (self.name("q"), self.name("t"));
-        let n = &self.m.nodes[label];
+        let (table, key) = self.ranked_key(label);
         let joined = Plan::Expand {
             input: Box::new(Plan::Search {
                 search,
                 alias: q.clone(),
             }),
-            table: n.table.clone(),
+            table,
             alias: t.clone(),
-            on: eq(col(&t, &n.key[0]), col(&q, "key")),
+            on: eq(col(&t, &key), col(&q, "key")),
         };
-        let lay = self.node_layout(s.node, &t, label);
+        let lay = self.ranked_layout(s.node, &t, label);
         self.cols.insert(s.node, lay);
         self.cols.insert(s.score, Layout::value(col(&q, "score")));
         let rel = if matches!(rel, Plan::Unit) {

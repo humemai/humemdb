@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchKind, ValueType};
+use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::{Error, Semantic};
@@ -842,10 +842,10 @@ const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, a
 const TEMPORAL_FIX: &str = "pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text";
 const VECTOR_FIX: &str = "only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
-const RELATIONSHIP_SEARCH_FIX: &str = "relationship search is not built yet: search the node table with db.index.fulltext.queryNodes or db.index.vector.queryNodes";
+const RELATIONSHIP_SEARCH_FIX: &str = "db.index.fulltext.queryRelationships is not built yet: search the node table with db.index.fulltext.queryNodes, or a relationship vector index with db.index.vector.queryRelationships";
 const INDEX_NAME_FIX: &str = "write the index name as a string literal, as in db.index.vector.queryNodes('memory_embedding', $k, $vector); the mapping's search list names the indexes";
 const CORRELATED_FIX: &str = "pass the query, the number of results, and the vector as parameters or literals; a search that reads a variable of an earlier clause is not built yet";
-const SEARCH_SHAPE_FIX: &str = "write a MATCH of one node pattern with one label and no properties, then the subclause for the same variable: MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector LIMIT k); a search over a pattern with more in it is not built";
+const SEARCH_SHAPE_FIX: &str = "write a MATCH of one node pattern with one label and no properties, or of one relationship between two bare nodes, then the subclause for the same variable: MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector LIMIT k), or MATCH ()-[r:TYPE]-() SEARCH r IN (...); a search over a pattern with more in it is not built";
 const SEARCH_FULLTEXT_FIX: &str =
     "only the vector form is built: use CALL db.index.fulltext.queryNodes for a full-text search";
 const SEARCH_SKIP_FIX: &str =
@@ -1914,6 +1914,31 @@ impl Resolver<'_> {
         out.unwrap_or_default()
     }
 
+    /// Whether a search index ranks the rows of an edge table: relationships, not nodes.
+    fn ranks_relationships(&self, index: &SearchIndex) -> bool {
+        self.m.node_of(&index.table).is_none() && self.m.edge_of(&index.table).is_some()
+    }
+
+    /// What a search index yields: the node variable of its table, or the relationship
+    /// variable of its edge table.
+    fn ranked(&self, index: usize) -> VarKind {
+        let table = &self.m.search[index].table;
+        match self
+            .m
+            .edge_of(table)
+            .filter(|_| self.m.node_of(table).is_none())
+        {
+            Some(source) => VarKind::Relationship {
+                sources: vec![source],
+                start: None,
+                end: None,
+            },
+            None => VarKind::Node {
+                labels: vec![self.m.node_of(table).unwrap_or(usize::MAX)],
+            },
+        }
+    }
+
     fn node_index(&self, table: &str) -> usize {
         self.m.node_of(table).unwrap_or(usize::MAX)
     }
@@ -1933,7 +1958,8 @@ impl Resolver<'_> {
     fn call_clause(&mut self, c: &ast::Call) -> Result<Clause, Error> {
         let p = c.procedure.text.as_str();
         let fulltext = p == "db.index.fulltext.queryNodes";
-        if !fulltext && p != "db.index.vector.queryNodes" {
+        let rel = p == "db.index.vector.queryRelationships";
+        if !fulltext && !rel && p != "db.index.vector.queryNodes" {
             return Err(self.refuse(
                 "read.call.search",
                 c.procedure.span,
@@ -1958,11 +1984,9 @@ impl Resolver<'_> {
             return Err(self.refuse("read.call.search", c.arguments[0].span, INDEX_NAME_FIX));
         };
         let kind_ok = |k: SearchKind| matches!(k, SearchKind::FullText) == fulltext;
-        let Some(index) = self
-            .m
-            .search_index(name)
-            .filter(|&i| kind_ok(self.m.search[i].kind))
-        else {
+        let Some(index) = self.m.search_index(name).filter(|&i| {
+            kind_ok(self.m.search[i].kind) && self.ranks_relationships(&self.m.search[i]) == rel
+        }) else {
             // Neo4j's two procedures raise different errors for a missing index
             let (code, message) = if fulltext {
                 (
@@ -2017,17 +2041,13 @@ impl Resolver<'_> {
                 c.span,
             ));
         }
-        let table = self
-            .m
-            .node_of(&self.m.search[index].table)
-            .unwrap_or(usize::MAX);
+        let ranked = self.ranked(index);
         let mut node = None;
         let mut score = None;
         for (field, v) in &c.yields {
             let kind = match field.text.as_str() {
-                "node" if node.is_none() => VarKind::Node {
-                    labels: vec![table],
-                },
+                "node" if node.is_none() && !rel => ranked.clone(),
+                "relationship" if node.is_none() && rel => ranked.clone(),
                 "score" if score.is_none() => VarKind::Value(Type::Float),
                 other => {
                     return Err(self.semantic(
@@ -2046,7 +2066,7 @@ impl Resolver<'_> {
             }
             let id = self.push(&v.text, kind, false);
             self.scope.insert(v.text.clone(), id);
-            if field.text == "node" {
+            if field.text != "score" {
                 node = Some(id);
             } else {
                 score = Some(id);
@@ -2054,13 +2074,7 @@ impl Resolver<'_> {
         }
         let node = match node {
             Some(n) => n,
-            None => self.push(
-                " node",
-                VarKind::Node {
-                    labels: vec![table],
-                },
-                true,
-            ),
+            None => self.push(" node", ranked, true),
         };
         let score = match score {
             Some(s) => s,
@@ -2099,11 +2113,24 @@ impl Resolver<'_> {
             return Err(refuse(self, s.span, SEARCH_SHAPE_FIX));
         };
         let start = &pattern.start;
-        if !pattern.steps.is_empty()
-            || start.properties.is_some()
-            || start.labels.len() != 1
-            || start.variable.as_ref().map(|v| &v.text) != Some(&s.variable.text)
-        {
+        // one node with one label, or one relationship between two bare nodes
+        let bare = |n: &ast::NodePattern| {
+            n.variable.is_none() && n.labels.is_empty() && n.properties.is_none()
+        };
+        let shape = match pattern.steps.as_slice() {
+            [] => {
+                start.properties.is_none()
+                    && start.labels.len() == 1
+                    && start.variable.as_ref().map(|v| &v.text) == Some(&s.variable.text)
+            }
+            [(rp, end)] => {
+                bare(start)
+                    && bare(end)
+                    && rp.variable.as_ref().map(|v| &v.text) == Some(&s.variable.text)
+            }
+            _ => false,
+        };
+        if !shape {
             return Err(refuse(self, pattern.span, SEARCH_SHAPE_FIX));
         }
         if !s.vector {
@@ -2120,11 +2147,10 @@ impl Resolver<'_> {
                 return Err(self.refuse("read.call.search", e.span, CORRELATED_FIX));
             }
         }
-        let Some(index) = self
-            .m
-            .search_index(&name.text)
-            .filter(|&i| matches!(self.m.search[i].kind, SearchKind::Vector(_)))
-        else {
+        let Some(index) = self.m.search_index(&name.text).filter(|&i| {
+            matches!(self.m.search[i].kind, SearchKind::Vector(_))
+                && self.ranks_relationships(&self.m.search[i]) == !pattern.steps.is_empty()
+        }) else {
             return Err(self.semantic(
                 "IndexNotFound",
                 format!(
@@ -2134,19 +2160,46 @@ impl Resolver<'_> {
                 name.span,
             ));
         };
-        let table = self
-            .m
-            .node_of(&self.m.search[index].table)
-            .unwrap_or(usize::MAX);
-        let (paths, _) = self.bind_paths(&mc.patterns, false)?;
-        let node = paths[0].start;
-        let labels = match &self.vars[node].kind {
-            VarKind::Node { labels } => labels.clone(),
-            _ => Vec::new(),
+        let ranked = self.ranked(index);
+        let node = if self.ranks_relationships(&self.m.search[index]) {
+            // `()-[r:TYPE]-()`: the relationship stands alone, with no ends bound
+            let [(rp, _)] = pattern.steps.as_slice() else {
+                return Err(refuse(self, pattern.span, SEARCH_SHAPE_FIX));
+            };
+            let VarKind::Relationship { sources, .. } = &ranked else {
+                unreachable!("an index of an edge table ranks a relationship")
+            };
+            let wanted = &self.m.relationships[sources[0]].rel_type;
+            if rp.variable.as_ref().map(|v| &v.text) != Some(&s.variable.text)
+                || rp.properties.is_some()
+                || rp.length.is_some()
+                || rp.types.len() != 1
+                || rp.types[0].text != *wanted
+            {
+                return Err(self.refuse_with(
+                    "read.search_clause",
+                    rp.span,
+                    format!("write the relationship as [r:{wanted}], the type of the edge table that the index covers, with no length and no properties"),
+                ));
+            }
+            if self.scope.contains_key(&s.variable.text) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Variable `{}` already declared", s.variable.text),
+                    s.variable.span,
+                ));
+            }
+            let id = self.push(&s.variable.text, ranked, false);
+            self.scope.insert(s.variable.text.clone(), id);
+            id
+        } else {
+            let (paths, _) = self.bind_paths(&mc.patterns, false)?;
+            let node = paths[0].start;
+            if self.vars[node].kind != ranked {
+                return Err(refuse(self, start.span, SEARCH_LABEL_FIX));
+            }
+            node
         };
-        if labels != [table] {
-            return Err(refuse(self, start.span, SEARCH_LABEL_FIX));
-        }
         let query = self.expr(&s.query, false)?;
         let limit = self.expr(&s.limit, false)?;
         // the filter of the search reads the node, and nothing else of the statement

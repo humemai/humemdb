@@ -20,8 +20,8 @@
 //! record, through [`Mapping::record`], to drop exactly those objects.
 
 use crate::mapping::{
-    Collation, Mapping, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin, SearchIndex,
-    SearchKind, Similarity, ValueType, json_strings,
+    Collation, Mapping, Property, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin,
+    SearchIndex, SearchKind, Similarity, ValueType, json_strings,
 };
 use crate::render::{Dialect, quote};
 use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget, SchemaValue};
@@ -336,23 +336,107 @@ const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to
      `vector.similarity_function` ('cosine' or 'euclidean'), and ignores the vector.hnsw and \
      vector.quantization settings; send the command without the other options";
 
+/// The table a search index ranks: a node table, or the edge table of a relationship type, whose
+/// rows are relationships. Both have a key of one column and properties, which is all the
+/// index reads of them.
+struct Indexed<'a> {
+    table: &'a str,
+    key: &'a [String],
+    properties: &'a [Property],
+}
+
+fn indexed<'a>(
+    query: &str,
+    s: &Schema,
+    name: &Name,
+    mapping: &'a Mapping,
+) -> Result<Indexed<'a>, Error> {
+    let relationship = matches!(s.target, SchemaTarget::RelationshipType(_));
+    let found = if relationship {
+        let sources: Vec<_> = mapping
+            .relationships
+            .iter()
+            .filter(|r| r.rel_type == name.text)
+            .collect();
+        match sources.as_slice() {
+            [] => Err(
+                "no table of the mapping carries this relationship type; map a table to it first",
+            ),
+            [one] => match &one.origin {
+                RelationshipOrigin::Table { table, .. }
+                    if mapping.relationships.iter().any(|r| {
+                        r.rel_type != name.text
+                            && matches!(&r.origin, RelationshipOrigin::Table { table: t, .. } if t == table)
+                    }) =>
+                {
+                    Err(
+                        "this relationship type shares its table with another type, and a search \
+                         index ranks the rows of one table as one type; give the type a table of \
+                         its own",
+                    )
+                }
+                RelationshipOrigin::Table { table, key } => Ok(Indexed {
+                    table,
+                    key,
+                    properties: &one.properties,
+                }),
+                RelationshipOrigin::ForeignKey { .. } => Err(
+                    "this relationship is a foreign key of a node table, which has no table of \
+                     its own and holds no properties; give the relationship an edge table with \
+                     the vector as a column, and index that",
+                ),
+            },
+            _ => Err(
+                "the relationship type is on several tables, and a search index ranks the rows \
+                 of one table; give the relationships to search a type of their own",
+            ),
+        }
+    } else {
+        let sources: Vec<usize> = mapping.sources_of(&name.text).collect();
+        match sources.as_slice() {
+            [] => Err("no table of the mapping carries this label; map a table to it first"),
+            [one] => {
+                let n = &mapping.nodes[*one];
+                Ok(Indexed {
+                    table: &n.table,
+                    key: &n.key,
+                    properties: &n.properties,
+                })
+            }
+            _ => Err(
+                "the label is on several tables, and a search index ranks the rows of one table; \
+                 give the rows to search a label of their own",
+            ),
+        }
+    };
+    let n = found.map_err(|fix| refuse(query, SEARCH_ROW, name.span, fix))?;
+    if n.key.len() != 1 {
+        return Err(refuse(
+            query,
+            SEARCH_ROW,
+            name.span,
+            "a search index needs a table whose key is one column, not several; a table with a \
+             composite key has no single value to give the FTS5 or vec1 table as its row",
+        ));
+    }
+    Ok(n)
+}
+
 /// `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX`: the FTS5 or `vec1` table, filled once, the
 /// three triggers that keep it in sync with the mapped table, and the record of all four.
 fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error> {
     let fulltext = s.kind == SchemaKind::FullText;
-    let label = match &s.target {
-        SchemaTarget::Label(l) => l,
-        SchemaTarget::RelationshipType(t) => {
-            return Err(refuse(
-                query,
-                SEARCH_ROW,
-                t.span,
-                "a full-text or vector index on a relationship type is not built, since \
-                 db.index.fulltext.queryRelationships and db.index.vector.queryRelationships are \
-                 not (#119); index a node label",
-            ));
-        }
-    };
+    let (SchemaTarget::Label(label) | SchemaTarget::RelationshipType(label)) = &s.target;
+    if fulltext && matches!(s.target, SchemaTarget::RelationshipType(_)) {
+        return Err(refuse(
+            query,
+            SEARCH_ROW,
+            label.span,
+            "a full-text index on a relationship type is not built, since \
+             db.index.fulltext.queryRelationships is not (#119); index a node label, or make a \
+             vector index on the relationship type",
+        ));
+    }
     let mut similarity = Similarity::Cosine;
     let mut dimensions = None;
     let mut tokenizer = "unicode61";
@@ -393,36 +477,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             return Err(refuse(query, SEARCH_ROW, k.span, fix));
         }
     }
-    let sources: Vec<usize> = mapping.sources_of(&label.text).collect();
-    let n = match sources.as_slice() {
-        [] => {
-            return Err(refuse(
-                query,
-                SEARCH_ROW,
-                label.span,
-                "no table of the mapping carries this label; map a table to it first",
-            ));
-        }
-        [one] => &mapping.nodes[*one],
-        _ => {
-            return Err(refuse(
-                query,
-                SEARCH_ROW,
-                label.span,
-                "the label is on several tables, and a search index ranks the rows of one table; \
-                 give the rows to search a label of their own",
-            ));
-        }
-    };
-    if n.key.len() != 1 {
-        return Err(refuse(
-            query,
-            SEARCH_ROW,
-            label.span,
-            "a search index needs a node table whose key is one column, not several; a table with \
-             a composite key has no single value to give the FTS5 or vec1 table as its row",
-        ));
-    }
+    let n = indexed(query, s, label, mapping)?;
     // an integer key is the rowid of the FTS5 or vec1 table; any other key goes through a key
     // table, which gives each key an integer of its own (rid)
     // (a key that the mapping does not expose as a property has no type to read: it is taken as
@@ -461,7 +516,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         }
     }
     let kind = if fulltext { "FULLTEXT" } else { "VECTOR" };
-    let name = index_name(s.name.as_ref(), s.kind, &n.table, &columns, false);
+    let name = index_name(s.name.as_ref(), s.kind, n.table, &columns, false);
     let search_table = format!("{}{name}", if fulltext { FTS_PREFIX } else { VEC_PREFIX });
     let key_table = format!("{KEY_PREFIX}{name}");
     let index = SearchIndex {
@@ -471,7 +526,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         } else {
             SearchKind::Vector(similarity)
         },
-        table: n.table.clone(),
+        table: n.table.to_owned(),
         search_table: search_table.clone(),
         key_table: (!direct).then(|| key_table.clone()),
         columns: if fulltext {
@@ -480,7 +535,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             vec![VECTOR_COLUMN.to_owned()]
         },
     };
-    let (t, key, st) = (quote(&n.table), quote(&n.key[0]), quote(&search_table));
+    let (t, key, st) = (quote(n.table), quote(&n.key[0]), quote(&search_table));
     let kt = quote(&key_table);
     let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
     let mut watched = vec![key.clone()];
@@ -511,7 +566,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     if !direct {
         // the key column has the collation of the node key, so that two keys the table takes as
         // one are one here too (a NULL key is not searchable: it has no value to map)
-        let collate = match mapping.collation(&n.table, &n.key[0]) {
+        let collate = match mapping.collation(n.table, &n.key[0]) {
             Collation::Binary | Collation::Unknown => String::new(),
             Collation::NoCase => " COLLATE NOCASE".to_owned(),
             Collation::RTrim => " COLLATE RTRIM".to_owned(),
@@ -531,7 +586,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         let content = if direct {
             format!(
                 ", content={}, content_rowid={}",
-                literal(&n.table),
+                literal(n.table),
                 literal(&n.key[0])
             )
         } else {
@@ -688,7 +743,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         name: &name,
         kind,
         entity: &label.text,
-        table: &n.table,
+        table: n.table,
         columns: &columns,
         similarity: (!fulltext).then_some(sim),
         dimensions,

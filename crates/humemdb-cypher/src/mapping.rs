@@ -392,15 +392,15 @@ pub enum Similarity {
     Euclidean,
 }
 
-/// A search index over one node table: the FTS5 or `vec1` table that holds it, whose `rowid`
-/// is the node table's single integer key column, or, for another key, the `rid` of a key
+/// A search index over one node table or edge table: the FTS5 or `vec1` table that holds it, whose `rowid`
+/// is the table's single integer key column, or, for another key, the `rid` of a key
 /// table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchIndex {
     /// The index name in the statements (`db.index.vector.queryNodes('name', ...)`).
     pub name: String,
     pub kind: SearchKind,
-    /// The node table whose rows the index ranks; its key is one column.
+    /// The node table or edge table whose rows the index ranks; its key is one column.
     pub table: String,
     /// The FTS5 or `vec1` virtual table.
     pub search_table: String,
@@ -838,19 +838,24 @@ impl Mapping {
                 }
             }
         }
-        // a search index ranks one node table by its one key column; its own table is virtual
-        // and need not be in the catalog
+        // a search index ranks one node table or edge table by its one key column; its own
+        // table is virtual and need not be in the catalog
         for s in &self.search {
-            let n = self
-                .nodes
-                .iter()
-                .find(|n| n.table == s.table)
-                .ok_or_else(|| MappingError::UnknownTable(s.table.clone()))?;
+            let key = match (self.node_of(&s.table), self.edge_of(&s.table)) {
+                (Some(n), _) => &self.nodes[n].key,
+                (None, Some(r)) => match &self.relationships[r].origin {
+                    RelationshipOrigin::Table { key, .. } => key,
+                    RelationshipOrigin::ForeignKey { .. } => {
+                        return Err(MappingError::UnknownTable(s.table.clone()));
+                    }
+                },
+                (None, None) => return Err(MappingError::UnknownTable(s.table.clone())),
+            };
             let columns = match s.kind {
                 SearchKind::FullText => !s.columns.is_empty(),
                 SearchKind::Vector(_) => s.columns.len() == 1,
             };
-            if n.key.len() != 1 || !columns {
+            if key.len() != 1 || !columns {
                 return Err(MappingError::ColumnCount(s.name.clone()));
             }
         }
@@ -926,6 +931,14 @@ impl Mapping {
     /// The dynamic columns of a node source, when it has any.
     pub fn dynamic_of(&self, source: usize) -> Option<&DynamicColumns> {
         self.dynamic.get(&self.nodes.get(source)?.table)
+    }
+
+    /// The relationship source of an edge table (a table of its own, not a foreign key), if it
+    /// is one.
+    pub fn edge_of(&self, table: &str) -> Option<usize> {
+        self.relationships.iter().position(
+            |r| matches!(&r.origin, RelationshipOrigin::Table { table: t, .. } if t == table),
+        )
     }
 
     /// The node source of a table, if it is one.

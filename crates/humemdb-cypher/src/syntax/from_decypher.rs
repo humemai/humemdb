@@ -858,7 +858,7 @@ fn call(p: &dpr::ProcedureInvocation, items: Option<&dpr::YieldItems>, span: Spa
             "read.call",
             span,
             Some(
-                "only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL",
+                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL",
             ),
         ));
     }

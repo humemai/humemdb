@@ -356,3 +356,109 @@ fn a_merge_upsert_with_a_vector_in_a_map_compiles_and_writes() {
         .unwrap();
     assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
 }
+
+/// Put the JSON-form maintenance triggers of an index made before #482 in place of the current
+/// ones, in `sqlite_schema` and in the record.
+fn make_legacy(db: &Database) {
+    db.execute_batch(
+        "DROP TRIGGER humemdb_vec_doc_embedding_insert;
+         DROP TRIGGER humemdb_vec_doc_embedding_delete;
+         DROP TRIGGER humemdb_vec_doc_embedding_update;
+         CREATE TRIGGER humemdb_vec_doc_embedding_insert AFTER INSERT ON doc BEGIN
+           INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
+           SELECT new.id, vec1_from_json(new.embedding) WHERE json_valid(new.embedding); END;
+         CREATE TRIGGER humemdb_vec_doc_embedding_delete AFTER DELETE ON doc BEGIN
+           DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id; END;
+         CREATE TRIGGER humemdb_vec_doc_embedding_update AFTER UPDATE OF id, embedding ON doc BEGIN
+           DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id;
+           INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
+           SELECT new.id, vec1_from_json(new.embedding) WHERE json_valid(new.embedding); END;
+         UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
+           WHERE type = 'trigger';",
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_index_with_json_triggers_is_refused_with_the_fix() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    for statement in [
+        INDEX,
+        "MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]",
+        "CREATE (:doc {id: 2, title: 'b', embedding: [0, 1, 0]})",
+    ] {
+        let error = db.cypher(statement, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("DROP INDEX doc_embedding") && error.contains("vec1_from_json"),
+            "{statement}: {error}"
+        );
+    }
+    // the fix the message names: drop, convert, create again
+    db.cypher("DROP INDEX doc_embedding", &[]).unwrap();
+    db.cypher(INDEX, &[]).unwrap();
+    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
+        .unwrap();
+    assert_eq!(ids(&db, &[0.0, 1.0, 0.0]), vec![Value::from(1)]);
+}
+
+#[test]
+fn an_index_over_a_blob_of_the_wrong_length_is_refused_with_the_fix() {
+    for schema in [
+        SCHEMA,
+        "CREATE TABLE doc(id TEXT PRIMARY KEY, title TEXT, embedding BLOB);",
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute_batch(
+            "INSERT INTO doc VALUES (1, 'ok', vec1_from_json('[1,0,0]')), (2, 'none', NULL), \
+             (3, 'short', x'0000803f00000000')",
+        )
+        .unwrap();
+        let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("12 bytes") && error.contains("DELETE FROM"),
+            "{error}"
+        );
+        db.execute_batch("DELETE FROM doc WHERE id = 3").unwrap();
+        db.cypher(INDEX, &[]).unwrap();
+        assert_eq!(ids(&db, &[1.0, 0.0, 0.0]).len(), 1);
+    }
+}
+
+#[test]
+fn a_vector_equals_a_list_after_a_projection() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    let count = |q: &str| db.cypher(q, &[]).unwrap().to_values();
+    for (query, want) in [
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN e = [1, 0, 0] AS r",
+            true,
+        ),
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN [1, 0, 0] = e AS r",
+            true,
+        ),
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN e <> [1, 0, 0] AS r",
+            false,
+        ),
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN e = [0, 1, 0] AS r",
+            false,
+        ),
+        ("MATCH (d:doc) RETURN d.embedding = [1, 0, 0] AS r", true),
+    ] {
+        assert_eq!(count(query), vec![vec![Value::Boolean(want)]], "{query}");
+    }
+}

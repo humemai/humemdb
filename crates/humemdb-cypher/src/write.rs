@@ -1647,6 +1647,9 @@ impl<'a> Writer<'a> {
             }
             let held = held_value(var, i);
             if p.value_type == ValueType::Vector {
+                if let Some(fix) = self.m.legacy_vector_index(table, &p.column) {
+                    return Err(self.refuse(span, fix));
+                }
                 self.packs.insert(
                     held.clone(),
                     (self.m.vector_dimensions(table, &p.column).flatten(), None),
@@ -2616,6 +2619,9 @@ impl<'a> Writer<'a> {
             };
             let mut assigned = assigned;
             if p.value_type == ValueType::Vector && !opened {
+                if let Some(fix) = self.m.legacy_vector_index(&table, &p.column) {
+                    return Err(self.refuse(op.span, fix));
+                }
                 self.packs.insert(
                     held.clone(),
                     (

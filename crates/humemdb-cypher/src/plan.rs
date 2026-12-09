@@ -2938,6 +2938,12 @@ impl Planner<'_> {
             B::Eq | B::Ne => match (self.is_vector_prop(a), self.is_vector_prop(b)) {
                 (true, false) => (x, SExpr::Call(SqlFn::VectorList, vec![y])),
                 (false, true) => (SExpr::Call(SqlFn::VectorList, vec![x]), y),
+                // a vector that a `WITH` carried is a value of a list type, read as the same
+                // floats whichever side it is on, so a projection does not change equality
+                (false, false) if matches!(ta, Type::List(_)) || matches!(tb, Type::List(_)) => (
+                    SExpr::Call(SqlFn::VectorList, vec![x]),
+                    SExpr::Call(SqlFn::VectorList, vec![y]),
+                ),
                 _ => (x, y),
             },
             _ => (x, y),

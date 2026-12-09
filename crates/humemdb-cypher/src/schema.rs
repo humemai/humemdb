@@ -782,6 +782,9 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     };
     let mut steps = vec![extension_check(&index)];
     if !fulltext {
+        if let Some(fix) = mapping.legacy_vector_index(n.table, &columns[0]) {
+            return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+        }
         // a vector stored as JSON text would be left out of the index without a word
         let c = &cols[0];
         steps.push(check(format!(
@@ -789,6 +792,27 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
             literal(&format!(
                 "the column {} of {} holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE {t} SET {c} = vec1_from_json({c}) WHERE typeof({c}) = 'text'",
+                columns[0], n.table
+            ))
+        )));
+        // so would a blob of the wrong length: the backfill skips it and a search omits it
+        let (bytes, wrong) = dimensions.map_or(
+            (
+                "a multiple of 4 bytes".to_owned(),
+                format!("length({c}) % 4 <> 0 OR length({c}) = 0"),
+            ),
+            |d| {
+                (
+                    format!("{} bytes ({d} floats)", d * 4),
+                    format!("length({c}) <> {}", d * 4),
+                )
+            },
+        );
+        steps.push(check(format!(
+            "SELECT {} AS code, {} AS message FROM {t} WHERE typeof({c}) = 'blob' AND ({wrong}) LIMIT 1",
+            literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
+            literal(&format!(
+                "the column {} of {} holds a blob that is not {bytes} of 32-bit floats, which a vector index would leave out: correct or remove it first, as in DELETE FROM {t} WHERE typeof({c}) = 'blob' AND ({wrong})",
                 columns[0], n.table
             ))
         )));

@@ -1,6 +1,5 @@
 //! A vector is a BLOB of packed 32-bit floats (#482): Cypher writes and reads lists, SQL binds
-//! blobs or calls `vec1_from_json`, the index triggers pass a blob to `vec1`, and a column that
-//! still holds JSON text from an older file is read as before.
+//! blobs or calls `vec1_from_json`, the index triggers pass a blob to `vec1`.
 
 use humemdb::{Database, Value};
 
@@ -201,6 +200,45 @@ fn a_list_equals_the_vector_that_was_written() {
         .unwrap()
         .to_values();
     assert_eq!(rows, vec![vec![Value::from(1)]]);
+}
+
+#[test]
+fn an_integer_list_equals_the_vector_written_with_those_numbers() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    let count = |q: &str| db.cypher(q, &[]).unwrap().to_values().len();
+    assert_eq!(
+        count("MATCH (d:doc) WHERE d.embedding = [1, 0, 0] RETURN d.id"),
+        1
+    );
+    assert_eq!(
+        count("MATCH (d:doc) WHERE [1, 0, 0] = d.embedding RETURN d.id"),
+        1
+    );
+    assert_eq!(
+        count("MATCH (d:doc) WHERE d.embedding = [1e0, 0, 0.0] RETURN d.id"),
+        1
+    );
+    assert_eq!(
+        count("MATCH (d:doc) WHERE d.embedding <> [1, 0, 0] RETURN d.id"),
+        0
+    );
+    assert_eq!(
+        count("MATCH (d:doc) WHERE d.embedding = [0, 1, 0] RETURN d.id"),
+        0
+    );
+    assert_eq!(
+        count("MATCH (d:doc) WHERE d.embedding = [1, 0] RETURN d.id"),
+        0
+    );
+    assert_eq!(
+        count("MATCH (d:doc) WHERE d.embedding = 'x' RETURN d.id"),
+        0
+    );
 }
 
 #[test]

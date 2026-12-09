@@ -140,6 +140,9 @@ pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
 pub const VECTOR_BLOB: &str = "humemdb_vector_blob";
 /// The list, as JSON text, that a vector column holds: a blob is unpacked, text is passed on.
 pub const VECTOR_TEXT: &str = "humemdb_vector_text";
+/// A list as a vector column reads, for a comparison with one: a JSON list of numbers becomes the list of
+/// its 32-bit floats (integer 1 equals float 1.0), anything else passes on.
+pub const VECTOR_LIST: &str = "humemdb_vector_list";
 
 /// A value that a sum or an average reads from a column of numbers: it passes when it is a number
 /// or null, and raises Neo4j's `TypeError` when SQLite holds text or bytes there (#316).
@@ -194,6 +197,19 @@ pub const FUNCTIONS: &[Function] = &[
                 message: "a vector column holds a float32 blob: write it as a list in Cypher, or bind a blob or call vec1_from_json('[...]') in SQL".into(),
             }),
         }
+        },
+    },
+    Function {
+        name: VECTOR_LIST,
+        arity: 1,
+        call: |a| {
+            Ok(match a[0] {
+                Arg::Text(t) => vector(t, false).map_or(Out::Text(t.to_owned()), |x| {
+                    Out::Text(list_text(x.iter().map(|n| *n as f32)))
+                }),
+                Arg::Null => Out::Null,
+                other => Out::from(other),
+            })
         },
     },
     Function {
@@ -388,7 +404,12 @@ fn floats(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
 
 /// A blob of packed 32-bit floats as the JSON list of its elements.
 fn unpack(b: &[u8]) -> String {
-    let items: Vec<String> = floats(b).map(|f| format!("{f:?}")).collect();
+    list_text(floats(b))
+}
+
+/// The JSON list of some 32-bit floats, each as Rust prints it (`1.0`).
+fn list_text(fs: impl Iterator<Item = f32>) -> String {
+    let items: Vec<String> = fs.map(|f| format!("{f:?}")).collect();
     format!("[{}]", items.join(","))
 }
 

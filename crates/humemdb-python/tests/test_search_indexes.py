@@ -35,16 +35,16 @@ def nearest(conn, vector, k=1):
 @pytest.fixture(params=sorted(KEYS))
 def docs(request, mem):
     key_type, first, second = KEYS[request.param]
-    mem.execute(f"CREATE TABLE doc(id {key_type}, slug TEXT UNIQUE, body TEXT, embedding TEXT)")
+    mem.execute(f"CREATE TABLE doc(id {key_type}, slug TEXT UNIQUE, body TEXT, embedding BLOB)")
     mem.cypher(FULLTEXT)
     mem.cypher(VECTOR)
-    mem.execute("INSERT INTO doc VALUES (?, 's1', 'apple', '[1, 0]')", (first,))
+    mem.execute("INSERT INTO doc VALUES (?, 's1', 'apple', vec1_from_json('[1, 0]'))", (first,))
     return mem, first, second
 
 
 def test_insert_or_replace_of_a_key_forgets_the_old_text_and_vector(docs):
     conn, first, _ = docs
-    conn.execute("INSERT OR REPLACE INTO doc VALUES (?, 's1', 'banana', '[0, 1]')", (first,))
+    conn.execute("INSERT OR REPLACE INTO doc VALUES (?, 's1', 'banana', vec1_from_json('[0, 1]'))", (first,))
     assert words(conn, "apple") == []
     assert words(conn, "banana") == [first]
     assert nearest(conn, [0.0, 1.0]) == [(first, 1.0)]
@@ -53,9 +53,9 @@ def test_insert_or_replace_of_a_key_forgets_the_old_text_and_vector(docs):
 
 def test_insert_or_replace_through_a_second_unique_column_returns_the_rows_that_remain(docs):
     conn, first, second = docs
-    conn.execute("INSERT INTO doc VALUES (?, 's2', 'cherry', '[0, 1]')", (second,))
+    conn.execute("INSERT INTO doc VALUES (?, 's2', 'cherry', vec1_from_json('[0, 1]'))", (second,))
     # the new row takes the slug of the first, so the first is removed
-    conn.execute("INSERT OR REPLACE INTO doc VALUES (?, 's1', 'date', '[1, 1]')", (second,))
+    conn.execute("INSERT OR REPLACE INTO doc VALUES (?, 's1', 'date', vec1_from_json('[1, 1]'))", (second,))
     assert conn.execute("SELECT count(*) FROM doc").fetchone()[0] == 1
     assert words(conn, "apple") == [] and words(conn, "cherry") == []
     assert words(conn, "date") == [second]

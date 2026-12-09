@@ -311,6 +311,8 @@ pub enum SqlFn {
     VectorEuclidean,
     /// A vector column as the JSON list it holds (`functions::VECTOR_TEXT`).
     VectorText,
+    /// A list read beside a vector column, as the column reads (`functions::VECTOR_LIST`).
+    VectorList,
     /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
     VectorBlob,
     /// The whole days from the first date to the second.
@@ -1987,6 +1989,11 @@ impl Planner<'_> {
         }
     }
 
+    /// Whether an expression is a property that is a vector column.
+    fn is_vector_prop(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Prop(v, name) if self.b.holds_vector(self.m, *v, name))
+    }
+
     /// The value of a table's column: as it is, or compared exactly when the column is
     /// declared with another collation (#235).
     fn read(&self, table: &str, alias: &str, column: &str) -> SExpr {
@@ -2919,6 +2926,15 @@ impl Planner<'_> {
             }
         }
         let (x, y) = (self.value(a)?, self.value(b)?);
+        // a stored vector reads as floats, so the list beside it is read the same way: 1 equals 1.0
+        let (x, y) = match op {
+            B::Eq | B::Ne => match (self.is_vector_prop(a), self.is_vector_prop(b)) {
+                (true, false) => (x, SExpr::Call(SqlFn::VectorList, vec![y])),
+                (false, true) => (SExpr::Call(SqlFn::VectorList, vec![x]), y),
+                _ => (x, y),
+            },
+            _ => (x, y),
+        };
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
         Ok(match op {
             B::And => bin(SqlOp::And, x, y),

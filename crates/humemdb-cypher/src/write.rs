@@ -2620,15 +2620,18 @@ impl<'a> Writer<'a> {
             let mut assigned = assigned;
             if p.value_type == ValueType::Vector && !opened {
                 if let Some(fix) = self.m.legacy_vector_index(&table, &p.column) {
-                    // a map may leave the key out: refuse only when a row takes the vector
+                    // a map may leave the key out: refuse only when a row takes the vector. An
+                    // explicit `SET n.p = ...` assigns it on every row, even from a map's entry.
                     if matches!(value, NewValue::Entry(..)) {
+                        let assigns = if matches!(op.change, Change::Property { .. }) {
+                            "1"
+                        } else {
+                            &assigned.named
+                        };
                         item.values.push(check_step(refusal(
                             self.feature,
                             &fix,
-                            &format!(
-                                "FROM {HELD_SQL} AS h WHERE {has_target} AND {}",
-                                assigned.named
-                            ),
+                            &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {assigns}"),
                         )));
                     } else {
                         return Err(self.refuse(op.span, fix));

@@ -797,7 +797,10 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         )));
         // so would a blob of the wrong length: the backfill skips it and a search omits it.
         // An index that exists is left as it is (IF NOT EXISTS), whatever dimensions this one names.
-        let exists = mapping.record.iter().any(|r| r.name == name);
+        let exists = mapping
+            .record
+            .iter()
+            .any(|r| r.name == name && r.object == search_table);
         if !exists {
             let (bytes, wrong) = dimensions.map_or(
                 (

@@ -553,3 +553,38 @@ fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
         .to_string();
     assert!(error.contains("DROP INDEX doc_embedding"), "{error}");
 }
+
+#[test]
+fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
+    let error = db
+        .cypher(
+            "MATCH (d:doc {id: 1}) SET d.embedding = $p.embedding",
+            &[("p", patch)],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("DROP INDEX doc_embedding"), "{error}");
+}
+
+#[test]
+fn a_range_index_of_the_same_name_does_not_exempt_a_vector_index_from_the_check() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO doc VALUES (1, 'short', x'0000803f00000000')")
+        .unwrap();
+    db.cypher(
+        "CREATE INDEX doc_embedding IF NOT EXISTS FOR (d:doc) ON (d.title)",
+        &[],
+    )
+    .unwrap();
+    let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
+    assert!(error.contains("12 bytes"), "{error}");
+}

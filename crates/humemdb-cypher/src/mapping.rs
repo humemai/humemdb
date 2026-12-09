@@ -954,6 +954,26 @@ impl Mapping {
         })
     }
 
+    /// The refusal text for a vector index over a column of a table whose maintenance triggers
+    /// read the vector as JSON (made before vectors became blobs, #482): `None` for any other.
+    /// The old triggers would drop a row from the index on a blob write, so a caller refuses.
+    pub fn legacy_vector_index(&self, table: &str, column: &str) -> Option<String> {
+        self.record.iter().find_map(|r| {
+            let old = r.kind == "VECTOR"
+                && r.object_type == "trigger"
+                && r.table == table
+                && r.sql.contains("CASE WHEN json_valid(");
+            let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
+            (old && first.as_deref() == Some(column)).then(|| {
+                let (t, c) = (crate::render::quote(table), crate::render::quote(column));
+                format!(
+                    "the vector index {name} was made before vectors were stored as blobs, and its triggers read JSON, so a write would drop the row from the index: drop it with DROP INDEX {name}, convert the column with UPDATE {t} SET {c} = vec1_from_json({c}) WHERE typeof({c}) = 'text', and create the index again",
+                    name = format!("`{}`", r.name.replace('`', "``"))
+                )
+            })
+        })
+    }
+
     /// The search index of a name, as the statement wrote it.
     pub fn search_index(&self, name: &str) -> Option<usize> {
         self.search.iter().position(|s| s.name == name)

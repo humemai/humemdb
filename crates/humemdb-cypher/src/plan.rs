@@ -1998,7 +1998,12 @@ impl Planner<'_> {
 
     /// Whether an expression is a property that is a vector column.
     fn is_vector_prop(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Prop(v, name) if self.b.holds_vector(self.m, *v, name))
+        match e {
+            Expr::Prop(v, name) => self.b.holds_vector(self.m, *v, name),
+            // a vector that a `WITH` carried is still a vector: a projection does not change equality
+            Expr::Var(v) => self.b.vars[*v].vector,
+            _ => false,
+        }
     }
 
     /// The value of a table's column: as it is, or compared exactly when the column is

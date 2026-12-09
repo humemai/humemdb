@@ -356,3 +356,276 @@ fn a_merge_upsert_with_a_vector_in_a_map_compiles_and_writes() {
         .unwrap();
     assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
 }
+
+/// Put the JSON-form maintenance triggers of an index made before #482 in place of the current
+/// ones, in `sqlite_schema` and in the record.
+fn make_legacy(db: &Database) {
+    db.execute_batch(
+        "DROP TRIGGER humemdb_vec_doc_embedding_insert;
+         DROP TRIGGER humemdb_vec_doc_embedding_delete;
+         DROP TRIGGER humemdb_vec_doc_embedding_update;
+         CREATE TRIGGER humemdb_vec_doc_embedding_insert AFTER INSERT ON doc BEGIN
+           INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
+           SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
+         CREATE TRIGGER humemdb_vec_doc_embedding_delete AFTER DELETE ON doc BEGIN
+           DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id; END;
+         CREATE TRIGGER humemdb_vec_doc_embedding_update AFTER UPDATE OF id, embedding ON doc BEGIN
+           DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id;
+           INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
+           SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
+         UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
+           WHERE type = 'trigger';",
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_index_with_json_triggers_is_refused_with_the_fix() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    for statement in [
+        INDEX,
+        "MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]",
+        "CREATE (:doc {id: 2, title: 'b', embedding: [0, 1, 0]})",
+    ] {
+        let error = db.cypher(statement, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("DROP INDEX `doc_embedding`") && error.contains("vec1_from_json"),
+            "{statement}: {error}"
+        );
+    }
+    // the fix the message names: drop, convert, create again
+    db.cypher("DROP INDEX doc_embedding", &[]).unwrap();
+    db.cypher(INDEX, &[]).unwrap();
+    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
+        .unwrap();
+    assert_eq!(ids(&db, &[0.0, 1.0, 0.0]), vec![Value::from(1)]);
+}
+
+#[test]
+fn an_index_over_a_blob_of_the_wrong_length_is_refused_with_the_fix() {
+    for schema in [
+        SCHEMA,
+        "CREATE TABLE doc(id TEXT PRIMARY KEY, title TEXT, embedding BLOB);",
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute_batch(
+            "INSERT INTO doc VALUES (1, 'ok', vec1_from_json('[1,0,0]')), (2, 'none', NULL), \
+             (3, 'short', x'0000803f00000000')",
+        )
+        .unwrap();
+        let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("12 bytes")
+                && error.contains("UPDATE \"doc\" SET \"embedding\" = NULL")
+                && !error.contains("DELETE"),
+            "{error}"
+        );
+        db.execute_batch("DELETE FROM doc WHERE id = 3").unwrap();
+        db.cypher(INDEX, &[]).unwrap();
+        assert_eq!(ids(&db, &[1.0, 0.0, 0.0]).len(), 1);
+    }
+}
+
+#[test]
+fn a_vector_equals_a_list_after_a_projection() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    let count = |q: &str| db.cypher(q, &[]).unwrap().to_values();
+    for (query, want) in [
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN e = [1, 0, 0] AS r",
+            true,
+        ),
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN [1, 0, 0] = e AS r",
+            true,
+        ),
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN e <> [1, 0, 0] AS r",
+            false,
+        ),
+        (
+            "MATCH (d:doc) WITH d.embedding AS e RETURN e = [0, 1, 0] AS r",
+            false,
+        ),
+        ("MATCH (d:doc) RETURN d.embedding = [1, 0, 0] AS r", true),
+    ] {
+        assert_eq!(count(query), vec![vec![Value::Boolean(want)]], "{query}");
+    }
+}
+
+#[test]
+fn an_ordinary_list_keeps_its_precision() {
+    let db = db();
+    let rows = db
+        .cypher("RETURN [16777216] = [16777217] AS r", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(rows, vec![vec![Value::Boolean(false)]]);
+}
+
+#[test]
+fn a_projected_vector_equals_a_json_list_property() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB, tags TEXT);
+         INSERT INTO doc VALUES (1, vec1_from_json('[1,0,0]'), '[1,0,0]');",
+    )
+    .unwrap();
+    db.cypher(INDEX, &[]).unwrap();
+    for query in [
+        "MATCH (d:doc) RETURN d.embedding = d.tags AS r",
+        "MATCH (d:doc) WITH d.embedding AS e, d RETURN e = d.tags AS r",
+    ] {
+        let rows = db.cypher(query, &[]).unwrap().to_values();
+        assert_eq!(rows, vec![vec![Value::Boolean(true)]], "{query}");
+    }
+}
+
+#[test]
+fn a_current_index_with_json_valid_in_its_name_is_not_legacy() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.cypher(
+        &INDEX.replace("doc_embedding", "doc_json_valid_embedding"),
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
+        .unwrap();
+}
+
+#[test]
+fn a_repeated_if_not_exists_with_other_dimensions_leaves_the_index_alone() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    db.cypher(&INDEX.replace("dimensions`: 3", "dimensions`: 8"), &[])
+        .unwrap();
+    assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
+}
+
+#[test]
+fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    db.cypher(
+        "MATCH (d:doc {id: 1}) SET d += $p",
+        &[(
+            "p",
+            Value::Map([("title".to_owned(), Value::from("b"))].into()),
+        )],
+    )
+    .unwrap();
+    let title = db.query("SELECT title FROM doc", &[]).unwrap().to_values();
+    assert_eq!(title, vec![vec![Value::from("b")]]);
+    let error = db
+        .cypher(
+            "MATCH (d:doc {id: 1}) SET d += $p",
+            &[(
+                "p",
+                Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into()),
+            )],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("DROP INDEX `doc_embedding`"), "{error}");
+}
+
+#[test]
+fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
+    let error = db
+        .cypher(
+            "MATCH (d:doc {id: 1}) SET d.embedding = $p.embedding",
+            &[("p", patch)],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("DROP INDEX `doc_embedding`"), "{error}");
+}
+
+#[test]
+fn a_range_index_of_the_same_name_does_not_exempt_a_vector_index_from_the_check() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO doc VALUES (1, 'short', x'0000803f00000000')")
+        .unwrap();
+    db.cypher(
+        "CREATE INDEX doc_embedding IF NOT EXISTS FOR (d:doc) ON (d.title)",
+        &[],
+    )
+    .unwrap();
+    let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
+    assert!(error.contains("12 bytes"), "{error}");
+}
+
+#[test]
+fn the_suggested_fixes_quote_the_names_they_use() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE \"my docs\"(id INTEGER PRIMARY KEY, embedding BLOB);")
+        .unwrap();
+    db.execute_batch("INSERT INTO \"my docs\" VALUES (1, x'0000803f00000000')")
+        .unwrap();
+    let index = "CREATE VECTOR INDEX `my idx` IF NOT EXISTS FOR (d:`my docs`) ON d.embedding \
+        OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}";
+    let error = db.cypher(index, &[]).unwrap_err().to_string();
+    assert!(
+        error.contains("UPDATE \"my docs\" SET \"embedding\" = NULL") && !error.contains("DELETE"),
+        "{error}"
+    );
+    db.execute_batch(
+        "UPDATE \"my docs\" SET \"embedding\" = NULL WHERE typeof(\"embedding\") = 'blob'",
+    )
+    .unwrap();
+    db.cypher(index, &[]).unwrap();
+    db.execute_batch(
+        "DROP TRIGGER \"humemdb_vec_my idx_update\";
+         CREATE TRIGGER \"humemdb_vec_my idx_update\" AFTER UPDATE OF id, embedding ON \"my docs\" BEGIN
+           SELECT 1 WHERE CASE WHEN json_valid(new.embedding) THEN 1 ELSE 0 END; END;
+         UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
+           WHERE type = 'trigger';",
+    )
+    .unwrap();
+    let error = db
+        .cypher("MATCH (d:`my docs`) SET d.embedding = [1, 0, 0]", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("DROP INDEX `my idx`")
+            && error
+                .contains("UPDATE \"my docs\" SET \"embedding\" = vec1_from_json(\"embedding\")"),
+        "{error}"
+    );
+}

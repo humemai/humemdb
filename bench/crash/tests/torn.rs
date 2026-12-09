@@ -303,12 +303,17 @@ fn sweep(stale_page_without_log: bool) {
     for (kind, [ok, refused, bad]) in &tally {
         println!("  {kind}: {ok} / {refused} / {bad}");
     }
+    // The failure copies are kept for an unexpected failure, or when HUMEMDB_TORN_KEEP names the
+    // folder. The stale-page sweep fails by design, so its copies are not kept unless asked.
+    let keep_all = std::env::var_os("HUMEMDB_TORN_KEEP").is_some();
+    if failures.is_empty() || (stale_page_without_log && !keep_all) {
+        fs::remove_dir_all(&root).unwrap();
+    }
     assert!(
         failures.is_empty(),
         "{} of {cases} cases failed: {failures:#?}",
         failures.len()
     );
-    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

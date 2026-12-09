@@ -20,7 +20,7 @@
 - A table without a primary key or a unique constraint is not mapped.
 - A `CREATE PROPERTY GRAPH` replaces what inference made of the tables it names, and is stored in the file. It is checked against the tables when it runs, and again when a statement compiles. The uniqueness of a [declared relationship key](mapping.md#what-each-case-needs) is not checked.
 - A database has one graph. `DYNAMIC LABEL` and `DYNAMIC PROPERTIES` are read on a node table, and a Cypher write sets only the labels and properties the mapping lists ([mapping](mapping.md#a-label-and-properties-in-columns)).
-- A search index covers one node table with a key of one column. A table with a text key gets a [key table](cypher.md#keyword-and-vector-search) beside the index. A composite key is refused, and so is a node label on several tables.
+- A search index covers one node table, or for a vector index one relationship type whose edge table has a key of one column. A table with a text key gets a [key table](cypher.md#keyword-and-vector-search) beside the index. A composite key is refused, and so is a node label on several tables.
 
 ## Values
 

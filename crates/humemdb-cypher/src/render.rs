@@ -412,7 +412,7 @@ impl Renderer {
             }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
-                wheres.push(self.expr(predicate));
+                wheres.push(self.expr(&crate::plan::for_where(predicate)));
                 f
             }
             Plan::Derived { input, alias } => {
@@ -708,6 +708,13 @@ impl Renderer {
                 s.push_str(" END");
                 s
             }
+            SExpr::NumberGuard(guard, then) => {
+                format!(
+                    "CASE WHEN {} THEN {} END",
+                    self.expr(guard),
+                    self.expr(then)
+                )
+            }
             SExpr::InList(x, list, None) => self.member(x, |x| {
                 format!(
                     "({x} IN (SELECT value FROM json_each({})))",
@@ -835,6 +842,7 @@ impl Renderer {
             SqlFn::CastText => named(functions::TEXT),
             SqlFn::CastInteger => format!("CAST({} AS INTEGER)", a(0)),
             SqlFn::CastReal => format!("CAST({} AS REAL)", a(0)),
+            SqlFn::CastBlob => format!("CAST({} AS BLOB)", a(0)),
             // case-sensitive, and no LIKE wildcards
             SqlFn::StartsWith => format!("(substr({0}, 1, length({1})) = {1})", a(0), a(1)),
             SqlFn::EndsWith => format!(

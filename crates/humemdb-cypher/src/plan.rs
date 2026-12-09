@@ -195,6 +195,10 @@ pub enum SExpr {
         branches: Vec<(SExpr, SExpr)>,
         otherwise: Option<Box<SExpr>>,
     },
+    /// `CASE WHEN guard THEN then END`, where `guard` is the test of the stored type that
+    /// `is_number` builds (#316). Only this node may become `then AND guard` in a `WHERE`
+    /// (`for_where`): a user's `CASE` keeps its lazy evaluation.
+    NumberGuard(Box<SExpr>, Box<SExpr>),
     /// The left side is an element of the JSON list on the right.
     /// `x IN` the elements of a JSON list, only those whose JSON type is one of the third
     /// field's when it is set (SQLite would convert `'1'` to `1` for an `INTEGER` column).
@@ -245,6 +249,8 @@ pub enum SqlFn {
     CastText,
     CastInteger,
     CastReal,
+    /// `CAST(x AS BLOB)`: with `''`, the smallest blob, which every number and text sorts before.
+    CastBlob,
     StartsWith,
     EndsWith,
     Contains,
@@ -2773,15 +2779,8 @@ impl Planner<'_> {
         let mut guarded = plain;
         for property in props {
             let column = self.value(property)?;
-            let number = SExpr::InValues(
-                Box::new(SExpr::Call(SqlFn::TypeOf, vec![column])),
-                vec![SExpr::Str("integer".into()), SExpr::Str("real".into())],
-            );
-            guarded = SExpr::Case {
-                subject: None,
-                branches: vec![(number, guarded)],
-                otherwise: None,
-            };
+            let number = is_number(column);
+            guarded = SExpr::NumberGuard(Box::new(number), Box::new(guarded));
         }
         Ok(guarded)
     }
@@ -3274,14 +3273,81 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
     }
 }
 
+/// "The value is a number", as one comparison: SQLite orders every number before every text
+/// (and text before blobs), so `v < ''` holds for an integer or a real, is false for text and
+/// blobs, and is null for null. The same answer as `typeof(v) IN ('integer', 'real')` in three
+/// values, for one operator in place of a call and a list (#432).
+fn is_number(v: SExpr) -> SExpr {
+    SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
+}
+
+/// A predicate where only "true" keeps a row (a `WHERE`): a `NumberGuard` is true when its test
+/// and its comparison are both true and null or false otherwise, which `comparison AND test` is
+/// too. The comparison comes first and fails for most rows, which skips the test, and a column
+/// that has an index can be searched by it (#432). Only when the comparison cannot raise
+/// (`cannot_fail`): `AND` does not promise an order, and a checked division or a function that
+/// raises must stay behind its test. Only through `AND` and `OR`: under `NOT`, a null and a
+/// false differ. Any other node, a user's `CASE` too, is left as it is.
+pub(crate) fn for_where(e: &SExpr) -> SExpr {
+    match e {
+        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => {
+            SExpr::Binary(*op, Box::new(for_where(a)), Box::new(for_where(b)))
+        }
+        SExpr::NumberGuard(guard, then) => {
+            let then = for_where(then);
+            if cannot_fail(&then) && cannot_fail(guard) {
+                SExpr::Binary(SqlOp::And, Box::new(then), guard.clone())
+            } else {
+                SExpr::NumberGuard(guard.clone(), Box::new(then))
+            }
+        }
+        e => e.clone(),
+    }
+}
+
+/// An expression built only from columns, literals, parameters, comparisons, and `AND`, `OR`,
+/// `NOT` and `IS NULL` of those: SQLite cannot raise an error while it evaluates one.
+fn cannot_fail(e: &SExpr) -> bool {
+    match e {
+        SExpr::Column { .. } | SExpr::Null | SExpr::Int(_) | SExpr::Float(_) | SExpr::Str(_) => {
+            true
+        }
+        SExpr::Bool(_) | SExpr::Param(_) => true,
+        SExpr::Not(x) | SExpr::IsNull(_, x) => cannot_fail(x),
+        SExpr::Binary(
+            SqlOp::And
+            | SqlOp::Or
+            | SqlOp::Eq
+            | SqlOp::Ne
+            | SqlOp::Lt
+            | SqlOp::Le
+            | SqlOp::Gt
+            | SqlOp::Ge,
+            a,
+            b,
+        ) => cannot_fail(a) && cannot_fail(b),
+        _ => false,
+    }
+}
+
 /// The rank of a value's type in Cypher's order between types, for a sort key whose type is not
-/// known: strings, then numbers, then null. SQLite keeps booleans as integers, lists and maps as
-/// text, so those rank as numbers and strings.
+/// known: strings (0), then numbers (1), then null. SQLite keeps booleans as integers, lists and
+/// maps as text, so those rank as numbers and strings; a blob, which a plain table can hold,
+/// ranks as null. `CASE WHEN v < x'' THEN v < '' END`: SQLite orders numbers, then text, then
+/// blobs, so the first test is false for a blob and null for null, and the second is
+/// `is_number`. Two comparisons in place of a `CASE typeof(..)` (#432).
 fn type_rank(e: SExpr) -> SExpr {
-    let rank = |t: &str, r: i64| (SExpr::Str(t.into()), SExpr::Int(r));
+    let not_blob = SExpr::Binary(
+        SqlOp::Lt,
+        Box::new(e.clone()),
+        Box::new(SExpr::Call(
+            SqlFn::CastBlob,
+            vec![SExpr::Str(String::new())],
+        )),
+    );
     SExpr::Case {
-        subject: Some(Box::new(SExpr::Call(SqlFn::TypeOf, vec![e]))),
-        branches: vec![rank("text", 0), rank("integer", 1), rank("real", 1)],
+        subject: None,
+        branches: vec![(not_blob, is_number(e))],
         otherwise: None,
     }
 }

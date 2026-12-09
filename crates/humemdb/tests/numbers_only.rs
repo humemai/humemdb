@@ -133,3 +133,28 @@ fn a_where_tests_the_comparison_then_the_stored_type_without_a_case() {
     assert_eq!(ids(&plain, not), [2].map(Value::from).to_vec());
     assert_eq!(ids(&plain, query), [3].map(Value::from).to_vec());
 }
+
+#[test]
+fn a_where_keeps_a_guard_lazy_when_its_comparison_can_raise() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER);
+         INSERT INTO t VALUES (1, 0), (2, 2);",
+    )
+    .unwrap();
+    // a user's CASE: the division must not run on the row where n is 0
+    let user = "MATCH (x:t) WHERE CASE WHEN x.n <> 0 THEN 10 / x.n > 1 END RETURN x.id AS id";
+    assert!(sql(&db, user).contains("CASE"), "{}", sql(&db, user));
+    assert_eq!(ids(&db, user), [2].map(Value::from).to_vec());
+    // the stored-type guard around a checked subtraction: text in the column reaches neither
+    // the subtraction nor an error
+    db.execute_batch("INSERT INTO t VALUES (3, 'abc')").unwrap();
+    let minus = "MATCH (x:t) WHERE x.n - 1 > 0 RETURN x.id AS id ORDER BY id";
+    assert_eq!(
+        ids(&db, minus),
+        [2].map(Value::from).to_vec(),
+        "{}",
+        sql(&db, minus)
+    );
+    assert!(sql(&db, minus).contains("CASE WHEN"), "{}", sql(&db, minus));
+}

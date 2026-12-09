@@ -708,6 +708,13 @@ impl Renderer {
                 s.push_str(" END");
                 s
             }
+            SExpr::NumberGuard(guard, then) => {
+                format!(
+                    "CASE WHEN {} THEN {} END",
+                    self.expr(guard),
+                    self.expr(then)
+                )
+            }
             SExpr::InList(x, list, None) => self.member(x, |x| {
                 format!(
                     "({x} IN (SELECT value FROM json_each({})))",

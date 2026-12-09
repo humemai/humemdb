@@ -195,6 +195,10 @@ pub enum SExpr {
         branches: Vec<(SExpr, SExpr)>,
         otherwise: Option<Box<SExpr>>,
     },
+    /// `CASE WHEN guard THEN then END`, where `guard` is the test of the stored type that
+    /// `is_number` builds (#316). Only this node may become `then AND guard` in a `WHERE`
+    /// (`for_where`): a user's `CASE` keeps its lazy evaluation.
+    NumberGuard(Box<SExpr>, Box<SExpr>),
     /// The left side is an element of the JSON list on the right.
     /// `x IN` the elements of a JSON list, only those whose JSON type is one of the third
     /// field's when it is set (SQLite would convert `'1'` to `1` for an `INTEGER` column).
@@ -2774,11 +2778,7 @@ impl Planner<'_> {
         for property in props {
             let column = self.value(property)?;
             let number = is_number(column);
-            guarded = SExpr::Case {
-                subject: None,
-                branches: vec![(number, guarded)],
-                otherwise: None,
-            };
+            guarded = SExpr::NumberGuard(Box::new(number), Box::new(guarded));
         }
         Ok(guarded)
     }
@@ -3279,30 +3279,52 @@ fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
 }
 
-/// A predicate where only "true" keeps a row (a `WHERE`): `CASE WHEN g THEN p END` is true when
-/// `g` and `p` are both true and null or false otherwise, which `p AND g` is too, so each guard of
-/// a comparison (`is_number`) becomes a second test after the comparison itself. The comparison
-/// comes first and fails for most rows, which skips the guard, and a column that has an index
-/// can be searched by it (#432). Only through `AND` and `OR`: under `NOT`, a null and a false
-/// differ.
+/// A predicate where only "true" keeps a row (a `WHERE`): a `NumberGuard` is true when its test
+/// and its comparison are both true and null or false otherwise, which `comparison AND test` is
+/// too. The comparison comes first and fails for most rows, which skips the test, and a column
+/// that has an index can be searched by it (#432). Only when the comparison cannot raise
+/// (`cannot_fail`): `AND` does not promise an order, and a checked division or a function that
+/// raises must stay behind its test. Only through `AND` and `OR`: under `NOT`, a null and a
+/// false differ. Any other node, a user's `CASE` too, is left as it is.
 pub(crate) fn for_where(e: &SExpr) -> SExpr {
     match e {
         SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => {
             SExpr::Binary(*op, Box::new(for_where(a)), Box::new(for_where(b)))
         }
-        SExpr::Case {
-            subject: None,
-            branches,
-            otherwise: None,
-        } if branches.len() == 1 => {
-            let (guard, then) = &branches[0];
-            SExpr::Binary(
-                SqlOp::And,
-                Box::new(for_where(then)),
-                Box::new(guard.clone()),
-            )
+        SExpr::NumberGuard(guard, then) => {
+            let then = for_where(then);
+            if cannot_fail(&then) && cannot_fail(guard) {
+                SExpr::Binary(SqlOp::And, Box::new(then), guard.clone())
+            } else {
+                SExpr::NumberGuard(guard.clone(), Box::new(then))
+            }
         }
         e => e.clone(),
+    }
+}
+
+/// An expression built only from columns, literals, parameters, comparisons, and `AND`, `OR`,
+/// `NOT` and `IS NULL` of those: SQLite cannot raise an error while it evaluates one.
+fn cannot_fail(e: &SExpr) -> bool {
+    match e {
+        SExpr::Column { .. } | SExpr::Null | SExpr::Int(_) | SExpr::Float(_) | SExpr::Str(_) => {
+            true
+        }
+        SExpr::Bool(_) | SExpr::Param(_) => true,
+        SExpr::Not(x) | SExpr::IsNull(_, x) => cannot_fail(x),
+        SExpr::Binary(
+            SqlOp::And
+            | SqlOp::Or
+            | SqlOp::Eq
+            | SqlOp::Ne
+            | SqlOp::Lt
+            | SqlOp::Le
+            | SqlOp::Gt
+            | SqlOp::Ge,
+            a,
+            b,
+        ) => cannot_fail(a) && cannot_fail(b),
+        _ => false,
     }
 }
 

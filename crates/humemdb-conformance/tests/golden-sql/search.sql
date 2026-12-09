@@ -272,7 +272,7 @@ SELECT CAST(round(julianday(?1) - julianday(NULL)) AS INTEGER) AS "c1", CAST(rou
 
 -- case d.where_order (fixture memory)
 -- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-01-10, ?3=$humemdb.literal.date:2026-01-01, ?4=$humemdb.literal.date:2026-01-10
-SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE ((CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) > "m8"."c3") AND ("m8"."c3" < '')) ORDER BY (humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") < '') ASC NULLS LAST, humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") ASC NULLS LAST, ("c9" < '') ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE CASE WHEN ("m8"."c3" < '') THEN (CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) > "m8"."c3") END ORDER BY (humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") < '') ASC NULLS LAST, humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") ASC NULLS LAST, ("c9" < '') ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
 
 -- case d.not_dates (fixture memory)
 -- refused: read.temporal

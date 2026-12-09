@@ -541,6 +541,7 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 -- case created.vec (fixture memory)
 -- setup 1
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext' AS code, 'the column embedding of memory holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE \"memory\" SET \"embedding\" = vec1_from_json(\"embedding\") WHERE typeof(\"embedding\") = ''text''' AS message FROM \"memory\" WHERE typeof(\"memory\".\"embedding\") = 'text' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -568,6 +569,7 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 -- case created.vec_match_after (fixture memory)
 -- setup 1
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext' AS code, 'the column embedding of memory holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE \"memory\" SET \"embedding\" = vec1_from_json(\"embedding\") WHERE typeof(\"embedding\") = ''text''' AS message FROM \"memory\" WHERE typeof(\"memory\".\"embedding\") = 'text' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -595,6 +597,7 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 -- case created.vec_euclidean (fixture memory)
 -- setup 1
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_l2` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext' AS code, 'the column embedding of memory holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE \"memory\" SET \"embedding\" = vec1_from_json(\"embedding\") WHERE typeof(\"embedding\") = ''text''' AS message FROM \"memory\" WHERE typeof(\"memory\".\"embedding\") = 'text' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -650,6 +653,7 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 -- case created.drop (fixture memory)
 -- setup 1
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'the vector index `created_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }
+-- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext' AS code, 'the column embedding of memory holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE \"memory\" SET \"embedding\" = vec1_from_json(\"embedding\") WHERE typeof(\"embedding\") = ''text''' AS message FROM \"memory\" WHERE typeof(\"memory\".\"embedding\") = 'text' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute

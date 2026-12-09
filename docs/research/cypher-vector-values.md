@@ -4,7 +4,7 @@ Research note for [#487](https://github.com/humemai/humemdb/issues/487) and [#48
 
 ## Answer
 
-- **The list is not slow in Cypher itself, it is slow in Python.** `tolist()` costs 67 µs per 1536-dimension row (0.67 s per 10,000), 70 times `tobytes()`. Handing a list to the binding costs no more than handing `bytes` (the difference is under the noise of the fixed Cypher cost per call). The rest of the gap is in the write path of the list (inferred, see below).
+- **The list is not slow in Cypher itself, it is slow in Python.** `tolist()` costs about 80 µs per 1536-dimension row (0.8 s per 10,000), 80 times `tobytes()`. Handing a list to the binding costs no more than handing `bytes` (the difference is under the noise of the fixed Cypher cost per call). The rest of the gap is in the write path of the list (inferred, see below).
 - **A typed value exists in Neo4j.** Neo4j 2025.10 has `VECTOR` (Cypher 25), a `vector(value, dimension, coordinateType)` constructor, coordinate types down to `INTEGER8`, and a `Vector` class with NumPy interop in the 6.0 Python driver. FalkorDB has `vecf32()`. Memgraph, LadybugDB, and ArcadeDB take plain lists or arrays; Apache AGE hands the work to pgvector with a cast.
 - **Recommendation:** an engine-level float32 vector value, a buffer parameter that makes it (#487), `vector(v, n, FLOAT32)` in Neo4j's syntax, and `bytes` accepted for a vector property. No column type syntax and no reads as arrays yet. Filed as [#488](https://github.com/humemai/humemdb/issues/488).
 
@@ -42,33 +42,36 @@ Reading: Neo4j is the only one with a typed value in the query language and a ty
 
 ## 3. Cost of the list form (rough laptop check, not a benchmark)
 
-Setup: 10,000 rows of 1536 `float32` values, one transaction, `humemdb` 0.2.0 from PyPI and the [#484](https://github.com/humemai/humemdb/pull/484) head (`8a364f4`, JSON text replaced by blobs) built with `maturin build --release`, `cargo -j 2`, both through `build-slot.sh` (nice, 4 cores, 6 GB), on a laptop in use. One run each unless a range is shown; no warm-up; noise is not measured. The scripts are at the end of this note.
+Setup: 10,000 rows of 1536 `float32` values, `humemdb` 0.2.0 from PyPI (`==0.2.0`) and a `maturin build --release` wheel (`cargo -j 2`) of the [#484](https://github.com/humemai/humemdb/pull/484) head `7be7a51` (vectors as blobs, finite check removed; it still reports version 0.2.0), both through `build-slot.sh` (nice, 4 cores, 6 GB), on a laptop in use. Single runs, no warm-up, noise not measured: the same case moved by up to 20% between two runs (the SQL blob insert with an index took 3.3 to 4.1 s), so read ratios, not microseconds.
 
-| Case | Time (s) | µs per row |
-|---|---|---|
-| Python: `arr[i].tolist()` for 10,000 rows | 0.67 | 67 |
-| Python: `arr[i].tobytes()` for 10,000 rows | 0.009 | 1 |
-| 0.2.0, SQL insert into a `BLOB` column, `bytes` | 0.23 | 23 |
-| 0.2.0, SQL insert, list (stored as 30 KB JSON text, file 307 MB against 82 MB) | 2.34 | 234 |
-| 0.2.0, Cypher `CREATE` into a `BLOB` column, `bytes` | 1.64 | 164 |
-| 0.2.0, Cypher `CREATE`, list into a `BLOB` or `TEXT` column | refused | |
-| 0.2.0, any statement, NumPy array | refused | |
-| 0.2.0, `RETURN size($v)` only, list or `bytes` (best of 3) | 2.57 or 2.80 | 257 or 280 |
-| #484, no index, SQL insert, `bytes` | 0.19 | 19 |
-| #484, no index, Cypher `CREATE`, `bytes` | 1.48 | 148 |
-| #484, no index, Cypher `CREATE`, list | refused | |
-| #484, vector index, SQL insert, `bytes` (two runs) | 6.50, 6.57 | 650, 657 |
-| #484, vector index, Cypher `CREATE`, list (two runs) | 12.83, 14.73 | 1,283, 1,473 |
-| #484, vector index, Cypher `CREATE`, `bytes` | refused ("takes a list of numbers") | |
+**Timed span.** Each insert row is the loop (or the one `executemany`) inside one `with conn.transaction()` block, commit included. The file, table and index are made before the clock, and so are the parameters: `tolist()` and `tobytes()` run before it and are timed only in their own two `make` rows. "Per row" means one `execute` or `cypher` call per row, so the SQL and Cypher arms are compared on the same footing; `executemany` is one call for all rows and is shown beside them. The scripts are [`measure.py`](experiments/vector-values/measure.py) and [`param_only.py`](experiments/vector-values/param_only.py), with the commands in their headers; they print these rows.
+
+| Case | 0.2.0 (s) | 0.2.0 (µs per row) | #484 `7be7a51` (s) | #484 (µs per row) |
+|---|---|---|---|---|
+| make: `tolist()` | 0.88 | 88 | 0.79 | 79 |
+| make: `tobytes()` | 0.01 | 1 | 0.01 | 1 |
+| SQL per row, `bytes`, no index | 0.30 | 30 | 0.27 | 27 |
+| SQL `executemany`, `bytes`, no index | 0.24 | 24 | 0.34 | 34 |
+| SQL per row, list, no index (stored as 30 KB JSON text, file 307 MB against 82 MB) | 2.32 | 232 | 2.57 | 257 |
+| Cypher per row, `bytes`, no index | 1.69 | 169 | 1.63 | 163 |
+| Cypher per row, list, no index | refused | | refused | |
+| SQL per row, `bytes`, vector index | refused (index needs JSON text) | | 4.10 | 410 |
+| SQL `executemany`, `bytes`, vector index | refused | | 3.45 | 345 |
+| Cypher per row, list, vector index | refused | | 9.27 | 927 |
+| Cypher per row, `bytes`, vector index | refused | | refused ("takes a list of numbers") | |
+| SQL or Cypher, NumPy array, any case | refused | | refused | |
+| `RETURN size($v)` per call, list or `bytes` | 322 or 407 µs | | 256 or 261 µs | |
+| `SELECT length(?)` per call, list or `bytes` | 203 or 2 µs | | 149 or 2 µs | |
 
 What this says, and what it does not:
 
-- **Observed.** Making the list costs 67 µs a row in Python, and a list parameter costs the same as a `bytes` one when nothing is stored (`RETURN size($v)`), so the conversion from a Python list to the engine value is not the cost. Over SQL into a plain column the list is 10 times slower than bytes in 0.2.0 because it is written as text.
-- **Observed.** Each Cypher call costs about 130 µs more than the SQL insert of the same bytes (148 against 19), which is the fixed cost of a call, not of the vector.
-- **Observed.** With the index, a Cypher list insert takes 2 to 2.3 times the SQL blob insert. The index trigger (about 630 µs a row) is common to both.
-- **Inferred.** The 600 to 800 µs a row above the SQL blob insert is the list's tolist (67), the fixed call cost (about 130), and the remainder in the engine's list-to-blob pack and finite check; I did not profile it.
+- **Observed.** The list is not costly to hand to the binding: with nothing stored, a list and a `bytes` parameter cost the same through Cypher (`RETURN size($v)`, the difference is inside the noise). Making the list in Python costs 79 to 88 µs a row, 80 times `tobytes()`.
+- **Observed.** In 0.2.0 a list written by SQL is stored as JSON text and takes 8 to 10 times as long as `bytes` (232 against 30 µs a row) and 3.7 times the file.
+- **Observed, same footing.** With one call per row on both sides and no index, a Cypher `CREATE` takes 163 to 169 µs against 27 to 30 µs for the SQL insert of the same bytes: about 135 µs more per call. That gap is the Cypher call (compile, cache lookup, plan, mapping), not the vector; `executemany` is not the reason, since per-row SQL and `executemany` agree.
+- **Observed.** With the index, the Cypher list insert takes 927 µs a row against 345 to 410 for the SQL blob insert, 2.3 to 2.7 times. The index trigger is common to both.
+- **Inferred, not profiled.** The 500 to 580 µs above the SQL blob insert is about 80 for `tolist()` (made before the clock, so not in the 927; it is the cost a caller pays beside it), about 135 for the Cypher call, and the rest, roughly 400, in the engine's pack and check of the list on the way to the blob. The first two are measured above; the last is the remainder.
 - **Not measured.** Bolt, since HumemDB is embedded: the Neo4j wire cost does not exist here. Storage after #484 is already the blob, so a typed value changes transport and typing, not the file.
-- A NumPy array as a parameter is refused in both builds, and on #484 a `bytes` parameter is refused by a Cypher write to an indexed vector property. A user with an embedding in NumPy has one working path in Cypher, `emb.tolist()`.
+- A NumPy array is refused in both builds, and on #484 a `bytes` parameter is refused by a Cypher write to an indexed vector property. A user with an embedding in NumPy has one working path in Cypher, `emb.tolist()`.
 
 ## 4. Recommendation
 
@@ -85,66 +88,4 @@ The case against a type: the file already holds a float32 blob, a list works in 
 
 ## Sources and how far to trust them
 
-Neo4j, Memgraph, FalkorDB, LadybugDB, ArcadeDB, pgvector, and sqlite-vec figures are from their own documentation or README; they were read through a page fetcher that summarizes, so exact wording is checked only where quoted. AGE is from its test file. The ArcadeDB and AGE rows are thin. All timings are one laptop, in use, in single runs.
-
-<details><summary>Scripts</summary>
-
-```python
-import time, os, tempfile, numpy as np, humemdb
-N, D = 10000, 1536
-arr = np.random.default_rng(0).standard_normal((N, D)).astype("float32")
-def t(f):
-    s = time.perf_counter(); f(); return time.perf_counter() - s
-def run(name, mk, how, index):
-    d = tempfile.mkdtemp(prefix="vecm_"); p = os.path.join(d, "x.db")
-    c = humemdb.connect(p)
-    c.executescript("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB);")
-    if index:
-        c.cypher("CREATE VECTOR INDEX e IF NOT EXISTS FOR (d:doc) ON d.embedding OPTIONS {indexConfig: {`vector.dimensions`: 1536, `vector.similarity_function`: 'cosine'}}")
-    try:
-        ps = [mk(i) for i in range(N)]
-        def go():
-            with c.transaction():
-                if how == "cypher":
-                    for i, v in enumerate(ps):
-                        c.cypher("CREATE (:doc {id: $id, embedding: $v})", id=i, v=v)
-                else:
-                    c.executemany("INSERT INTO doc VALUES (?, ?)", [(i, v) for i, v in enumerate(ps)])
-        el = t(go)
-        row = tuple(list(c.execute("SELECT count(*), min(typeof(embedding)), min(length(embedding)) FROM doc"))[0])
-        print(f"{name:26s} idx={int(index)} {el:6.2f} s {el/N*1e6:6.0f} us/row {row} {os.path.getsize(p)/1e6:.0f}MB")
-    except Exception as e:
-        print(f"{name:26s} idx={int(index)} FAILED {type(e).__name__}: {str(e)[:140]}")
-    finally:
-        c.close()
-for index in (True,):
-    run("cypher list (tolist)", lambda i: arr[i].tolist(), "cypher", index)
-    run("cypher bytes", lambda i: arr[i].tobytes(), "cypher", index)
-    run("sql bytes", lambda i: arr[i].tobytes(), "sql", index)
-c = humemdb.connect(":memory:"); c.executescript("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB);")
-c.cypher("CREATE VECTOR INDEX e IF NOT EXISTS FOR (d:doc) ON d.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}")
-c.cypher("CREATE (:doc {id:1, embedding:$v})", v=[1.0,2.0,3.0])
-print("read back:", c.cypher("MATCH (d:doc) RETURN d.embedding AS e").single()["e"])
-c.cypher("CREATE (:doc {id:2, embedding:$v})", v=np.array([1,2,3],dtype="float32").tobytes())
-print("read back bytes-written:", [r["e"] for r in c.cypher("MATCH (d:doc) RETURN d.embedding AS e")])
-```
-
-```python
-import time, numpy as np, humemdb
-N, D = 10000, 1536
-arr = np.random.default_rng(0).standard_normal((N, D)).astype("float32")
-c = humemdb.connect(":memory:")
-def t(f):
-    s = time.perf_counter(); f(); return time.perf_counter() - s
-lists = [a.tolist() for a in arr]; bs = [a.tobytes() for a in arr]
-for name, ps, q in [("list", lists, "RETURN size($v) AS n"), ("bytes", bs, "RETURN size($v) AS n")]:
-    best = min(t(lambda: [c.cypher(q, v=v).single() for v in ps]) for _ in range(3))
-    print(f"cypher param only, {name:6s} {best:6.2f} s {best/N*1e6:7.0f} us/call")
-best = min(t(lambda: [c.execute("SELECT length(?)", (v,)).fetchone() for v in bs]) for _ in range(3)); print(f"sql param only, bytes {best:6.2f} s {best/N*1e6:7.0f} us/call")
-best = min(t(lambda: [c.execute("SELECT length(?)", (v,)).fetchone() for v in lists]) for _ in range(3)); print(f"sql param only, list  {best:6.2f} s {best/N*1e6:7.0f} us/call")
-print(c.cypher("RETURN size($v) AS n", v=bs[0]).single()["n"], c.cypher("RETURN size($v) AS n", v=lists[0]).single()["n"])
-```
-
-The 0.2.0 rows of the SQL and Cypher tables used the same loops against a `BLOB` column with no index (`uv run --with humemdb --with numpy`).
-
-</details>
+Neo4j, Memgraph, FalkorDB, LadybugDB, ArcadeDB, pgvector, and sqlite-vec figures are from their own documentation or README; they were read through a page fetcher that summarizes, so exact wording is checked only where quoted. AGE is from its test file. The ArcadeDB and AGE rows are thin. All timings are one laptop, in use, in single runs; the scripts are in [`experiments/vector-values`](experiments/vector-values/).

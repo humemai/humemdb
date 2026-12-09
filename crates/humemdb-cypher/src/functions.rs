@@ -190,6 +190,10 @@ pub const FUNCTIONS: &[Function] = &[
         arity: 1,
         call: |a| {
             match a[0] {
+            Arg::Blob(b) if b.len() % 4 != 0 => Err(Raised {
+                code: ARGUMENT_ERROR,
+                message: format!("a vector blob holds whole 32-bit floats, and this one is {} bytes: rewrite the value as a list of numbers", b.len()),
+            }),
             Arg::Blob(b) => Ok(Out::Text(unpack(b))),
             Arg::Null => Ok(Out::Null),
             _ => Err(Raised {

@@ -459,7 +459,7 @@ not supported yet (schema.drop.user): HumemDB drops only the indexes and constra
 
 ## Keyword and vector search
 
-A full-text index is an FTS5 table, and a vector index is a `vec1` table. Both cover one node table with a key of one column, of any type, and triggers keep them in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats in the format of `vec1` (machine byte order, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vec1_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j.
+A full-text index is an FTS5 table, and a vector index is a `vec1` table. A full-text index covers one node table and a vector index covers one node table or, with the relationship syntax of [A vector index on relationships](#a-vector-index-on-relationships), one edge table; each needs a key of one column, of any type, and triggers keep it in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats in the format of `vec1` (machine byte order, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vec1_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j.
 
 ```python
 conn.executescript(
@@ -566,11 +566,11 @@ conn.executescript(
     """
     CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
     INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
-    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding TEXT);
+    CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding BLOB);
     INSERT INTO fact VALUES
-        (1, 1, 2, 'ada', '[1.0, 0.0]'),
-        (2, 1, 3, 'ada', '[0.0, 1.0]'),
-        (3, 2, 3, 'bob', '[0.9, 0.1]');
+        (1, 1, 2, 'ada', vec1_from_json('[1.0, 0.0]')),
+        (2, 1, 3, 'ada', vec1_from_json('[0.0, 1.0]')),
+        (3, 2, 3, 'bob', vec1_from_json('[0.9, 0.1]'));
     CREATE PROPERTY GRAPH g
         VERTEX TABLES (entity LABEL Entity)
         EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)

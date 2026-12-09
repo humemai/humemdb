@@ -64,15 +64,20 @@ fn main() {
             .unwrap();
             let ins = t.elapsed().as_secs_f64() * 1000.0;
             // the same 1,000 rows again through Cypher, as lists, one transaction
-            let t = Instant::now();
-            db.transaction(|tx| {
-                for i in 0..1000usize {
-                    let l = Value::List(
+            let lists: Vec<Value> = (0..1000usize)
+                .map(|i| {
+                    Value::List(
                         vec_of(i, d)
                             .iter()
                             .map(|f| Value::Real(f64::from(*f)))
                             .collect(),
-                    );
+                    )
+                })
+                .collect();
+            let t = Instant::now();
+            db.transaction(|tx| {
+                for (i, l) in lists.iter().enumerate() {
+                    let l = l.clone();
                     tx.cypher(
                         "CREATE (:doc {id: $id, embedding: $v})",
                         &[("id", ((i + 100_000) as i64).into()), ("v", l)],

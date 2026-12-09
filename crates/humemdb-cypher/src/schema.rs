@@ -818,7 +818,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             "SELECT {} AS code, {} AS message FROM {t} WHERE typeof({c}) = 'blob' AND ({wrong}) LIMIT 1",
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
             literal(&format!(
-                "the column {} of {} holds a blob that is not {bytes} of 32-bit floats, which a vector index would leave out: correct or remove it first, as in DELETE FROM {t} WHERE typeof({c}) = 'blob' AND ({wrong})",
+                "the column {} of {} holds a blob that is not {bytes} of 32-bit floats, which a vector index would leave out: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE typeof({c}) = 'blob' AND ({wrong}), or write it again with the right length, as in UPDATE {t} SET {c} = vec1_from_json('[...]') WHERE ...",
                 columns[0], n.table
             ))
         )));

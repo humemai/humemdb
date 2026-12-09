@@ -965,9 +965,10 @@ impl Mapping {
                 && r.sql.contains("CASE WHEN json_valid(");
             let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
             (old && first.as_deref() == Some(column)).then(|| {
+                let (t, c) = (crate::render::quote(table), crate::render::quote(column));
                 format!(
-                    "the vector index {name} was made before vectors were stored as blobs, and its triggers read JSON, so a write would drop the row from the index: drop it with DROP INDEX {name}, convert the column with UPDATE {table} SET {column} = vec1_from_json({column}) WHERE typeof({column}) = 'text', and create the index again",
-                    name = r.name
+                    "the vector index {name} was made before vectors were stored as blobs, and its triggers read JSON, so a write would drop the row from the index: drop it with DROP INDEX {name}, convert the column with UPDATE {t} SET {c} = vec1_from_json({c}) WHERE typeof({c}) = 'text', and create the index again",
+                    name = format!("`{}`", r.name.replace('`', "``"))
                 )
             })
         })

@@ -395,7 +395,7 @@ fn an_index_with_json_triggers_is_refused_with_the_fix() {
     ] {
         let error = db.cypher(statement, &[]).unwrap_err().to_string();
         assert!(
-            error.contains("DROP INDEX doc_embedding") && error.contains("vec1_from_json"),
+            error.contains("DROP INDEX `doc_embedding`") && error.contains("vec1_from_json"),
             "{statement}: {error}"
         );
     }
@@ -422,7 +422,9 @@ fn an_index_over_a_blob_of_the_wrong_length_is_refused_with_the_fix() {
         .unwrap();
         let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
         assert!(
-            error.contains("12 bytes") && error.contains("DELETE FROM"),
+            error.contains("12 bytes")
+                && error.contains("UPDATE \"doc\" SET \"embedding\" = NULL")
+                && !error.contains("DELETE"),
             "{error}"
         );
         db.execute_batch("DELETE FROM doc WHERE id = 3").unwrap();
@@ -551,7 +553,7 @@ fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
         )
         .unwrap_err()
         .to_string();
-    assert!(error.contains("DROP INDEX doc_embedding"), "{error}");
+    assert!(error.contains("DROP INDEX `doc_embedding`"), "{error}");
 }
 
 #[test]
@@ -571,7 +573,7 @@ fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
         )
         .unwrap_err()
         .to_string();
-    assert!(error.contains("DROP INDEX doc_embedding"), "{error}");
+    assert!(error.contains("DROP INDEX `doc_embedding`"), "{error}");
 }
 
 #[test]
@@ -587,4 +589,43 @@ fn a_range_index_of_the_same_name_does_not_exempt_a_vector_index_from_the_check(
     .unwrap();
     let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
     assert!(error.contains("12 bytes"), "{error}");
+}
+
+#[test]
+fn the_suggested_fixes_quote_the_names_they_use() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE \"my docs\"(id INTEGER PRIMARY KEY, embedding BLOB);")
+        .unwrap();
+    db.execute_batch("INSERT INTO \"my docs\" VALUES (1, x'0000803f00000000')")
+        .unwrap();
+    let index = "CREATE VECTOR INDEX `my idx` IF NOT EXISTS FOR (d:`my docs`) ON d.embedding \
+        OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}";
+    let error = db.cypher(index, &[]).unwrap_err().to_string();
+    assert!(
+        error.contains("UPDATE \"my docs\" SET \"embedding\" = NULL") && !error.contains("DELETE"),
+        "{error}"
+    );
+    db.execute_batch(
+        "UPDATE \"my docs\" SET \"embedding\" = NULL WHERE typeof(\"embedding\") = 'blob'",
+    )
+    .unwrap();
+    db.cypher(index, &[]).unwrap();
+    db.execute_batch(
+        "DROP TRIGGER \"humemdb_vec_my idx_update\";
+         CREATE TRIGGER \"humemdb_vec_my idx_update\" AFTER UPDATE OF id, embedding ON \"my docs\" BEGIN
+           SELECT 1 WHERE CASE WHEN json_valid(new.embedding) THEN 1 ELSE 0 END; END;
+         UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
+           WHERE type = 'trigger';",
+    )
+    .unwrap();
+    let error = db
+        .cypher("MATCH (d:`my docs`) SET d.embedding = [1, 0, 0]", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("DROP INDEX `my idx`")
+            && error
+                .contains("UPDATE \"my docs\" SET \"embedding\" = vec1_from_json(\"embedding\")"),
+        "{error}"
+    );
 }

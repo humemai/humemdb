@@ -1,11 +1,16 @@
 """Rough laptop check for docs/research/cypher-vector-values.md: 10,000 inserts of a 1536-dimension float32 vector.
 
-Run one build at a time, through the build slot (nice, 4 cores, 6 GB):
+Run one build at a time. From a fresh checkout, with uv installed:
 
   # PyPI 0.2.0
-  build-slot.sh uv run --no-project --with humemdb==0.2.0 --with numpy python -I measure.py
-  # a wheel of the PR 484 head (maturin build --release in crates/humemdb-python)
-  build-slot.sh uv run --no-project --with /path/to/humemdb-0.2.0-cp311-abi3-*.whl --with numpy python -I measure.py
+  uv run --no-project --with humemdb==0.2.0 --with numpy python -I measure.py
+  # a branch: build its wheel, then pass the wheel (the build needs Rust and a C compiler, see docs/install.md)
+  (cd crates/humemdb-python && uv run --with maturin==1.16.0 maturin build --release -o /path/to/wheels)
+  uv run --no-project --with /path/to/wheels/humemdb-*.whl --with numpy python -I measure.py
+
+Each case writes a database of up to 307 MB and removes it afterwards. They go to the system temp folder, which is RAM
+on some systems: set VECM_DIR to a folder on disk first. The notes were made on a laptop through a local wrapper
+that runs the command niced on 4 cores with a 6 GB cap; it is not needed to reproduce the figures.
 
 Timed span of every insert row: the loop (or the one executemany call) inside one `with conn.transaction()`
 block, including its commit. The parameters (`tolist()`, `tobytes()`) are made before the clock starts. The two
@@ -31,7 +36,7 @@ def row(name, el, extra=""):
 
 
 def case(name, mk, how, index):
-    d = tempfile.mkdtemp(prefix="vecm_", dir=os.path.expanduser("~/build-scratch"))  # disk, not the RAM /tmp
+    d = tempfile.mkdtemp(prefix="vecm_", dir=os.environ.get("VECM_DIR"))
     p = os.path.join(d, "x.db")
     c = humemdb.connect(p)
     try:

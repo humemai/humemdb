@@ -567,7 +567,9 @@ How search differs from Neo4j:
 An agent that stores each fact as an edge between two entities searches the facts by an embedding on the edge. The same index works on an edge table, with Neo4j's syntax: the relationship type of an `EDGE TABLES` entry of [`CREATE PROPERTY GRAPH`](mapping.md), whose vector is a column of the edge table.
 
 ```python
-conn.executescript(
+# a graph of its own, in a database of its own (a database holds one graph)
+facts = humemdb.connect(":memory:")
+facts.executescript(
     """
     CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
     INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
@@ -582,21 +584,21 @@ conn.executescript(
                      DESTINATION KEY (dst) REFERENCES entity (id) LABEL LIKES);
     """
 )
-conn.cypher(
+facts.cypher(
     """
     CREATE VECTOR INDEX fact_embedding IF NOT EXISTS FOR ()-[r:LIKES]-() ON r.embedding
     OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}
     """
 )
 
-near = conn.cypher(
+near = facts.cypher(
     "CALL db.index.vector.queryRelationships('fact_embedding', 2, $vector) "
     "YIELD relationship, score RETURN relationship.id AS id",
     vector=[1.0, 0.0],
 )
 print(near.data())
 
-inside = conn.cypher(
+inside = facts.cypher(
     "MATCH ()-[r:LIKES]-() "
     "SEARCH r IN (VECTOR INDEX fact_embedding FOR $vector WHERE r.owner = $owner LIMIT 1) "
     "SCORE AS score RETURN r.id AS id",

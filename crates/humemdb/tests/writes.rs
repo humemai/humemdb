@@ -542,6 +542,24 @@ fn the_held_table_is_kept_between_calls_and_made_again_when_it_has_to_be() {
         vec![vec![Value::from(0)]]
     );
     assert_eq!(held(&db, tables), one);
+    // a trigger of the caller's on the kept table would skip its delete: the table is made again
+    db.execute_batch(
+        "CREATE TEMP TRIGGER keep_rows BEFORE DELETE ON humemdb_held BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    db.cypher("CREATE (:note {body: 'after trigger'})", &[])
+        .unwrap();
+    assert_eq!(
+        held(
+            &db,
+            "SELECT count(*) FROM temp.sqlite_schema WHERE type = 'trigger'"
+        ),
+        vec![vec![Value::from(0)]]
+    );
+    assert_eq!(
+        held(&db, "SELECT count(*) FROM temp.humemdb_held"),
+        vec![vec![Value::from(0)]]
+    );
 }
 
 #[test]

@@ -239,14 +239,16 @@ impl Insert {
 /// Have [`HELD`] with the columns `columns` and no rows, as a [`Step::Hold`] asks. A table that is
 /// there with the same columns is emptied and kept: creating one changes the schema of the
 /// connection, and then every prepared statement is prepared again, about 14 percent of a
-/// vector insert (#490). Any other table of the name is dropped and made again. The table
+/// vector insert (#490). Any other table of the name, or one that a caller gave a trigger or an
+/// index, is dropped and made again (a trigger could skip the delete). The table
 /// lives in the transaction like any other write, so a rollback that undoes its creation leaves
 /// the next call to make it, because the lookup reads the schema as it is.
 pub fn hold<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
     // SQLite stores the text of a `CREATE TEMP TABLE` as `CREATE TABLE`, the rest as written
     let same = host.rows(
         &format!(
-            "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'table' AND name = {} AND sql = {})",
+            "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'table' AND name = {0} AND sql = {1}) \
+             AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE tbl_name = {0} AND type <> 'table')",
             text(HELD),
             text(&format!("CREATE TABLE {} ({columns})", quote(HELD)))
         ),

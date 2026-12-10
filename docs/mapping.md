@@ -1,6 +1,94 @@
 # Tables as a graph
 
-Cypher in HumemDB reads your own tables. There are no special vertex or edge tables. A mapping says which tables are nodes and which are relationships, and HumemDB infers one from the keys of your tables.
+Cypher in HumemDB reads your own tables. There are no special vertex or edge tables. A mapping says which tables are nodes and which are relationships. Declare the graph in graph terms and HumemDB makes the tables, or bring tables of your own and HumemDB infers a mapping from their keys.
+
+## Declaring a graph in graph terms
+
+A graph user never writes SQL. Say what the labels, properties, keys, and relationship types are, in the statements of LadybugDB, and HumemDB makes the SQLite tables, their foreign keys, the indexes of a traversal, and the mapping, in one transaction: the caller's, or its own when there is none.
+
+```python
+import humemdb
+
+db = humemdb.connect(":memory:")
+db.executescript(
+    """
+    CREATE NODE TABLE person(id INT64, name STRING, born DATE, PRIMARY KEY (id));
+    CREATE NODE TABLE city(id INT64, name STRING, PRIMARY KEY (id));
+    CREATE REL TABLE lives_in(FROM person TO city, since INT64);
+    """
+)
+db.cypher("CREATE (:person {id: 1, name: 'Ada'}), (:city {id: 1, name: 'Delft'})")
+db.cypher(
+    "MATCH (p:person {id: 1}), (c:city {id: 1}) CREATE (p)-[:lives_in {since: 2020}]->(c)"
+)
+rows = db.cypher(
+    """
+    MATCH (p:person)-[l:lives_in]->(c:city)
+    RETURN p.name AS person, c.name AS city, l.since AS since
+    """
+)
+print(rows.data())
+```
+
+```text
+[{'person': 'Ada', 'city': 'Delft', 'since': 2020}]
+```
+
+"Table" is LadybugDB's word for a label or a relationship type: one statement states its properties and types, its key, and for a relationship its two ends. `conn.cypher` and `conn.execute` take the statements, and so does `executescript`, where a script is one transaction.
+
+| Statement | What HumemDB makes |
+|---|---|
+| `CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id))` | the table `person`, a node label of the same name, and every column a property. The key may also be written on its column (`id INT64 PRIMARY KEY`, or `id SERIAL PRIMARY KEY` for a number HumemDB counts), or on several columns. A node table needs a key, as in LadybugDB. |
+| `CREATE REL TABLE lives_in(FROM person TO city, since INT64)` | the table `lives_in` with the columns `src` and `dst` (`src_<column>` for a composite key), foreign keys to the keys of the two node tables (tables that `CREATE NODE TABLE` declared, or that constraints made: a label of any other table is refused, naming the fix), an edge identity of its own (`humemdb_id`, so parallel edges are allowed as in Cypher), and an index on each end, recorded in `humemdb_objects` with the kind `TRAVERSAL` as [indexes for traversals](#indexes-for-traversals) says. A relationship type has one `FROM ... TO` pair: declare one type for each pair. |
+| `ALTER TABLE person ADD age INT64 DEFAULT 40`, `DROP age`, `RENAME age TO years` | the same change of the column and of the mapping. The key and the two ends of a relationship cannot be dropped or renamed, and a type is not changed in place: add a new property, copy the values with `SET`, drop the old one. |
+| `DROP TABLE person` | the table, its indexes, and its place in the mapping. A node table that a relationship type ends at is refused, naming the types to drop first. |
+
+All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carries the graph, and `conn.property_graph()` reads it back as `CREATE PROPERTY GRAPH`. A name that a statement does not declare is still free: nothing declares it for you, and a table of your own that inference maps is not touched.
+
+| Type | SQLite column | Property |
+|---|---|---|
+| `INT64` (also `INT32`, `INT16`, `INT8`, `INT`), `SERIAL` | `INTEGER` | integer |
+| `DOUBLE`, `FLOAT` | `REAL` | float |
+| `STRING` | `TEXT` | string |
+| `BOOL` | `BOOLEAN` | boolean |
+| `BLOB` | `BLOB` | bytes |
+| `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | `TEXT` in the [standard form](dates.md) | date, local datetime, datetime |
+
+The other types of LadybugDB (`UUID`, `INTERVAL`, lists, structs, maps, `DECIMAL`, the unsigned integers) are refused, and so is a multiplicity such as `MANY_ONE`, which nothing would enforce. Each refusal names the type to write instead (`STRING` for a UUID, a `STRING` of JSON for a list).
+
+### Constraints of Neo4j
+
+Agents write Neo4j constraints before they write a table, so HumemDB reads them as part of the same schema. A constraint on a label that no table carries creates the node table, or adds the column to the one it made:
+
+| Constraint on an undeclared label | What it makes |
+|---|---|
+| `REQUIRE n.id IS NODE KEY`, or `REQUIRE (n.a, n.b) IS NODE KEY` | the `PRIMARY KEY` of the table, its columns `NOT NULL` |
+| `REQUIRE n.email IS UNIQUE` | a unique index that allows a missing value, as Neo4j does, and a key that HumemDB makes (`humemdb_id`), since a unique property that may be missing cannot identify a node |
+| `REQUIRE n.name IS NOT NULL` | the column, `NOT NULL` |
+| `REQUIRE n.age IS :: INTEGER` | the column with that type (`INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `LOCAL DATETIME`, `ZONED DATETIME`) |
+
+On a label that a table carries already, a key is a unique index whose columns are `NOT NULL` too (a node key holds no NULL; `IS UNIQUE` allows it), a type is checked against the declared one, and a property the table lacks is refused with the `ALTER TABLE` that adds it (a table made by constraints alone takes the column). A type that differs is refused and changes nothing. A later `IS NODE KEY`, or a `CREATE NODE TABLE` for the label, names the key of a table that constraints made: the table is made again without the key HumemDB made, and only when it holds no rows, no relationship table ends at it, and no index or trigger of yours is on it (SQLite would drop it). Otherwise the statement is refused and changes nothing, and the refusal names the way out: declare the table you want under another name, copy the rows with `INSERT ... SELECT`, and drop the old one. `IS NOT NULL` on a column that exists follows the same rule, since SQLite cannot add `NOT NULL` to a column in place.
+
+A constraint cannot name the two ends of a relationship, so a constraint on a relationship type that no table declares is refused with the statement that does:
+
+```python
+constrained = humemdb.connect(":memory:")
+constrained.cypher("CREATE CONSTRAINT FOR (u:User) REQUIRE u.email IS UNIQUE")
+constrained.cypher("CREATE CONSTRAINT FOR (u:User) REQUIRE u.age IS :: INTEGER")
+constrained.cypher("CREATE (:User {email: 'ada@example.org', age: 36})")
+try:
+    constrained.cypher("CREATE CONSTRAINT FOR ()-[r:FOLLOWS]-() REQUIRE r.since IS :: INTEGER")
+except Exception as error:
+    print(error)
+```
+
+```text
+not supported yet (schema.graph.table): Refused: `CREATE CONSTRAINT FOR ()-[r:FOLLOWS]-() REQUIRE r.since IS :: INTEGER`. The relationship type FOLLOWS has no declaration, and a constraint cannot name the node tables at its two ends. Declare it with them: `CREATE REL TABLE FOLLOWS(FROM <source label> TO <target label>, since INT64);` I cannot tell from this statement alone: the two node labels and the relationship's other properties. Node labels now: User. Then run the constraint again if you still want it.
+```
+
+A write that uses a relationship type that no table declares, between two labels that do, is refused in the same way: the message holds `CREATE REL TABLE <type>(FROM <label> TO <label>)` to run.
+
+Comparing a `DATE` or datetime property needs one step that [dates](dates.md#the-first-comparison-is-refused) names, as for any date column.
 
 ## The inferred mapping
 
@@ -75,7 +163,7 @@ The getting-started path for a graph is two steps: create the tables, then run `
 
 The cost is a write: the indexes are kept on every insert of an edge.
 
-When Cypher refuses a `CREATE` of a relationship that the mapping lacks, the message gives the SQL that creates its table with the index of its second end, so following it leaves nothing to index.
+When Cypher refuses a `CREATE` of a relationship that the mapping lacks, the message gives the `CREATE REL TABLE` that declares it, with its indexes, so following it leaves nothing to index.
 
 ## A name that the mapping does not have
 

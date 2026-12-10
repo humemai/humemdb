@@ -169,7 +169,7 @@ fn a_traversal_in_each_direction_runs_by_an_index() {
 }
 
 #[test]
-fn the_sql_of_a_refusal_creates_the_relationship_table_with_its_indexes() {
+fn the_statement_of_a_refusal_creates_the_relationship_table_with_its_indexes() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO person VALUES (1, 'Ada'), (2, 'Grace');")
         .unwrap();
@@ -180,19 +180,11 @@ fn the_sql_of_a_refusal_creates_the_relationship_table_with_its_indexes() {
         )
         .unwrap_err()
         .to_string();
-    let sql = refused.split_once("to create it, run ").expect(&refused).1;
-    let sql = sql
-        .split_once(". ")
-        .map_or(sql, |(s, _)| s)
-        .trim_end_matches('.');
-    db.execute_batch(sql).unwrap();
-    assert_eq!(
-        column(
-            &db,
-            "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'likes' AND sql IS NOT NULL"
-        ),
-        ["likes_dst"]
-    );
+    let statement = refused.split_once("to create it, run ").expect(&refused).1;
+    let statement = statement.split_once(") ").map_or(statement, |(s, _)| s);
+    assert_eq!(statement, "CREATE REL TABLE likes(FROM person TO person");
+    db.execute_batch(&format!("{statement})")).unwrap();
+    assert_eq!(made(&db).len(), 2, "{:?}", made(&db));
     let created = db
         .cypher(
             "MATCH (a:person {id: 1}), (b:person {id: 2}) CREATE (a)-[:likes]->(b)",
@@ -208,8 +200,9 @@ fn the_sql_of_a_refusal_creates_the_relationship_table_with_its_indexes() {
         assert!(p.contains("INDEX") && !p.contains("SCAN"), "{q}: {p}");
     }
     // the graph over these tables has nothing left to make
+    let before = made(&db);
     pin(&db);
-    assert!(made(&db).is_empty());
+    assert_eq!(made(&db), before);
 }
 
 #[test]

@@ -1,0 +1,35 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "memories",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name))",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "accepted": [
+    "CREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name))",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "score": {
+    "typed": 6,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0,
+ "form": "page"
+}

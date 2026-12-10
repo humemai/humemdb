@@ -1,0 +1,53 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "form": "constraints",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: LOCAL DATETIME",
+    "CREATE REL TABLE PLACED(FROM Customer TO `Order`)",
+    "CREATE REL TABLE `CONTAINS`(FROM `Order` TO Product, quantity INT64)"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: LOCAL DATETIME",
+    "CREATE REL TABLE PLACED(FROM Customer TO `Order`)",
+    "CREATE REL TABLE `CONTAINS`(FROM `Order` TO Product, quantity INT64)"
+   ],
+   "score": {
+    "typed": 9,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0
+}

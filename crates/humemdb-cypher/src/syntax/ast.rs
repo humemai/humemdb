@@ -357,11 +357,22 @@ pub struct Schema {
     /// The entries of `OPTIONS {indexConfig: {...}}` of a full-text or vector index, keys as
     /// written (`vector.dimensions`).
     pub options: Vec<(Name, SchemaValue)>,
+    /// Whether `IF NOT EXISTS` was written.
+    pub if_not_exists: bool,
+    /// The type of an `IS :: TYPE` constraint, as the parser normalises it (`INTEGER`,
+    /// `LOCAL DATETIME`).
+    pub type_name: Option<String>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaKind {
+    /// A key constraint (`IS NODE KEY`), built by the graph schema (#511).
+    Key,
+    /// A `IS NOT NULL` constraint, built by the graph schema (#511).
+    NotNull,
+    /// A `IS :: TYPE` constraint, built by the graph schema (#511).
+    Type,
     /// A range index.
     Index,
     /// A uniqueness constraint.

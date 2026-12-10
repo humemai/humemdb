@@ -1,0 +1,2174 @@
+//! The graph schema in graph terms (#511): `CREATE NODE TABLE`, `CREATE REL TABLE`, `ALTER TABLE
+//! ... ADD | DROP | RENAME`, `DROP TABLE`, and the Neo4j constraints (`IS NODE KEY`, `IS UNIQUE`,
+//! `IS NOT NULL`, `IS :: TYPE`) on a node label, so that a graph user never writes SQL.
+//!
+//! Each statement compiles to one [`Program`] of `Execute` and `Check` steps, which the runner
+//! runs in the transaction of the caller (its own, in autocommit): the SQLite table, its foreign
+//! keys, the traversal indexes of #510, and a row of `humemdb_objects` of the kind [`KIND`] that
+//! holds the element of the table in the form of `CREATE PROPERTY GRAPH`, so that the mapping
+//! includes the label or the type. The crate does no I/O: the runner passes what it read.
+//!
+//! The type names are LadybugDB's. The SQL types follow SQLite's affinity, and the dates and
+//! datetimes are text that the element casts (`docs/dates.md`):
+//!
+//! | declared | SQLite column | property |
+//! |---|---|---|
+//! | `INT64`, `INT32`, `INT16`, `INT8`, `INT`, `INTEGER`, `SERIAL` | `INTEGER` | integer |
+//! | `DOUBLE`, `FLOAT`, `REAL` | `REAL` | float |
+//! | `STRING`, `TEXT`, `VARCHAR` | `TEXT` | string |
+//! | `BOOL`, `BOOLEAN` | `BOOLEAN` | boolean |
+//! | `BLOB` | `BLOB` | bytes |
+//! | `DATE` | `TEXT` | date |
+//! | `TIMESTAMP` | `TEXT` | local datetime |
+//! | `TIMESTAMPTZ` | `TEXT` | datetime |
+
+use crate::graph_ddl::{self, Element, EndRef, LabelDef, PropertyDef, PropertyList};
+use crate::mapping::{Catalog, Mapping, Recorded, Table, ValueType};
+use crate::render::quote;
+use crate::schema;
+use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
+use crate::syntax::{self, Span};
+use crate::traversal::Traversal;
+use crate::{Access, Error, Program, Step};
+
+/// The kind of the rows of `humemdb_objects` that hold a declared table.
+pub const KIND: &str = "GRAPH TABLE";
+/// The column of a node table that a key HumemDB makes, and of every relationship table (the
+/// identity of an edge). Names that start with `humemdb_` are HumemDB's.
+pub const MADE_KEY: &str = "humemdb_id";
+const FEATURE: &str = "schema.graph.table";
+
+/// A table that a graph schema statement declared, as the runner reads it from the record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Declared {
+    pub table: String,
+    pub node: bool,
+    /// Made by a constraint: the table is open, so a later constraint may add a column to it.
+    pub by_constraint: bool,
+    /// The element, as [`graph_ddl::element_text`] writes it.
+    pub text: String,
+}
+
+/// What a statement is compiled against.
+pub struct World<'a> {
+    pub mapping: &'a Mapping,
+    pub catalog: &'a Catalog,
+    pub declared: &'a [Declared],
+}
+
+// ---- tokens ----------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+enum T {
+    Word(String),
+    Quoted(String),
+    Text(String),
+    Num(String),
+    Sym(char),
+}
+
+fn lex(sql: &str) -> Result<Vec<T>, String> {
+    let c: Vec<char> = sql.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch.is_whitespace() {
+            i += 1;
+        } else if ch == '-' && c.get(i + 1) == Some(&'-') {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+        } else if ch == '"' || ch == '`' || ch == '\'' {
+            let mut text = String::new();
+            i += 1;
+            loop {
+                match c.get(i) {
+                    None => return Err("a quoted name or text is not closed".into()),
+                    Some(q) if *q == ch && c.get(i + 1) == Some(&ch) => {
+                        text.push(ch);
+                        i += 2;
+                    }
+                    Some(q) if *q == ch => {
+                        i += 1;
+                        break;
+                    }
+                    Some(x) => {
+                        text.push(*x);
+                        i += 1;
+                    }
+                }
+            }
+            out.push(if ch == '\'' {
+                T::Text(text)
+            } else {
+                T::Quoted(text)
+            });
+        } else if ch.is_ascii_digit()
+            || (ch == '-' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit()))
+        {
+            let start = i;
+            i += 1;
+            while i < c.len() && (c[i].is_ascii_alphanumeric() || c[i] == '.') {
+                i += 1;
+            }
+            out.push(T::Num(c[start..i].iter().collect()));
+        } else if ch.is_alphanumeric() || ch == '_' {
+            let start = i;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
+                i += 1;
+            }
+            out.push(T::Word(c[start..i].iter().collect()));
+        } else {
+            out.push(T::Sym(ch));
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+// ---- types -----------------------------------------------------------------------------------
+
+/// A property type of the declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ty {
+    Int,
+    Serial,
+    Double,
+    Text,
+    Bool,
+    Blob,
+    Date,
+    Timestamp,
+    TimestampTz,
+}
+
+impl Ty {
+    const LIST: &'static str = "INT64, INT32, INT16, INT8, DOUBLE, FLOAT, STRING, BOOL, DATE, \
+        TIMESTAMP, TIMESTAMPTZ, BLOB, SERIAL";
+
+    fn from_ddl(word: &str) -> Option<Ty> {
+        Some(match word.to_ascii_uppercase().as_str() {
+            "INT64" | "INT32" | "INT16" | "INT8" | "INT" | "INTEGER" | "BIGINT" | "SMALLINT" => {
+                Ty::Int
+            }
+            "SERIAL" => Ty::Serial,
+            "DOUBLE" | "FLOAT" | "REAL" => Ty::Double,
+            "STRING" | "TEXT" | "VARCHAR" => Ty::Text,
+            "BOOL" | "BOOLEAN" => Ty::Bool,
+            "BLOB" => Ty::Blob,
+            "DATE" => Ty::Date,
+            "TIMESTAMP" => Ty::Timestamp,
+            "TIMESTAMPTZ" => Ty::TimestampTz,
+            _ => return None,
+        })
+    }
+
+    /// A type of `IS :: TYPE`, as the parser normalises it.
+    fn from_cypher(name: &str) -> Option<Ty> {
+        Some(match name.trim().to_ascii_uppercase().as_str() {
+            "INTEGER" | "INT" => Ty::Int,
+            "FLOAT" => Ty::Double,
+            "STRING" => Ty::Text,
+            "BOOLEAN" => Ty::Bool,
+            "DATE" => Ty::Date,
+            "LOCAL DATETIME" | "TIMESTAMP WITHOUT TIME ZONE" => Ty::Timestamp,
+            "ZONED DATETIME" | "TIMESTAMP WITH TIME ZONE" => Ty::TimestampTz,
+            _ => return None,
+        })
+    }
+
+    /// The name that the refusals write.
+    fn name(self) -> &'static str {
+        match self {
+            Ty::Int => "INT64",
+            Ty::Serial => "SERIAL",
+            Ty::Double => "DOUBLE",
+            Ty::Text => "STRING",
+            Ty::Bool => "BOOL",
+            Ty::Blob => "BLOB",
+            Ty::Date => "DATE",
+            Ty::Timestamp => "TIMESTAMP",
+            Ty::TimestampTz => "TIMESTAMPTZ",
+        }
+    }
+
+    fn sql(self) -> &'static str {
+        match self {
+            Ty::Int | Ty::Serial => "INTEGER",
+            Ty::Double => "REAL",
+            Ty::Text | Ty::Date | Ty::Timestamp | Ty::TimestampTz => "TEXT",
+            Ty::Bool => "BOOLEAN",
+            Ty::Blob => "BLOB",
+        }
+    }
+
+    fn value_type(self) -> ValueType {
+        match self {
+            Ty::Int | Ty::Serial => ValueType::Integer,
+            Ty::Double => ValueType::Float,
+            Ty::Text => ValueType::String,
+            Ty::Bool => ValueType::Boolean,
+            Ty::Blob => ValueType::Bytes,
+            Ty::Date => ValueType::Date,
+            Ty::Timestamp => ValueType::LocalDateTime,
+            Ty::TimestampTz => ValueType::DateTime,
+        }
+    }
+
+    /// The cast that the element needs: only a type that the SQLite type cannot say.
+    fn cast(self) -> Option<ValueType> {
+        matches!(self, Ty::Date | Ty::Timestamp | Ty::TimestampTz).then(|| self.value_type())
+    }
+}
+
+fn type_fix(word: &str) -> String {
+    format!(
+        "the type {word} is not built: the types are {} (INT64 for any integer, STRING for text \
+         such as a UUID, and a list or a map as a STRING of JSON)",
+        Ty::LIST
+    )
+}
+
+// ---- the statements --------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Col {
+    pub name: String,
+    pub ty: Ty,
+    /// A SQL literal.
+    pub default: Option<String>,
+    pub not_null: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    CreateNode {
+        name: String,
+        if_not_exists: bool,
+        cols: Vec<Col>,
+        key: Vec<String>,
+    },
+    CreateRel {
+        name: String,
+        if_not_exists: bool,
+        from: Vec<String>,
+        to: Vec<String>,
+        cols: Vec<Col>,
+    },
+    AddColumn {
+        table: String,
+        col: Col,
+        if_not_exists: bool,
+    },
+    DropColumn {
+        table: String,
+        column: String,
+        if_exists: bool,
+    },
+    RenameColumn {
+        table: String,
+        from: String,
+        to: String,
+    },
+    DropTable {
+        name: String,
+        if_exists: bool,
+    },
+}
+
+/// What a statement is, by its first words.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    /// `CREATE NODE TABLE` and `CREATE REL TABLE`: not SQL, not Cypher.
+    Create,
+    /// `ALTER TABLE t ...` and `DROP TABLE t`: SQL as well, so a SQL entry point runs it here
+    /// only for a table that this module declared.
+    OnTable(String),
+    /// `CREATE CONSTRAINT`.
+    Constraint,
+}
+
+pub fn route(sql: &str) -> Option<Route> {
+    let toks = lex(sql).ok()?;
+    let w = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
+    // a table name, with the schema `main`; any other schema is not a declared table's
+    let name = |i: usize| {
+        let i = match (toks.get(i), toks.get(i + 1)) {
+            (Some(T::Word(x) | T::Quoted(x)), Some(T::Sym('.')))
+                if x.eq_ignore_ascii_case("main") =>
+            {
+                i + 2
+            }
+            _ => i,
+        };
+        match (toks.get(i), toks.get(i + 1)) {
+            (_, Some(T::Sym('.'))) => None,
+            (Some(T::Word(x) | T::Quoted(x)), _) => Some(x.clone()),
+            _ => None,
+        }
+    };
+    if w(0, "create") && (w(1, "node") || w(1, "rel") || w(1, "relationship")) && w(2, "table") {
+        return Some(Route::Create);
+    }
+    if w(0, "create") && w(1, "constraint") {
+        return Some(Route::Constraint);
+    }
+    if w(0, "alter") && w(1, "table") {
+        return name(2).map(Route::OnTable);
+    }
+    if w(0, "drop") && w(1, "table") {
+        let at = if w(2, "if") && w(3, "exists") { 4 } else { 2 };
+        return name(at).map(Route::OnTable);
+    }
+    None
+}
+
+struct P {
+    toks: Vec<T>,
+    at: usize,
+}
+
+type Parsed<T> = Result<T, String>;
+
+impl P {
+    fn is_kw(&self, kw: &str) -> bool {
+        matches!(self.toks.get(self.at), Some(T::Word(x)) if x.eq_ignore_ascii_case(kw))
+    }
+
+    fn kw(&mut self, kw: &str) -> bool {
+        let hit = self.is_kw(kw);
+        if hit {
+            self.at += 1;
+        }
+        hit
+    }
+
+    fn sym(&mut self, c: char) -> bool {
+        let hit = self.toks.get(self.at) == Some(&T::Sym(c));
+        if hit {
+            self.at += 1;
+        }
+        hit
+    }
+
+    fn near(&self) -> String {
+        match self.toks.get(self.at) {
+            None => "the end of the statement".into(),
+            Some(T::Word(x) | T::Quoted(x) | T::Text(x) | T::Num(x)) => format!("`{x}`"),
+            Some(T::Sym(c)) => format!("`{c}`"),
+        }
+    }
+
+    fn fail<X>(&self, want: &str, form: &str) -> Parsed<X> {
+        Err(format!(
+            "expected {want} near {}; the form is {form}",
+            self.near()
+        ))
+    }
+
+    fn name(&mut self, what: &str, form: &str) -> Parsed<String> {
+        match self.toks.get(self.at) {
+            Some(T::Word(x) | T::Quoted(x)) => {
+                self.at += 1;
+                Ok(x.clone())
+            }
+            _ => self.fail(what, form),
+        }
+    }
+
+    /// A table name, with the schema `main` that SQL lets it carry.
+    fn table(&mut self, what: &str, form: &str) -> Parsed<String> {
+        self.main_prefix();
+        self.name(what, form)
+    }
+
+    fn main_prefix(&mut self) {
+        if matches!(self.toks.get(self.at), Some(T::Word(x) | T::Quoted(x)) if x.eq_ignore_ascii_case("main"))
+            && matches!(self.toks.get(self.at + 1), Some(T::Sym('.')))
+        {
+            self.at += 2;
+        }
+    }
+
+    fn end(&mut self, form: &str) -> Parsed<()> {
+        while self.sym(';') {}
+        if self.at < self.toks.len() {
+            return self.fail("the end of the statement", form);
+        }
+        Ok(())
+    }
+
+    fn if_not_exists(&mut self) -> bool {
+        if self.is_kw("if") {
+            self.at += 1;
+            self.kw("not");
+            self.kw("exists");
+            return true;
+        }
+        false
+    }
+
+    fn if_exists(&mut self) -> bool {
+        if self.is_kw("if") {
+            self.at += 1;
+            self.kw("exists");
+            return true;
+        }
+        false
+    }
+
+    fn names(&mut self, form: &str) -> Parsed<Vec<String>> {
+        if !self.sym('(') {
+            return self.fail("`(`", form);
+        }
+        let mut out = vec![self.name("a column name", form)?];
+        while self.sym(',') {
+            out.push(self.name("a column name", form)?);
+        }
+        if !self.sym(')') {
+            return self.fail("`)` or `,`", form);
+        }
+        Ok(out)
+    }
+
+    fn ty(&mut self, form: &str) -> Parsed<Ty> {
+        let word = match self.toks.get(self.at) {
+            Some(T::Word(x)) => x.clone(),
+            _ => return self.fail("a type", form),
+        };
+        self.at += 1;
+        if matches!(self.toks.get(self.at), Some(T::Sym('(' | '['))) {
+            return Err(format!(
+                "{}: a type with parameters, a list or a struct is not built",
+                type_fix(&word)
+            ));
+        }
+        Ty::from_ddl(&word).ok_or_else(|| type_fix(&word))
+    }
+
+    fn literal(&mut self, form: &str) -> Parsed<String> {
+        let t = self.toks.get(self.at).cloned();
+        self.at += 1;
+        match t {
+            Some(T::Num(n)) => Ok(n),
+            Some(T::Text(s)) => Ok(format!("'{}'", s.replace('\'', "''"))),
+            Some(T::Word(w)) if w.eq_ignore_ascii_case("true") => Ok("1".into()),
+            Some(T::Word(w)) if w.eq_ignore_ascii_case("false") => Ok("0".into()),
+            Some(T::Word(w)) if w.eq_ignore_ascii_case("null") => Ok("NULL".into()),
+            _ => {
+                self.at -= 1;
+                self.fail(
+                    "a number, a string, TRUE, FALSE or NULL after DEFAULT",
+                    form,
+                )
+            }
+        }
+    }
+
+    /// `name TYPE [DEFAULT literal] [PRIMARY KEY] [NOT NULL]`.
+    fn column(&mut self, name: String, form: &str) -> Parsed<(Col, bool)> {
+        let ty = self.ty(form)?;
+        let (mut default, mut not_null, mut primary) = (None, false, false);
+        loop {
+            if self.kw("default") {
+                default = Some(self.literal(form)?);
+            } else if self.kw("primary") {
+                if !self.kw("key") {
+                    return self.fail("`KEY` after PRIMARY", form);
+                }
+                primary = true;
+            } else if self.kw("not") {
+                if !self.kw("null") {
+                    return self.fail("`NULL` after NOT", form);
+                }
+                not_null = true;
+            } else {
+                break;
+            }
+        }
+        Ok((
+            Col {
+                name,
+                ty,
+                default,
+                not_null,
+            },
+            primary,
+        ))
+    }
+}
+
+const NODE_FORM: &str = "CREATE NODE TABLE person(id INT64, name STRING, PRIMARY KEY (id))";
+const REL_FORM: &str = "CREATE REL TABLE knows(FROM person TO person, since DATE)";
+const ALTER_FORM: &str = "ALTER TABLE person ADD age INT64 | DROP age | RENAME age TO years";
+
+/// Parse a statement of [`route`] other than a constraint. The error names what is wrong and the
+/// fix.
+pub fn parse(sql: &str) -> Parsed<Command> {
+    let mut p = P {
+        toks: lex(sql)?,
+        at: 0,
+    };
+    if p.kw("create") {
+        let rel = if p.kw("node") {
+            false
+        } else if p.kw("rel") || p.kw("relationship") {
+            true
+        } else {
+            return p.fail("NODE or REL", NODE_FORM);
+        };
+        let form = if rel { REL_FORM } else { NODE_FORM };
+        p.kw("table");
+        let if_not_exists = p.if_not_exists();
+        let name = p.table("a table name", form)?;
+        if !p.sym('(') {
+            return p.fail("`(`", form);
+        }
+        let mut cols: Vec<Col> = Vec::new();
+        let (mut key, mut pairs): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
+        loop {
+            if p.kw("primary") {
+                if rel {
+                    return Err(format!(
+                        "a relationship table has no primary key: HumemDB identifies an edge by \
+                         its own {MADE_KEY}, and parallel edges are allowed; leave PRIMARY KEY out"
+                    ));
+                }
+                if !p.kw("key") {
+                    return p.fail("`KEY` after PRIMARY", form);
+                }
+                key = p.names(form)?;
+            } else if rel && p.kw("from") {
+                let a = p.name("a node label", form)?;
+                if !p.kw("to") {
+                    return p.fail("`TO`", form);
+                }
+                pairs.push((a, p.name("a node label", form)?));
+            } else if rel
+                && ["one_one", "one_many", "many_one", "many_many"]
+                    .iter()
+                    .any(|m| p.is_kw(m))
+            {
+                return Err(
+                    "a multiplicity (ONE_ONE, ONE_MANY, MANY_ONE, MANY_MANY) is not enforced, so \
+                     it is not accepted: leave it out"
+                        .into(),
+                );
+            } else {
+                let n = p.name("a column name", form)?;
+                let (col, primary) = p.column(n, form)?;
+                if rel && primary {
+                    return Err(
+                        "a relationship table has no primary key: leave PRIMARY KEY out".into(),
+                    );
+                }
+                if primary {
+                    key.push(col.name.clone());
+                }
+                cols.push(col);
+            }
+            if p.sym(',') {
+                continue;
+            }
+            break;
+        }
+        if !p.sym(')') {
+            return p.fail("`)` or `,`", form);
+        }
+        p.end(form)?;
+        if !rel {
+            return Ok(Command::CreateNode {
+                name,
+                if_not_exists,
+                cols,
+                key,
+            });
+        }
+        return match pairs.as_slice() {
+            [(a, b)] => Ok(Command::CreateRel {
+                name,
+                if_not_exists,
+                from: vec![a.clone()],
+                to: vec![b.clone()],
+                cols,
+            }),
+            [] => Err(format!(
+                "a relationship table names its two ends: CREATE REL TABLE {name}(FROM <label> TO \
+                 <label>)"
+            )),
+            many => Err(format!(
+                "{name} has {} FROM ... TO pairs and a relationship type has one: declare one \
+                 relationship table per pair ({})",
+                many.len(),
+                many.iter()
+                    .map(|(a, b)| format!("CREATE REL TABLE {name}_{a}_{b}(FROM {a} TO {b})"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
+        };
+    }
+    if p.kw("alter") {
+        p.kw("table");
+        let table = p.table("a table name", ALTER_FORM)?;
+        let cmd = if p.kw("add") {
+            p.kw("column");
+            let if_not_exists = p.if_not_exists();
+            let n = p.name("a column name", ALTER_FORM)?;
+            let (col, primary) = p.column(n, ALTER_FORM)?;
+            if primary {
+                return Err(
+                    "a key cannot be added to a table: declare the key in CREATE NODE TABLE, or \
+                     run CREATE CONSTRAINT FOR (n:label) REQUIRE n.property IS UNIQUE"
+                        .into(),
+                );
+            }
+            Command::AddColumn {
+                table,
+                col,
+                if_not_exists,
+            }
+        } else if p.kw("drop") {
+            p.kw("column");
+            let if_exists = p.if_exists();
+            Command::DropColumn {
+                table,
+                column: p.name("a column name", ALTER_FORM)?,
+                if_exists,
+            }
+        } else if p.kw("rename") {
+            if p.kw("to") {
+                return Err(
+                    "renaming a table is not built: declare the new table, copy the rows, and \
+                     DROP TABLE the old one"
+                        .into(),
+                );
+            }
+            p.kw("column");
+            let from = p.name("a column name", ALTER_FORM)?;
+            if !p.kw("to") {
+                return p.fail("`TO`", ALTER_FORM);
+            }
+            Command::RenameColumn {
+                table,
+                from,
+                to: p.name("a column name", ALTER_FORM)?,
+            }
+        } else {
+            return p.fail("ADD, DROP or RENAME", ALTER_FORM);
+        };
+        p.end(ALTER_FORM)?;
+        return Ok(cmd);
+    }
+    if p.kw("drop") {
+        p.kw("table");
+        let if_exists = p.if_exists();
+        let name = p.table("a table name", "DROP TABLE person")?;
+        p.end("DROP TABLE person")?;
+        return Ok(Command::DropTable { name, if_exists });
+    }
+    Err("not a graph schema statement".into())
+}
+
+// ---- compiling -------------------------------------------------------------------------------
+
+fn fail(query: &str, why: String) -> Error {
+    syntax::refuse_with(query, FEATURE, Span::new(0, query.len()), why).into()
+}
+
+fn lit(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn exec(sql: String) -> Step {
+    Step::Execute {
+        sql,
+        binds: Vec::new(),
+    }
+}
+
+/// A table of the main schema, named so: a temporary table of the same name shadows an
+/// unqualified one, and a statement of a declared table must never reach it.
+fn main_table(name: &str) -> String {
+    format!("main.{}", quote(name))
+}
+
+fn check(sql: String) -> Step {
+    Step::Check {
+        sql,
+        binds: Vec::new(),
+    }
+}
+
+fn eq(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+fn reserved(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.starts_with("humemdb_") || l.starts_with("sqlite_")
+}
+
+/// The one table of the world with this name.
+fn table_of<'a>(w: &'a World, name: &str) -> Option<&'a Table> {
+    w.catalog.tables.iter().find(|t| eq(&t.name, name))
+}
+
+fn declared_of<'a>(w: &'a World, table: &str) -> Option<&'a Declared> {
+    w.declared.iter().find(|d| eq(&d.table, table))
+}
+
+fn labels_of(w: &World) -> String {
+    let mut v: Vec<&str> = w
+        .mapping
+        .nodes
+        .iter()
+        .flat_map(|n| n.labels.iter().map(String::as_str))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
+
+/// A table of the model: what a statement changes, as the SQL of the changes and the element
+/// that the record keeps.
+struct Model {
+    name: String,
+    node: bool,
+    /// The table exists; otherwise the statement creates it.
+    exists: bool,
+    /// The columns, in order, with the SQL type as declared.
+    cols: Vec<MCol>,
+    key: Vec<String>,
+    element: Element,
+    /// A table that a constraint made: a later constraint may add a column to it.
+    open: bool,
+    /// Changes that SQLite does in place.
+    alters: Vec<String>,
+    /// A change that needs the table made again, which is done only when it holds no rows.
+    remake: Option<String>,
+    /// The remake drops the key HumemDB made, which the foreign keys of the relationship tables
+    /// name; any other remake keeps every column a foreign key names.
+    rekey: bool,
+}
+
+struct MCol {
+    name: String,
+    decl: String,
+    not_null: bool,
+    default: Option<String>,
+}
+
+impl Model {
+    fn prop(&self, column: &str) -> Option<&PropertyDef> {
+        match self.element.labels.first()?.properties.as_ref()? {
+            PropertyList::Columns(items) => items.iter().find(|p| eq(&p.column, column)),
+            _ => None,
+        }
+    }
+
+    fn props_mut(&mut self) -> &mut Vec<PropertyDef> {
+        let label = &mut self.element.labels[0];
+        if !matches!(label.properties, Some(PropertyList::Columns(_))) {
+            label.properties = Some(PropertyList::Columns(Vec::new()));
+        }
+        match label.properties.as_mut() {
+            Some(PropertyList::Columns(items)) => items,
+            _ => unreachable!("set above"),
+        }
+    }
+
+    fn col(&self, name: &str) -> Option<&MCol> {
+        self.cols.iter().find(|c| eq(&c.name, name))
+    }
+
+    fn made_key(&self) -> bool {
+        self.key == [MADE_KEY]
+    }
+
+    /// The type of a property of the table.
+    fn value_type(&self, column: &str) -> ValueType {
+        match self.prop(column) {
+            Some(p) => p.cast.unwrap_or_else(|| {
+                ValueType::from_declared(self.col(column).map_or("", |c| &c.decl))
+            }),
+            None => ValueType::Any,
+        }
+    }
+
+    fn add_property(&mut self, column: &str, ty: Option<Ty>) {
+        let cast = ty.and_then(Ty::cast);
+        self.props_mut().push(PropertyDef {
+            column: column.to_owned(),
+            name: column.to_owned(),
+            cast,
+        });
+    }
+
+    fn column_sql(c: &MCol) -> String {
+        let mut s = quote(&c.name);
+        if !c.decl.is_empty() {
+            s.push(' ');
+            s.push_str(&c.decl);
+        }
+        if c.not_null {
+            s.push_str(" NOT NULL");
+        }
+        if let Some(d) = &c.default {
+            s.push_str(&format!(" DEFAULT {d}"));
+        }
+        s
+    }
+
+    fn create_sql(&self) -> String {
+        let mut items: Vec<String> = self.cols.iter().map(Model::column_sql).collect();
+        let list = |v: &[String]| v.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
+        if self.node {
+            items.push(format!("PRIMARY KEY ({})", list(&self.key)));
+        } else {
+            // a relationship table: the identity of an edge, then the two ends
+            for item in &mut items {
+                if item.starts_with(&quote(MADE_KEY)) {
+                    item.push_str(" PRIMARY KEY");
+                }
+            }
+            for (cols, node, referenced) in self.ends() {
+                items.push(format!(
+                    "FOREIGN KEY ({}) REFERENCES {} ({})",
+                    list(&cols),
+                    quote(&node),
+                    list(&referenced)
+                ));
+            }
+        }
+        format!(
+            "CREATE TABLE {} ({})",
+            main_table(&self.name),
+            items.join(", ")
+        )
+    }
+
+    /// The two ends of a relationship table: the columns, the node table, its key.
+    fn ends(&self) -> Vec<(Vec<String>, String, Vec<String>)> {
+        [&self.element.source, &self.element.destination]
+            .into_iter()
+            .flatten()
+            .map(|e| {
+                (
+                    e.key.clone().unwrap_or_default(),
+                    e.element.clone(),
+                    e.referenced.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The model of an existing table, from the catalog and the element that the record holds.
+fn model_of(q: &str, w: &World, d: &Declared) -> Result<Model, Error> {
+    let t = table_of(w, &d.table).ok_or_else(|| {
+        fail(
+            q,
+            format!(
+                "the table {} is gone: run DROP TABLE {} to forget it, or restore it",
+                d.table, d.table
+            ),
+        )
+    })?;
+    let facts = w.mapping.tables.get(&t.name);
+    let cols = t
+        .columns
+        .iter()
+        .map(|c| {
+            let f = facts.and_then(|f| f.columns.iter().find(|x| x.name == c.name));
+            MCol {
+                name: c.name.clone(),
+                decl: c.declared_type.clone(),
+                not_null: f.is_some_and(|f| f.not_null) || t.primary_key.contains(&c.name),
+                default: f.and_then(|f| f.default.clone()),
+            }
+        })
+        .collect();
+    let elements = graph_ddl::parse_declared(&if d.node {
+        format!("VERTEX TABLES ({})", d.text)
+    } else {
+        format!("EDGE TABLES ({})", d.text)
+    })
+    .map_err(|e| fail(q, format!("the record of {} does not parse ({e})", d.table)))?;
+    let element = elements
+        .vertex_tables
+        .into_iter()
+        .chain(elements.edge_tables)
+        .next()
+        .ok_or_else(|| fail(q, format!("the record of {} is empty", d.table)))?;
+    Ok(Model {
+        name: t.name.clone(),
+        node: d.node,
+        exists: true,
+        cols,
+        key: t.primary_key.clone(),
+        element,
+        open: d.by_constraint,
+        alters: Vec::new(),
+        remake: None,
+        rekey: false,
+    })
+}
+
+fn new_element(name: &str, key: Vec<String>) -> Element {
+    Element {
+        table: name.to_owned(),
+        alias: None,
+        key: Some(key),
+        source: None,
+        destination: None,
+        labels: vec![LabelDef {
+            name: None,
+            properties: Some(PropertyList::Columns(Vec::new())),
+        }],
+        dynamic_label: None,
+        dynamic_properties: None,
+    }
+}
+
+/// The model of a node table that a statement is about to create, with the key HumemDB makes.
+fn fresh_node(name: &str) -> Model {
+    Model {
+        name: name.to_owned(),
+        node: true,
+        exists: false,
+        cols: vec![MCol {
+            name: MADE_KEY.into(),
+            decl: "INTEGER".into(),
+            not_null: false,
+            default: None,
+        }],
+        key: vec![MADE_KEY.into()],
+        element: new_element(name, vec![MADE_KEY.into()]),
+        open: true,
+        alters: Vec::new(),
+        remake: None,
+        rekey: false,
+    }
+}
+
+impl Model {
+    fn declare_column(&mut self, c: &Col) {
+        self.cols.push(MCol {
+            name: c.name.clone(),
+            decl: c.ty.sql().into(),
+            not_null: c.not_null,
+            default: c.default.clone(),
+        });
+        self.add_property(&c.name, Some(c.ty));
+    }
+
+    /// Add a column. SQLite adds a column with `ALTER TABLE ... ADD COLUMN` unless it is `NOT
+    /// NULL` with no default, which no table that holds rows can take: the table is then made
+    /// again, when it holds no rows.
+    fn add_column(&mut self, c: &Col) {
+        let needs_remake = c.not_null && c.default.is_none();
+        if self.exists && !needs_remake {
+            self.alters.push(format!(
+                "ALTER TABLE {} ADD COLUMN {}",
+                main_table(&self.name),
+                Model::column_sql(&MCol {
+                    name: c.name.clone(),
+                    decl: c.ty.sql().into(),
+                    not_null: c.not_null,
+                    default: c.default.clone(),
+                })
+            ));
+        } else if self.exists {
+            self.remake = Some(format!("add the column {} NOT NULL", c.name));
+        }
+        self.declare_column(c);
+    }
+
+    /// A column with no type: a key or a uniqueness constraint says none, and a type constraint
+    /// that follows states it in the element (SQLite cannot change a declared type in place).
+    fn add_untyped(&mut self, column: &str) {
+        if self.exists {
+            self.alters.push(format!(
+                "ALTER TABLE {} ADD COLUMN {}",
+                main_table(&self.name),
+                quote(column)
+            ));
+        }
+        self.cols.push(MCol {
+            name: column.to_owned(),
+            decl: String::new(),
+            not_null: false,
+            default: None,
+        });
+        self.add_property(column, None);
+    }
+
+    fn set_not_null(&mut self, column: &str) {
+        let already = self.col(column).is_some_and(|c| c.not_null);
+        if already {
+            return;
+        }
+        if let Some(c) = self.cols.iter_mut().find(|c| eq(&c.name, column)) {
+            c.not_null = true;
+        }
+        if self.exists {
+            self.remake = Some(format!("make {column} NOT NULL"));
+        }
+    }
+
+    /// The column gets the default: SQLite keeps no default of a column it has, so the table is
+    /// made again.
+    fn set_default(&mut self, column: &str, default: &str) {
+        let same = self.col(column).is_some_and(|c| {
+            c.default
+                .as_deref()
+                .is_some_and(|d| d.trim() == default.trim())
+        });
+        if same {
+            return;
+        }
+        if let Some(c) = self.cols.iter_mut().find(|c| eq(&c.name, column)) {
+            c.default = Some(default.to_owned());
+        }
+        if self.exists {
+            self.remake = Some(format!("give {column} the default {default}"));
+        }
+    }
+
+    /// The key becomes `key`: the table made again (or created so), without the key HumemDB made.
+    fn set_key(&mut self, key: &[String]) {
+        for k in key {
+            self.set_not_null(k);
+        }
+        let was_made = self.made_key();
+        if was_made {
+            self.cols.retain(|c| c.name != MADE_KEY);
+        }
+        self.key = key.to_vec();
+        self.element.key = Some(key.to_vec());
+        if was_made && self.exists {
+            self.remake = Some(format!("make {} the key", key.join(", ")));
+            self.rekey = true;
+        }
+    }
+}
+
+/// The steps that write the record of a declared table.
+fn put(m: &Model, by_constraint: bool) -> Vec<Step> {
+    let entity = match (m.node, by_constraint) {
+        (true, false) => "NODE",
+        (true, true) => "NODE BY CONSTRAINT",
+        (false, _) => "REL",
+    };
+    vec![
+        exec(crate::mapping::RECORD_DDL.to_owned()),
+        exec(format!(
+            "INSERT OR REPLACE INTO {} (name, kind, entity, tbl, columns, similarity, dimensions, \
+             tokenizer, type, object, sql) VALUES ({}, {}, {}, {}, '[]', NULL, NULL, NULL, \
+             'graph', {}, {})",
+            crate::mapping::RECORD_TABLE,
+            lit(&m.name),
+            lit(KIND),
+            lit(entity),
+            lit(&m.name),
+            // not the table name alone: a stored property graph keys its row by its name
+            lit(&format!("{KIND} {}", m.name)),
+            lit(&graph_ddl::element_text(&m.element)),
+        )),
+    ]
+}
+
+/// What the record holds for a table: its indexes (the constraints and the traversal indexes).
+fn recorded<'a>(w: &'a World, table: &str) -> Vec<&'a Recorded> {
+    w.mapping
+        .record
+        .iter()
+        .filter(|r| eq(&r.table, table) && r.kind != KIND)
+        .collect()
+}
+
+/// The steps that carry out the model's changes on an existing table, then write its record.
+fn finish(q: &str, w: &World, m: Model) -> Result<Vec<Step>, Error> {
+    let mut steps = Vec::new();
+    if !m.exists {
+        steps.push(exec(m.create_sql()));
+    } else if let Some(why) = &m.remake {
+        let rows = recorded(w, &m.name);
+        if let Some(r) = rows.iter().find(|r| r.object_type != "index") {
+            return Err(fail(
+                q,
+                format!(
+                    "to {why} the table {} is made again, and {} is a search index on it: drop \
+                     it first (DROP INDEX {})",
+                    m.name, r.name, r.name
+                ),
+            ));
+        }
+        let referenced = m.rekey
+            && w.declared.iter().filter(|d| !d.node).any(|d| {
+                d.text
+                    .contains(&format!("REFERENCES {}", graph_ddl::ident(&m.name)))
+            });
+        if referenced {
+            return Err(fail(
+                q,
+                format!(
+                    "to {why} the table {} is made again, and a REL TABLE ends at it: declare \
+                     the key and the constraints before the relationship tables, or DROP TABLE \
+                     the relationship table first",
+                    m.name
+                ),
+            ));
+        }
+        // an index or trigger that the user made is not in the record, and the new table would
+        // not have it
+        let known = rows
+            .iter()
+            .map(|r| lit(&r.object))
+            .collect::<Vec<_>>()
+            .join(", ");
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM sqlite_schema \
+             WHERE tbl_name = {} AND type IN ('index', 'trigger') AND sql IS NOT NULL \
+             AND name NOT IN ({}) LIMIT 1",
+            lit(&format!(
+                "to {why} the table {} is made again, and an index or trigger of yours is on it \
+                 (SQLite would drop it): DROP it, make the change, and create it again",
+                m.name
+            )),
+            lit(&m.name),
+            if known.is_empty() {
+                "''".to_owned()
+            } else {
+                known
+            }
+        )));
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM {} LIMIT 1",
+            lit(&format!(
+                "to {why} the table {} is made again, and it holds rows, so nothing is changed: \
+                 declare it before the data, or create the table you want with CREATE NODE \
+                 TABLE under another name, copy the rows with INSERT ... SELECT, and DROP TABLE \
+                 this one",
+                m.name
+            )),
+            main_table(&m.name)
+        )));
+        steps.push(exec(format!("DROP TABLE {}", main_table(&m.name))));
+        steps.push(exec(m.create_sql()));
+        for r in rows {
+            steps.push(exec(r.sql.clone()));
+        }
+    } else {
+        for a in &m.alters {
+            steps.push(exec(a.clone()));
+        }
+    }
+    steps.extend(put(&m, m.open));
+    Ok(steps)
+}
+
+fn program(mut steps: Vec<Step>) -> Program {
+    // a program is compiled against SQLite's schema version, and a change of the record alone
+    // leaves it: a table made and dropped moves it
+    if !steps.is_empty() {
+        steps.push(exec("CREATE TABLE humemdb_graph_bump(x)".into()));
+        steps.push(exec("DROP TABLE humemdb_graph_bump".into()));
+    }
+    Program::new(steps, Vec::new(), Vec::new(), Access::Schema, Vec::new())
+}
+
+fn check_names(q: &str, what: &str, names: &[&str]) -> Result<(), Error> {
+    for n in names {
+        if n.is_empty() || reserved(n) {
+            return Err(fail(
+                q,
+                format!(
+                    "the {what} name {n} is not allowed: names that start with humemdb_ or \
+                     sqlite_ are HumemDB's and SQLite's own"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Compile a statement of [`route`]; `None` for a statement that this module leaves to others (a
+/// constraint that is not one of its kinds).
+pub fn compile(query: &str, w: &World) -> Result<Option<Program>, Error> {
+    let route = route(query);
+    match route {
+        None => Ok(None),
+        Some(Route::Constraint) => {
+            let syntax::ast::Statement::Schema(s) = syntax::parse_statement(query)? else {
+                return Ok(None);
+            };
+            if !matches!(
+                s.kind,
+                SchemaKind::Unique | SchemaKind::Key | SchemaKind::NotNull | SchemaKind::Type
+            ) {
+                return Ok(None);
+            }
+            constraint(query, &s, w).map(Some)
+        }
+        Some(_) => {
+            let cmd = parse(query).map_err(|e| fail(query, e))?;
+            command(query, &cmd, w).map(Some)
+        }
+    }
+}
+
+fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
+    match cmd {
+        Command::CreateNode {
+            name,
+            if_not_exists,
+            cols,
+            key,
+        } => create_node(q, w, name, *if_not_exists, cols, key),
+        Command::CreateRel {
+            name,
+            if_not_exists,
+            from,
+            to,
+            cols,
+        } => create_rel(q, w, name, *if_not_exists, &from[0], &to[0], cols),
+        Command::AddColumn {
+            table,
+            col,
+            if_not_exists,
+        } => alter(q, w, table, |m| {
+            if m.col(&col.name).is_some() {
+                if *if_not_exists {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "{table} has the column {} already: write ADD IF NOT EXISTS, or another name",
+                    col.name
+                ));
+            }
+            guard_name(m, &col.name)?;
+            m.add_column(col);
+            Ok(())
+        }),
+        Command::DropColumn {
+            table,
+            column,
+            if_exists,
+        } => alter(q, w, table, |m| {
+            let Some(real) = m.col(column).map(|c| c.name.clone()) else {
+                return if *if_exists {
+                    Ok(())
+                } else {
+                    Err(format!("{table} has no column {column}"))
+                };
+            };
+            guard_column(m, &real, "dropped")?;
+            m.alters.push(format!(
+                "ALTER TABLE {} DROP COLUMN {}",
+                main_table(&m.name),
+                quote(&real)
+            ));
+            m.cols.retain(|c| c.name != real);
+            m.props_mut().retain(|p| p.column != real);
+            Ok(())
+        }),
+        Command::RenameColumn { table, from, to } => alter(q, w, table, |m| {
+            let Some(real) = m.col(from).map(|c| c.name.clone()) else {
+                return Err(format!("{table} has no column {from}"));
+            };
+            guard_column(m, &real, "renamed")?;
+            guard_name(m, to)?;
+            if m.col(to).is_some() {
+                return Err(format!("{table} has the column {to} already"));
+            }
+            m.alters.push(format!(
+                "ALTER TABLE {} RENAME COLUMN {} TO {}",
+                main_table(&m.name),
+                quote(&real),
+                quote(to)
+            ));
+            if let Some(c) = m.cols.iter_mut().find(|c| c.name == real) {
+                c.name = to.clone();
+            }
+            for p in m.props_mut() {
+                if p.column == real {
+                    p.column = to.clone();
+                    p.name = to.clone();
+                }
+            }
+            Ok(())
+        }),
+        Command::DropTable { name, if_exists } => drop_table(q, w, name, *if_exists),
+    }
+}
+
+fn guard_name(m: &Model, name: &str) -> Result<(), String> {
+    if reserved(name)
+        || (!m.node
+            && (name == "src"
+                || name == "dst"
+                || name.starts_with("src_")
+                || name.starts_with("dst_")))
+    {
+        return Err(format!(
+            "the property name {name} is not allowed on {}: humemdb_ names are HumemDB's{}",
+            m.name,
+            if m.node {
+                ""
+            } else {
+                ", and src and dst name the two ends of a relationship table"
+            }
+        ));
+    }
+    Ok(())
+}
+
+/// A column that a statement may not drop or rename: the key, an end of a relationship, a column
+/// that an index of the record covers.
+fn guard_column(m: &Model, column: &str, what: &str) -> Result<(), String> {
+    let end = m
+        .ends()
+        .iter()
+        .any(|(c, _, _)| c.iter().any(|x| eq(x, column)));
+    if m.key.iter().any(|k| eq(k, column)) || end || column == MADE_KEY {
+        return Err(format!(
+            "{column} is the key or an end of {} and cannot be {what}: declare the table again \
+             under another name, copy the rows, and DROP TABLE this one",
+            m.name
+        ));
+    }
+    Ok(())
+}
+
+fn alter(
+    q: &str,
+    w: &World,
+    table: &str,
+    f: impl FnOnce(&mut Model) -> Result<(), String>,
+) -> Result<Program, Error> {
+    let Some(d) = declared_of(w, table) else {
+        return Err(fail(
+            q,
+            format!(
+                "{table} is not a table that CREATE NODE TABLE or CREATE REL TABLE declared: \
+                 ALTER TABLE of any other table is SQL, so run it with conn.execute"
+            ),
+        ));
+    };
+    let mut m = model_of(q, w, d)?;
+    f(&mut m).map_err(|e| fail(q, e))?;
+    // a column that an index of the record covers (a search index too: its virtual table names
+    // the column) is not dropped or renamed in place
+    for r in recorded(w, &m.name) {
+        for c in serde_columns(&r.columns) {
+            if !m.cols.iter().any(|x| x.name == c) {
+                let fix = if r.object_type == "index" {
+                    format!(
+                        "run DROP CONSTRAINT {} (or DROP INDEX {}) first",
+                        r.name, r.name
+                    )
+                } else {
+                    format!("run DROP INDEX {} first", r.name)
+                };
+                return Err(fail(
+                    q,
+                    format!("the column {c} is covered by {}: {fix}", r.name),
+                ));
+            }
+        }
+    }
+    Ok(program(finish(q, w, m)?))
+}
+
+/// The strings of a JSON array of strings, as the record writes `columns`.
+fn serde_columns(json: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut inside = false;
+    let mut chars = json.chars();
+    while let Some(c) = chars.next() {
+        match (inside, c) {
+            (false, '"') => inside = true,
+            (true, '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            (true, '"') => {
+                inside = false;
+                out.push(std::mem::take(&mut cur));
+            }
+            (true, c) => cur.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program, Error> {
+    let Some(d) = declared_of(w, name) else {
+        if if_exists && table_of(w, name).is_none() {
+            return Ok(program(Vec::new()));
+        }
+        return Err(fail(
+            q,
+            format!(
+                "{name} is not a table that CREATE NODE TABLE or CREATE REL TABLE declared: \
+                 DROP TABLE of any other table is SQL, so run it with conn.execute"
+            ),
+        ));
+    };
+    if d.node {
+        let ends: Vec<&str> = w
+            .declared
+            .iter()
+            .filter(|r| {
+                !r.node
+                    && r.text
+                        .contains(&format!("REFERENCES {}", graph_ddl::ident(&d.table)))
+            })
+            .map(|r| r.table.as_str())
+            .collect();
+        if !ends.is_empty() {
+            return Err(fail(
+                q,
+                format!(
+                    "the node table {name} is an end of {}: DROP TABLE {} first",
+                    ends.join(", "),
+                    ends.join(", DROP TABLE ")
+                ),
+            ));
+        }
+    }
+    if let Some(r) = recorded(w, name)
+        .into_iter()
+        .find(|r| r.object_type != "index")
+    {
+        return Err(fail(
+            q,
+            format!(
+                "{} is a search index on {name}: DROP INDEX {} first",
+                r.name, r.name
+            ),
+        ));
+    }
+    Ok(program(vec![
+        exec(format!("DROP TABLE IF EXISTS {}", main_table(&d.table))),
+        exec(format!(
+            "DELETE FROM {} WHERE tbl = {} AND kind <> 'PROPERTY GRAPH'",
+            crate::mapping::RECORD_TABLE,
+            lit(&d.table)
+        )),
+    ]))
+}
+
+/// The table name must not be taken by another table, label or type; `Ok(true)` when it is a
+/// declared table that the statement may leave as it is.
+fn name_free(
+    q: &str,
+    w: &World,
+    name: &str,
+    node: bool,
+    if_not_exists: bool,
+) -> Result<bool, Error> {
+    check_names(q, "table", &[name])?;
+    if let Some(d) = declared_of(w, name) {
+        if d.node == node && d.by_constraint && node {
+            return Ok(false);
+        }
+        if d.node == node && if_not_exists {
+            return Ok(true);
+        }
+        return Err(fail(
+            q,
+            format!(
+                "{name} is declared already: change it with ALTER TABLE {name} ADD | DROP | \
+                 RENAME, or DROP TABLE {name} and declare it again"
+            ),
+        ));
+    }
+    if table_of(w, name).is_some() {
+        return Err(fail(
+            q,
+            format!(
+                "a table named {name} exists and HumemDB did not declare it: it is mapped by \
+                 its keys already (conn.property_graph() shows how), so use another name, or \
+                 map it with CREATE PROPERTY GRAPH"
+            ),
+        ));
+    }
+    if w.mapping
+        .nodes
+        .iter()
+        .any(|n| n.labels.iter().any(|l| eq(l, name)))
+        || w.mapping
+            .relationships
+            .iter()
+            .any(|r| eq(&r.rel_type, name))
+    {
+        return Err(fail(
+            q,
+            format!(
+                "the mapping has a label or a relationship type {name} already: use another name"
+            ),
+        ));
+    }
+    Ok(false)
+}
+
+fn create_node(
+    q: &str,
+    w: &World,
+    name: &str,
+    if_not_exists: bool,
+    cols: &[Col],
+    key: &[String],
+) -> Result<Program, Error> {
+    if name_free(q, w, name, true, if_not_exists)? {
+        return Ok(program(Vec::new()));
+    }
+    if key.is_empty() {
+        return Err(fail(
+            q,
+            format!(
+                "a node table needs a primary key, as in LadybugDB: add PRIMARY KEY (<column>), \
+                 for example CREATE NODE TABLE {name}(id INT64, ..., PRIMARY KEY (id))"
+            ),
+        ));
+    }
+    for (i, c) in cols.iter().enumerate() {
+        check_names(q, "column", &[&c.name])?;
+        if cols[..i].iter().any(|x| eq(&x.name, &c.name)) {
+            return Err(fail(q, format!("the column {} is written twice", c.name)));
+        }
+    }
+    for k in key {
+        if !cols.iter().any(|c| eq(&c.name, k)) {
+            return Err(fail(
+                q,
+                format!("the key column {k} is not a column of {name}"),
+            ));
+        }
+    }
+    let key: Vec<String> = key
+        .iter()
+        .map(|k| {
+            cols.iter()
+                .find(|c| eq(&c.name, k))
+                .map_or(k.clone(), |c| c.name.clone())
+        })
+        .collect();
+    if let Some(d) = declared_of(w, name) {
+        // a table that constraints made: the declaration completes it
+        let mut m = model_of(q, w, d)?;
+        for c in cols {
+            match m.col(&c.name).map(|x| x.name.clone()) {
+                None => m.add_column(c),
+                Some(real) => {
+                    retype(&mut m, &real, c.ty).map_err(|e| fail(q, e))?;
+                    if let Some(d) = &c.default {
+                        m.set_default(&real, d);
+                    }
+                    if c.not_null {
+                        m.set_not_null(&real);
+                    }
+                }
+            }
+        }
+        if m.key != key {
+            if !m.made_key() {
+                return Err(fail(
+                    q,
+                    format!(
+                        "{name} has the key ({}) already and the statement says ({}): declare it \
+                         under another name, copy the rows, and DROP TABLE this one",
+                        m.key.join(", "),
+                        key.join(", ")
+                    ),
+                ));
+            }
+            m.set_key(&key);
+        }
+        m.open = false;
+        return Ok(program(finish(q, w, m)?));
+    }
+    let mut m = fresh_node(name);
+    m.cols.clear();
+    m.element = new_element(name, key.clone());
+    for c in cols {
+        let mut c = c.clone();
+        if key.iter().any(|k| eq(k, &c.name)) {
+            c.not_null = true;
+        }
+        m.declare_column(&c);
+    }
+    m.key = key;
+    m.open = false;
+    m.exists = false;
+    Ok(program(finish(q, w, m)?))
+}
+
+/// State the type of a column that exists: untyped, it is typed in the element; typed, it must be
+/// the same.
+fn retype(m: &mut Model, column: &str, ty: Ty) -> Result<(), String> {
+    let have = m.value_type(column);
+    if have == ty.value_type() {
+        return Ok(());
+    }
+    if have == ValueType::Any {
+        if let Some(p) = m.props_mut().iter_mut().find(|p| eq(&p.column, column)) {
+            p.cast = Some(ty.value_type());
+        }
+        return Ok(());
+    }
+    Err(format!(
+        "{} has {column} as {have:?} and the statement says {}: nothing is changed. A type is not \
+         changed in place: ALTER TABLE {} ADD <new name> {}, copy the values with SET, then \
+         ALTER TABLE {} DROP {column}",
+        m.name,
+        ty.name(),
+        m.name,
+        ty.name(),
+        m.name
+    ))
+}
+
+fn create_rel(
+    q: &str,
+    w: &World,
+    name: &str,
+    if_not_exists: bool,
+    from: &str,
+    to: &str,
+    cols: &[Col],
+) -> Result<Program, Error> {
+    if name_free(q, w, name, false, if_not_exists)? {
+        return Ok(program(Vec::new()));
+    }
+    // a table of the user's that its keys map by themselves is an end too: the declarations
+    // reload on top of that mapping, and its key is a primary key. A table that a stored
+    // `CREATE PROPERTY GRAPH` maps in another way is not.
+    let base = Mapping::infer(w.catalog).ok().map(|i| i.mapping);
+    let inferred = |n: &crate::mapping::NodeSource| {
+        base.as_ref().is_some_and(|b| {
+            b.nodes
+                .iter()
+                .any(|x| x.table == n.table && x.key == n.key && x.labels == n.labels)
+        })
+    };
+    let end = |label: &str| -> Result<&crate::mapping::NodeSource, Error> {
+        let found: Vec<_> = w
+            .mapping
+            .nodes
+            .iter()
+            .filter(|n| n.labels.iter().any(|l| eq(l, label)))
+            .collect();
+        match found.as_slice() {
+            // a table that this module declared has a key that a foreign key may name, and the
+            // declarations reload without the stored property graph; another table has neither
+            [one] if declared_of(w, &one.table).is_some_and(|d| d.node) || inferred(one) => Ok(one),
+            [one] => Err(fail(
+                q,
+                format!(
+                    "the label {label} maps the table {}, which CREATE NODE TABLE did not \
+                     declare and its keys do not map by themselves, and a relationship table \
+                     ends at declared node tables or at tables mapped by their keys: declare \
+                     the node table with CREATE NODE TABLE",
+                    one.table
+                ),
+            )),
+            [] => Err(fail(
+                q,
+                format!(
+                    "the node label {label} has no table, and a relationship ends at node \
+                     tables: declare it first with CREATE NODE TABLE {label}(<columns>, PRIMARY \
+                     KEY (<key>)) (labels now: {})",
+                    labels_of(w)
+                ),
+            )),
+            _ => Err(fail(
+                q,
+                format!(
+                    "the label {label} is on several tables, and a relationship ends at one: use a label of one table"
+                ),
+            )),
+        }
+    };
+    let (a, b) = (end(from)?, end(to)?);
+    for (i, c) in cols.iter().enumerate() {
+        check_names(q, "column", &[&c.name])?;
+        if c.name == "src"
+            || c.name == "dst"
+            || c.name.starts_with("src_")
+            || c.name.starts_with("dst_")
+        {
+            return Err(fail(
+                q,
+                format!(
+                    "the property name {} is not allowed on a relationship table: src and dst \
+                     name its two ends",
+                    c.name
+                ),
+            ));
+        }
+        if cols[..i].iter().any(|x| eq(&x.name, &c.name)) {
+            return Err(fail(q, format!("the column {} is written twice", c.name)));
+        }
+    }
+    let mut m = Model {
+        name: name.to_owned(),
+        node: false,
+        exists: false,
+        cols: vec![MCol {
+            name: MADE_KEY.into(),
+            decl: "INTEGER".into(),
+            not_null: false,
+            default: None,
+        }],
+        key: vec![MADE_KEY.into()],
+        element: new_element(name, vec![MADE_KEY.into()]),
+        open: false,
+        alters: Vec::new(),
+        remake: None,
+        rekey: false,
+    };
+    let mut ends = Vec::new();
+    for (node, prefix) in [(a, "src"), (b, "dst")] {
+        let target = table_of(w, &node.table)
+            .ok_or_else(|| fail(q, format!("the table {} of the label is gone", node.table)))?;
+        let mut own = Vec::new();
+        for k in &node.key {
+            let column = if node.key.len() == 1 {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}_{k}")
+            };
+            let decl = target
+                .columns
+                .iter()
+                .find(|c| &c.name == k)
+                .map_or(String::new(), |c| c.declared_type.clone());
+            m.cols.push(MCol {
+                name: column.clone(),
+                decl,
+                not_null: true,
+                default: None,
+            });
+            own.push(column);
+        }
+        ends.push(EndRef {
+            key: Some(own),
+            element: node.table.clone(),
+            referenced: Some(node.key.clone()),
+        });
+    }
+    let mut ends = ends.into_iter();
+    m.element.source = ends.next();
+    m.element.destination = ends.next();
+    for c in cols {
+        m.declare_column(c);
+    }
+    let ends: Vec<Vec<String>> = [&m.element.source, &m.element.destination]
+        .into_iter()
+        .flatten()
+        .map(|e| e.key.clone().unwrap_or_default())
+        .collect();
+    let mut steps = finish(q, w, m)?;
+    // the traversal indexes of #510, both ways: the identity of an edge leads neither end
+    for columns in ends {
+        let t = Traversal {
+            table: name.to_owned(),
+            columns,
+            rel_types: vec![name.to_owned()],
+        };
+        steps.push(exec(t.record_sql()));
+        steps.push(exec(t.create_sql()));
+    }
+    Ok(program(steps))
+}
+
+// ---- constraints -----------------------------------------------------------------------------
+
+fn statement_text(q: &str) -> String {
+    q.trim().trim_end_matches(';').trim().to_owned()
+}
+
+fn constraint(q: &str, s: &Schema, w: &World) -> Result<Program, Error> {
+    match &s.target {
+        SchemaTarget::RelationshipType(t) => rel_constraint(q, s, w, &t.text),
+        SchemaTarget::Label(l) => node_constraint(q, s, w, &l.text),
+    }
+}
+
+fn rel_constraint(q: &str, s: &Schema, w: &World, ty: &str) -> Result<Program, Error> {
+    let rels: Vec<_> = w
+        .mapping
+        .relationships
+        .iter()
+        .filter(|r| r.rel_type == ty)
+        .collect();
+    let property = s
+        .properties
+        .first()
+        .map_or("<property>", |p| p.text.as_str());
+    if rels.is_empty() {
+        let kind = match (&s.kind, s.type_name.as_deref().and_then(Ty::from_cypher)) {
+            (SchemaKind::Type, Some(t)) => t.name().to_owned(),
+            _ => "<type>".to_owned(),
+        };
+        return Err(fail(
+            q,
+            format!(
+                "Refused: `{}`. The relationship type {ty} has no declaration, and a constraint \
+                 cannot name the node tables at its two ends. Declare it with them: `CREATE REL \
+                 TABLE {ty}(FROM <source label> TO <target label>, {property} {kind});` I cannot \
+                 tell from this statement alone: the two node labels and the relationship's \
+                 other properties. Node labels now: {}. Then run the constraint again if you \
+                 still want it.",
+                statement_text(q),
+                labels_of(w)
+            ),
+        ));
+    }
+    if s.kind == SchemaKind::Type
+        && let Some(want) = s.type_name.as_deref().and_then(Ty::from_cypher)
+    {
+        let ok = rels.iter().all(|r| {
+            r.properties
+                .iter()
+                .find(|p| p.name == property)
+                .is_some_and(|p| p.value_type == want.value_type())
+        });
+        if ok {
+            return Ok(program(Vec::new()));
+        }
+        return Err(fail(
+            q,
+            format!(
+                "the relationship type {ty} has no property {property} of the type {}: nothing is \
+                 changed. Add it with ALTER TABLE {ty} ADD {property} {}",
+                want.name(),
+                want.name()
+            ),
+        ));
+    }
+    Err(fail(
+        q,
+        format!(
+            "a constraint on the relationship type {ty} is not built: the properties of a \
+             relationship are declared in CREATE REL TABLE {ty}(FROM ... TO ..., <property> \
+             <type>), and ALTER TABLE {ty} ADD <property> <type> adds one"
+        ),
+    ))
+}
+
+fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Program, Error> {
+    let nodes: Vec<_> = w
+        .mapping
+        .nodes
+        .iter()
+        .filter(|n| n.labels.iter().any(|l| l == label))
+        .collect();
+    let props: Vec<String> = s.properties.iter().map(|p| p.text.clone()).collect();
+    if props.is_empty() {
+        return Err(fail(q, "the constraint names no property".into()));
+    }
+    if matches!(s.kind, SchemaKind::NotNull | SchemaKind::Type) && props.len() != 1 {
+        return Err(fail(
+            q,
+            "a NOT NULL or type constraint takes one property: write one constraint per property"
+                .into(),
+        ));
+    }
+    let ty = match (&s.kind, &s.type_name) {
+        (SchemaKind::Type, Some(n)) => Some(Ty::from_cypher(n).ok_or_else(|| {
+            fail(
+                q,
+                format!(
+                    "the type {n} is not built: use INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL \
+                     DATETIME, or ZONED DATETIME (a list or a map is a STRING of JSON)"
+                ),
+            )
+        })?),
+        _ => None,
+    };
+    let mut m = match nodes.as_slice() {
+        [] => {
+            check_names(q, "label", &[label])?;
+            if table_of(w, label).is_some() {
+                return Err(fail(
+                    q,
+                    format!(
+                        "a table named {label} exists and is not mapped to the label {label}: \
+                         use the label of its mapping (conn.property_graph() shows it)"
+                    ),
+                ));
+            }
+            fresh_node(label)
+        }
+        [one] => match declared_of(w, &one.table) {
+            Some(d) if d.node => model_of(q, w, d)?,
+            _ => {
+                return user_node_constraint(q, s, w, label, one, &props, ty);
+            }
+        },
+        _ => {
+            return Err(fail(
+                q,
+                format!(
+                    "the label {label} is on several tables: a constraint holds for one table, so use the key in SQL"
+                ),
+            ));
+        }
+    };
+    // a property that the table lacks: added when the table is open (made by constraints)
+    for p in &props {
+        if m.col(p).is_none() {
+            if !m.open {
+                return Err(fail(
+                    q,
+                    format!(
+                        "{label} has no property {p}: it is declared, so add it first with ALTER \
+                         TABLE {label} ADD {p} {}",
+                        ty.map_or("<type>", Ty::name)
+                    ),
+                ));
+            }
+            guard_name(&m, p).map_err(|e| fail(q, e))?;
+            match ty {
+                Some(t) => m.add_column(&Col {
+                    name: p.clone(),
+                    ty: t,
+                    default: None,
+                    not_null: false,
+                }),
+                None => m.add_untyped(p),
+            }
+        }
+    }
+    let real: Vec<String> = props
+        .iter()
+        .map(|p| m.col(p).map_or(p.clone(), |c| c.name.clone()))
+        .collect();
+    let mut unique: Option<Vec<String>> = None;
+    match s.kind {
+        SchemaKind::Key => {
+            if m.key.len() == real.len() && m.key.iter().all(|k| real.iter().any(|r| eq(r, k))) {
+                // the key already
+            } else if m.made_key() && m.open {
+                m.set_key(&real);
+            } else {
+                // a node key holds no NULL: the columns are NOT NULL as well as unique
+                for r in &real {
+                    m.set_not_null(r);
+                }
+                unique = Some(real.clone());
+            }
+        }
+        SchemaKind::Unique => unique = Some(real.clone()),
+        SchemaKind::NotNull => m.set_not_null(&real[0]),
+        SchemaKind::Type => {
+            retype(
+                &mut m,
+                &real[0],
+                ty.expect("a type constraint has its type"),
+            )
+            .map_err(|e| fail(q, e))?;
+        }
+        _ => unreachable!("compile passes four kinds"),
+    }
+    let table = m.name.clone();
+    let mut steps = finish(q, w, m)?;
+    if let Some(cols) = unique {
+        steps.extend(schema::unique_steps(
+            s.name.as_ref().map(|n| n.text.as_str()),
+            label,
+            &table,
+            &cols,
+            w.mapping,
+        ));
+    }
+    Ok(program(steps))
+}
+
+fn not_null(w: &World, node: &crate::mapping::NodeSource, column: &str) -> bool {
+    w.mapping
+        .tables
+        .get(&node.table)
+        .and_then(|f| f.columns.iter().find(|c| c.name == column))
+        .is_some_and(|c| c.not_null)
+        || node.key.iter().any(|k| k == column)
+}
+
+/// A constraint on a label whose table the user made (inference or `CREATE PROPERTY GRAPH`).
+fn user_node_constraint(
+    q: &str,
+    s: &Schema,
+    w: &World,
+    label: &str,
+    node: &crate::mapping::NodeSource,
+    props: &[String],
+    ty: Option<Ty>,
+) -> Result<Program, Error> {
+    let columns: Option<Vec<String>> = props
+        .iter()
+        .map(|p| {
+            node.properties
+                .iter()
+                .find(|x| &x.name == p)
+                .map(|x| x.column.clone())
+        })
+        .collect();
+    let Some(columns) = columns else {
+        return Err(fail(
+            q,
+            format!(
+                "{label} has no property {}: its table {} is yours, so add the column in SQL \
+                 (ALTER TABLE {} ADD COLUMN ...)",
+                props.join(", "),
+                node.table,
+                node.table
+            ),
+        ));
+    };
+    match s.kind {
+        SchemaKind::Key | SchemaKind::Unique => {
+            if s.kind == SchemaKind::Key && node.key == columns {
+                return Ok(program(Vec::new()));
+            }
+            if s.kind == SchemaKind::Key
+                && let Some(c) = columns.iter().find(|c| !not_null(w, node, c))
+            {
+                return Err(fail(
+                    q,
+                    format!(
+                        "{label}.{c} may hold NULL, and a node key holds none, and SQLite cannot \
+                         add NOT NULL to a column: the table {} is yours, so make a table with \
+                         the column NOT NULL, copy the rows with INSERT ... SELECT, and drop this \
+                         one (or use IS UNIQUE, which allows NULL)",
+                        node.table
+                    ),
+                ));
+            }
+            Ok(program(schema::unique_steps(
+                s.name.as_ref().map(|n| n.text.as_str()),
+                label,
+                &node.table,
+                &columns,
+                w.mapping,
+            )))
+        }
+        SchemaKind::Type => {
+            let want = ty.expect("a type constraint has its type");
+            let have = node
+                .properties
+                .iter()
+                .find(|x| x.name == props[0])
+                .map(|x| x.value_type);
+            if have == Some(want.value_type()) {
+                return Ok(program(Vec::new()));
+            }
+            Err(fail(
+                q,
+                format!(
+                    "{label}.{} is {have:?} in the mapping and the constraint says {}: nothing is \
+                     changed. Declare the type of the column with CREATE PROPERTY GRAPH (CAST \
+                     (column AS type) AS name), or change the constraint",
+                    props[0],
+                    want.name()
+                ),
+            ))
+        }
+        SchemaKind::NotNull => {
+            if not_null(w, node, &columns[0]) {
+                return Ok(program(Vec::new()));
+            }
+            Err(fail(
+                q,
+                format!(
+                    "{label}.{} may hold NULL and SQLite cannot add NOT NULL to a column: the \
+                     table {} is yours, so make a table with the column NOT NULL, copy the rows \
+                     with INSERT ... SELECT, and drop this one",
+                    props[0], node.table
+                ),
+            ))
+        }
+        _ => unreachable!("compile passes four kinds"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_table_parses_with_both_key_forms() {
+        let a =
+            parse("CREATE NODE TABLE person(id INT64, name STRING DEFAULT 'x', PRIMARY KEY (id));")
+                .unwrap();
+        let b = parse("create node table if not exists person(id SERIAL PRIMARY KEY, name STRING)")
+            .unwrap();
+        let Command::CreateNode { key, cols, .. } = a else {
+            panic!()
+        };
+        assert_eq!(key, ["id"]);
+        assert_eq!(cols[1].default.as_deref(), Some("'x'"));
+        let Command::CreateNode {
+            key, if_not_exists, ..
+        } = b
+        else {
+            panic!()
+        };
+        assert_eq!((key, if_not_exists), (vec!["id".to_owned()], true));
+    }
+
+    #[test]
+    fn a_relationship_table_names_its_ends_and_refuses_what_it_does_not_build() {
+        let c = parse("CREATE REL TABLE knows(FROM person TO person, since DATE)").unwrap();
+        assert!(matches!(c, Command::CreateRel { .. }));
+        let e = parse("CREATE REL TABLE r(FROM a TO b, FROM c TO d)").unwrap_err();
+        assert!(e.contains("one relationship table per pair"), "{e}");
+        let e = parse("CREATE REL TABLE r(FROM a TO b, MANY_ONE)").unwrap_err();
+        assert!(e.contains("multiplicity"), "{e}");
+        let e = parse("CREATE NODE TABLE p(id UUID, PRIMARY KEY (id))").unwrap_err();
+        assert!(e.contains("INT64"), "{e}");
+        let e =
+            parse("CREATE NODE TABLE p(tags STRING[], id INT64, PRIMARY KEY (id))").unwrap_err();
+        assert!(e.contains("not built"), "{e}");
+    }
+
+    #[test]
+    fn the_routes() {
+        assert_eq!(
+            route("CREATE NODE TABLE p(id INT64, PRIMARY KEY (id))"),
+            Some(Route::Create)
+        );
+        assert_eq!(
+            route("ALTER TABLE p ADD x INT64"),
+            Some(Route::OnTable("p".into()))
+        );
+        assert_eq!(
+            route("DROP TABLE IF EXISTS p"),
+            Some(Route::OnTable("p".into()))
+        );
+        assert_eq!(route("CREATE TABLE p(x)"), None);
+        assert_eq!(route("MATCH (n) RETURN n"), None);
+    }
+
+    #[test]
+    fn the_columns_of_a_record_read_back() {
+        assert_eq!(serde_columns(r#"["a","b\"c"]"#), ["a", "b\"c"]);
+    }
+}

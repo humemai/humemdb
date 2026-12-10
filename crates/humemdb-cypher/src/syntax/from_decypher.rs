@@ -243,19 +243,17 @@ fn schema_command(text: &str, cmd: &dsc::SchemaCommand) -> R<Schema> {
         }
         dsc::SchemaCommand::CreateConstraint(c) => {
             let row = "schema.constraint.unique";
-            if !matches!(c.kind, dsc::ConstraintKind::Unique { .. }) {
-                return Err(Refusal::Feature(
-                    "ext.schema",
-                    sp(c.span),
-                    Some(
-                        "only uniqueness constraints are built; keep NOT NULL, keys and types \
-                         in the table definition",
-                    ),
-                ));
-            }
+            let (kind, type_name) = match &c.kind {
+                dsc::ConstraintKind::Unique { .. } => (SchemaKind::Unique, None),
+                dsc::ConstraintKind::Key { .. } => (SchemaKind::Key, None),
+                dsc::ConstraintKind::NotNull => (SchemaKind::NotNull, None),
+                dsc::ConstraintKind::PropertyType { type_name } => {
+                    (SchemaKind::Type, Some(type_name.clone()))
+                }
+            };
             let (var, target) = schema_target(&c.pattern)?;
-            schema_create(
-                SchemaKind::Unique,
+            let mut s = schema_create(
+                kind,
                 row,
                 c.name.as_ref(),
                 c.if_not_exists,
@@ -263,7 +261,9 @@ fn schema_command(text: &str, cmd: &dsc::SchemaCommand) -> R<Schema> {
                 &c.properties,
                 c.options.as_ref(),
                 c.span,
-            )
+            )?;
+            s.type_name = type_name;
+            Ok(s)
         }
         dsc::SchemaCommand::Administration(a) => Err(ext_schema(a.span)),
     }
@@ -295,6 +295,8 @@ fn schema_drop(
         target: SchemaTarget::Label(name),
         properties: Vec::new(),
         options: Vec::new(),
+        if_not_exists: false,
+        type_name: None,
         span: sp(span),
     })
 }
@@ -317,16 +319,6 @@ fn schema_create(
             return Err(Refusal::Feature(row, sp(p.span), Some(NAME_FIX)));
         }
     };
-    if !if_not_exists {
-        return Err(Refusal::Feature(
-            row,
-            sp(span),
-            Some(
-                "add IF NOT EXISTS: without it Neo4j's error depends on what exists already, \
-                 which compile() cannot see",
-            ),
-        ));
-    }
     let properties = properties
         .iter()
         .map(|e| schema_property(e, var))
@@ -352,6 +344,8 @@ fn schema_create(
         target,
         properties,
         options,
+        if_not_exists,
+        type_name: None,
         span: sp(span),
     })
 }

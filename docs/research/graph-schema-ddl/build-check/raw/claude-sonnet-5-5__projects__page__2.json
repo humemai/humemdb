@@ -1,0 +1,37 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "projects",
+ "sample": 2,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE NODE TABLE Employee(login STRING, full_name STRING, PRIMARY KEY (login))",
+    "CREATE NODE TABLE Project(id INT64, name STRING, active BOOL, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Team(name STRING, PRIMARY KEY (name))",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)"
+   ],
+   "accepted": [
+    "CREATE NODE TABLE Employee(login STRING, full_name STRING, PRIMARY KEY (login))",
+    "CREATE NODE TABLE Project(id INT64, name STRING, active BOOL, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Team(name STRING, PRIMARY KEY (name))",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)"
+   ],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0,
+ "form": "page"
+}

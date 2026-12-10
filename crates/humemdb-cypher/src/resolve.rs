@@ -1543,17 +1543,15 @@ impl Resolver<'_> {
                 };
                 let why = if found.is_empty() {
                     format!(
-                        "the mapping has no relationship of the type {} from {} to {}; the types from the first to the second are: {}; from the second to the first: {}; to create it, run {}",
+                        "the mapping has no relationship of the type {} from {} to {}; the types from the first to the second are: {}; from the second to the first: {}; to create it, run CREATE REL TABLE {}(FROM {} TO {}) (add its properties after the two ends, for example `, since INT64`)",
                         rel_type.text,
                         pattern(a),
                         pattern(b),
                         types(between(start, end)),
                         types(between(end, start)),
-                        crate::traversal::relationship_table(
-                            &rel_type.text,
-                            &m.nodes[a],
-                            &m.nodes[b]
-                        )
+                        rel_type.text,
+                        m.nodes[a].labels.first().map_or("<label>", String::as_str),
+                        m.nodes[b].labels.first().map_or("<label>", String::as_str),
                     )
                 } else {
                     format!(

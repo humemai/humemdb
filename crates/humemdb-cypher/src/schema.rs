@@ -134,21 +134,48 @@ fn fail(code: &str, message: &str) -> Step {
 /// suite of the conformance cases).
 fn index_check(table: &str, columns: &[String]) -> String {
     let mut keys = format!(
-        "(SELECT count(*) FROM pragma_index_info(l.name)) = {}",
+        "(SELECT count(*) FROM pragma_index_info(l.name, 'main')) = {}",
         columns.len()
     );
     for (i, c) in columns.iter().enumerate() {
         keys.push_str(&format!(
-            " AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = {i}) = {}",
+            " AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = {i}) = {}",
             literal(c)
         ));
     }
     format!(
         "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an \
          index ' || l.name || ' on these keys of ' || {table} || '; a constraint cannot be \
-         created until the index has been dropped' AS message FROM pragma_index_list({table}) AS l \
+         created until the index has been dropped' AS message FROM pragma_index_list({table}, 'main') AS l \
          WHERE l.\"unique\" = 0 AND l.partial = 0 AND {keys} LIMIT 1",
         table = literal(table)
+    )
+}
+
+/// The check that the name of a uniqueness constraint is free, or is the unique index on these
+/// keys already: `CREATE UNIQUE INDEX IF NOT EXISTS` skips any object of that name, and a
+/// constraint must not report success for the other one.
+fn name_check(name: &str, table: &str, columns: &[String]) -> String {
+    let mut same = format!(
+        "s.type = 'index' AND s.tbl_name = {} AND (SELECT \"unique\" FROM pragma_index_list({}, 'main') \
+         WHERE name = s.name) = 1 AND (SELECT count(*) FROM pragma_index_info(s.name, 'main')) = {}",
+        literal(table),
+        literal(table),
+        columns.len()
+    );
+    for (i, c) in columns.iter().enumerate() {
+        same.push_str(&format!(
+            " AND (SELECT name FROM pragma_index_info(s.name, 'main') WHERE seqno = {i}) = {}",
+            literal(c)
+        ));
+    }
+    format!(
+        "SELECT 'Neo.ClientError.Schema.ConstraintAlreadyExists' AS code, 'There already exists \
+         an object named ' || s.name || ' that is not the uniqueness constraint on these keys of \
+         ' || {} || '; use another name' AS message FROM sqlite_schema AS s WHERE s.name = {} \
+         AND NOT ({same}) LIMIT 1",
+        literal(table),
+        literal(name)
     )
 }
 
@@ -219,6 +246,52 @@ impl Entry<'_> {
     }
 }
 
+/// The steps of a uniqueness constraint on `columns` of `table`, for a label, as `CREATE
+/// CONSTRAINT ... REQUIRE n.p IS UNIQUE` makes it: the check, the record, the unique index.
+/// The graph schema (#511) uses it for a key or a uniqueness constraint on a table it made.
+pub(crate) fn unique_steps(
+    given: Option<&str>,
+    label: &str,
+    table: &str,
+    columns: &[String],
+    mapping: &Mapping,
+) -> Vec<Step> {
+    let name = given.map_or_else(
+        || format!("humemdb_{table}_{}_unique", columns.join("_")),
+        str::to_owned,
+    );
+    let cols: Vec<String> = columns
+        .iter()
+        .map(|c| match mapping.collation(table, c) {
+            Collation::Binary => quote(c),
+            _ => format!("{} COLLATE BINARY", quote(c)),
+        })
+        .collect();
+    let sql = format!(
+        "CREATE UNIQUE INDEX IF NOT EXISTS main.{} ON {} ({})",
+        quote(&name),
+        quote(table),
+        cols.join(", ")
+    );
+    let entry = Entry {
+        name: &name,
+        kind: "UNIQUENESS",
+        entity: label,
+        table,
+        columns,
+        similarity: None,
+        dimensions: None,
+        tokenizer: None,
+    };
+    vec![
+        check(index_check(table, columns)),
+        check(name_check(&name, table, columns)),
+        exec(RECORD_DDL.to_owned()),
+        entry.insert("index", &name, &sql, true),
+        exec(sql),
+    ]
+}
+
 pub(crate) fn compile(
     query: &str,
     s: &Schema,
@@ -226,7 +299,34 @@ pub(crate) fn compile(
     dialect: Dialect,
 ) -> Result<Program, Error> {
     let Dialect::Sqlite = dialect;
+    let creates = matches!(
+        s.kind,
+        SchemaKind::Index | SchemaKind::Unique | SchemaKind::FullText | SchemaKind::Vector
+    );
+    if creates && !s.if_not_exists {
+        let row = match s.kind {
+            SchemaKind::Unique => "schema.constraint.unique",
+            SchemaKind::Index => "schema.index.create",
+            _ => SEARCH_ROW,
+        };
+        return Err(refuse(
+            query,
+            row,
+            s.span,
+            "add IF NOT EXISTS: without it Neo4j's error depends on what exists already, which \
+             compile() cannot see",
+        ));
+    }
     let steps = match s.kind {
+        SchemaKind::Key | SchemaKind::NotNull | SchemaKind::Type => {
+            return Err(refuse(
+                query,
+                "schema.constraint.unique",
+                s.span,
+                "a key, NOT NULL, or type constraint declares the graph schema: run it on a \
+                 connection (compile alone cannot see the tables)",
+            ));
+        }
         SchemaKind::DropIndex { if_exists } => drop(s, mapping, false, if_exists),
         SchemaKind::DropConstraint { if_exists } => drop(s, mapping, true, if_exists),
         SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping)?,
@@ -307,7 +407,7 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
             })
             .collect();
         let sql = format!(
-            "CREATE {unique}INDEX IF NOT EXISTS {} ON {} ({})",
+            "CREATE {unique}INDEX IF NOT EXISTS main.{} ON {} ({})",
             quote(&name),
             quote(table),
             cols.join(", ")
@@ -982,13 +1082,13 @@ mod tests {
         let Step::Check { sql, .. } = &p.steps[0] else {
             panic!("{:?}", p.steps)
         };
-        assert!(sql.contains("pragma_index_list('Person')"), "{sql}");
+        assert!(sql.contains("pragma_index_list('Person', 'main')"), "{sql}");
         assert!(
             sql.contains("seqno = 0) = 'name'") && sql.contains("seqno = 1) = 'age'"),
             "{sql}"
         );
         assert!(
-            sql.contains("count(*) FROM pragma_index_info(l.name)) = 2"),
+            sql.contains("count(*) FROM pragma_index_info(l.name, 'main')) = 2"),
             "{sql}"
         );
     }
@@ -1011,21 +1111,23 @@ mod tests {
                 "CREATE INDEX person_name IF NOT EXISTS FOR (p:Person) ON (p.name)",
                 &m
             ),
-            [r#"CREATE INDEX IF NOT EXISTS "person_name" ON "Person" ("name")"#]
+            [r#"CREATE INDEX IF NOT EXISTS main."person_name" ON "Person" ("name")"#]
         );
         assert_eq!(
             sql(
                 "CREATE INDEX IF NOT EXISTS FOR (p:Person) ON (p.name, p.age)",
                 &m
             ),
-            [r#"CREATE INDEX IF NOT EXISTS "humemdb_Person_name_age" ON "Person" ("name", "age")"#]
+            [
+                r#"CREATE INDEX IF NOT EXISTS main."humemdb_Person_name_age" ON "Person" ("name", "age")"#
+            ]
         );
         assert_eq!(
             sql(
                 "CREATE INDEX k IF NOT EXISTS FOR ()-[k:KNOWS]-() ON (k.since)",
                 &m
             ),
-            [r#"CREATE INDEX IF NOT EXISTS "k" ON "KNOWS" ("since")"#]
+            [r#"CREATE INDEX IF NOT EXISTS main."k" ON "KNOWS" ("since")"#]
         );
     }
 
@@ -1037,7 +1139,7 @@ mod tests {
                 "CREATE CONSTRAINT person_id IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS UNIQUE",
                 &m
             ),
-            [r#"CREATE UNIQUE INDEX IF NOT EXISTS "person_id" ON "Person" ("id")"#]
+            [r#"CREATE UNIQUE INDEX IF NOT EXISTS main."person_id" ON "Person" ("id")"#]
         );
         assert_eq!(
             sql(
@@ -1045,7 +1147,7 @@ mod tests {
                 &m
             ),
             [
-                r#"CREATE UNIQUE INDEX IF NOT EXISTS "humemdb_Person_name_unique" ON "Person" ("name")"#
+                r#"CREATE UNIQUE INDEX IF NOT EXISTS main."humemdb_Person_name_unique" ON "Person" ("name")"#
             ]
         );
     }
@@ -1104,8 +1206,8 @@ mod tests {
                 &m
             ),
             [
-                r#"CREATE INDEX IF NOT EXISTS "place_name_City" ON "City" ("name")"#,
-                r#"CREATE INDEX IF NOT EXISTS "place_name_Region" ON "Region" ("title")"#
+                r#"CREATE INDEX IF NOT EXISTS main."place_name_City" ON "City" ("name")"#,
+                r#"CREATE INDEX IF NOT EXISTS main."place_name_Region" ON "Region" ("title")"#
             ]
         );
         let (id, fix) = refused(

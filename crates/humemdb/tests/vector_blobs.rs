@@ -577,6 +577,41 @@ fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
 }
 
 #[test]
+fn a_merge_on_a_legacy_index_refuses_the_vector_only_in_the_branch_that_runs() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
+    // the row exists: ON MATCH SET runs and takes the vector
+    let error = db
+        .cypher(
+            "MERGE (d:doc {id: 1}) ON MATCH SET d += $p",
+            &[("p", patch.clone())],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("DROP INDEX `doc_embedding`"), "{error}");
+    // no row: the MERGE creates it and ON MATCH SET does not run
+    db.cypher(
+        "MERGE (d:doc {id: 2}) ON MATCH SET d += $p",
+        &[("p", patch)],
+    )
+    .unwrap();
+    let rows = db
+        .cypher(
+            "MATCH (d:doc {id: 2}) RETURN d.embedding IS NULL AS missing",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(rows, vec![vec![Value::from(true)]]);
+}
+
+#[test]
 fn a_range_index_of_the_same_name_does_not_exempt_a_vector_index_from_the_check() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();

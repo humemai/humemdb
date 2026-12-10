@@ -2622,7 +2622,24 @@ impl<'a> Writer<'a> {
                 if let Some(fix) = self.m.legacy_vector_index(&table, &p.column) {
                     // a map may leave the key out: refuse only when a row takes the vector. An
                     // explicit `SET n.p = ...` assigns it on every row, even from a map's entry.
-                    if matches!(value, NewValue::Entry(..)) {
+                    if every {
+                        // a MERGE's ON MATCH SET runs only when the row exists: check the row
+                        // just before the update, never when the branch does not run
+                        let assigns = if matches!(value, NewValue::Entry(..))
+                            && !matches!(op.change, Change::Property { .. })
+                        {
+                            &assigned.named
+                        } else {
+                            "1"
+                        };
+                        item.update.checks.push(RowCheck {
+                            sql: format!(
+                                "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {assigns}"
+                            ),
+                            code: format!("{REFUSAL_PREFIX}{}", self.feature),
+                            message: fix,
+                        });
+                    } else if matches!(value, NewValue::Entry(..)) {
                         let assigns = if matches!(op.change, Change::Property { .. }) {
                             "1"
                         } else {

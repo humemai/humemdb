@@ -240,6 +240,8 @@ impl Drift {
 #[test]
 fn vec1_recall_after_inserts_updates_and_deletes() {
     let db = Connection::open_in_memory().unwrap();
+    // a connection of HumemDB has the functions that the compiled SQL calls (functions.rs)
+    humemdb_conformance::register_functions(&db).unwrap();
     load_vec1(&db).unwrap();
     db.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY); CREATE VIRTUAL TABLE items_vec USING vec1(vector);")
         .unwrap();

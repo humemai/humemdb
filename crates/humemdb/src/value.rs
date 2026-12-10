@@ -240,6 +240,30 @@ pub(crate) fn json_text(v: &Value) -> String {
     }
 }
 
+/// The blob that `humemdb_vector_blob` packs a list of integers and reals to: 32-bit floats in
+/// machine byte order. `None` unless the list is a whole vector (not empty, `dimensions` of them
+/// when declared, every one a finite 32-bit float), so that anything `humemdb_vector_blob`
+/// refuses is sent as text and refused with its own message (#490).
+pub(crate) fn vector_blob(v: &Value, dimensions: Option<i64>) -> Option<Vec<u8>> {
+    let Value::List(items) = v else { return None };
+    if items.is_empty() || dimensions.is_some_and(|d| d != items.len() as i64) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len() * 4);
+    for x in items {
+        let n = match x {
+            Value::Integer(i) => *i as f64,
+            Value::Real(f) => *f,
+            _ => return None,
+        } as f32;
+        if !n.is_finite() {
+            return None;
+        }
+        out.extend_from_slice(&n.to_ne_bytes());
+    }
+    Some(out)
+}
+
 /// The JSON text of a list of integers and reals, written straight into one buffer: `to_json`
 /// builds a `serde_json::Value` for every element first, and `Display` writes through a
 /// `fmt::Write` adapter, which together cost about 100 us for a vector of 1,536 values (#490).
@@ -727,5 +751,41 @@ mod tests {
             Value::Boolean(true),
         ]);
         assert_eq!(json_text(&v), "[[0.5],true]");
+    }
+
+    #[test]
+    fn only_a_whole_finite_vector_of_numbers_is_a_blob() {
+        let l = |x: &[Value]| Value::List(x.to_vec());
+        let (r, n) = (Value::Real, Value::Integer);
+        let bytes = |f: &[f32]| f.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>();
+        assert_eq!(
+            vector_blob(&l(&[r(0.5), n(2)]), Some(2)),
+            Some(bytes(&[0.5, 2.0]))
+        );
+        assert_eq!(
+            vector_blob(&l(&[r(0.5), n(2)]), None),
+            Some(bytes(&[0.5, 2.0]))
+        );
+        assert_eq!(vector_blob(&l(&[r(0.5), n(2)]), Some(3)), None, "length");
+        assert_eq!(vector_blob(&l(&[]), None), None, "empty");
+        assert_eq!(vector_blob(&l(&[r(f64::NAN)]), None), None, "NaN");
+        assert_eq!(vector_blob(&l(&[r(f64::INFINITY)]), None), None, "inf");
+        assert_eq!(
+            vector_blob(&l(&[r(1e300)]), None),
+            None,
+            "too big for 32 bits"
+        );
+        assert_eq!(
+            vector_blob(&l(&[Value::Text("1".into())]), None),
+            None,
+            "text"
+        );
+        assert_eq!(vector_blob(&l(&[Value::Null]), None), None, "null");
+        assert_eq!(vector_blob(&l(&[l(&[r(1.0)])]), None), None, "nested");
+        assert_eq!(
+            vector_blob(&Value::Blob(vec![0; 4]), None),
+            None,
+            "not a list"
+        );
     }
 }

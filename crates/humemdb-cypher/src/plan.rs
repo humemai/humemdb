@@ -346,6 +346,11 @@ pub enum SqlAgg {
 pub struct Bind {
     pub parameter: String,
     pub json: bool,
+    /// Set when the placeholder is the value of `humemdb_vector_blob`, with the dimensions that
+    /// call declares (`Some(None)`: any number). A list of numbers that is a whole vector of
+    /// those dimensions is then sent as the blob of 32-bit floats it packs to, with no JSON text
+    /// between (#490); any other value is sent as `json` says, and `humemdb_vector_blob` checks it.
+    pub vector: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -796,9 +801,19 @@ pub(crate) fn plan_write(
                 vec![p.list(base)?, SExpr::Str(keys_path(path))],
             ),
             Keep::Vector(inner, dimensions, target) => {
+                let value = match &**inner {
+                    // a list parameter that is packed whole may be sent as the blob (#490)
+                    Keep::Written(Expr::Param(n, _), true) => {
+                        let at = p.binds.len();
+                        let e = p.bind(n, true);
+                        p.binds[at].vector = Some(*dimensions);
+                        e
+                    }
+                    inner => kept(p, inner)?,
+                };
                 let packed = SExpr::Call(
                     SqlFn::VectorBlob,
-                    vec![kept(p, inner)?, dimensions.map_or(SExpr::Null, SExpr::Int)],
+                    vec![value, dimensions.map_or(SExpr::Null, SExpr::Int)],
                 );
                 match target {
                     Some(t) => null_if_absent(&p.layout(*t)?.id.clone(), packed),
@@ -1086,6 +1101,7 @@ impl Planner<'_> {
         self.binds.push(Bind {
             parameter: parameter.to_string(),
             json,
+            vector: None,
         });
         SExpr::Param(self.binds.len() - 1)
     }

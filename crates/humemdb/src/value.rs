@@ -229,8 +229,37 @@ pub(crate) fn json_text(v: &Value) -> String {
             let sign = if *f < 0.0 { "-" } else { "" };
             format!("{sign}9.0e+999")
         }
-        v => v.to_json().to_string(),
+        Value::List(items)
+            if items
+                .iter()
+                .all(|x| matches!(x, Value::Real(_) | Value::Integer(_))) =>
+        {
+            numbers_text(items)
+        }
+        v => serde_json::to_string(&v.to_json()).expect("a JSON value has text"),
     }
+}
+
+/// The JSON text of a list of integers and reals, written straight into one buffer: `to_json`
+/// builds a `serde_json::Value` for every element first, and `Display` writes through a
+/// `fmt::Write` adapter, which together cost about 100 us for a vector of 1,536 values (#490).
+/// The text is the same: a real that JSON has no number for (not a number) is `null`.
+fn numbers_text(items: &[Value]) -> String {
+    let mut out = Vec::with_capacity(items.len() * 12 + 2);
+    out.push(b'[');
+    for (i, x) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        match x {
+            Value::Integer(n) => serde_json::to_writer(&mut out, n),
+            Value::Real(f) => serde_json::to_writer(&mut out, f),
+            _ => unreachable!("the caller kept integers and reals"),
+        }
+        .expect("a number has text");
+    }
+    out.push(b']');
+    String::from_utf8(out).expect("JSON text is UTF-8")
 }
 
 /// `v` with the entries of its maps that are null removed, in maps only and not in lists, as
@@ -650,5 +679,53 @@ impl From<Vec<Value>> for Value {
 impl<T: Into<Value>> From<Option<T>> for Value {
     fn from(v: Option<T>) -> Self {
         v.map_or(Value::Null, Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_of_numbers_has_the_text_of_its_json_value() {
+        let lists = [
+            vec![],
+            vec![
+                Value::Integer(-3),
+                Value::Integer(i64::MAX),
+                Value::Integer(0),
+            ],
+            vec![
+                Value::Real(0.1),
+                Value::Real(-1.5e300),
+                Value::Real(1.0),
+                Value::Real(5e-324),
+            ],
+            vec![
+                Value::Real(f64::NAN),
+                Value::Real(f64::INFINITY),
+                Value::Integer(7),
+            ],
+            vec![Value::Real(f64::from(0.1_f32)), Value::Real(-0.0)],
+        ];
+        for items in lists {
+            let v = Value::List(items);
+            assert_eq!(json_text(&v), v.to_json().to_string(), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_with_anything_else_keeps_the_general_path() {
+        let v = Value::List(vec![
+            Value::Integer(1),
+            Value::Text("a\"b".into()),
+            Value::Null,
+        ]);
+        assert_eq!(json_text(&v), r#"[1,"a\"b",null]"#);
+        let v = Value::List(vec![
+            Value::List(vec![Value::Real(0.5)]),
+            Value::Boolean(true),
+        ]);
+        assert_eq!(json_text(&v), "[[0.5],true]");
     }
 }

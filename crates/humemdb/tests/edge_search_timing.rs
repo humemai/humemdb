@@ -108,3 +108,82 @@ fn query_relationships_k10() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cost of the endpoint check when the referenced key column of the vertex table has no index.
+/// HUMEMDB_EST_VERTICES sets the vertex count (default 100000), HUMEMDB_EST_ROWS the edge count
+/// (default 10000), HUMEMDB_EST_KEY_INDEX=1 puts a unique index on the key column.
+#[test]
+#[ignore = "sizing, not a check"]
+fn query_relationships_key_index() {
+    let v: usize = std::env::var("HUMEMDB_EST_VERTICES").map_or(100_000, |x| x.parse().unwrap());
+    let n: usize = std::env::var("HUMEMDB_EST_ROWS").map_or(10_000, |x| x.parse().unwrap());
+    let indexed = std::env::var("HUMEMDB_EST_KEY_INDEX").is_ok_and(|x| x == "1");
+    let base = std::env::var("HUMEMDB_EST_DIR").expect("HUMEMDB_EST_DIR");
+    let dir = std::path::PathBuf::from(base).join(format!("keyidx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("est.db");
+    let mut rng = Rng(777);
+    let db = Database::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id INTEGER PRIMARY KEY, ekey INTEGER NOT NULL);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER NOT NULL, dst INTEGER NOT NULL, embedding BLOB);",
+    )
+    .unwrap();
+    if indexed {
+        db.execute_batch("CREATE UNIQUE INDEX entity_ekey ON entity(ekey)")
+            .unwrap();
+    }
+    db.transaction(|tx| {
+        for i in 0..v {
+            tx.execute("INSERT INTO entity VALUES (?1, ?1 + 1000000)", &[(i as i64 + 1).into()])?;
+        }
+        for i in 0..n {
+            tx.execute(
+                "INSERT INTO fact VALUES (?1, 1000001 + ?1 % ?2, 1000001 + (?1 * 7) % ?2, vec1_from_json(?3))",
+                &[(i as i64 + 1).into(), (v as i64).into(), json(&rng.vec()).into()],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity KEY (id) LABEL Entity) EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (ekey) DESTINATION KEY (dst) REFERENCES entity (ekey) LABEL FACT)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        &format!("CREATE VECTOR INDEX fe IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding OPTIONS {{indexConfig: {{`vector.dimensions`: {DIM}, `vector.similarity_function`: 'cosine'}}}}"),
+        &[],
+    )
+    .unwrap();
+    let queries: Vec<Vec<f64>> = (0..10).map(|_| rng.vec()).collect();
+    let call = |q: &Vec<f64>| {
+        db.cypher(
+            "CALL db.index.vector.queryRelationships('fe', 10, $q) YIELD relationship, score RETURN relationship.id AS id, score",
+            &[("q", Value::List(q.iter().map(|x| Value::Real(*x)).collect()))],
+        )
+        .unwrap()
+        .to_values()
+        .len()
+    };
+    for q in &queries {
+        assert_eq!(call(q), 10);
+    }
+    let mut t: Vec<f64> = Vec::new();
+    for _ in 0..3 {
+        for q in &queries {
+            let t0 = Instant::now();
+            std::hint::black_box(call(q));
+            t.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "RESULT key_indexed={indexed} vertices={v} edges={n} median_ms={:.2} min_ms={:.2} max_ms={:.2} (30 calls)",
+        t[t.len() / 2],
+        t[0],
+        t[t.len() - 1]
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

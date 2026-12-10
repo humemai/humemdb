@@ -380,7 +380,9 @@ fn indexed<'a>(
                         "this relationship type is on a table that the mapping also gives as a \
                          node table, and a search index on that table ranks its rows as nodes, \
                          so relationship search could not find it; give the edges a table of \
-                         their own that is not a node table",
+                         their own that is not a node table. An index of this name that already \
+                         exists is a node index: keep it by removing this statement from the \
+                         script, or drop it",
                     )
                 }
                 RelationshipOrigin::Table { table, key } => Ok(Indexed {

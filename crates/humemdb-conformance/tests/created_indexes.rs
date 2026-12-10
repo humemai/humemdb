@@ -303,6 +303,8 @@ fn the_users_own_indexes_are_never_dropped_or_recorded() {
 #[test]
 fn a_vector_index_without_vec1_names_the_fix() {
     let db = Connection::open_in_memory().unwrap();
+    // a connection of HumemDB has the functions that the compiled SQL calls (functions.rs)
+    humemdb_conformance::register_functions(&db).unwrap();
     let (_, m) = fixture();
     db.execute_batch(
         "CREATE TABLE topic(id INTEGER PRIMARY KEY, name TEXT NOT NULL);

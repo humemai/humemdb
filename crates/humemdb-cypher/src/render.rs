@@ -425,6 +425,18 @@ impl Renderer {
         }
     }
 
+    /// The query vector of a vector search as vec1 takes it: a list is parsed from its JSON, and a
+    /// blob of 32-bit floats (a float32 array from Python, #487) is the vector as it is, checked
+    /// as a write checks it (whole, finite floats), since the filtered scan has no vec1 to refuse
+    /// it. Every search plan builds its query vector here.
+    fn query_vector(&self, query: &SExpr) -> String {
+        let q = self.expr(query);
+        let blob = functions::VECTOR_BLOB;
+        format!(
+            "CASE WHEN typeof({q}) = 'blob' THEN {blob}({q}, NULL) ELSE vec1_from_json({q}) END"
+        )
+    }
+
     /// One search as a `SELECT` of `key` and `score`. A full-text search on a `trigram` table
     /// reads the columns with `LIKE` when the query is shorter than three characters, which the
     /// tokenizer cannot match; the table's own SQL tells whether it is one.
@@ -488,7 +500,7 @@ impl Renderer {
                 selection,
             } => {
                 let v = quote("v");
-                let qv = format!("vec1_from_json({})", self.expr(query));
+                let qv = self.query_vector(query);
                 let c = format!("{v}.{}", quote(column));
                 let score = match similarity {
                     Similarity::Cosine => format!("1.0 - vec1_cos_distance({c}, {qv}) / 2.0"),
@@ -569,7 +581,7 @@ impl Renderer {
                 self.expr(k)
             ),
         };
-        let qv = format!("vec1_from_json({})", self.expr(query));
+        let qv = self.query_vector(query);
         let (v, vector) = (quote("v"), quote(&sel.column));
         let score = match similarity {
             Similarity::Cosine => {

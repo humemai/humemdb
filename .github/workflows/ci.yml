@@ -106,7 +106,7 @@ jobs:
         run: |
           wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
           for py in 3.11 3.15; do
-            "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 \
+            "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 --with numpy \
               pytest crates/humemdb-python/tests
             "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" \
               python crates/humemdb-python/examples/quickstart.py

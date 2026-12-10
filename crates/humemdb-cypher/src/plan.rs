@@ -1621,7 +1621,7 @@ impl Planner<'_> {
                 table: idx.search_table.clone(),
                 column: idx.columns[0].clone(),
                 similarity,
-                query: self.list(&s.query)?,
+                query: self.vector_query(&s.query)?,
                 k: match &s.limit {
                     Some(k) => self.value(k)?,
                     None => SExpr::Null,
@@ -2719,6 +2719,15 @@ impl Planner<'_> {
         match e {
             Expr::Param(n, _) => Ok(self.bind(n, true)),
             e => self.value(e),
+        }
+    }
+
+    /// The query vector of a vector search: a list, sent as JSON, or a blob of 32-bit floats (a
+    /// float32 array from Python, #487), sent as the blob it is.
+    fn vector_query(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        match e {
+            Expr::Param(n, Type::Bytes) => Ok(self.bind(n, false)),
+            e => self.list(e),
         }
     }
 

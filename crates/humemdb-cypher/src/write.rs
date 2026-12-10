@@ -1416,8 +1416,9 @@ fn rule(declared: ValueType, certain: &Certain, held: &str, name: &str) -> Resul
             ))
         }
         ValueType::Vector => match certain {
-            // the list is packed, and checked, when it is held
-            Certain::Is(Type::Json | Type::List(_)) => Ok(Rule::None),
+            // the list is packed, and checked, when it is held; bytes (a float32 array from
+            // Python, #487) are checked for length and finiteness in the same place
+            Certain::Is(Type::Json | Type::List(_) | Type::Bytes) => Ok(Rule::None),
             _ => Err(format!(
                 "the property {name} is a vector and takes a list of numbers: pass the list itself (in a JSON reply, \"{name}\": [0.5, 0.5]), not the text of one"
             )),

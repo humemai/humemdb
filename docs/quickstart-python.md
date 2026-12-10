@@ -103,6 +103,26 @@ print(near.data())
 [{'text': 'tea'}, {'text': 'jazz'}]
 ```
 
+A vector can also be passed as an array. Any object with the buffer protocol that is one-dimensional, C-contiguous and of 32-bit floats (format `f`) is copied once into the blob that a vector column holds, in SQL and in Cypher, as a parameter to write or to search with. A NumPy `float32` array is one, and so is `array.array("f")` from the standard library, used here. A `float64` array or a 2-D one is refused with the fix named, never converted: write `array.astype("float32")` or `np.ascontiguousarray(array)` first. Results still read back as lists.
+
+```python
+import array
+
+conn.execute("INSERT INTO note VALUES (5, 'bob', 'tea again', ?)", (array.array("f", [0.98, 0.02]),))
+near = conn.cypher(
+    "MATCH (n:note) "
+    "SEARCH n IN (VECTOR INDEX note_embedding FOR $vector WHERE n.owner = $owner LIMIT 1) "
+    "SCORE AS score RETURN n.text AS text",
+    vector=array.array("f", [1.0, 0.0]),
+    owner="bob",
+)
+print(near.data())
+```
+
+```text
+[{'text': 'tea'}]
+```
+
 [Search](cypher.md#keyword-and-vector-search) has the keyword form, the limits of the filter, and the two plans that HumemDB picks between.
 
 ## SQL again

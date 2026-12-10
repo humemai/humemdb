@@ -517,17 +517,19 @@ impl Renderer {
                     Some(sel) if !sel.endpoints_only => {
                         self.filtered_vector(table, similarity, (query, k), keys, sel, None)
                     }
+                    // The CTEs are named with the prefix `sqlite_`, which SQLite keeps for itself: no
+                    // table can carry it, so a CTE never shadows a table of the mapping.
                     // The `k` nearest rows answer when every one passes the endpoint check: they
                     // are then the `k` nearest of the rows that pass. When one fails, the plan
                     // that checks first runs instead; SQLite skips a branch whose guard is false.
                     Some(sel) => {
                         let (f, node) = (quote(&sel.alias), quote(&sel.node));
                         let passing = format!(
-                            "SELECT count(*) FROM \"fast_hits\" JOIN {node} AS {f} ON {f}.{} = \"fast_hits\".\"key\" WHERE ({})",
+                            "SELECT count(*) FROM \"sqlite_humemdb_hits\" JOIN {node} AS {f} ON {f}.{} = \"sqlite_humemdb_hits\".\"key\" WHERE ({})",
                             quote(&sel.key),
                             self.expr(&sel.filter)
                         );
-                        let ok = "(SELECT \"ok\" FROM \"fast_ok\")";
+                        let ok = "(SELECT \"ok\" FROM \"sqlite_humemdb_ok\")";
                         let filtered = self.filtered_vector(
                             table,
                             similarity,
@@ -537,7 +539,7 @@ impl Renderer {
                             Some(ok),
                         );
                         format!(
-                            "WITH \"fast_hits\" AS MATERIALIZED ({plain}), \"fast_ok\" AS (SELECT (SELECT count(*) FROM \"fast_hits\") = ({passing}) AS \"ok\") SELECT \"key\", \"score\" FROM \"fast_hits\" WHERE (SELECT \"ok\" FROM \"fast_ok\") UNION ALL SELECT \"key\", \"score\" FROM ({filtered}) WHERE NOT (SELECT \"ok\" FROM \"fast_ok\")"
+                            "WITH \"sqlite_humemdb_hits\" AS MATERIALIZED ({plain}), \"sqlite_humemdb_ok\" AS (SELECT (SELECT count(*) FROM \"sqlite_humemdb_hits\") = ({passing}) AS \"ok\") SELECT \"key\", \"score\" FROM \"sqlite_humemdb_hits\" WHERE (SELECT \"ok\" FROM \"sqlite_humemdb_ok\") UNION ALL SELECT \"key\", \"score\" FROM ({filtered}) WHERE NOT (SELECT \"ok\" FROM \"sqlite_humemdb_ok\")"
                         )
                     }
                 }

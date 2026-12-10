@@ -462,3 +462,32 @@ fn a_table_that_is_also_a_node_table_is_refused_for_a_relationship_index() {
     assert!(e.contains("also gives as a node table"), "{e}");
     assert!(e.contains("table of their own"), "{e}");
 }
+
+/// The internal names of the plain search must not shadow a table of the mapping: a node table
+/// named like the old CTE names still answers.
+#[test]
+fn a_node_table_named_like_an_internal_name_still_answers() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE fast_hits(id INTEGER PRIMARY KEY);
+         CREATE TABLE fast_ok(id INTEGER PRIMARY KEY);
+         INSERT INTO fast_hits VALUES (1), (2);
+         INSERT INTO fast_ok VALUES (1), (2);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
+         INSERT INTO fact VALUES (1, 1, 2, vec1_from_json('[1, 0, 0]')), (2, 2, 1, vec1_from_json('[0, 1, 0]'));",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (fast_hits LABEL Hit, fast_ok LABEL Ok) \
+         EDGE TABLES (fact SOURCE KEY (src) REFERENCES fast_hits (id) \
+         DESTINATION KEY (dst) REFERENCES fast_ok (id) LABEL FACT)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(VECTOR, &[]).unwrap();
+    let got = nearest(&db, &[1.0, 0.0, 0.0], 2);
+    assert_eq!(
+        got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
+        ["1", "2"]
+    );
+}

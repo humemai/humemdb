@@ -108,6 +108,9 @@ pub fn merge<H: Host>(
                         merge.table
                     )));
                 }
+                for item in &merge.on_match {
+                    check(host, &item.before, &row)?;
+                }
                 let mut values = row.to_vec();
                 values.extend(keys.iter().cloned());
                 host.rows(&merge.matched, &values)

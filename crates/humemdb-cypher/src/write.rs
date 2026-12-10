@@ -486,6 +486,9 @@ pub struct Update {
     pub compute: Vec<(String, Vec<Bind>)>,
     /// What must hold of the held row `?1` and of the target before it is written.
     pub checks: Vec<RowCheck>,
+    /// For an item of `ON MATCH SET`: what must hold of the held row `?1` alone, checked once
+    /// the row is matched and before any item of the clause writes.
+    pub before: Vec<RowCheck>,
     pub columns: Vec<Assigned>,
     /// For an item of `ON MATCH SET`, the held column that is set on the rows it applies to.
     pub when: Option<String>,
@@ -2360,6 +2363,7 @@ impl<'a> Writer<'a> {
                 key: key.clone(),
                 compute: Vec::new(),
                 checks: Vec::new(),
+                before: Vec::new(),
                 columns: Vec::new(),
                 when: None,
                 unnamed: "0".to_owned(),
@@ -2623,8 +2627,9 @@ impl<'a> Writer<'a> {
                     // a map may leave the key out: refuse only when a row takes the vector. An
                     // explicit `SET n.p = ...` assigns it on every row, even from a map's entry.
                     if every {
-                        // a MERGE's ON MATCH SET runs only when the row exists: check the row
-                        // just before the update, never when the branch does not run
+                        // a MERGE's ON MATCH SET runs only when the row exists: check it once
+                        // the row is matched and before any item writes, never when the
+                        // branch does not run
                         let assigns = if matches!(value, NewValue::Entry(..))
                             && !matches!(op.change, Change::Property { .. })
                         {
@@ -2632,7 +2637,7 @@ impl<'a> Writer<'a> {
                         } else {
                             "1"
                         };
-                        item.update.checks.push(RowCheck {
+                        item.update.before.push(RowCheck {
                             sql: format!(
                                 "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {assigns}"
                             ),

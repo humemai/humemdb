@@ -612,6 +612,40 @@ fn a_merge_on_a_legacy_index_refuses_the_vector_only_in_the_branch_that_runs() {
 }
 
 #[test]
+fn a_refused_merge_item_keeps_the_earlier_work_of_its_transaction() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
+        &[],
+    )
+    .unwrap();
+    make_legacy(&db);
+    // an earlier item of the MERGE writes `title`, where a trigger ends the transaction
+    db.execute_batch(
+        "CREATE TRIGGER doc_title_guard BEFORE UPDATE OF title ON doc
+         BEGIN SELECT RAISE(ROLLBACK, 'title is locked'); END;",
+    )
+    .unwrap();
+    let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
+    let outcome = db.transaction(|tx| {
+        tx.query("INSERT INTO doc VALUES (7, 'kept', NULL)", &[])?;
+        let refused = tx
+            .cypher(
+                "MERGE (d:doc {id: 1}) ON MATCH SET d.title = 'b', d += $p",
+                &[("p", patch.clone())],
+            )
+            .is_err();
+        Ok(refused)
+    });
+    assert!(matches!(outcome, Ok(true)), "{outcome:?}");
+    let kept = db
+        .cypher("MATCH (d:doc {id: 7}) RETURN d.title", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(kept, vec![vec![Value::from("kept")]], "{outcome:?}");
+}
+
+#[test]
 fn a_range_index_of_the_same_name_does_not_exempt_a_vector_index_from_the_check() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();

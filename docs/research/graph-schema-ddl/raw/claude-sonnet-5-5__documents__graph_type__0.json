@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "documents",
+ "form": "graph_type",
+ "sample": 0,
+ "prompt": "Documents. A Document has a text uuid (unique, identifies the document), a text title and a timestamp created_at. An Author has an integer id (unique) and a text name. A Tag has a text label (unique). An Author WROTE a Document. A Document is TAGGED with a Tag, with an integer weight on TAGGED.\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: graph type (Neo4j Cypher 25 / ISO GQL style). One statement declares the whole schema, ending with a semicolon.\nALTER CURRENT GRAPH TYPE SET {\n  (p:Person => {id :: INTEGER NOT NULL, name :: STRING, born :: DATE}) REQUIRE (p.id) IS KEY,\n  (:Pet => {tag :: STRING IS KEY}),\n  (:Person)-[:KNOWS => {since :: DATE}]->(:Person)\n};\nA node element is (alias:Label => {property :: TYPE, ...}); a key is declared with IS KEY on a property or with REQUIRE (alias.prop, ...) IS KEY; a relationship element names its source and target node types: (:Source)-[:TYPE => {property :: TYPE}]->(:Target). Types: STRING, INTEGER, FLOAT, BOOLEAN, DATE, ZONED DATETIME.",
+ "text": "```cypher\nALTER CURRENT GRAPH TYPE SET {\n  (:Document => {uuid :: STRING IS KEY, title :: STRING, created_at :: ZONED DATETIME}),\n  (:Author => {id :: INTEGER IS KEY, name :: STRING}),\n  (:Tag => {label :: STRING IS KEY}),\n  (:Author)-[:WROTE]->(:Document),\n  (:Document)-[:TAGGED => {weight :: INTEGER}]->(:Tag)\n};\n```",
+ "stop": "end_turn",
+ "in": 557,
+ "out": 516
+}

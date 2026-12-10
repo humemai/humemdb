@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "form": "ladybug",
+ "sample": 1,
+ "prompt": "A shop. A Customer has an integer id (unique), a text email and a date joined. A Product has a text sku (unique), a text title and a float price. An Order has an integer number (unique) and a timestamp placed_at. A Customer PLACED an Order. An Order CONTAINS a Product, with an integer quantity on CONTAINS.\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: graph-table DDL. One statement per label or relationship type, each ending with a semicolon.\nCREATE NODE TABLE Person(id INT64, name STRING, born DATE, PRIMARY KEY (id));\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\nA node table needs a primary key. A relationship table declares its endpoints with FROM <node table> TO <node table> (several FROM..TO pairs separated by commas allowed) followed by its properties. Types: STRING, INT64, DOUBLE, BOOL, DATE, TIMESTAMP.",
+ "text": "```cypher\nCREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id));\nCREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));\nCREATE NODE TABLE Order(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number));\nCREATE REL TABLE PLACED(FROM Customer TO Order);\nCREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64);\n```",
+ "stop": "end_turn",
+ "in": 440,
+ "out": 206
+}

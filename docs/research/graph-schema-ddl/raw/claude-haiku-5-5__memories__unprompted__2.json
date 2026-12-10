@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "form": "unprompted",
+ "sample": 2,
+ "prompt": "Agent memory. A Memory has a text id (unique), a text content and a timestamp observed_at. An Entity has a text name (unique) and a text kind. A Memory MENTIONS an Entity, with a float confidence on MENTIONS. A Memory FOLLOWS another Memory (the previous one in time).\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE CONSTRAINT memory_id_unique IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE;\nCREATE CONSTRAINT memory_id_type IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS :: STRING;\nCREATE CONSTRAINT memory_content_type IF NOT EXISTS FOR (m:Memory) REQUIRE m.content IS :: STRING;\nCREATE CONSTRAINT memory_observed_at_type IF NOT EXISTS FOR (m:Memory) REQUIRE m.observed_at IS :: ZONED DATETIME;\nCREATE CONSTRAINT entity_name_unique IF NOT EXISTS FOR (e:Entity) REQUIRE e.name IS UNIQUE;\nCREATE CONSTRAINT entity_name_type IF NOT EXISTS FOR (e:Entity) REQUIRE e.name IS :: STRING;\nCREATE CONSTRAINT entity_kind_type IF NOT EXISTS FOR (e:Entity) REQUIRE e.kind IS :: STRING;\nCREATE CONSTRAINT mentions_confidence_type IF NOT EXISTS FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT;\n```",
+ "stop": "end_turn",
+ "in": 205,
+ "out": 812
+}

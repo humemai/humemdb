@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "people",
+ "form": "ladybug",
+ "sample": 0,
+ "prompt": "People and cities. A Person has an integer id (unique, identifies the person), a text name and an integer birth_year. A City has an integer id (unique), a text name and an integer population. A Person LIVES_IN one City, and a Person KNOWS another Person, with a date `since` on KNOWS.\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: graph-table DDL. One statement per label or relationship type, each ending with a semicolon.\nCREATE NODE TABLE Person(id INT64, name STRING, born DATE, PRIMARY KEY (id));\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\nA node table needs a primary key. A relationship table declares its endpoints with FROM <node table> TO <node table> (several FROM..TO pairs separated by commas allowed) followed by its properties. Types: STRING, INT64, DOUBLE, BOOL, DATE, TIMESTAMP.",
+ "text": "```cypher\nCREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));\nCREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));\nCREATE REL TABLE LIVES_IN(FROM Person TO City);\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\n```",
+ "stop": "end_turn",
+ "in": 425,
+ "out": 325
+}

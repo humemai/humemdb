@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "documents",
+ "form": "neo4j_constraints",
+ "sample": 0,
+ "prompt": "Documents. A Document has a text uuid (unique, identifies the document), a text title and a timestamp created_at. An Author has an integer id (unique) and a text name. A Tag has a text label (unique). An Author WROTE a Document. A Document is TAGGED with a Tag, with an integer weight on TAGGED.\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: Neo4j constraints. Labels and types come into being by writing data; the schema is declared with one CREATE CONSTRAINT statement per rule, each ending with a semicolon.\nCREATE CONSTRAINT person_id FOR (p:Person) REQUIRE p.id IS NODE KEY;\nCREATE CONSTRAINT person_name_type FOR (p:Person) REQUIRE p.name IS :: STRING;\nCREATE CONSTRAINT knows_since_type FOR ()-[r:KNOWS]-() REQUIRE r.since IS :: DATE;\nTypes: STRING, INTEGER, FLOAT, BOOLEAN, DATE, ZONED DATETIME. A property that has no constraint is untyped.",
+ "text": "```\nCREATE CONSTRAINT document_uuid FOR (d:Document) REQUIRE d.uuid IS NODE KEY;\nCREATE CONSTRAINT document_uuid_type FOR (d:Document) REQUIRE d.uuid IS :: STRING;\nCREATE CONSTRAINT document_title_type FOR (d:Document) REQUIRE d.title IS :: STRING;\nCREATE CONSTRAINT document_created_at_type FOR (d:Document) REQUIRE d.created_at IS :: ZONED DATETIME;\nCREATE CONSTRAINT author_id FOR (a:Author) REQUIRE a.id IS NODE KEY;\nCREATE CONSTRAINT author_id_type FOR (a:Author) REQUIRE a.id IS :: INTEGER;\nCREATE CONSTRAINT author_name_type FOR (a:Author) REQUIRE a.name IS :: STRING;\nCREATE CONSTRAINT tag_label FOR (t:Tag) REQUIRE t.label IS NODE KEY;\nCREATE CONSTRAINT tag_label_type FOR (t:Tag) REQUIRE t.label IS :: STRING;\nCREATE CONSTRAINT tagged_weight_type FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER;\n```\n\nNeo4j constraints can't restrict which node labels a relationship connects. The WROTE (Author \u2192 Document) and TAGGED (Document \u2192 Tag) endpoints can't be declared here and must be enforced when the data is written.",
+ "stop": "end_turn",
+ "in": 485,
+ "out": 1027
+}

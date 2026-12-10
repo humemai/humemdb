@@ -1,0 +1,72 @@
+{
+ "forms": {
+  "graph_type|claude-haiku-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 1.0,
+   "keyed": 15,
+   "endpoints": 15
+  },
+  "graph_type|claude-sonnet-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 1.0,
+   "keyed": 15,
+   "endpoints": 15
+  },
+  "ladybug|claude-haiku-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 1.0,
+   "keyed": 15,
+   "endpoints": 15
+  },
+  "ladybug|claude-sonnet-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 1.0,
+   "keyed": 15,
+   "endpoints": 15
+  },
+  "neo4j_constraints|claude-haiku-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 1.0,
+   "keyed": 15,
+   "endpoints": 0
+  },
+  "neo4j_constraints|claude-sonnet-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 1.0,
+   "keyed": 15,
+   "endpoints": 0
+  },
+  "unprompted>ladybug|claude-sonnet-5-5": {
+   "n": 7,
+   "wf": 7,
+   "typed_mean": 1.0,
+   "keyed": 7,
+   "endpoints": 7
+  },
+  "unprompted>neo4j_constraints|claude-haiku-5-5": {
+   "n": 15,
+   "wf": 15,
+   "typed_mean": 0.985,
+   "keyed": 15,
+   "endpoints": 0
+  },
+  "unprompted>neo4j_constraints|claude-sonnet-5-5": {
+   "n": 8,
+   "wf": 8,
+   "typed_mean": 1.0,
+   "keyed": 8,
+   "endpoints": 0
+  }
+ },
+ "unprompted": {
+  "claude-haiku-5-5|neo4j_constraints": 15,
+  "claude-sonnet-5-5|ladybug": 7,
+  "claude-sonnet-5-5|neo4j_constraints": 8
+ }
+}

@@ -698,3 +698,79 @@ fn the_suggested_fixes_quote_the_names_they_use() {
         "{error}"
     );
 }
+
+// A list parameter that is a whole vector goes to `humemdb_vector_blob` as the blob (#490). The
+// same list through a comprehension is not a parameter in the plan, so it is sent as JSON text:
+// the two must store the same bytes and refuse the same values with the same text.
+const WRITE: &str = "CREATE (:doc {id: 1, embedding: $v})";
+const WRITE_AS_TEXT: &str = "CREATE (:doc {id: 1, embedding: coalesce($v, null)})";
+
+fn stored(write: &str, v: &Value) -> Vec<u8> {
+    let db = db();
+    db.cypher(write, &[("v", v.clone())]).unwrap();
+    match &db
+        .query("SELECT embedding FROM doc", &[])
+        .unwrap()
+        .to_values()[0][0]
+    {
+        Value::Blob(b) => b.clone(),
+        other => panic!("not a blob: {other:?}"),
+    }
+}
+
+fn refusal(write: &str, v: &Value) -> String {
+    let db = db();
+    let e = db.cypher(write, &[("v", v.clone())]).unwrap_err();
+    format!("{e:?}")
+}
+
+#[test]
+fn a_list_parameter_stores_the_bytes_that_its_json_text_stores() {
+    let reals = list(&[0.1, -1.5, 3.4e38]);
+    let ints = Value::List(vec![
+        Value::Integer(3),
+        Value::Integer(-7),
+        Value::Integer(0),
+    ]);
+    let mixed = Value::List(vec![Value::Real(0.5), Value::Integer(2), Value::Real(-0.0)]);
+    for v in [&reals, &ints, &mixed] {
+        let blob = stored(WRITE, v);
+        assert_eq!(blob, stored(WRITE_AS_TEXT, v), "{v:?}");
+        assert_eq!(blob.len(), 12);
+    }
+    assert_eq!(
+        stored(WRITE, &ints),
+        match floats(&[3.0, -7.0, 0.0]) {
+            Value::Blob(b) => b,
+            _ => unreachable!(),
+        }
+    );
+}
+
+#[test]
+fn a_list_parameter_that_is_not_a_vector_is_refused_as_its_json_text_is() {
+    let bad = [
+        list(&[1.0, f64::NAN, 0.0]),
+        list(&[1.0, f64::INFINITY, 0.0]),
+        list(&[1.0, 1e300, 0.0]),
+        list(&[1.0, 0.0]),
+        list(&[1.0, 0.0, 0.0, 0.0]),
+        list(&[]),
+        Value::List(vec![
+            Value::Real(1.0),
+            Value::Text("a".into()),
+            Value::Real(0.0),
+        ]),
+        Value::List(vec![
+            Value::Real(1.0),
+            Value::List(vec![Value::Real(0.0)]),
+            Value::Real(0.0),
+        ]),
+        Value::List(vec![Value::Real(1.0), Value::Null, Value::Real(0.0)]),
+    ];
+    for v in &bad {
+        let a = refusal(WRITE, v);
+        assert_eq!(a, refusal(WRITE_AS_TEXT, v), "{v:?}");
+        assert!(a.len() > 20, "{v:?} was not refused: {a}");
+    }
+}

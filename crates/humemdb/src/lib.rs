@@ -2946,7 +2946,9 @@ fn bind_values(
         .map(|b| {
             let v = given.get(&b.parameter);
             let v = v.as_deref().unwrap_or(&Value::Null);
-            if b.json {
+            if let Some(blob) = b.vector.and_then(|d| value::vector_blob(v, d)) {
+                rusqlite::types::Value::Blob(blob)
+            } else if b.json {
                 rusqlite::types::Value::Text(value::json_text(v))
             } else {
                 sql_value(v)
@@ -2963,6 +2965,12 @@ fn bind_refs<'g>(
 ) -> impl Iterator<Item = rusqlite::types::ToSqlOutput<'g>> {
     use rusqlite::types::{ToSqlOutput, Value as S, ValueRef};
     binds.iter().map(move |b| {
+        let v = given
+            .get(&b.parameter)
+            .unwrap_or(std::borrow::Cow::Borrowed(&Value::Null));
+        if let Some(blob) = b.vector.and_then(|d| value::vector_blob(&v, d)) {
+            return ToSqlOutput::Owned(S::Blob(blob));
+        }
         match given
             .get(&b.parameter)
             .unwrap_or(std::borrow::Cow::Borrowed(&Value::Null))
@@ -3529,6 +3537,7 @@ mod key_and_bind_tests {
                 binds.push(Bind {
                     parameter: name.to_owned(),
                     json,
+                    vector: None,
                 });
             }
         }

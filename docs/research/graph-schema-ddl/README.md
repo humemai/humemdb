@@ -5,7 +5,7 @@ Research note for [#511](https://github.com/humemai/humemdb/issues/511), written
 ## The answer
 
 - Accept LadybugDB-style graph-table DDL as the one primary form: `CREATE NODE TABLE`, `CREATE REL TABLE`, `ALTER TABLE`, `DROP TABLE`. It is the only candidate that declares types, keys and relationship endpoints in one statement per label, so each statement compiles to one SQLite table plus the foreign keys and #510 indexes.
-- Accept the Neo4j constraint statements `CREATE CONSTRAINT ... IS UNIQUE | NODE KEY | IS :: TYPE` as a second form, but only as an alias that adds a key or a type to a label that is already declared, because agents write them unprompted (23 of 30 samples) and they are how a key is added later. Where one names a label with no declaration, the refusal gives the `CREATE NODE TABLE` statement that fixes it.
+- Accept Neo4j constraint statements on node labels as a second form: a constraint on an undeclared label creates or extends its node table (`IS UNIQUE` or `NODE KEY` gives the key, `IS :: TYPE` a typed column), and a relationship constraint is refused with the `CREATE REL TABLE` that names the endpoints. Agents write constraints unprompted (23 of 30 samples), and in the statement-by-statement loop this variant reached a passing schema within one round in 30 of 30 samples against 27 of 30 when constraints on undeclared labels are refused (it reverses my first recommendation, which was based on a grouped simulation).
 - Do not accept a graph type (`ALTER CURRENT GRAPH TYPE SET`, ISO GQL `CREATE GRAPH TYPE`) now. Agents write it correctly with a hint, but never unprompted (0 of 30), the standard form is not verifiable without the paid standard, and it restates the whole schema on every change.
 
 ## Survey
@@ -54,16 +54,17 @@ Quality of the unprompted statements, by the same scorer:
 | model | chosen form | samples | well-formed | typed (mean) | keyed |
 | --- | --- | --- | --- | --- | --- |
 | sonnet-5-5 | graph-table DDL | 7 | 7/7 | 1.00 | 7/7 |
-| haiku-5-5 | Neo4j constraints | 15 | 15/15 | 0.98 | 15/15 |
+| haiku-5-5 | Neo4j constraints | 15 | 15/15 | 1.00 | 15/15 |
 | sonnet-5-5 | Neo4j constraints | 8 | 8/8 | 1.00 | 8/8 |
 
 Scorer rules (statements are the code block split on `;`, comments and backticks removed):
 
-- well-formed: every statement matches the form's grammar (regexes in `score.py`), no statement of another form, at least one node and one relationship declaration.
-- typed: share of the task's properties (node and relationship) declared with a type of the form's type list. The family (`DATE` against `INT64`) is not checked.
-- keyed: every node label of the task has a key (`PRIMARY KEY`, `NODE KEY` or `UNIQUE`, `IS KEY`).
-- endpoints: every relationship type declared with the right source and target labels, both declared as nodes. Neo4j constraints have no endpoint syntax, so that cell is "not expressible" by construction.
-- Choice: the first DDL keyword found (`CREATE NODE|REL TABLE`, `GRAPH TYPE`, `CREATE CONSTRAINT`, and so on). No sample chose a form with no DDL, so the "no DDL, just CREATE" path of the open graph never came up here: the prompt asks for a declaration.
+- well-formed: every statement matches the form's grammar (regexes in `score.py`), no statement of another form, at least one node declaration and at least one relationship declaration (for constraints: at least one node-label constraint and one relationship-type constraint).
+- typed: share of the task's properties (node and relationship) declared with a type of the form's type list; a column with a type outside the list does not count. The family (`DATE` against `INT64`) is not checked. The prompt says "a date joined" without naming the property, so `joined` and `date_joined` are both accepted.
+- keyed: every node label of the task has its task key declared (`PRIMARY KEY`, `NODE KEY` or `UNIQUE`, `IS KEY`), not just any key.
+- endpoints: every relationship type declared with the right source and target labels, both declared as nodes (a graph-type alias may be used before its node element is read). Neo4j constraints have no endpoint syntax, so that cell is "not expressible" by construction.
+- Choice: the earliest DDL keyword in the reply (`CREATE NODE|REL TABLE`, `GRAPH TYPE`, `CREATE CONSTRAINT`, and so on). No sample chose a form with no DDL, so the "no DDL, just CREATE" path of the open graph never came up here: the prompt asks for a declaration.
+- Not scored: cardinality (a Person `LIVES_IN` one City), `NOT NULL`, the property types beyond their name in the form's list. "Full" below means "passes these structural checks", not "is the right schema".
 
 How to read it, observed against inferred:
 
@@ -72,42 +73,68 @@ How to read it, observed against inferred:
 - Inferred, not measured: a statement in a form with training data (constraints) is the likelier unprompted guess, so HumemDB should recognise it and answer with the fix instead of a syntax error.
 - Not measured: evolution tasks (add a property, change a type, add a key later), multi-label nodes, harder schemas, a refusal-driven repair loop. The hints were written by me, so the scores show the forms are easy to follow, not that the hint wording is neutral.
 
-Spend of the first measurement: 0.51 USD of the 10 USD cap; the repair loop adds 0.15 USD (total 0.66 USD, `ledger.jsonl`) (haiku 0.10/0.50 and sonnet 2/10 USD per million tokens, input/output, from the Claude API skill table dated 2026-11-03; usage counts come from the API responses).
+Spend: 0.81 USD over 216 calls in total, of the 10 USD cap (`ledger.jsonl`; haiku 0.10/0.50 and sonnet 2/10 USD per million tokens, input/output, from the Claude API skill table dated 2026-11-03; usage counts come from the API responses).
 
-## Repair loop: what an agent does after a refusal (added 2026-12-11)
+## Repair loop: what an agent does after a refusal (added 2026-12-11, rerun the same day)
 
-Question: agents write Neo4j constraints unprompted. If HumemDB answers them, does one round get the agent to a full graph-table schema (typed properties, keys, endpoints)? Two designs, wording fixed before the run (`repair.py` builds these texts from each agent's own constraints):
+Question: agents write Neo4j constraints unprompted. When HumemDB answers them, how many rounds does it take to reach a schema that passes the structural checks (typed, keyed on the task key, endpoints)? HumemDB sees one statement at a time, so the first measurement of this loop (grouped feedback, kept below) was not the real shape. The real loop is simulated statement by statement.
 
-Variant A, a constraint on an undeclared label is refused, each statement gets one line:
+Simulated HumemDB: the agent's unprompted statements run in order; the script stops at the first refusal (as a driver stops on an error); the agent sees what was accepted, the refusal and the tables now declared, and answers with the full remaining setup. Up to 3 answers after the unprompted one. A schema that passes ends the loop, and so does a script that ends with no refusal and an incomplete schema (the agent has no signal to go on).
+
+The two variants differ in one rule. Variant A refuses a constraint on an undeclared node label. Variant B accepts it by creating or extending the node table (`IS UNIQUE` or `NODE KEY` gives the key, `IS :: TYPE` a typed column, any other column stays untyped until a type constraint arrives). In both, a relationship constraint on an undeclared type is refused, because a constraint cannot name the endpoints.
+
+Exact refusal texts (the engine's whole reply besides the list of accepted statements; `S` is the statement, the parts that the one statement does not give are named, not guessed):
 
 ```
-Refused: `<the statement>`. The label `<L>` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE <L>(<column> <type>, ..., PRIMARY KEY (<key>));` Then run the constraint again if you still want it.
-Refused: `<the statement>`. The relationship type `<T>` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE <T>(FROM <source label> TO <target label>, <property> <type>, ...);`
+A, undeclared node label:
+Refused: `S`. The label `L` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE L(<column of S alone>, PRIMARY KEY (<column of S alone if S is a key, else <key column>>));` I cannot tell from this statement alone: <the type of `p`>, <the key column>, the label's other properties. Then run the constraint again if you still want it.
+
+A and B, undeclared relationship type:
+Refused: `S`. The relationship type `T` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE T(FROM <source label> TO <target label>, <property of S alone> <type, or <type>>);` I cannot tell from this statement alone: the two node labels and the relationship's other properties.
+
+B, accepted node constraint:
+Accepted: `S`. `L` is now `CREATE NODE TABLE L(c1 T1, c2 <type>, PRIMARY KEY (k));`
 ```
 
-The columns come from the agent's `IS :: TYPE` constraints (`INTEGER` is `INT64`, `FLOAT` is `DOUBLE`, `BOOLEAN` is `BOOL`, the date and time types are `DATE` or `TIMESTAMP`), the key from its `IS UNIQUE` or `NODE KEY`. The endpoints cannot come from a constraint, so they stay as the placeholders `<source label>` and `<target label>`.
+For instance a lone `REQUIRE p.id IS UNIQUE` on `Person` gets `CREATE NODE TABLE Person(id <type>, PRIMARY KEY (id));` with the type named as unknown. Other refusals (a label already declared, with its definition and the `ALTER TABLE` that adds a property; an unknown endpoint label; an unknown type; a missing primary key; an unknown statement) are in `repair2.py`. Raw conversations: [raw_loop/](raw_loop/).
 
-Variant B, a constraint on a node label is accepted and declares the node table (the first accepted statement of a label also reports the `CREATE NODE TABLE` it made, same text as above); only a relationship constraint is refused with the second line above. A relationship type that the agent never wrote a constraint for is never mentioned, because nothing was refused.
+### Statement by statement (the real shape)
 
-Method: the 23 unprompted samples that chose constraints (Haiku 15, Sonnet 8) get the feedback as a user turn after their own answer and answer once. The 7 Sonnet samples that already wrote graph-table DDL are counted as full with no repair. In the repaired output a `CREATE CONSTRAINT` is accepted and ignored, `ALTER TABLE ... ADD` adds a column, a second `CREATE NODE TABLE` for a table variant B already made is ignored, and any other statement makes the schema not well-formed. "Full" means the scorer above gives well-formed, every property typed, every label keyed and every relationship with endpoints. Raw feedback and answers: [raw_repair/](raw_repair/), scores [repair_scores.json](repair_scores.json).
-
-| variant | model | samples | started from constraints | refused statements per such sample | full schema with no repair (started with graph-table DDL) | full after one round | not full after one round | share full within one round |
+| variant | model | samples | started from constraints | refusals seen per constraint-started sample | full at round 0 | full within 1 round | full within 2 rounds | full within 3 rounds |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A | haiku-5-5 | 15 | 15 | 10.2 of 10.2 | 0 | 13 | 2 | 87% |
-| A | sonnet-5-5 | 15 | 8 | 13.4 of 13.4 | 7 | 8 | 0 | 100% |
-| B | haiku-5-5 | 15 | 15 | 1.1 of 10.2 | 0 | 9 | 6 | 60% |
-| B | sonnet-5-5 | 15 | 8 | 1.5 of 13.4 | 7 | 8 | 0 | 100% |
+| A | haiku-5-5 | 15 | 15 | 1.27 | 0/15 | 12/15 (12/15) | 14/15 (14/15) | 15/15 (15/15) |
+| A | sonnet-5-5 | 15 | 8 | 1.00 | 7/15 | 15/15 (8/8) | 15/15 (8/8) | 15/15 (8/8) |
+| B | haiku-5-5 | 15 | 15 | 1.00 | 0/15 | 15/15 (15/15) | 15/15 (15/15) | 15/15 (15/15) |
+| B | sonnet-5-5 | 15 | 8 | 1.00 | 7/15 | 15/15 (8/8) | 15/15 (8/8) | 15/15 (8/8) |
 
-| variant | model | not full: endpoints missing | not full: a property untyped or renamed |
+Each cell is the count over all samples of the model, and in brackets the count over the samples that started from constraints.
+
+What the table shows (observed): within one round 27 of 30 samples reach a passing schema with A and 30 of 30 with B; within three rounds 30 of 30 and 30 of 30. The agents saw 19 (Haiku) and 8 (Sonnet) refusals in A, 15 and 8 in B. B wins on Haiku because the stop at the first relationship constraint is the only refusal it sees: the agent then writes all the relationships, with endpoints, in one answer. A's extra rounds come from agents arguing with the refusal: Haiku saw 4 refusals after its first repair answer, and in 3 of them it had re-sent the same constraints, saying in its reply that `CREATE NODE TABLE` is not Cypher and a label needs no declaration (the 4th used a type the engine does not know, `TIMESTAMP_TZ`). B never asks the agent to write node tables, so that disagreement does not arise.
+
+The risk B carries (inferred, not measured: every task here has a relationship with a property, so a constraint on it always triggers the refusal): a schema whose relationships have no properties never triggers a refusal in B, the script ends cleanly, and the relationships are missing. A statement at the end of a script that lists the tables now declared (as in the feedback above) would show it; I did not measure that.
+
+Limits of "full": cardinality and `NOT NULL` are not scored and neither variant carries `NOT NULL` (the `CREATE NODE TABLE` syntax I read has no such clause); the key checked is the task key. A node whose key was set by a constraint but never typed would stay untyped and fail "full"; no sample did that.
+
+### Simulation of grouped feedback (the first measurement)
+
+This gave each agent ONE refusal built from all the constraints in its reply (so a refusal for the first statement used types from later statements). HumemDB cannot do that with a statement at a time unless it waits for a whole script, so read it as the upper bound of a design that sees the batch. The refused texts are in `repair.py`.
+
+| variant | model | samples | started from constraints | refused statements per such sample | full with no repair (started with graph-table DDL) | full after one grouped round, of all samples | full after one grouped round, of constraint-started |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | haiku-5-5 | 15 | 15 | 10.2 of 10.2 | 0 | 15/15 | 15/15 |
+| A | sonnet-5-5 | 15 | 8 | 13.4 of 13.4 | 7 | 15/15 | 8/8 |
+| B | haiku-5-5 | 15 | 15 | 1.1 of 10.2 | 0 | 11/15 | 11/15 |
+| B | sonnet-5-5 | 15 | 8 | 1.5 of 13.4 | 7 | 15/15 | 8/8 |
+
+| variant | model | not full: endpoints missing | not full: a property untyped |
 | --- | --- | --- | --- |
-| A | haiku-5-5 | 0 | 2 |
+| A | haiku-5-5 | 0 | 0 |
 | A | sonnet-5-5 | 0 | 0 |
-| B | haiku-5-5 | 4 | 2 |
+| B | haiku-5-5 | 4 | 0 |
 | B | sonnet-5-5 | 0 | 0 |
 
-What the table shows (observed): with variant A both models repair in one round in 21 of the 23 constraint samples; the two Haiku failures are `shop` samples where the agent had itself renamed `joined` to `date_joined`, so the refusal text copied a property the task did not name (an agent-side deviation that the repair could not see). With variant B, Sonnet gets there equally, but Haiku misses 4 samples on endpoints: in `people` and `projects` the agent wrote no constraint for a property-less relationship (`LIVES_IN`, `OWNS`), so B had nothing to refuse and the schema stayed without that relationship. B also makes the agent read 1.1 and 1.5 refusals per sample instead of 10.2 and 13.4 lines (A repeats the same fix once per statement of a label), so a per-label refusal in A would shrink that text too; that variant was not run.
+Observed: grouped, A passes in 30 of 30 and B in 26 of 30 within one round; B's four misses are property-less relationships that no constraint named, so nothing was refused.
 
-Inferred: a design that accepts a node constraint is cheaper to talk to but leaves relationships to luck, because only a refusal triggers the endpoint declaration. A refusal that names the whole schema to declare is what makes the agent restate it with endpoints.
 
 ## Recommendation
 
@@ -131,11 +158,11 @@ Why this one: it is the only candidate where one statement per label states type
 | traversal indexes (#510) | `CREATE INDEX` on `src` and on `dst`, both made by the same statement, recorded in `humemdb_objects` as HumemDB's own, dropped with the label |
 | the mapping | a `CREATE PROPERTY GRAPH` record is written in the same transaction, so `Connection.property_graph()` reads back what was declared and mapped reads are unchanged |
 
-All of it runs in one transaction. Foreign keys are enforced (`PRAGMA foreign_keys` on), so a `CREATE` of a relationship to a missing node fails with an error that names the missing endpoint. `DROP TABLE person` is refused while a relationship type references it, naming those types.
+All of it runs in one transaction. Referenced labels are checked by the compiler, not left to `PRAGMA foreign_keys`: SQLite accepts a table whose foreign key names a missing parent, and accepts dropping a parent whose child table is empty. So `CREATE REL TABLE` is refused with the missing node label named, and `DROP TABLE person` is refused while a relationship type references it, naming those types.
 
-### Second form: Neo4j constraints as an alias
+### Second form: Neo4j constraints on node labels
 
-`CREATE CONSTRAINT p FOR (n:person) REQUIRE n.email IS UNIQUE` adds a unique index to a declared label (the way to add a key after the fact, since SQLite cannot add a primary key later); `REQUIRE n.age IS :: INTEGER` is accepted when it matches the declared type and refused with the `ALTER TABLE` that changes it otherwise; `IS NODE KEY` on a declared key is a no-op. On an undeclared label the statement is refused (variant A of the repair loop) with the `CREATE NODE TABLE` that would make it, built from the agent's own constraints; I chose refusing over accepting the constraint and creating the table (variant B) because one repair round reached a full schema in 28 of 30 samples with A against 24 of 30 with B, the B misses being relationships that no constraint mentioned. The open graph stays the answer for a user who wants no table. I do not recommend more aliases: every extra form is another set of refusal paths.
+`CREATE CONSTRAINT p FOR (n:person) REQUIRE n.email IS UNIQUE` on a declared label adds a unique index (the way to add a key after the fact, since SQLite cannot add a primary key later); on an undeclared label it creates the node table with that key (variant B). `REQUIRE n.age IS :: INTEGER` adds a typed column, or types an untyped one, and on a typed one it is accepted when it matches and refused with the `ALTER TABLE` that changes it otherwise. A constraint on a relationship type is refused with the `CREATE REL TABLE` that names the endpoints, since a constraint cannot say them. I chose B over refusing (variant A) because the statement-by-statement loop, the real shape, favours it: see the table above. The risk is a schema with no relationship property, which no refusal would reveal; the end-of-script list of declared tables is the proposed cover and is not measured. I do not recommend more aliases: every extra form is another set of refusal paths.
 
 ### Coexistence with the open graph
 
@@ -158,4 +185,4 @@ Open items for the owner, not decided here: whether `ALTER ... TYPE` as a rebuil
 - Read 2026-12-11, official docs: Neo4j (constraints, create constraints, graph types, set and alter element types), LadybugDB create table and alter, Memgraph constraints, FalkorDB constraint create, Apache AGE graphs. The Neo4j constraints overview page and create page were read through a page summariser, so exact wording is its quote of the page.
 - Not read: the ISO standards (paywalled), the LDBC proposal, DuckPGQ docs (404), the PostgreSQL reversal (taken from the earlier note).
 - Weak: `selene-db-gql` (small crate, unknown authorship, in a search excerpt), the PG-Schema paper is a 2022 proposal.
-- Hint text, tasks and scorer are mine; the scorer was fixed once after a first run (backtick-quoted identifiers, and a property-less relationship written without `=>`, both accepted) and the results above are from the final scorer on the unchanged raw outputs.
+- Hint text, tasks, refusal texts and scorer are mine. The scorer was changed after the first run (backtick identifiers, `[:T]` without `=>`) and again after code review (earliest DDL match, both node and relationship patterns required, invalid types not counted, forward graph-type aliases, the task key, the `date_joined` spelling); every number above is from the final scorer on the unchanged raw outputs, except the statement-by-statement loop, which has its own new calls.

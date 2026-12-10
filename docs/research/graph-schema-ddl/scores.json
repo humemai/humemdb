@@ -588,7 +588,7 @@
   "sample": 0,
   "choice": "neo4j_constraints",
   "wf": true,
-  "typed": 0.889,
+  "typed": 1.0,
   "keyed": true,
   "endpoints": false
  },
@@ -599,7 +599,7 @@
   "sample": 1,
   "choice": "neo4j_constraints",
   "wf": true,
-  "typed": 0.889,
+  "typed": 1.0,
   "keyed": true,
   "endpoints": false
  },

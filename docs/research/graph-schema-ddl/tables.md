@@ -21,7 +21,7 @@ Quality of the unprompted statements, by the same scorer:
 | model | chosen form | samples | well-formed | typed (mean) | keyed |
 | --- | --- | --- | --- | --- | --- |
 | sonnet-5-5 | graph-table DDL | 7 | 7/7 | 1.00 | 7/7 |
-| haiku-5-5 | Neo4j constraints | 15 | 15/15 | 0.98 | 15/15 |
+| haiku-5-5 | Neo4j constraints | 15 | 15/15 | 1.00 | 15/15 |
 | sonnet-5-5 | Neo4j constraints | 8 | 8/8 | 1.00 | 8/8 |
 
-Total spend: 0.66 USD over 166 calls.
+Total spend: 0.81 USD over 216 calls.

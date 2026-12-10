@@ -1,0 +1,50 @@
+{
+ "A|claude-haiku-5-5": {
+  "n": 15,
+  "nc": 15,
+  "refusals": 19,
+  "full1": 12,
+  "cfull1": 12,
+  "full2": 14,
+  "cfull2": 14,
+  "full3": 15,
+  "cfull3": 15
+ },
+ "B|claude-haiku-5-5": {
+  "n": 15,
+  "nc": 15,
+  "refusals": 15,
+  "full1": 15,
+  "cfull1": 15,
+  "full2": 15,
+  "cfull2": 15,
+  "full3": 15,
+  "cfull3": 15
+ },
+ "A|claude-sonnet-5-5": {
+  "n": 15,
+  "nc": 8,
+  "refusals": 8,
+  "full0": 7,
+  "cfull0": 0,
+  "full1": 15,
+  "cfull1": 8,
+  "full2": 15,
+  "cfull2": 8,
+  "full3": 15,
+  "cfull3": 8
+ },
+ "B|claude-sonnet-5-5": {
+  "n": 15,
+  "nc": 8,
+  "refusals": 8,
+  "full0": 7,
+  "cfull0": 0,
+  "full1": 15,
+  "cfull1": 8,
+  "full2": 15,
+  "cfull2": 8,
+  "full3": 15,
+  "cfull3": 8
+ }
+}

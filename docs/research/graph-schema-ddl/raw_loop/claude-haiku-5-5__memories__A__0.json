@@ -1,0 +1,20 @@
+{
+ "rounds": 2,
+ "refusals": 2,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 1 of 14.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE CONSTRAINT memory_id_unique IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE`. The label `Memory` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE Memory(id <type>, PRIMARY KEY (id));` I cannot tell from this statement alone: the type of `id`, the label's other properties. Then run the constraint again if you still want it.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP_TZ, PRIMARY KEY (id));\nCREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name));\nCREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence FLOAT);\nCREATE REL TABLE FOLLOWS(FROM Memory TO Memory);\n```"
+  },
+  {
+   "feedback": "Your script stopped at statement 1 of 4.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP_TZ, PRIMARY KEY (id))`. The type `TIMESTAMP_TZ` is not known; use one of STRING, INT64, DOUBLE, BOOL, DATE, TIMESTAMP.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP, PRIMARY KEY (id));\nCREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name));\nCREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence FLOAT);\nCREATE REL TABLE FOLLOWS(FROM Memory TO Memory);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "variant": "A",
+ "sample": 0,
+ "start": "neo4j_constraints"
+}

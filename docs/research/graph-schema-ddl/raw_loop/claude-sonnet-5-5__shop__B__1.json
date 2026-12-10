@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 12 of 12.\n\nAccepted:\n- `CREATE CONSTRAINT customer_id_unique FOR (c:Customer) REQUIRE c.id IS UNIQUE`. `Customer` is now `CREATE NODE TABLE Customer(id <type>, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT customer_id_type FOR (c:Customer) REQUIRE c.id IS :: INTEGER`. `Customer` is now `CREATE NODE TABLE Customer(id INT64, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT customer_email_type FOR (c:Customer) REQUIRE c.email IS :: STRING`. `Customer` is now `CREATE NODE TABLE Customer(id INT64, email STRING, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT customer_joined_type FOR (c:Customer) REQUIRE c.joined IS :: DATE`. `Customer` is now `CREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT product_sku_unique FOR (p:Product) REQUIRE p.sku IS UNIQUE`. `Product` is now `CREATE NODE TABLE Product(sku <type>, PRIMARY KEY (sku));`\n- `CREATE CONSTRAINT product_sku_type FOR (p:Product) REQUIRE p.sku IS :: STRING`. `Product` is now `CREATE NODE TABLE Product(sku STRING, PRIMARY KEY (sku));`\n- `CREATE CONSTRAINT product_title_type FOR (p:Product) REQUIRE p.title IS :: STRING`. `Product` is now `CREATE NODE TABLE Product(sku STRING, title STRING, PRIMARY KEY (sku));`\n- `CREATE CONSTRAINT product_price_type FOR (p:Product) REQUIRE p.price IS :: FLOAT`. `Product` is now `CREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));`\n- `CREATE CONSTRAINT order_number_unique FOR (o:Order) REQUIRE o.number IS UNIQUE`. `Order` is now `CREATE NODE TABLE Order(number <type>, PRIMARY KEY (number));`\n- `CREATE CONSTRAINT order_number_type FOR (o:Order) REQUIRE o.number IS :: INTEGER`. `Order` is now `CREATE NODE TABLE Order(number INT64, PRIMARY KEY (number));`\n- `CREATE CONSTRAINT order_placed_at_type FOR (o:Order) REQUIRE o.placed_at IS :: ZONED DATETIME`. `Order` is now `CREATE NODE TABLE Order(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number));`\n\nRefused: `CREATE CONSTRAINT contains_quantity_type FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER`. The relationship type `CONTAINS` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE CONTAINS(FROM <source label> TO <target label>, quantity INT64);` I cannot tell from this statement alone: the two node labels and the relationship's other properties.\n\nDeclared now:\n- `CREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id));`\n- `CREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));`\n- `CREATE NODE TABLE Order(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number));`\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE REL TABLE PLACED(FROM Customer TO Order);\nCREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "variant": "B",
+ "sample": 1,
+ "start": "neo4j_constraints"
+}

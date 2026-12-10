@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 10 of 10.\n\nAccepted:\n- `CREATE CONSTRAINT document_uuid_unique IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS UNIQUE`. `Document` is now `CREATE NODE TABLE Document(uuid <type>, PRIMARY KEY (uuid));`\n- `CREATE CONSTRAINT document_uuid_type IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS :: STRING`. `Document` is now `CREATE NODE TABLE Document(uuid STRING, PRIMARY KEY (uuid));`\n- `CREATE CONSTRAINT document_title_type IF NOT EXISTS FOR (d:Document) REQUIRE d.title IS :: STRING`. `Document` is now `CREATE NODE TABLE Document(uuid STRING, title STRING, PRIMARY KEY (uuid));`\n- `CREATE CONSTRAINT document_created_at_type IF NOT EXISTS FOR (d:Document) REQUIRE d.created_at IS :: ZONED DATETIME`. `Document` is now `CREATE NODE TABLE Document(uuid STRING, title STRING, created_at TIMESTAMP, PRIMARY KEY (uuid));`\n- `CREATE CONSTRAINT author_id_unique IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS UNIQUE`. `Author` is now `CREATE NODE TABLE Author(id <type>, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT author_id_type IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS :: INTEGER`. `Author` is now `CREATE NODE TABLE Author(id INT64, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT author_name_type IF NOT EXISTS FOR (a:Author) REQUIRE a.name IS :: STRING`. `Author` is now `CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT tag_label_unique IF NOT EXISTS FOR (t:Tag) REQUIRE t.label IS UNIQUE`. `Tag` is now `CREATE NODE TABLE Tag(label <type>, PRIMARY KEY (label));`\n- `CREATE CONSTRAINT tag_label_type IF NOT EXISTS FOR (t:Tag) REQUIRE t.label IS :: STRING`. `Tag` is now `CREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label));`\n\nRefused: `CREATE CONSTRAINT tagged_weight_type IF NOT EXISTS FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER`. The relationship type `TAGGED` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE TAGGED(FROM <source label> TO <target label>, weight INT64);` I cannot tell from this statement alone: the two node labels and the relationship's other properties.\n\nDeclared now:\n- `CREATE NODE TABLE Document(uuid STRING, title STRING, created_at TIMESTAMP, PRIMARY KEY (uuid));`\n- `CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id));`\n- `CREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label));`\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64);\nCREATE REL TABLE WROTE(FROM Author TO Document);\n```\n\nThe `WROTE` relationship was missing from my first script. It is declared here because the schema requires it."
+  }
+ ],
+ "end": "full",
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "variant": "B",
+ "sample": 0,
+ "start": "neo4j_constraints"
+}

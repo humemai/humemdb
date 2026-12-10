@@ -5,7 +5,6 @@ Variant B: a node-label constraint is accepted and creates the node table (IS ::
 """
 import json, os, re, sys, pathlib, collections, threading
 from concurrent.futures import ThreadPoolExecutor
-from tasks import TASKS
 from score import stmts, classify, score_ladybug, ID, CT
 HERE = pathlib.Path(__file__).parent
 RAW = HERE / "raw_repair"; LEDGER = HERE / "ledger.jsonl"
@@ -22,6 +21,7 @@ def parse(text):
         var = m.group(1) or m.group(3); lab = m.group(2) or m.group(4); rest = m.group(5); isrel = m.group(3) is not None
         d = (rels if isrel else nodes).setdefault(lab, {"types": collections.OrderedDict(), "keys": [], "props": []})
         tm = re.fullmatch(rf"{var}\.({ID}) IS :: ({CT})( NOT NULL)?", rest, re.I)
+        if tm and tm.group(2).upper() not in TYPEMAP: items.append(("other", None, s1)); continue
         if tm: d["types"][tm.group(1)] = TYPEMAP[tm.group(2).upper()]; d["props"].append(tm.group(1))
         km = re.fullmatch(rf"\(?((?:{var}\.{ID}(?:,\s*)?)+)\)? IS (NODE KEY|RELATIONSHIP KEY|UNIQUE)", rest, re.I)
         if km: d["keys"] += re.findall(rf"{var}\.({ID})", km.group(1))
@@ -63,7 +63,11 @@ def merge(variant, task, nodes, rels, repair_text):
             if m.group(2) in st and variant == "B": continue
             st[m.group(2)] = s1; continue
         a = re.fullmatch(rf"ALTER TABLE ({ID}) ADD (?:IF NOT EXISTS )?({ID}) ({ID})(?: DEFAULT \S+)?", s1, re.I)
-        if a and a.group(1) in st: st[a.group(1)] = st[a.group(1)].rstrip().rstrip(")") + f", {a.group(2)} {a.group(3)})"; continue
+        if a and a.group(1) in st:
+            body = st[a.group(1)].rstrip(); new = f"{a.group(2)} {a.group(3)}"
+            pk = re.search(r",\s*PRIMARY KEY\s*\([^)]*\)\)$", body, re.I)
+            st[a.group(1)] = body[:pk.start()] + f", {new}" + body[pk.start():] if pk else body[:-1] + f", {new})"
+            continue
         if CON.fullmatch(s1): continue
         bad = True
     return list(st.values()), bad
@@ -89,7 +93,7 @@ def run_calls():
         r = client.messages.create(model=d["model"], max_tokens=8000, system=SYS_A, messages=msgs)
         text = "".join(b.text for b in r.content if b.type == "text"); u = r.usage; pi, po = PRICE[d["model"]]
         usd = (u.input_tokens * pi + u.output_tokens * po) / 1e6
-        out.write_text(json.dumps({"model": d["model"], "task": d["task"], "variant": v, "sample": d["sample"], "feedback": fb, "refused": refused, "statements": len(items), "repair": text, "in": u.input_tokens, "out": u.output_tokens}, indent=1))
+        tmp = out.with_suffix(".tmp"); tmp.write_text(json.dumps({"model": d["model"], "task": d["task"], "variant": v, "sample": d["sample"], "feedback": fb, "refused": refused, "statements": len(items), "repair": text, "in": u.input_tokens, "out": u.output_tokens}, indent=1)); os.replace(tmp, out)
         with lock, LEDGER.open("a") as L: L.write(json.dumps({"file": "repair/" + out.name, "in": u.input_tokens, "out": u.output_tokens, "usd": usd}) + "\n")
     with ThreadPoolExecutor(6) as ex: list(ex.map(one, jobs))
 def score_all():

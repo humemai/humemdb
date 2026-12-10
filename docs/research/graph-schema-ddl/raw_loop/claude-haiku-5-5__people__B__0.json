@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 9 of 9.\n\nAccepted:\n- `CREATE CONSTRAINT person_id_unique IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS UNIQUE`. `Person` is now `CREATE NODE TABLE Person(id <type>, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT person_id_type IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS :: INTEGER`. `Person` is now `CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT person_name_type IF NOT EXISTS FOR (p:Person) REQUIRE p.name IS :: STRING`. `Person` is now `CREATE NODE TABLE Person(id INT64, name STRING, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT person_birth_year_type IF NOT EXISTS FOR (p:Person) REQUIRE p.birth_year IS :: INTEGER`. `Person` is now `CREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT city_id_unique IF NOT EXISTS FOR (c:City) REQUIRE c.id IS UNIQUE`. `City` is now `CREATE NODE TABLE City(id <type>, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT city_id_type IF NOT EXISTS FOR (c:City) REQUIRE c.id IS :: INTEGER`. `City` is now `CREATE NODE TABLE City(id INT64, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT city_name_type IF NOT EXISTS FOR (c:City) REQUIRE c.name IS :: STRING`. `City` is now `CREATE NODE TABLE City(id INT64, name STRING, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT city_population_type IF NOT EXISTS FOR (c:City) REQUIRE c.population IS :: INTEGER`. `City` is now `CREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));`\n\nRefused: `CREATE CONSTRAINT knows_since_type IF NOT EXISTS FOR ()-[k:KNOWS]-() REQUIRE k.since IS :: DATE`. The relationship type `KNOWS` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE KNOWS(FROM <source label> TO <target label>, since DATE);` I cannot tell from this statement alone: the two node labels and the relationship's other properties.\n\nDeclared now:\n- `CREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));`\n- `CREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));`\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\nCREATE REL TABLE LIVES_IN(FROM Person TO City);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-haiku-5-5",
+ "task": "people",
+ "variant": "B",
+ "sample": 0,
+ "start": "neo4j_constraints"
+}

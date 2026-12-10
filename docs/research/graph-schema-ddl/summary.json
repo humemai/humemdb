@@ -52,7 +52,7 @@
   "unprompted>neo4j_constraints|claude-haiku-5-5": {
    "n": 15,
    "wf": 15,
-   "typed_mean": 0.985,
+   "typed_mean": 1.0,
    "keyed": 15,
    "endpoints": 0
   },

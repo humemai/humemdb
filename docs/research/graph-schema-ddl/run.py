@@ -1,4 +1,4 @@
-import anthropic, json, os, sys, time, threading, pathlib
+import anthropic, json, os, sys, threading, pathlib
 from concurrent.futures import ThreadPoolExecutor
 from tasks import TASKS
 from hints import HINTS
@@ -28,7 +28,7 @@ def one(job):
     text = "".join(b.text for b in r.content if b.type == "text")
     u = r.usage; pin, pout = PRICE[model]
     usd = (u.input_tokens * pin + u.output_tokens * pout) / 1e6
-    f.write_text(json.dumps({"model": model, "task": task, "form": form, "sample": i, "prompt": prompt(task, form), "text": text, "stop": r.stop_reason, "in": u.input_tokens, "out": u.output_tokens}, indent=1))
+    tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps({"model": model, "task": task, "form": form, "sample": i, "prompt": prompt(task, form), "text": text, "stop": r.stop_reason, "in": u.input_tokens, "out": u.output_tokens}, indent=1)); os.replace(tmp, f)
     with lock:
         with LEDGER.open("a") as L: L.write(json.dumps({"file": f.name, "in": u.input_tokens, "out": u.output_tokens, "usd": usd}) + "\n")
 if __name__ == "__main__":

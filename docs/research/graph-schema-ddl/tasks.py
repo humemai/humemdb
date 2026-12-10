@@ -30,3 +30,6 @@ TASKS = {
             "Team": {"props": {"name": "str"}, "key": ["name"]}},
   "rels": {"MEMBER_OF": ("Employee", "Team", {"since": "date"}), "OWNS": ("Team", "Project", {})}},
 }
+
+# the prompt says "a date joined" without naming the property: both spellings are accepted
+PROP_ALIASES = {"joined": ("date_joined",)}

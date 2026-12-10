@@ -158,6 +158,10 @@ pub struct Selection {
     pub column: String,
     pub filter: SExpr,
     pub method: SearchMethod,
+    /// The filter is only the endpoint check of an edge table (no filter of the caller). The
+    /// plain `k` nearest rows of the `vec1` table answer when all of them pass it; the plan
+    /// above runs only when one does not.
+    pub endpoints_only: bool,
 }
 
 /// How a filtered vector search finds the `k` nearest of the rows its filter selects. Both are
@@ -705,7 +709,7 @@ pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Opti
     let mut p = Planner::new(text, bound, mapping);
     let label = ranked(mapping, &mapping.search[s.index]);
     let filter = s.prefilter.as_ref().expect("a filtered search");
-    let selection = p.selection(s, label, filter)?;
+    let selection = p.selection(s, label, Some(filter))?;
     Ok(Some(Probe {
         node: selection.node,
         alias: selection.alias,
@@ -1532,13 +1536,63 @@ impl Planner<'_> {
         })
     }
 
-    /// The filter inside a `SEARCH` subclause, planned over its own alias of the node table.
-    fn selection(&mut self, s: &Search, ranked: Ranked, filter: &Expr) -> Result<Selection, Error> {
+    /// The tests that a row of an edge table is a relationship that `MATCH` binds: both ends
+    /// hold a reference, and a node has it. An edge table without enforced, non-null foreign
+    /// keys can hold a row that fails them, which no `MATCH` returns and a search must not rank.
+    fn endpoints(&mut self, source: usize, alias: &str) -> SExpr {
+        let m = self.m;
+        let r = &m.relationships[source];
+        let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
+            &r.origin;
+        let mut tests = Vec::new();
+        for end in [&r.from, &r.to] {
+            let node = self.name("e");
+            let on = end
+                .columns
+                .iter()
+                .zip(&end.referenced)
+                .map(|(c, k)| {
+                    key_eq(
+                        col(alias, c),
+                        m.collation(table, c),
+                        col(&node, k),
+                        m.collation(&end.table, k),
+                    )
+                })
+                .collect();
+            tests.push(SExpr::Exists(Box::new(Plan::Filter {
+                input: Box::new(Plan::Scan {
+                    table: end.table.clone(),
+                    alias: node,
+                }),
+                predicate: and(on),
+            })));
+        }
+        and(tests)
+    }
+
+    /// The filter inside a `SEARCH` subclause, planned over its own alias of the table that the
+    /// index ranks. The rows of an edge table are first those whose ends exist, so that the
+    /// nearest `k` are all relationships that `MATCH` binds.
+    fn selection(
+        &mut self,
+        s: &Search,
+        ranked: Ranked,
+        filter: Option<&Expr>,
+    ) -> Result<Selection, Error> {
         let (table, key) = self.ranked_key(ranked);
         let alias = self.name("f");
         let lay = self.ranked_layout(s.node, &alias, ranked);
         self.cols.insert(s.node, lay);
-        let filter = self.value(filter)?;
+        let mut tests = Vec::new();
+        if let Ranked::Edge(source) = ranked {
+            tests.push(self.endpoints(source, &alias));
+        }
+        if let Some(f) = filter {
+            tests.push(self.value(f)?);
+        }
+        let endpoints_only = filter.is_none();
+        let filter = and(tests);
         Ok(Selection {
             node: table,
             alias,
@@ -1546,6 +1600,7 @@ impl Planner<'_> {
             column: self.m.search[s.index].columns[0].clone(),
             filter,
             method: self.search_method,
+            endpoints_only,
         })
     }
 
@@ -1572,9 +1627,9 @@ impl Planner<'_> {
                     None => SExpr::Null,
                 },
                 keys: self.key_table(idx, label),
-                selection: match &s.prefilter {
-                    Some(f) => Some(Box::new(self.selection(s, label, f)?)),
-                    None => None,
+                selection: match (&s.prefilter, label) {
+                    (None, Ranked::Node(_)) => None,
+                    (f, _) => Some(Box::new(self.selection(s, label, f.as_ref())?)),
                 },
             },
         };

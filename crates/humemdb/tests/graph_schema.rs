@@ -1214,3 +1214,128 @@ fn a_temp_table_of_the_same_name_is_never_reached_by_a_declared_table_statement(
         0
     );
 }
+
+// ---- #521: a property is the column its mapping says ----------------------------------------
+
+fn renamed() -> Database {
+    let db = db();
+    db.execute_batch(
+        "CREATE NODE TABLE person(id INT64 PRIMARY KEY, email STRING, handle STRING);
+         CREATE PROPERTY GRAPH g VERTEX TABLES
+           (person KEY (id) LABEL Person PROPERTIES (email AS handle, handle AS other));",
+    )
+    .unwrap();
+    db
+}
+
+fn unique_columns(db: &Database) -> Vec<String> {
+    texts(
+        db,
+        "SELECT i.name FROM pragma_index_list('person') l, \
+         pragma_index_info(l.name) i WHERE l.\"unique\" = 1 AND l.origin = 'c'",
+    )
+}
+
+#[test]
+fn a_uniqueness_constraint_on_a_renamed_property_indexes_the_mapped_column() {
+    let db = renamed();
+    db.cypher(
+        "CREATE CONSTRAINT c FOR (p:Person) REQUIRE p.handle IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(unique_columns(&db), ["email"]);
+    db.execute("INSERT INTO person VALUES (1, 'same', 'a')", &[])
+        .unwrap();
+    db.execute("INSERT INTO person VALUES (2, 'same', 'b')", &[])
+        .unwrap_err();
+}
+
+#[test]
+fn a_node_key_and_not_null_on_a_renamed_property_use_the_mapped_column() {
+    let db = renamed();
+    db.cypher(
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.other IS NODE KEY",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(unique_columns(&db), ["handle"]);
+    // NOT NULL landed on the column `handle`, not on `email`
+    let sql = sql_of(&db, "person");
+    assert!(sql.contains("\"handle\" TEXT NOT NULL"), "{sql}");
+    assert!(!sql.contains("\"email\" TEXT NOT NULL"), "{sql}");
+    db.cypher(
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.handle IS NOT NULL",
+        &[],
+    )
+    .unwrap();
+    assert!(sql_of(&db, "person").contains("\"email\" TEXT NOT NULL"));
+}
+
+#[test]
+fn a_property_the_mapping_lacks_is_refused_with_the_fix() {
+    let db = renamed();
+    // `email` is a column, but in the mapping it is called `handle`
+    let e = cypher_error(
+        &db,
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.email IS UNIQUE",
+    );
+    assert!(e.contains("no property email in its mapping"), "{e}");
+    assert!(
+        e.contains("column email exists") || e.contains("ALTER TABLE Person ADD email"),
+        "{e}"
+    );
+    assert!(unique_columns(&db).is_empty());
+}
+
+#[test]
+fn an_index_on_a_renamed_property_is_on_the_mapped_column() {
+    let db = renamed();
+    db.cypher(
+        "CREATE INDEX i IF NOT EXISTS FOR (p:Person) ON (p.handle)",
+        &[],
+    )
+    .unwrap();
+    let cols = texts(&db, "SELECT i.name FROM pragma_index_info('i') i");
+    assert_eq!(cols, ["email"]);
+}
+
+#[test]
+fn a_type_constraint_on_a_mapped_property_checks_the_mapped_type() {
+    let db = db();
+    db.execute_batch(
+        "CREATE NODE TABLE person(id INT64 PRIMARY KEY, stamp STRING);
+         CREATE PROPERTY GRAPH g VERTEX TABLES
+           (person KEY (id) LABEL Person PROPERTIES (CAST (stamp AS DATE) AS born));",
+    )
+    .unwrap();
+    // the column is TEXT, the property is a DATE
+    let e = cypher_error(
+        &db,
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.born IS :: STRING",
+    );
+    assert!(e.contains("as Date and the statement says STRING"), "{e}");
+    db.cypher(
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.born IS :: DATE",
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_column_that_exists_but_is_not_mapped_is_not_told_to_be_added() {
+    let db = renamed();
+    let e = cypher_error(
+        &db,
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.email IS UNIQUE",
+    );
+    assert!(e.contains("column email exists"), "{e}");
+    assert!(e.contains("CREATE PROPERTY GRAPH"), "{e}");
+    assert!(!e.contains("ALTER TABLE Person ADD email"), "{e}");
+    // a column that is truly missing is still told to be added
+    let e = cypher_error(
+        &db,
+        "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.age IS UNIQUE",
+    );
+    assert!(e.contains("ALTER TABLE Person ADD age"), "{e}");
+}

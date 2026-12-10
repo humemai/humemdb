@@ -1624,6 +1624,12 @@ fn create_node(
 /// the same.
 fn retype(m: &mut Model, column: &str, ty: Ty) -> Result<(), String> {
     let have = m.value_type(column);
+    retype_from(m, column, have, ty)
+}
+
+/// [`retype`], with the type the mapping gives the property: a column that the element casts
+/// is checked at the cast.
+fn retype_from(m: &mut Model, column: &str, have: ValueType, ty: Ty) -> Result<(), String> {
     if have == ty.value_type() {
         return Ok(());
     }
@@ -1933,19 +1939,64 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
             ));
         }
     };
-    // a property that the table lacks: added when the table is open (made by constraints)
+    // every property goes through the mapping in use: a property that a graph renames
+    // (`PROPERTIES (email AS handle)`) is the column its mapping says, not the column of the same
+    // name. A property that the mapping lacks is added when the table is open (made by
+    // constraints), and refused otherwise.
+    let node = match nodes.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    };
+    let mapped = |p: &str| {
+        node.and_then(|n| n.properties.iter().find(|x| x.name == p))
+            .map(|x| x.column.clone())
+    };
+    let mut real: Vec<String> = Vec::new();
     for p in &props {
-        if m.col(p).is_none() {
-            if !m.open {
+        if let Some(column) = mapped(p) {
+            let Some(c) = m.col(&column) else {
                 return Err(fail(
                     q,
                     format!(
-                        "{label} has no property {p}: it is declared, so add it first with ALTER \
-                         TABLE {label} ADD {p} {}",
-                        ty.map_or("<type>", Ty::name)
+                        "the property {p} of {label} maps the column {column}, which the table \
+                         {} does not have: restore the column, or map the property again with \
+                         CREATE PROPERTY GRAPH",
+                        m.name
                     ),
                 ));
-            }
+            };
+            real.push(c.name.clone());
+            continue;
+        }
+        // the mapping lacks the property; a column of that name is another property's
+        if !m.open || (node.is_some() && m.col(p).is_some()) {
+            let known = node.map_or(String::new(), |n| {
+                n.properties
+                    .iter()
+                    .map(|x| x.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            let fix = if m.col(p).is_some() {
+                format!(
+                    "the column {p} exists but the mapping gives it another name or none: map it \
+                     with CREATE PROPERTY GRAPH (PROPERTIES ({p}) in the table's element)"
+                )
+            } else {
+                format!(
+                    "add it first with ALTER TABLE {label} ADD {p} {}, or map a column to it \
+                     with CREATE PROPERTY GRAPH",
+                    ty.map_or("<type>", Ty::name)
+                )
+            };
+            return Err(fail(
+                q,
+                format!(
+                    "{label} has no property {p} in its mapping (properties now: {known}): {fix}"
+                ),
+            ));
+        }
+        if m.col(p).is_none() {
             guard_name(&m, p).map_err(|e| fail(q, e))?;
             match ty {
                 Some(t) => m.add_column(&Col {
@@ -1957,11 +2008,8 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                 None => m.add_untyped(p),
             }
         }
+        real.push(m.col(p).map_or(p.clone(), |c| c.name.clone()));
     }
-    let real: Vec<String> = props
-        .iter()
-        .map(|p| m.col(p).map_or(p.clone(), |c| c.name.clone()))
-        .collect();
     let mut unique: Option<Vec<String>> = None;
     match s.kind {
         SchemaKind::Key => {
@@ -1980,12 +2028,13 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
         SchemaKind::Unique => unique = Some(real.clone()),
         SchemaKind::NotNull => m.set_not_null(&real[0]),
         SchemaKind::Type => {
-            retype(
-                &mut m,
-                &real[0],
-                ty.expect("a type constraint has its type"),
-            )
-            .map_err(|e| fail(q, e))?;
+            let want = ty.expect("a type constraint has its type");
+            // a property that the mapping has is checked at the type the mapping gives it
+            // (a CAST in the element), not at the type of the column
+            let have = node
+                .and_then(|n| n.properties.iter().find(|x| x.name == props[0]))
+                .map_or_else(|| m.value_type(&real[0]), |x| x.value_type);
+            retype_from(&mut m, &real[0], have, want).map_err(|e| fail(q, e))?;
         }
         _ => unreachable!("compile passes four kinds"),
     }

@@ -1933,19 +1933,54 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
             ));
         }
     };
-    // a property that the table lacks: added when the table is open (made by constraints)
+    // every property goes through the mapping in use: a property that a graph renames
+    // (`PROPERTIES (email AS handle)`) is the column its mapping says, not the column of the same
+    // name. A property that the mapping lacks is added when the table is open (made by
+    // constraints), and refused otherwise.
+    let node = match nodes.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    };
+    let mapped = |p: &str| {
+        node.and_then(|n| n.properties.iter().find(|x| x.name == p))
+            .map(|x| x.column.clone())
+    };
+    let mut real: Vec<String> = Vec::new();
     for p in &props {
-        if m.col(p).is_none() {
-            if !m.open {
+        if let Some(column) = mapped(p) {
+            let Some(c) = m.col(&column) else {
                 return Err(fail(
                     q,
                     format!(
-                        "{label} has no property {p}: it is declared, so add it first with ALTER \
-                         TABLE {label} ADD {p} {}",
-                        ty.map_or("<type>", Ty::name)
+                        "the property {p} of {label} maps the column {column}, which the table \
+                         {} does not have: restore the column, or map the property again with \
+                         CREATE PROPERTY GRAPH",
+                        m.name
                     ),
                 ));
-            }
+            };
+            real.push(c.name.clone());
+            continue;
+        }
+        // the mapping lacks the property; a column of that name is another property's
+        if !m.open || (node.is_some() && m.col(p).is_some()) {
+            return Err(fail(
+                q,
+                format!(
+                    "{label} has no property {p} in its mapping (properties now: {}): add it \
+                     first with ALTER TABLE {label} ADD {p} {}, or map a column to it with \
+                     CREATE PROPERTY GRAPH",
+                    node.map_or(String::new(), |n| n
+                        .properties
+                        .iter()
+                        .map(|x| x.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")),
+                    ty.map_or("<type>", Ty::name)
+                ),
+            ));
+        }
+        if m.col(p).is_none() {
             guard_name(&m, p).map_err(|e| fail(q, e))?;
             match ty {
                 Some(t) => m.add_column(&Col {
@@ -1957,11 +1992,8 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                 None => m.add_untyped(p),
             }
         }
+        real.push(m.col(p).map_or(p.clone(), |c| c.name.clone()));
     }
-    let real: Vec<String> = props
-        .iter()
-        .map(|p| m.col(p).map_or(p.clone(), |c| c.name.clone()))
-        .collect();
     let mut unique: Option<Vec<String>> = None;
     match s.kind {
         SchemaKind::Key => {

@@ -1,0 +1,16 @@
+{"time": "2026-12-11T02:06:24", "trial": 0, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1504, "cost_usd": 0.003751}
+{"time": "2026-12-11T02:06:32", "trial": 1, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 2113, "cost_usd": 0.004055}
+{"time": "2026-12-11T02:06:39", "trial": 2, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1643, "cost_usd": 0.00382}
+{"time": "2026-12-11T02:06:45", "trial": 3, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1616, "cost_usd": 0.003807}
+{"time": "2026-12-11T02:06:53", "trial": 4, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 2192, "cost_usd": 0.004095}
+{"time": "2026-12-11T02:07:12", "trial": 0, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1732, "cost_usd": 0.003865}
+{"time": "2026-12-11T02:07:19", "trial": 1, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1598, "cost_usd": 0.003798}
+{"time": "2026-12-11T02:07:24", "trial": 2, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1473, "cost_usd": 0.003735}
+{"time": "2026-12-11T02:07:30", "trial": 3, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1578, "cost_usd": 0.003788}
+{"time": "2026-12-11T02:07:36", "trial": 4, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1497, "cost_usd": 0.003747}
+{"time": "2026-12-11T02:08:23", "trial": 0, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1555, "cost_usd": 0.003776}
+{"time": "2026-12-11T02:08:28", "trial": 1, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1464, "cost_usd": 0.003731}
+{"time": "2026-12-11T02:08:34", "trial": 2, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1524, "cost_usd": 0.003761}
+{"time": "2026-12-11T02:08:42", "trial": 3, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 2024, "cost_usd": 0.004011}
+{"time": "2026-12-11T02:08:48", "trial": 4, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1529, "cost_usd": 0.003763}
+{"time": "2026-12-11T02:08:55", "trial": 5, "round": 1, "model": "claude-haiku-5-5", "input_tokens": 29989, "output_tokens": 1972, "cost_usd": 0.003985}

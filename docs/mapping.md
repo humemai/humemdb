@@ -37,6 +37,8 @@ conn.executescript(
     INSERT INTO knows VALUES (1, 2, 2020);
     """
 )
+# pin the mapping and make the traversal indexes, once (see "Indexes for traversals")
+conn.executescript(conn.property_graph())
 
 rows = conn.cypher(
     """
@@ -50,6 +52,30 @@ print(rows.data())
 ```text
 [{'a': 'Ada', 'city': 'Amsterdam', 'since': 2020, 'b': 'Grace'}]
 ```
+
+## Indexes for traversals
+
+SQLite indexes neither a foreign-key column nor the second column of a composite key. In the tables above, `person WHERE city_id = ?` and `knows WHERE dst = ?` scan their table, while `knows WHERE src = ?` uses the index of the primary key. A traversal that is fast one way and a scan the other is what a graph engine does not do, so HumemDB makes the missing indexes itself, from the mapping alone, and never while a statement reads.
+
+| Plan of | Before | After `CREATE PROPERTY GRAPH` |
+|---|---|---|
+| a city's people: `person WHERE city_id = ?` | `SCAN person` | `SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)` |
+| outgoing `knows`: `knows WHERE src = ?` | `SEARCH knows USING INDEX sqlite_autoindex_knows_1 (src=?)` | the same, the index is used and not repeated |
+| incoming `knows`: `knows WHERE dst = ?` | `SCAN knows` | `SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)` |
+
+The getting-started path for a graph is two steps: create the tables, then run `CREATE PROPERTY GRAPH` once. The easiest statement is the one `conn.property_graph()` returns (it pins the mapping that inference made), as in the example above.
+
+| What | Rule |
+|---|---|
+| Which columns | every column that joins a node to a relationship, in both directions: the foreign-key columns of a table, and the two endpoint columns of an edge table. A column that an index of the table already leads with (the primary key, a unique constraint, an index of yours) is used and not indexed again. |
+| When | `CREATE PROPERTY GRAPH` makes them, in the transaction of the statement: in `executescript` and in a block they share the transaction of the caller, and when it rolls back neither the graph nor the indexes remain. |
+| Where they are recorded | in `humemdb_objects`, with the kind `TRAVERSAL`, as HumemDB's own, under the names `humemdb_traversal_<table>_<columns>`. `DROP PROPERTY GRAPH` and `CREATE OR REPLACE` drop them, and an index of yours is never touched. `SHOW INDEXES` is not built yet; it will list the record. |
+| Inference alone | makes none. The first Cypher statement over an inferred mapping that lacks some gets one notice (once for that mapping) that names the columns and the fix: run the statement `conn.property_graph()` returns. When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
+| Plain SQL tables | get no index. Property indexes (`WHERE p.name = $x`) depend on the workload and cost writes, so they stay yours: `CREATE INDEX` in Cypher or SQL. |
+
+The cost is a write: the indexes are kept on every insert of an edge.
+
+When Cypher refuses a `CREATE` of a relationship that the mapping lacks, the message gives the SQL that creates its table with the index of its second end, so following it leaves nothing to index.
 
 ## A name that the mapping does not have
 
@@ -188,6 +214,8 @@ The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/or
 | `CREATE OR REPLACE`, `DROP` | replace or remove the graph. A database has one graph, since a Cypher statement names none. Dropping it returns to inference. |
 
 `NODE TABLES` and `RELATIONSHIP TABLES` are accepted for `VERTEX TABLES` and `EDGE TABLES`, as the standard has them. A `PROPERTIES` clause may come before or after its `LABEL`: the standard and Oracle write `LABEL x PROPERTIES (...)`, and DuckPGQ writes `PROPERTIES (...) LABEL x`.
+
+`CREATE PROPERTY GRAPH` also makes the [traversal indexes](#indexes-for-traversals) of the mapping it stores.
 
 The statement is checked when it runs. A table or column that does not exist, a vertex table without a key, an edge that ends at a table that is no vertex table, and a number of `KEY` columns that differs from the `REFERENCES` columns are each refused with the fix, and nothing is stored. The statement runs as one transaction with the statements around it in `executescript` and in a block.
 

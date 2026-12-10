@@ -9,6 +9,7 @@ use humemdb_cypher::mapping::{
     Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
     RelationshipOrigin, Table,
 };
+use humemdb_cypher::traversal::{self, IndexInfo};
 use rusqlite::Connection;
 
 use crate::Result;
@@ -259,4 +260,109 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
         mapping.collate(&table, &column, name.as_deref());
     }
     Ok(mapping)
+}
+
+/// The indexes of the user's tables that can serve a lookup by their leading columns: every
+/// complete index on columns only, and each primary key (a rowid alias has no index in SQLite).
+pub(crate) fn read_indexes(db: &Connection, catalog: &Catalog) -> Result<Vec<IndexInfo>> {
+    let mut out = Vec::new();
+    for t in &catalog.tables {
+        if !t.primary_key.is_empty() {
+            out.push(IndexInfo {
+                table: t.name.clone(),
+                columns: t.primary_key.clone(),
+                unique: true,
+            });
+        }
+        let mut st = db.prepare(
+            "SELECT il.name, il.\"unique\", ix.name, ix.coll FROM pragma_index_list(?1, 'main') AS il, \
+             pragma_index_xinfo(il.name, 'main') AS ix WHERE il.partial = 0 AND ix.key \
+             ORDER BY il.seq, ix.seqno",
+        )?;
+        let mut rows = st.query([&t.name])?;
+        let mut last: Option<String> = None;
+        let mut broken = false;
+        while let Some(r) = rows.next()? {
+            let (index, unique, column, coll): (String, bool, Option<String>, Option<String>) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            if last.as_deref() != Some(index.as_str()) {
+                out.push(IndexInfo {
+                    table: t.name.clone(),
+                    columns: Vec::new(),
+                    unique,
+                });
+                last = Some(index);
+                broken = false;
+            }
+            // a lookup by the column compares it by the column's own collation: an index that
+            // orders it by another serves no such lookup
+            let compatible = |c: &str| {
+                let own = collation(db, &t.name, c).unwrap_or_else(|| "BINARY".to_owned());
+                coll.as_deref()
+                    .unwrap_or("BINARY")
+                    .eq_ignore_ascii_case(&own)
+            };
+            let last_index = out.last_mut().expect("pushed above");
+            match column {
+                Some(c) if !broken && compatible(&c) => last_index.columns.push(c),
+                // an index on an expression or another collation serves no lookup by a column
+                // that follows it, and the columns before it are no longer a unique key
+                _ => {
+                    broken = true;
+                    last_index.unique = false;
+                }
+            }
+        }
+    }
+    out.retain(|i| !i.columns.is_empty());
+    Ok(out)
+}
+
+/// What the tables of the mapping lack for traversals (#510): the indexes of the columns that
+/// join a node to a relationship, and the referenced keys that are not unique.
+pub(crate) fn traversal_gap(
+    db: &Connection,
+    catalog: &Catalog,
+    mapping: &Mapping,
+) -> Result<traversal::Gap> {
+    let tables: Vec<String> = catalog.tables.iter().map(|t| t.name.clone()).collect();
+    Ok(traversal::gap(
+        mapping,
+        &tables,
+        &read_indexes(db, catalog)?,
+    ))
+}
+
+/// The notice of an inferred mapping (#510), or `None` when a graph is stored (it made the
+/// indexes) or nothing is lacking. A mapping that the caller declared is not inferred.
+pub(crate) fn traversal_notice(
+    db: &Connection,
+    mapping: &Mapping,
+    declared: Option<&Mapping>,
+) -> Result<Option<String>> {
+    if declared.is_some() || !read_graphs(db)?.is_empty() {
+        return Ok(None);
+    }
+    let catalog = read_catalog(db)?;
+    Ok(traversal::notice(&traversal_gap(db, &catalog, mapping)?))
+}
+
+/// What dropping a graph removes (#510): the traversal indexes it made, then their rows.
+pub(crate) fn traversal_drop(db: &Connection) -> Result<()> {
+    let made: Vec<String> = read_record_rows(db)?
+        .into_iter()
+        .filter(|r| r.kind == traversal::RECORD_KIND)
+        .map(|r| r.object)
+        .collect();
+    for index in made {
+        db.execute_batch(&format!(
+            "DROP INDEX IF EXISTS main.\"{}\"",
+            index.replace('"', "\"\"")
+        ))?;
+    }
+    db.execute(
+        "DELETE FROM humemdb_objects WHERE kind = ?1",
+        [traversal::RECORD_KIND],
+    )?;
+    Ok(())
 }

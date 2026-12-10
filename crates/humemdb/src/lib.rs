@@ -304,6 +304,10 @@ struct Shared {
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
     search_scan_up_to: i64,
+    /// The notice of an inferred mapping that lacks traversal indexes (#510), told once.
+    traversal: Mutex<TraversalNotice>,
+    /// Whether `traversal` holds a notice that no statement has carried yet.
+    traversal_pending: AtomicBool,
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
@@ -325,6 +329,14 @@ impl std::fmt::Debug for Database {
             .field("readers", &self.shared.readers.max)
             .finish_non_exhaustive()
     }
+}
+
+/// What is told of the traversal indexes of an inferred mapping (#510): the notice that waits for
+/// the next statement, and the one told last, so that one mapping gives one notice.
+#[derive(Default)]
+struct TraversalNotice {
+    pending: Option<String>,
+    told: Option<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -483,6 +495,8 @@ impl Database {
                 path,
                 declared: options.mapping,
                 search_scan_up_to: options.search_scan_up_to,
+                traversal: Mutex::new(TraversalNotice::default()),
+                traversal_pending: AtomicBool::new(false),
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
                 writer: Pool::new(
@@ -1968,6 +1982,18 @@ impl Connection {
                 .execute_batch("BEGIN IMMEDIATE")
                 .map_err(|e| self.sql_error(e))?;
         }
+        // inside a caller's transaction a failed step must leave nothing of the statement (the
+        // graph row, its record) pending in it, so the statement is a savepoint of its own
+        let savepoint = |text: &str| {
+            // HumemDB's own savepoint, prepared outside the caller's SQL
+            let was = self.seen.caller_in_block.swap(false, Ordering::Relaxed);
+            let out = self.conn.execute_batch(text).map_err(|e| self.sql_error(e));
+            self.seen.caller_in_block.store(was, Ordering::Relaxed);
+            out
+        };
+        if !own {
+            savepoint("SAVEPOINT humemdb_graph")?;
+        }
         let out = self.store_graph(sh, sql, stmt);
         if own {
             let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
@@ -1975,7 +2001,14 @@ impl Connection {
             out?;
             return ended;
         }
-        out
+        let end = if out.is_ok() {
+            "RELEASE humemdb_graph"
+        } else {
+            "ROLLBACK TO humemdb_graph; RELEASE humemdb_graph"
+        };
+        let ended = savepoint(end);
+        out?;
+        ended
     }
 
     fn store_graph(&self, sh: &Shared, sql: &str, stmt: graph_ddl::Statement) -> Result<()> {
@@ -2013,16 +2046,24 @@ impl Connection {
                 // mapping without the stored one
                 let tables = catalog::read_catalog(&self.conn)?;
                 let base = catalog::base_mapping(&tables, sh.declared.as_ref())?;
-                graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
+                let resolved = graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
                 self.conn
                     .execute_batch(mapping::RECORD_DDL)
                     .map_err(sqlite)?;
                 self.conn
                     .execute(catalog::GRAPH_DELETE, [])
                     .map_err(sqlite)?;
+                catalog::traversal_drop(&self.conn)?;
                 self.conn
                     .execute(catalog::GRAPH_INSERT, [&graph.name, sql.trim()])
                     .map_err(sqlite)?;
+                // the traversal indexes of the mapping (#510), in this transaction: the graph and
+                // its indexes are made together or not at all
+                for index in catalog::traversal_gap(&self.conn, &tables, &resolved)?.missing {
+                    self.conn
+                        .execute_batch(&format!("{}; {}", index.record_sql(), index.create_sql()))
+                        .map_err(sqlite)?;
+                }
             }
             Statement::Drop { name, if_exists } => {
                 match stored.first() {
@@ -2044,6 +2085,7 @@ impl Connection {
                 self.conn
                     .execute(catalog::GRAPH_DELETE, [])
                     .map_err(sqlite)?;
+                catalog::traversal_drop(&self.conn)?;
             }
         }
         // a program is compiled against a mapping version, which is SQLite's schema version:
@@ -2269,6 +2311,49 @@ impl Connection {
         reads_only: bool,
         prior: Option<(MappingVersion, Arc<Program>)>,
     ) -> Result<Ran> {
+        let mut ran = self.cypher_run(sh, query, params, reads_only, prior)?;
+        if sh.traversal_pending.load(Ordering::Relaxed)
+            && let Ran::Rows(rows) = &mut ran
+            && let Some(text) = lock(&sh.traversal).pending.take()
+        {
+            sh.traversal_pending.store(false, Ordering::Relaxed);
+            rows.notices.push(text);
+        }
+        Ok(ran)
+    }
+
+    /// A mapping that was just read from the tables: its notice, when it lacks traversal indexes
+    /// and no graph is stored (#510). The notice waits for the next statement to carry it, and a
+    /// mapping that lacks the same indexes does not give it again.
+    fn note_traversal(&self, sh: &Shared, mapping: &Mapping) {
+        let text = catalog::traversal_notice(&self.conn, mapping, sh.declared.as_ref())
+            .ok()
+            .flatten();
+        let mut told = lock(&sh.traversal);
+        match text {
+            None => {
+                // nothing is lacking now: what waited to be told is stale too
+                told.told = None;
+                told.pending = None;
+                sh.traversal_pending.store(false, Ordering::Relaxed);
+            }
+            Some(t) if told.told.as_ref() != Some(&t) => {
+                told.told = Some(t.clone());
+                told.pending = Some(t);
+                sh.traversal_pending.store(true, Ordering::Relaxed);
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn cypher_run(
+        &self,
+        sh: &Shared,
+        query: &str,
+        params: &[(&str, Value)],
+        reads_only: bool,
+        prior: Option<(MappingVersion, Arc<Program>)>,
+    ) -> Result<Ran> {
         let was_auto = self.conn.is_autocommit();
         if was_auto {
             self.txn_start.set(None);
@@ -2484,6 +2569,9 @@ impl Connection {
             .map(|(n, v)| ((*n).to_owned(), value_type(v)))
             .collect();
         let program = self.compile(sh, query, &types, version, false)?;
+        // the warning of the mapping just read is part of what the statement would say; the one
+        // that waits for a statement to carry it stays
+        let traversal = lock(&sh.traversal).told.clone();
         let names = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             for b in binds {
@@ -2503,6 +2591,7 @@ impl Connection {
             out
         };
         let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
+        notices.extend(traversal);
         let mut steps = Vec::new();
         for step in &program.steps {
             let mut out = ExplainStep::default();
@@ -2639,12 +2728,15 @@ impl Connection {
                 Some(m) => m,
                 None => {
                     let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+                    self.note_traversal(sh, &m);
                     *lock(&sh.mapping) = Some((version, m.clone()));
                     m
                 }
             }
         } else {
-            Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?)
+            let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+            self.note_traversal(sh, &m);
+            m
         };
         Ok(humemdb_cypher::compile_with_types(
             query,

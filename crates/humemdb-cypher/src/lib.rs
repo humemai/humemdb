@@ -20,6 +20,7 @@ pub mod resolve;
 mod schema;
 pub mod syntax;
 pub mod temporal;
+pub mod traversal;
 pub mod write;
 
 use std::fmt;

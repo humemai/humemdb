@@ -35,6 +35,8 @@ conn.executescript(
     INSERT INTO knows VALUES (1, 2), (2, 3);
     """
 )
+# create the traversal indexes of the mapping, once ("Indexes for traversals" in mapping.md)
+conn.executescript(conn.property_graph())
 
 result = conn.cypher(
     """
@@ -118,6 +120,7 @@ memory.execute(
     "CREATE TABLE remembers(user TEXT REFERENCES user(id), "
     "memory INTEGER REFERENCES memory(id), PRIMARY KEY (user, memory))"
 )
+memory.executescript(memory.property_graph())  # also makes the traversal indexes
 memory.execute("INSERT INTO user VALUES ('u1')")
 memory.execute("INSERT INTO topic VALUES (1, 'travel')")
 result = memory.cypher(
@@ -443,6 +446,8 @@ Neo.ClientError.Statement.ParameterMissing: expected parameter $id
 
 `CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An index that you created in SQL is yours: drop it in SQL.
 
+The indexes of a traversal are another matter: `CREATE PROPERTY GRAPH` makes them from the mapping, and `DROP INDEX` can drop one by its name (`humemdb_traversal_<table>_<columns>`), see [Indexes for traversals](mapping.md#indexes-for-traversals).
+
 ```python
 conn.cypher("CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)")
 conn.execute("CREATE INDEX mine ON person(name)")
@@ -562,7 +567,9 @@ How search differs from Neo4j:
 An agent that stores each fact as an edge between two entities searches the facts by an embedding on the edge. The same index works on an edge table, with Neo4j's syntax: the relationship type of an `EDGE TABLES` entry of [`CREATE PROPERTY GRAPH`](mapping.md), whose vector is a column of the edge table.
 
 ```python
-conn.executescript(
+# a graph of its own, in a database of its own (a database holds one graph)
+facts = humemdb.connect(":memory:")
+facts.executescript(
     """
     CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
     INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
@@ -577,21 +584,21 @@ conn.executescript(
                      DESTINATION KEY (dst) REFERENCES entity (id) LABEL LIKES);
     """
 )
-conn.cypher(
+facts.cypher(
     """
     CREATE VECTOR INDEX fact_embedding IF NOT EXISTS FOR ()-[r:LIKES]-() ON r.embedding
     OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}
     """
 )
 
-near = conn.cypher(
+near = facts.cypher(
     "CALL db.index.vector.queryRelationships('fact_embedding', 2, $vector) "
     "YIELD relationship, score RETURN relationship.id AS id",
     vector=[1.0, 0.0],
 )
 print(near.data())
 
-inside = conn.cypher(
+inside = facts.cypher(
     "MATCH ()-[r:LIKES]-() "
     "SEARCH r IN (VECTOR INDEX fact_embedding FOR $vector WHERE r.owner = $owner LIMIT 1) "
     "SCORE AS score RETURN r.id AS id",

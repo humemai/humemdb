@@ -463,6 +463,45 @@ fn a_table_that_is_also_a_node_table_is_refused_for_a_relationship_index() {
     assert!(e.contains("table of their own"), "{e}");
 }
 
+/// A script that ran before the refusal and replays `CREATE VECTOR INDEX IF NOT EXISTS` for a
+/// relationship type on a node table: the error also says that the index of that name is a node
+/// index, and what to do with it.
+#[test]
+fn the_overlap_refusal_names_the_existing_node_index() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id INTEGER PRIMARY KEY);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
+         INSERT INTO entity VALUES (1);
+         INSERT INTO fact VALUES (1, 1, 1, vec1_from_json('[1, 0]'));",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity, fact LABEL Note) \
+         EDGE TABLES (fact AS fact_edge SOURCE KEY (src) REFERENCES entity (id) \
+         DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE VECTOR INDEX v IF NOT EXISTS FOR (n:Note) ON n.embedding",
+        &[],
+    )
+    .unwrap();
+    let e = refusal(
+        &db,
+        "CREATE VECTOR INDEX v IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding",
+    );
+    assert!(
+        e.contains("An index of this name that already exists is a node index"),
+        "{e}"
+    );
+    assert!(
+        e.contains("removing this statement") && e.contains("drop it"),
+        "{e}"
+    );
+}
+
 /// The internal names of the plain search must not shadow a table of the mapping: a node table
 /// named like the old CTE names still answers.
 #[test]

@@ -117,7 +117,13 @@ fn explain_runs_in_a_block_and_sees_what_the_block_wrote() {
         tx.execute_batch("CREATE TABLE sight(id INTEGER PRIMARY KEY, what TEXT)")?;
         let found = tx.explain("MATCH (s:sight) RETURN s.what AS what", &[])?;
         assert_eq!(found.access, "read");
-        assert!(found.notices.is_empty(), "{:?}", found.notices);
+        // the fixture's own tables lack traversal indexes (#510), which explain names; the
+        // statement itself has nothing to say about the table of the block
+        assert!(
+            found.notices.iter().all(|n| !n.contains("sight")),
+            "{:?}",
+            found.notices
+        );
         Ok(())
     })
     .unwrap();

@@ -3,31 +3,31 @@
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 
 -- case schema.index_composite_unnamed (fixture agent)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'humemdb_memory_kind_importance', 'RANGE', 'Memory', 'memory', '["kind","importance"]', NULL, NULL, NULL, 'index', 'humemdb_memory_kind_importance', 'CREATE INDEX IF NOT EXISTS "humemdb_memory_kind_importance" ON "memory" ("kind", "importance")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'humemdb_memory_kind_importance');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'humemdb_memory_kind_importance', 'RANGE', 'Memory', 'memory', '["kind","importance"]', NULL, NULL, NULL, 'index', 'humemdb_memory_kind_importance', 'CREATE INDEX IF NOT EXISTS main."humemdb_memory_kind_importance" ON "memory" ("kind", "importance")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'humemdb_memory_kind_importance');
 -- execute
-CREATE INDEX IF NOT EXISTS "humemdb_memory_kind_importance" ON "memory" ("kind", "importance");
+CREATE INDEX IF NOT EXISTS main."humemdb_memory_kind_importance" ON "memory" ("kind", "importance");
 
 -- case schema.index_relationship (fixture agent)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'knows_since', 'RANGE', 'KNOWS', 'knows__user__person', '["since"]', NULL, NULL, NULL, 'index', 'knows_since', 'CREATE INDEX IF NOT EXISTS "knows_since" ON "knows__user__person" ("since")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'knows_since');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'knows_since', 'RANGE', 'KNOWS', 'knows__user__person', '["since"]', NULL, NULL, NULL, 'index', 'knows_since', 'CREATE INDEX IF NOT EXISTS main."knows_since" ON "knows__user__person" ("since")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'knows_since');
 -- execute
-CREATE INDEX IF NOT EXISTS "knows_since" ON "knows__user__person" ("since");
+CREATE INDEX IF NOT EXISTS main."knows_since" ON "knows__user__person" ("since");
 
 -- case schema.index_without_if_not_exists (fixture agent)
 -- refused: schema.index.create
@@ -36,80 +36,80 @@ CREATE INDEX IF NOT EXISTS "knows_since" ON "knows__user__person" ("since");
 -- refused: schema.index.create
 
 -- case schema.constraint_duplicates (fixture agent)
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'kind' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'kind' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'UNIQUENESS', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'UNIQUENESS', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 
 -- case schema.constraint_nulls (fixture agent)
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'person' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('person') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'role' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'person' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('person', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'role' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'person_role', 'UNIQUENESS', 'Person', 'person', '["role"]', NULL, NULL, NULL, 'index', 'person_role', 'CREATE UNIQUE INDEX IF NOT EXISTS "person_role" ON "person" ("role")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'person_role');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'person_role', 'UNIQUENESS', 'Person', 'person', '["role"]', NULL, NULL, NULL, 'index', 'person_role', 'CREATE UNIQUE INDEX IF NOT EXISTS main."person_role" ON "person" ("role")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'person_role');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "person_role" ON "person" ("role");
+CREATE UNIQUE INDEX IF NOT EXISTS main."person_role" ON "person" ("role");
 
 -- case schema.constraint_composite (fixture agent)
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 2 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'kind' AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 1) = 'importance' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 2 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'kind' AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 1) = 'importance' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind_importance', 'UNIQUENESS', 'Memory', 'memory', '["kind","importance"]', NULL, NULL, NULL, 'index', 'memory_kind_importance', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_kind_importance" ON "memory" ("kind", "importance")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind_importance');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind_importance', 'UNIQUENESS', 'Memory', 'memory', '["kind","importance"]', NULL, NULL, NULL, 'index', 'memory_kind_importance', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_kind_importance" ON "memory" ("kind", "importance")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind_importance');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_kind_importance" ON "memory" ("kind", "importance");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_kind_importance" ON "memory" ("kind", "importance");
 
 -- case schema.constraint_twice (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 
 -- case schema.constraint_then_index (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id_index', 'RANGE', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id_index', 'CREATE INDEX IF NOT EXISTS "memory_id_index" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id_index');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id_index', 'RANGE', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id_index', 'CREATE INDEX IF NOT EXISTS main."memory_id_index" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id_index');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_id_index" ON "memory" ("id");
+CREATE INDEX IF NOT EXISTS main."memory_id_index" ON "memory" ("id");
 
 -- case schema.index_then_constraint (fixture agent)
 -- setup 1
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id_index', 'RANGE', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id_index', 'CREATE INDEX IF NOT EXISTS "memory_id_index" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id_index');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id_index', 'RANGE', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id_index', 'CREATE INDEX IF NOT EXISTS main."memory_id_index" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id_index');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_id_index" ON "memory" ("id");
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+CREATE INDEX IF NOT EXISTS main."memory_id_index" ON "memory" ("id");
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 
 -- case schema.drop_if_exists (fixture agent)
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_kind' LIMIT 1", binds: [] }
@@ -119,9 +119,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_kind' LIMIT 1", binds: [] }
 -- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.IndexDropFailed' AS code, 'Unable to drop index called `memory_kind`. There is no such index.' AS message", binds: [] }
 
@@ -130,9 +130,9 @@ CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_kind' LIMIT 1", binds: [] }
 
 -- case schema.drop_index_missing (fixture agent)
@@ -141,13 +141,13 @@ CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
 
 -- case schema.drop_constraint (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_id' LIMIT 1", binds: [] }
 -- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.ConstraintDropFailed' AS code, 'Unable to drop constraint `memory_id`: No such constraint memory_id.' AS message", binds: [] }
 
@@ -160,13 +160,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
 
 -- case schema.drop_index_of_constraint (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name)) = 1 AND (SELECT name FROM pragma_index_info(l.name) WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
-CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
+CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_id' LIMIT 1", binds: [] }
 -- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.IndexDropFailed' AS code, 'Unable to drop index called `memory_id`. There is no such index.' AS message", binds: [] }
 
@@ -175,9 +175,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS "memory_id" ON "memory" ("id");
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_kind' LIMIT 1", binds: [] }
 -- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.ConstraintDropFailed' AS code, 'Unable to drop constraint `memory_kind`: No such constraint memory_kind.' AS message", binds: [] }
 
@@ -186,18 +186,18 @@ CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 -- setup 2
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.drop.user' AS code, 'HumemDB drops only the indexes and constraints that its own schema commands created (the record in humemdb_objects); this one is not in it, so drop it in SQL' AS message FROM sqlite_schema WHERE type IN ('index', 'table') AND name = 'memory_kind' LIMIT 1", binds: [] }
 -- step Check { sql: "SELECT 'Neo.DatabaseError.Schema.IndexDropFailed' AS code, 'Unable to drop index called `memory_kind`. There is no such index.' AS message", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_kind', 'RANGE', 'Memory', 'memory', '["kind"]', NULL, NULL, NULL, 'index', 'memory_kind', 'CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_kind');
 -- execute
-CREATE INDEX IF NOT EXISTS "memory_kind" ON "memory" ("kind");
+CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 
 -- case schema.fulltext (fixture agent)
 -- step Check { sql: "SELECT 'HumemDB.Unsupported.schema.index.vector_fulltext', 'this SQLite has no FTS5: build it with SQLITE_ENABLE_FTS5 (rusqlite''s bundled feature has it)' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'fts5'))", binds: [] }
@@ -465,13 +465,13 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_name', 'RANGE', 'Entity', 'entity_object', '["id"]', NULL, NULL, NULL, 'index', 'entity_name_entity_object', 'CREATE INDEX IF NOT EXISTS "entity_name_entity_object" ON "entity_object" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_name_entity_object');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_name', 'RANGE', 'Entity', 'entity_object', '["id"]', NULL, NULL, NULL, 'index', 'entity_name_entity_object', 'CREATE INDEX IF NOT EXISTS main."entity_name_entity_object" ON "entity_object" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_name_entity_object');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_name_entity_object" ON "entity_object" ("id");
+CREATE INDEX IF NOT EXISTS main."entity_name_entity_object" ON "entity_object" ("id");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_name', 'RANGE', 'Entity', 'entity_person', '["id"]', NULL, NULL, NULL, 'index', 'entity_name_entity_person', 'CREATE INDEX IF NOT EXISTS "entity_name_entity_person" ON "entity_person" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_name_entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_name', 'RANGE', 'Entity', 'entity_person', '["id"]', NULL, NULL, NULL, 'index', 'entity_name_entity_person', 'CREATE INDEX IF NOT EXISTS main."entity_name_entity_person" ON "entity_person" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_name_entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_name_entity_person" ON "entity_person" ("id");
+CREATE INDEX IF NOT EXISTS main."entity_name_entity_person" ON "entity_person" ("id");
 
 -- case agent-memory.create_text_index_query.1770 (fixture agent-memory)
 -- refused: ext.schema
@@ -513,233 +513,233 @@ CREATE INDEX IF NOT EXISTS "entity_name_entity_person" ON "entity_person" ("id")
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_uuid', 'RANGE', 'Entity', 'entity', '["uuid"]', NULL, NULL, NULL, 'index', 'entity_uuid_entity', 'CREATE INDEX IF NOT EXISTS "entity_uuid_entity" ON "entity" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_uuid_entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_uuid', 'RANGE', 'Entity', 'entity', '["uuid"]', NULL, NULL, NULL, 'index', 'entity_uuid_entity', 'CREATE INDEX IF NOT EXISTS main."entity_uuid_entity" ON "entity" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_uuid_entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_uuid_entity" ON "entity" ("uuid");
+CREATE INDEX IF NOT EXISTS main."entity_uuid_entity" ON "entity" ("uuid");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_uuid', 'RANGE', 'Entity', 'entity_person', '["uuid"]', NULL, NULL, NULL, 'index', 'entity_uuid_entity_person', 'CREATE INDEX IF NOT EXISTS "entity_uuid_entity_person" ON "entity_person" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_uuid_entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_uuid', 'RANGE', 'Entity', 'entity_person', '["uuid"]', NULL, NULL, NULL, 'index', 'entity_uuid_entity_person', 'CREATE INDEX IF NOT EXISTS main."entity_uuid_entity_person" ON "entity_person" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_uuid_entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_uuid_entity_person" ON "entity_person" ("uuid");
+CREATE INDEX IF NOT EXISTS main."entity_uuid_entity_person" ON "entity_person" ("uuid");
 
 -- case graphiti.get_range_indices.46 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'episode_uuid', 'RANGE', 'Episodic', 'episodic', '["uuid"]', NULL, NULL, NULL, 'index', 'episode_uuid', 'CREATE INDEX IF NOT EXISTS "episode_uuid" ON "episodic" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'episode_uuid');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'episode_uuid', 'RANGE', 'Episodic', 'episodic', '["uuid"]', NULL, NULL, NULL, 'index', 'episode_uuid', 'CREATE INDEX IF NOT EXISTS main."episode_uuid" ON "episodic" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'episode_uuid');
 -- execute
-CREATE INDEX IF NOT EXISTS "episode_uuid" ON "episodic" ("uuid");
+CREATE INDEX IF NOT EXISTS main."episode_uuid" ON "episodic" ("uuid");
 
 -- case graphiti.get_range_indices.47 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'community_uuid', 'RANGE', 'Community', 'community', '["uuid"]', NULL, NULL, NULL, 'index', 'community_uuid', 'CREATE INDEX IF NOT EXISTS "community_uuid" ON "community" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'community_uuid');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'community_uuid', 'RANGE', 'Community', 'community', '["uuid"]', NULL, NULL, NULL, 'index', 'community_uuid', 'CREATE INDEX IF NOT EXISTS main."community_uuid" ON "community" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'community_uuid');
 -- execute
-CREATE INDEX IF NOT EXISTS "community_uuid" ON "community" ("uuid");
+CREATE INDEX IF NOT EXISTS main."community_uuid" ON "community" ("uuid");
 
 -- case graphiti.get_range_indices.48 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'saga_uuid', 'RANGE', 'Saga', 'saga', '["uuid"]', NULL, NULL, NULL, 'index', 'saga_uuid', 'CREATE INDEX IF NOT EXISTS "saga_uuid" ON "saga" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'saga_uuid');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'saga_uuid', 'RANGE', 'Saga', 'saga', '["uuid"]', NULL, NULL, NULL, 'index', 'saga_uuid', 'CREATE INDEX IF NOT EXISTS main."saga_uuid" ON "saga" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'saga_uuid');
 -- execute
-CREATE INDEX IF NOT EXISTS "saga_uuid" ON "saga" ("uuid");
+CREATE INDEX IF NOT EXISTS main."saga_uuid" ON "saga" ("uuid");
 
 -- case graphiti.get_range_indices.49 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_uuid', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["uuid"]', NULL, NULL, NULL, 'index', 'relation_uuid_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS "relation_uuid_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_uuid_relates_to__entity_person__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_uuid', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["uuid"]', NULL, NULL, NULL, 'index', 'relation_uuid_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS main."relation_uuid_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_uuid_relates_to__entity_person__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "relation_uuid_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("uuid");
+CREATE INDEX IF NOT EXISTS main."relation_uuid_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("uuid");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_uuid', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["uuid"]', NULL, NULL, NULL, 'index', 'relation_uuid_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS "relation_uuid_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_uuid_relates_to__entity_person__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_uuid', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["uuid"]', NULL, NULL, NULL, 'index', 'relation_uuid_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS main."relation_uuid_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_uuid_relates_to__entity_person__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "relation_uuid_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("uuid");
+CREATE INDEX IF NOT EXISTS main."relation_uuid_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("uuid");
 
 -- case graphiti.get_range_indices.50 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_uuid', 'RANGE', 'MENTIONS', 'mentions__episodic__entity', '["uuid"]', NULL, NULL, NULL, 'index', 'mention_uuid_mentions__episodic__entity', 'CREATE INDEX IF NOT EXISTS "mention_uuid_mentions__episodic__entity" ON "mentions__episodic__entity" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_uuid_mentions__episodic__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_uuid', 'RANGE', 'MENTIONS', 'mentions__episodic__entity', '["uuid"]', NULL, NULL, NULL, 'index', 'mention_uuid_mentions__episodic__entity', 'CREATE INDEX IF NOT EXISTS main."mention_uuid_mentions__episodic__entity" ON "mentions__episodic__entity" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_uuid_mentions__episodic__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "mention_uuid_mentions__episodic__entity" ON "mentions__episodic__entity" ("uuid");
+CREATE INDEX IF NOT EXISTS main."mention_uuid_mentions__episodic__entity" ON "mentions__episodic__entity" ("uuid");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_uuid', 'RANGE', 'MENTIONS', 'mentions__episodic__entity_person', '["uuid"]', NULL, NULL, NULL, 'index', 'mention_uuid_mentions__episodic__entity_person', 'CREATE INDEX IF NOT EXISTS "mention_uuid_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_uuid_mentions__episodic__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_uuid', 'RANGE', 'MENTIONS', 'mentions__episodic__entity_person', '["uuid"]', NULL, NULL, NULL, 'index', 'mention_uuid_mentions__episodic__entity_person', 'CREATE INDEX IF NOT EXISTS main."mention_uuid_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_uuid_mentions__episodic__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "mention_uuid_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("uuid");
+CREATE INDEX IF NOT EXISTS main."mention_uuid_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("uuid");
 
 -- case graphiti.get_range_indices.51 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'has_member_uuid', 'RANGE', 'HAS_MEMBER', 'has_member', '["uuid"]', NULL, NULL, NULL, 'index', 'has_member_uuid', 'CREATE INDEX IF NOT EXISTS "has_member_uuid" ON "has_member" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'has_member_uuid');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'has_member_uuid', 'RANGE', 'HAS_MEMBER', 'has_member', '["uuid"]', NULL, NULL, NULL, 'index', 'has_member_uuid', 'CREATE INDEX IF NOT EXISTS main."has_member_uuid" ON "has_member" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'has_member_uuid');
 -- execute
-CREATE INDEX IF NOT EXISTS "has_member_uuid" ON "has_member" ("uuid");
+CREATE INDEX IF NOT EXISTS main."has_member_uuid" ON "has_member" ("uuid");
 
 -- case graphiti.get_range_indices.52 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'has_episode_uuid', 'RANGE', 'HAS_EPISODE', 'has_episode', '["uuid"]', NULL, NULL, NULL, 'index', 'has_episode_uuid', 'CREATE INDEX IF NOT EXISTS "has_episode_uuid" ON "has_episode" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'has_episode_uuid');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'has_episode_uuid', 'RANGE', 'HAS_EPISODE', 'has_episode', '["uuid"]', NULL, NULL, NULL, 'index', 'has_episode_uuid', 'CREATE INDEX IF NOT EXISTS main."has_episode_uuid" ON "has_episode" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'has_episode_uuid');
 -- execute
-CREATE INDEX IF NOT EXISTS "has_episode_uuid" ON "has_episode" ("uuid");
+CREATE INDEX IF NOT EXISTS main."has_episode_uuid" ON "has_episode" ("uuid");
 
 -- case graphiti.get_range_indices.53 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'next_episode_uuid', 'RANGE', 'NEXT_EPISODE', 'next_episode', '["uuid"]', NULL, NULL, NULL, 'index', 'next_episode_uuid', 'CREATE INDEX IF NOT EXISTS "next_episode_uuid" ON "next_episode" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'next_episode_uuid');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'next_episode_uuid', 'RANGE', 'NEXT_EPISODE', 'next_episode', '["uuid"]', NULL, NULL, NULL, 'index', 'next_episode_uuid', 'CREATE INDEX IF NOT EXISTS main."next_episode_uuid" ON "next_episode" ("uuid")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'next_episode_uuid');
 -- execute
-CREATE INDEX IF NOT EXISTS "next_episode_uuid" ON "next_episode" ("uuid");
+CREATE INDEX IF NOT EXISTS main."next_episode_uuid" ON "next_episode" ("uuid");
 
 -- case graphiti.get_range_indices.54 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_group_id', 'RANGE', 'Entity', 'entity', '["group_id"]', NULL, NULL, NULL, 'index', 'entity_group_id_entity', 'CREATE INDEX IF NOT EXISTS "entity_group_id_entity" ON "entity" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_group_id_entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_group_id', 'RANGE', 'Entity', 'entity', '["group_id"]', NULL, NULL, NULL, 'index', 'entity_group_id_entity', 'CREATE INDEX IF NOT EXISTS main."entity_group_id_entity" ON "entity" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_group_id_entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_group_id_entity" ON "entity" ("group_id");
+CREATE INDEX IF NOT EXISTS main."entity_group_id_entity" ON "entity" ("group_id");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_group_id', 'RANGE', 'Entity', 'entity_person', '["group_id"]', NULL, NULL, NULL, 'index', 'entity_group_id_entity_person', 'CREATE INDEX IF NOT EXISTS "entity_group_id_entity_person" ON "entity_person" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_group_id_entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_group_id', 'RANGE', 'Entity', 'entity_person', '["group_id"]', NULL, NULL, NULL, 'index', 'entity_group_id_entity_person', 'CREATE INDEX IF NOT EXISTS main."entity_group_id_entity_person" ON "entity_person" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_group_id_entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_group_id_entity_person" ON "entity_person" ("group_id");
+CREATE INDEX IF NOT EXISTS main."entity_group_id_entity_person" ON "entity_person" ("group_id");
 
 -- case graphiti.get_range_indices.55 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'episode_group_id', 'RANGE', 'Episodic', 'episodic', '["group_id"]', NULL, NULL, NULL, 'index', 'episode_group_id', 'CREATE INDEX IF NOT EXISTS "episode_group_id" ON "episodic" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'episode_group_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'episode_group_id', 'RANGE', 'Episodic', 'episodic', '["group_id"]', NULL, NULL, NULL, 'index', 'episode_group_id', 'CREATE INDEX IF NOT EXISTS main."episode_group_id" ON "episodic" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'episode_group_id');
 -- execute
-CREATE INDEX IF NOT EXISTS "episode_group_id" ON "episodic" ("group_id");
+CREATE INDEX IF NOT EXISTS main."episode_group_id" ON "episodic" ("group_id");
 
 -- case graphiti.get_range_indices.56 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'community_group_id', 'RANGE', 'Community', 'community', '["group_id"]', NULL, NULL, NULL, 'index', 'community_group_id', 'CREATE INDEX IF NOT EXISTS "community_group_id" ON "community" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'community_group_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'community_group_id', 'RANGE', 'Community', 'community', '["group_id"]', NULL, NULL, NULL, 'index', 'community_group_id', 'CREATE INDEX IF NOT EXISTS main."community_group_id" ON "community" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'community_group_id');
 -- execute
-CREATE INDEX IF NOT EXISTS "community_group_id" ON "community" ("group_id");
+CREATE INDEX IF NOT EXISTS main."community_group_id" ON "community" ("group_id");
 
 -- case graphiti.get_range_indices.57 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'saga_group_id', 'RANGE', 'Saga', 'saga', '["group_id"]', NULL, NULL, NULL, 'index', 'saga_group_id', 'CREATE INDEX IF NOT EXISTS "saga_group_id" ON "saga" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'saga_group_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'saga_group_id', 'RANGE', 'Saga', 'saga', '["group_id"]', NULL, NULL, NULL, 'index', 'saga_group_id', 'CREATE INDEX IF NOT EXISTS main."saga_group_id" ON "saga" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'saga_group_id');
 -- execute
-CREATE INDEX IF NOT EXISTS "saga_group_id" ON "saga" ("group_id");
+CREATE INDEX IF NOT EXISTS main."saga_group_id" ON "saga" ("group_id");
 
 -- case graphiti.get_range_indices.58 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_group_id', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["group_id"]', NULL, NULL, NULL, 'index', 'relation_group_id_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS "relation_group_id_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_group_id_relates_to__entity_person__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_group_id', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["group_id"]', NULL, NULL, NULL, 'index', 'relation_group_id_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS main."relation_group_id_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_group_id_relates_to__entity_person__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "relation_group_id_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("group_id");
+CREATE INDEX IF NOT EXISTS main."relation_group_id_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("group_id");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_group_id', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["group_id"]', NULL, NULL, NULL, 'index', 'relation_group_id_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS "relation_group_id_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_group_id_relates_to__entity_person__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'relation_group_id', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["group_id"]', NULL, NULL, NULL, 'index', 'relation_group_id_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS main."relation_group_id_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'relation_group_id_relates_to__entity_person__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "relation_group_id_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("group_id");
+CREATE INDEX IF NOT EXISTS main."relation_group_id_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("group_id");
 
 -- case graphiti.get_range_indices.59 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_group_id', 'RANGE', 'MENTIONS', 'mentions__episodic__entity', '["group_id"]', NULL, NULL, NULL, 'index', 'mention_group_id_mentions__episodic__entity', 'CREATE INDEX IF NOT EXISTS "mention_group_id_mentions__episodic__entity" ON "mentions__episodic__entity" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_group_id_mentions__episodic__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_group_id', 'RANGE', 'MENTIONS', 'mentions__episodic__entity', '["group_id"]', NULL, NULL, NULL, 'index', 'mention_group_id_mentions__episodic__entity', 'CREATE INDEX IF NOT EXISTS main."mention_group_id_mentions__episodic__entity" ON "mentions__episodic__entity" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_group_id_mentions__episodic__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "mention_group_id_mentions__episodic__entity" ON "mentions__episodic__entity" ("group_id");
+CREATE INDEX IF NOT EXISTS main."mention_group_id_mentions__episodic__entity" ON "mentions__episodic__entity" ("group_id");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_group_id', 'RANGE', 'MENTIONS', 'mentions__episodic__entity_person', '["group_id"]', NULL, NULL, NULL, 'index', 'mention_group_id_mentions__episodic__entity_person', 'CREATE INDEX IF NOT EXISTS "mention_group_id_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_group_id_mentions__episodic__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'mention_group_id', 'RANGE', 'MENTIONS', 'mentions__episodic__entity_person', '["group_id"]', NULL, NULL, NULL, 'index', 'mention_group_id_mentions__episodic__entity_person', 'CREATE INDEX IF NOT EXISTS main."mention_group_id_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'mention_group_id_mentions__episodic__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "mention_group_id_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("group_id");
+CREATE INDEX IF NOT EXISTS main."mention_group_id_mentions__episodic__entity_person" ON "mentions__episodic__entity_person" ("group_id");
 
 -- case graphiti.get_range_indices.60 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'has_episode_group_id', 'RANGE', 'HAS_EPISODE', 'has_episode', '["group_id"]', NULL, NULL, NULL, 'index', 'has_episode_group_id', 'CREATE INDEX IF NOT EXISTS "has_episode_group_id" ON "has_episode" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'has_episode_group_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'has_episode_group_id', 'RANGE', 'HAS_EPISODE', 'has_episode', '["group_id"]', NULL, NULL, NULL, 'index', 'has_episode_group_id', 'CREATE INDEX IF NOT EXISTS main."has_episode_group_id" ON "has_episode" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'has_episode_group_id');
 -- execute
-CREATE INDEX IF NOT EXISTS "has_episode_group_id" ON "has_episode" ("group_id");
+CREATE INDEX IF NOT EXISTS main."has_episode_group_id" ON "has_episode" ("group_id");
 
 -- case graphiti.get_range_indices.61 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'next_episode_group_id', 'RANGE', 'NEXT_EPISODE', 'next_episode', '["group_id"]', NULL, NULL, NULL, 'index', 'next_episode_group_id', 'CREATE INDEX IF NOT EXISTS "next_episode_group_id" ON "next_episode" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'next_episode_group_id');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'next_episode_group_id', 'RANGE', 'NEXT_EPISODE', 'next_episode', '["group_id"]', NULL, NULL, NULL, 'index', 'next_episode_group_id', 'CREATE INDEX IF NOT EXISTS main."next_episode_group_id" ON "next_episode" ("group_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'next_episode_group_id');
 -- execute
-CREATE INDEX IF NOT EXISTS "next_episode_group_id" ON "next_episode" ("group_id");
+CREATE INDEX IF NOT EXISTS main."next_episode_group_id" ON "next_episode" ("group_id");
 
 -- case graphiti.get_range_indices.62 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_entity_index', 'RANGE', 'Entity', 'entity', '["name"]', NULL, NULL, NULL, 'index', 'name_entity_index_entity', 'CREATE INDEX IF NOT EXISTS "name_entity_index_entity" ON "entity" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_entity_index_entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_entity_index', 'RANGE', 'Entity', 'entity', '["name"]', NULL, NULL, NULL, 'index', 'name_entity_index_entity', 'CREATE INDEX IF NOT EXISTS main."name_entity_index_entity" ON "entity" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_entity_index_entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "name_entity_index_entity" ON "entity" ("name");
+CREATE INDEX IF NOT EXISTS main."name_entity_index_entity" ON "entity" ("name");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_entity_index', 'RANGE', 'Entity', 'entity_person', '["name"]', NULL, NULL, NULL, 'index', 'name_entity_index_entity_person', 'CREATE INDEX IF NOT EXISTS "name_entity_index_entity_person" ON "entity_person" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_entity_index_entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_entity_index', 'RANGE', 'Entity', 'entity_person', '["name"]', NULL, NULL, NULL, 'index', 'name_entity_index_entity_person', 'CREATE INDEX IF NOT EXISTS main."name_entity_index_entity_person" ON "entity_person" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_entity_index_entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "name_entity_index_entity_person" ON "entity_person" ("name");
+CREATE INDEX IF NOT EXISTS main."name_entity_index_entity_person" ON "entity_person" ("name");
 
 -- case graphiti.get_range_indices.63 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'saga_name', 'RANGE', 'Saga', 'saga', '["name"]', NULL, NULL, NULL, 'index', 'saga_name', 'CREATE INDEX IF NOT EXISTS "saga_name" ON "saga" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'saga_name');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'saga_name', 'RANGE', 'Saga', 'saga', '["name"]', NULL, NULL, NULL, 'index', 'saga_name', 'CREATE INDEX IF NOT EXISTS main."saga_name" ON "saga" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'saga_name');
 -- execute
-CREATE INDEX IF NOT EXISTS "saga_name" ON "saga" ("name");
+CREATE INDEX IF NOT EXISTS main."saga_name" ON "saga" ("name");
 
 -- case graphiti.get_range_indices.64 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_entity_index', 'RANGE', 'Entity', 'entity', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_entity_index_entity', 'CREATE INDEX IF NOT EXISTS "created_at_entity_index_entity" ON "entity" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_entity_index_entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_entity_index', 'RANGE', 'Entity', 'entity', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_entity_index_entity', 'CREATE INDEX IF NOT EXISTS main."created_at_entity_index_entity" ON "entity" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_entity_index_entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "created_at_entity_index_entity" ON "entity" ("created_at");
+CREATE INDEX IF NOT EXISTS main."created_at_entity_index_entity" ON "entity" ("created_at");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_entity_index', 'RANGE', 'Entity', 'entity_person', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_entity_index_entity_person', 'CREATE INDEX IF NOT EXISTS "created_at_entity_index_entity_person" ON "entity_person" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_entity_index_entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_entity_index', 'RANGE', 'Entity', 'entity_person', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_entity_index_entity_person', 'CREATE INDEX IF NOT EXISTS main."created_at_entity_index_entity_person" ON "entity_person" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_entity_index_entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "created_at_entity_index_entity_person" ON "entity_person" ("created_at");
+CREATE INDEX IF NOT EXISTS main."created_at_entity_index_entity_person" ON "entity_person" ("created_at");
 
 -- case graphiti.get_range_indices.65 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_episodic_index', 'RANGE', 'Episodic', 'episodic', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_episodic_index', 'CREATE INDEX IF NOT EXISTS "created_at_episodic_index" ON "episodic" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_episodic_index');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_episodic_index', 'RANGE', 'Episodic', 'episodic', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_episodic_index', 'CREATE INDEX IF NOT EXISTS main."created_at_episodic_index" ON "episodic" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_episodic_index');
 -- execute
-CREATE INDEX IF NOT EXISTS "created_at_episodic_index" ON "episodic" ("created_at");
+CREATE INDEX IF NOT EXISTS main."created_at_episodic_index" ON "episodic" ("created_at");
 
 -- case graphiti.get_range_indices.66 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'valid_at_episodic_index', 'RANGE', 'Episodic', 'episodic', '["valid_at"]', NULL, NULL, NULL, 'index', 'valid_at_episodic_index', 'CREATE INDEX IF NOT EXISTS "valid_at_episodic_index" ON "episodic" ("valid_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'valid_at_episodic_index');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'valid_at_episodic_index', 'RANGE', 'Episodic', 'episodic', '["valid_at"]', NULL, NULL, NULL, 'index', 'valid_at_episodic_index', 'CREATE INDEX IF NOT EXISTS main."valid_at_episodic_index" ON "episodic" ("valid_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'valid_at_episodic_index');
 -- execute
-CREATE INDEX IF NOT EXISTS "valid_at_episodic_index" ON "episodic" ("valid_at");
+CREATE INDEX IF NOT EXISTS main."valid_at_episodic_index" ON "episodic" ("valid_at");
 
 -- case graphiti.get_range_indices.67 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["name"]', NULL, NULL, NULL, 'index', 'name_edge_index_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS "name_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_edge_index_relates_to__entity_person__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["name"]', NULL, NULL, NULL, 'index', 'name_edge_index_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS main."name_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_edge_index_relates_to__entity_person__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "name_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("name");
+CREATE INDEX IF NOT EXISTS main."name_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("name");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["name"]', NULL, NULL, NULL, 'index', 'name_edge_index_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS "name_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_edge_index_relates_to__entity_person__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'name_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["name"]', NULL, NULL, NULL, 'index', 'name_edge_index_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS main."name_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("name")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'name_edge_index_relates_to__entity_person__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "name_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("name");
+CREATE INDEX IF NOT EXISTS main."name_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("name");
 
 -- case graphiti.get_range_indices.68 (fixture graphiti)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_edge_index_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS "created_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_edge_index_relates_to__entity_person__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_edge_index_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS main."created_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_edge_index_relates_to__entity_person__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "created_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("created_at");
+CREATE INDEX IF NOT EXISTS main."created_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("created_at");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_edge_index_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS "created_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_edge_index_relates_to__entity_person__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'created_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["created_at"]', NULL, NULL, NULL, 'index', 'created_at_edge_index_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS main."created_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("created_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'created_at_edge_index_relates_to__entity_person__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "created_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("created_at");
+CREATE INDEX IF NOT EXISTS main."created_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("created_at");
 
 -- case graphiti.get_range_indices.69 (fixture graphiti)
 -- refused: schema.index.create
@@ -748,13 +748,13 @@ CREATE INDEX IF NOT EXISTS "created_at_edge_index_relates_to__entity_person__ent
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'valid_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["valid_at"]', NULL, NULL, NULL, 'index', 'valid_at_edge_index_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS "valid_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("valid_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'valid_at_edge_index_relates_to__entity_person__entity');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'valid_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity', '["valid_at"]', NULL, NULL, NULL, 'index', 'valid_at_edge_index_relates_to__entity_person__entity', 'CREATE INDEX IF NOT EXISTS main."valid_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("valid_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'valid_at_edge_index_relates_to__entity_person__entity');
 -- execute
-CREATE INDEX IF NOT EXISTS "valid_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("valid_at");
+CREATE INDEX IF NOT EXISTS main."valid_at_edge_index_relates_to__entity_person__entity" ON "relates_to__entity_person__entity" ("valid_at");
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'valid_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["valid_at"]', NULL, NULL, NULL, 'index', 'valid_at_edge_index_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS "valid_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("valid_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'valid_at_edge_index_relates_to__entity_person__entity_person');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'valid_at_edge_index', 'RANGE', 'RELATES_TO', 'relates_to__entity_person__entity_person', '["valid_at"]', NULL, NULL, NULL, 'index', 'valid_at_edge_index_relates_to__entity_person__entity_person', 'CREATE INDEX IF NOT EXISTS main."valid_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("valid_at")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'valid_at_edge_index_relates_to__entity_person__entity_person');
 -- execute
-CREATE INDEX IF NOT EXISTS "valid_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("valid_at");
+CREATE INDEX IF NOT EXISTS main."valid_at_edge_index_relates_to__entity_person__entity_person" ON "relates_to__entity_person__entity_person" ("valid_at");
 
 -- case graphiti.get_range_indices.71 (fixture graphiti)
 -- refused: schema.index.create
@@ -833,15 +833,15 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_single', 'RANGE', '__Entity__', 'entity', '["user_id"]', NULL, NULL, NULL, 'index', 'entity_single', 'CREATE INDEX IF NOT EXISTS "entity_single" ON "entity" ("user_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_single');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_single', 'RANGE', '__Entity__', 'entity', '["user_id"]', NULL, NULL, NULL, 'index', 'entity_single', 'CREATE INDEX IF NOT EXISTS main."entity_single" ON "entity" ("user_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_single');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_single" ON "entity" ("user_id");
+CREATE INDEX IF NOT EXISTS main."entity_single" ON "entity" ("user_id");
 
 -- case mem0.__init__.53 (fixture mem0)
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
-INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_composite', 'RANGE', '__Entity__', 'entity', '["name","user_id"]', NULL, NULL, NULL, 'index', 'entity_composite', 'CREATE INDEX IF NOT EXISTS "entity_composite" ON "entity" ("name", "user_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_composite');
+INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'entity_composite', 'RANGE', '__Entity__', 'entity', '["name","user_id"]', NULL, NULL, NULL, 'index', 'entity_composite', 'CREATE INDEX IF NOT EXISTS main."entity_composite" ON "entity" ("name", "user_id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'entity_composite');
 -- execute
-CREATE INDEX IF NOT EXISTS "entity_composite" ON "entity" ("name", "user_id");
+CREATE INDEX IF NOT EXISTS main."entity_composite" ON "entity" ("name", "user_id");
 

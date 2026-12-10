@@ -693,6 +693,12 @@ fn exec(sql: String) -> Step {
     }
 }
 
+/// A table of the main schema, named so: a temporary table of the same name shadows an
+/// unqualified one, and a statement of a declared table must never reach it.
+fn main_table(name: &str) -> String {
+    format!("main.{}", quote(name))
+}
+
 fn check(sql: String) -> Step {
     Step::Check {
         sql,
@@ -845,7 +851,11 @@ impl Model {
                 ));
             }
         }
-        format!("CREATE TABLE {} ({})", quote(&self.name), items.join(", "))
+        format!(
+            "CREATE TABLE {} ({})",
+            main_table(&self.name),
+            items.join(", ")
+        )
     }
 
     /// The two ends of a relationship table: the columns, the node table, its key.
@@ -971,7 +981,7 @@ impl Model {
         if self.exists && !needs_remake {
             self.alters.push(format!(
                 "ALTER TABLE {} ADD COLUMN {}",
-                quote(&self.name),
+                main_table(&self.name),
                 Model::column_sql(&MCol {
                     name: c.name.clone(),
                     decl: c.ty.sql().into(),
@@ -991,7 +1001,7 @@ impl Model {
         if self.exists {
             self.alters.push(format!(
                 "ALTER TABLE {} ADD COLUMN {}",
-                quote(&self.name),
+                main_table(&self.name),
                 quote(column)
             ));
         }
@@ -1153,9 +1163,9 @@ fn finish(q: &str, w: &World, m: Model) -> Result<Vec<Step>, Error> {
                  this one",
                 m.name
             )),
-            quote(&m.name)
+            main_table(&m.name)
         )));
-        steps.push(exec(format!("DROP TABLE {}", quote(&m.name))));
+        steps.push(exec(format!("DROP TABLE {}", main_table(&m.name))));
         steps.push(exec(m.create_sql()));
         for r in rows {
             steps.push(exec(r.sql.clone()));
@@ -1267,7 +1277,7 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
             guard_column(m, &real, "dropped")?;
             m.alters.push(format!(
                 "ALTER TABLE {} DROP COLUMN {}",
-                quote(&m.name),
+                main_table(&m.name),
                 quote(&real)
             ));
             m.cols.retain(|c| c.name != real);
@@ -1285,7 +1295,7 @@ fn command(q: &str, cmd: &Command, w: &World) -> Result<Program, Error> {
             }
             m.alters.push(format!(
                 "ALTER TABLE {} RENAME COLUMN {} TO {}",
-                quote(&m.name),
+                main_table(&m.name),
                 quote(&real),
                 quote(to)
             ));
@@ -1455,7 +1465,7 @@ fn drop_table(q: &str, w: &World, name: &str, if_exists: bool) -> Result<Program
         ));
     }
     Ok(program(vec![
-        exec(format!("DROP TABLE IF EXISTS {}", quote(&d.table))),
+        exec(format!("DROP TABLE IF EXISTS {}", main_table(&d.table))),
         exec(format!(
             "DELETE FROM {} WHERE tbl = {} AND kind <> 'PROPERTY GRAPH'",
             crate::mapping::RECORD_TABLE,

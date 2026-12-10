@@ -1159,3 +1159,58 @@ fn graph_statements_run_in_a_transaction_and_in_a_script_with_its_own_begin() {
         .unwrap();
     assert!(!sql_of(&db, "a").contains("\"gone\""));
 }
+
+#[test]
+fn a_temp_table_of_the_same_name_is_never_reached_by_a_declared_table_statement() {
+    let db = db();
+    db.execute_batch("CREATE NODE TABLE a(id INT64, name STRING, PRIMARY KEY (id))")
+        .unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE a(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO temp.a VALUES (1, 'temp');",
+    )
+    .unwrap();
+    let temp_rows = |db: &Database| count(db, "SELECT count(*) FROM temp.a");
+    // ALTER: the column goes to main.a only
+    db.execute("ALTER TABLE main.a ADD age INT64", &[]).unwrap();
+    db.execute("ALTER TABLE main.a ADD born INT64 NOT NULL", &[])
+        .unwrap();
+    db.execute("ALTER TABLE main.a RENAME age TO years", &[])
+        .unwrap();
+    db.execute("ALTER TABLE main.a DROP years", &[]).unwrap();
+    db.cypher("CREATE CONSTRAINT FOR (n:a) REQUIRE n.name IS UNIQUE", &[])
+        .unwrap();
+    let main_cols = texts(
+        &db,
+        "SELECT name FROM pragma_table_info('a', 'main') ORDER BY cid",
+    );
+    assert!(main_cols.contains(&"born".to_owned()), "{main_cols:?}");
+    let temp_cols = texts(
+        &db,
+        "SELECT name FROM pragma_table_info('a', 'temp') ORDER BY cid",
+    );
+    assert_eq!(temp_cols, ["id", "name"]);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM pragma_index_list('a', 'temp') WHERE origin = 'c'"
+        ),
+        0
+    );
+    // DROP: main.a and its declaration go, temp.a and its rows stay
+    db.execute("DROP TABLE main.a", &[]).unwrap();
+    assert_eq!(temp_rows(&db), 1);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'a'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM humemdb_objects WHERE kind = 'GRAPH TABLE'"
+        ),
+        0
+    );
+}

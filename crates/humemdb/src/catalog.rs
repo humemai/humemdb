@@ -55,7 +55,8 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
             ..Table::default()
         };
         let mut pk: Vec<(i64, String)> = Vec::new();
-        let mut st = db.prepare("SELECT name, type, pk FROM pragma_table_info(?1) ORDER BY cid")?;
+        let mut st =
+            db.prepare("SELECT name, type, pk FROM pragma_table_info(?1, 'main') ORDER BY cid")?;
         let mut rows = st.query([&name])?;
         while let Some(r) = rows.next()? {
             let column: String = r.get(0)?;
@@ -72,20 +73,20 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
         table.primary_key = pk.into_iter().map(|(_, c)| c).collect();
         let indexes: Vec<String> = db
             .prepare(
-                "SELECT name FROM pragma_index_list(?1) WHERE \"unique\" = 1 AND origin = 'u' \
+                "SELECT name FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1 AND origin = 'u' \
                  ORDER BY seq DESC",
             )?
             .query_map([&name], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for index in indexes {
             let columns: Vec<String> = db
-                .prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")?
+                .prepare("SELECT name FROM pragma_index_info(?1, 'main') ORDER BY seqno")?
                 .query_map([&index], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             table.unique.push(columns);
         }
         let mut st = db.prepare(
-            "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1) \
+            "SELECT id, \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main') \
              ORDER BY id, seq",
         )?;
         let mut rows = st.query([&name])?;

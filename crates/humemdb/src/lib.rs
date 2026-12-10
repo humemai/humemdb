@@ -1706,7 +1706,8 @@ const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
 
 /// Whether the writer's connection has temp objects or attached databases.
-const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema) \
+const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
+     WHERE name <> 'humemdb_held') \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// The authorizer of a connection, called while SQLite prepares a statement: it notes what
@@ -2842,6 +2843,10 @@ impl Connection {
                         st.checked(),
                         st.get_status(rusqlite::StatementStatus::RePrepare),
                     )));
+                }
+                Step::Hold { columns } => {
+                    write::hold(&mut WriteHost(&self.conn), columns)
+                        .map_err(|e| schema_error(e, program.access))?;
                 }
                 Step::Create(create) => {
                     let done =

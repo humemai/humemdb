@@ -2,13 +2,21 @@
 
 import datetime
 import os
+import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import TracebackType
 from typing import Any, Final, Literal, TypeAlias, overload
 
+if sys.version_info >= (3, 12):
+    from collections.abc import Buffer
+else:
+    from typing_extensions import Buffer
+
 # What a parameter may be. A date or a datetime binds as its isoformat() text; in Cypher it is a
 # date, a datetime (with a time zone) or a local datetime (naive), and a str is a string, which never equals one. A list or a dict goes
-# to SQL as JSON text.
+# to SQL as JSON text. A one-dimensional, C-contiguous float32 buffer (a NumPy array,
+# array.array("f"), a memoryview of format "f") is a vector; Buffer also admits other buffers,
+# which the call refuses with the fix named.
 Param: TypeAlias = (
     None
     | bool
@@ -17,6 +25,7 @@ Param: TypeAlias = (
     | str
     | bytes
     | bytearray
+    | Buffer
     | datetime.date
     | datetime.datetime
     | list[Any]

@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use humemdb::{CellRef, Database, Durability, Options, OwnedTransaction, Row, Rows, Type, Value};
-use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -559,44 +558,39 @@ fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
 /// A vector parameter: an object with the buffer protocol (a NumPy array, `array.array("f")`, a
 /// `memoryview`) that is one-dimensional, C-contiguous and of format `f`, copied once into the
 /// blob of 32-bit floats that a vector column holds (#487). `None` when the object has no buffer;
-/// an error naming the fix when it has one of another shape or format, never a conversion.
+/// an error naming the fix when it has one of another shape or format, never a conversion. The
+/// bytes are read through a `memoryview`, which does not care whether the buffer starts on a
+/// 4-byte boundary (a typed PyO3 buffer refuses one that does not, #505).
 fn float32_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
     let py = ob.py();
     // SAFETY: only reads whether the object offers the buffer protocol
     if unsafe { pyo3::ffi::PyObject_CheckBuffer(ob.as_ptr()) } == 0 {
         return Ok(None);
     }
-    if let Ok(buf) = PyBuffer::<f32>::get(ob) {
-        if buf.dimensions() != 1 {
-            return Err(ProgrammingError::new_err(format!(
-                "a vector parameter is one-dimensional, this buffer has {} dimensions: pass one \
-                 row, for example `array[i]`, or `array.ravel()`",
-                buf.dimensions()
-            )));
-        }
-        if !buf.is_c_contiguous() {
-            return Err(ProgrammingError::new_err(
-                "a vector parameter is C-contiguous, this buffer is strided: pass \
-                 `np.ascontiguousarray(array)`",
-            ));
-        }
-        let blob = buf
-            .to_vec(py)?
-            .into_iter()
-            .flat_map(f32::to_ne_bytes)
-            .collect();
-        return Ok(Some(blob));
-    }
-    // a buffer of another format; the memoryview names it
-    let format: String = PyModule::import(py, "builtins")?
+    let view = PyModule::import(py, "builtins")?
         .getattr("memoryview")?
-        .call1((ob,))?
-        .getattr("format")?
-        .extract()?;
-    Err(ProgrammingError::new_err(format!(
-        "a vector parameter is a float32 buffer (format 'f'), this buffer has format '{format}': \
-         pass `array.astype(\"float32\")`, or bytes for a blob"
-    )))
+        .call1((ob,))?;
+    let format: String = view.getattr("format")?.extract()?;
+    if format != "f" && format != "=f" {
+        return Err(ProgrammingError::new_err(format!(
+            "a vector parameter is a float32 buffer (format 'f'), this buffer has format \
+             '{format}': pass `array.astype(\"float32\")`, or bytes for a blob"
+        )));
+    }
+    let dimensions: usize = view.getattr("ndim")?.extract()?;
+    if dimensions != 1 {
+        return Err(ProgrammingError::new_err(format!(
+            "a vector parameter is one-dimensional, this buffer has {dimensions} dimensions: pass \
+             one row, for example `array[i]`, or `array.ravel()`"
+        )));
+    }
+    if !view.getattr("c_contiguous")?.extract::<bool>()? {
+        return Err(ProgrammingError::new_err(
+            "a vector parameter is C-contiguous, this buffer is strided: pass \
+             `np.ascontiguousarray(array)`",
+        ));
+    }
+    Ok(Some(view.call_method0("tobytes")?.extract()?))
 }
 
 /// Keeps the cyclic garbage collector off while a result is turned into Python objects, and puts

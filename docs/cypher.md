@@ -35,6 +35,8 @@ conn.executescript(
     INSERT INTO knows VALUES (1, 2), (2, 3);
     """
 )
+# create the traversal indexes of the mapping, once ("Indexes for traversals" in mapping.md)
+conn.executescript(conn.property_graph())
 
 result = conn.cypher(
     """
@@ -118,6 +120,7 @@ memory.execute(
     "CREATE TABLE remembers(user TEXT REFERENCES user(id), "
     "memory INTEGER REFERENCES memory(id), PRIMARY KEY (user, memory))"
 )
+memory.executescript(memory.property_graph())  # also makes the traversal indexes
 memory.execute("INSERT INTO user VALUES ('u1')")
 memory.execute("INSERT INTO topic VALUES (1, 'travel')")
 result = memory.cypher(
@@ -442,6 +445,8 @@ Neo.ClientError.Statement.ParameterMissing: expected parameter $id
 ## Indexes and constraints
 
 `CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An index that you created in SQL is yours: drop it in SQL.
+
+The indexes of a traversal are another matter: `CREATE PROPERTY GRAPH` makes them from the mapping, and `DROP INDEX` can drop one by its name (`humemdb_traversal_<table>_<columns>`), see [Indexes for traversals](mapping.md#indexes-for-traversals).
 
 ```python
 conn.cypher("CREATE INDEX person_name IF NOT EXISTS FOR (p:person) ON (p.name)")

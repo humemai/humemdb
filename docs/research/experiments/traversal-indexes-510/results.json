@@ -1,0 +1,152 @@
+[
+ {
+  "trial": 0,
+  "rounds": 1,
+  "error": null,
+  "followed": [],
+  "notices_left": [],
+  "fk_lookups": [
+   [
+    "person",
+    "city_id",
+    "SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)"
+   ],
+   [
+    "knows",
+    "dst",
+    "SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)"
+   ],
+   [
+    "knows",
+    "src",
+    "SEARCH knows USING COVERING INDEX sqlite_autoindex_knows_1 (src=?)"
+   ]
+  ],
+  "scans": []
+ },
+ {
+  "trial": 1,
+  "rounds": 1,
+  "error": null,
+  "followed": [],
+  "notices_left": [],
+  "fk_lookups": [
+   [
+    "person",
+    "city_id",
+    "SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)"
+   ],
+   [
+    "knows",
+    "dst",
+    "SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)"
+   ],
+   [
+    "knows",
+    "src",
+    "SEARCH knows USING COVERING INDEX sqlite_autoindex_knows_1 (src=?)"
+   ]
+  ],
+  "scans": []
+ },
+ {
+  "trial": 2,
+  "rounds": 1,
+  "error": null,
+  "followed": [],
+  "notices_left": [],
+  "fk_lookups": [
+   [
+    "person",
+    "city_id",
+    "SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)"
+   ],
+   [
+    "knows",
+    "dst",
+    "SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)"
+   ],
+   [
+    "knows",
+    "src",
+    "SEARCH knows USING COVERING INDEX sqlite_autoindex_knows_1 (src=?)"
+   ]
+  ],
+  "scans": []
+ },
+ {
+  "trial": 3,
+  "rounds": 1,
+  "error": null,
+  "followed": [],
+  "notices_left": [],
+  "fk_lookups": [
+   [
+    "person",
+    "city_id",
+    "SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)"
+   ],
+   [
+    "knows",
+    "dst",
+    "SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)"
+   ],
+   [
+    "knows",
+    "src",
+    "SEARCH knows USING COVERING INDEX sqlite_autoindex_knows_1 (src=?)"
+   ]
+  ],
+  "scans": []
+ },
+ {
+  "trial": 4,
+  "rounds": 1,
+  "error": null,
+  "followed": [],
+  "notices_left": [],
+  "fk_lookups": [
+   [
+    "person",
+    "city_id",
+    "SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)"
+   ],
+   [
+    "knows",
+    "dst",
+    "SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)"
+   ],
+   [
+    "knows",
+    "src",
+    "SEARCH knows USING COVERING INDEX sqlite_autoindex_knows_1 (src=?)"
+   ]
+  ],
+  "scans": []
+ },
+ {
+  "trial": 5,
+  "rounds": 1,
+  "error": null,
+  "followed": [],
+  "notices_left": [],
+  "fk_lookups": [
+   [
+    "person",
+    "city_id",
+    "SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)"
+   ],
+   [
+    "knows",
+    "dst",
+    "SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)"
+   ],
+   [
+    "knows",
+    "src",
+    "SEARCH knows USING COVERING INDEX sqlite_autoindex_knows_1 (src=?)"
+   ]
+  ],
+  "scans": []
+ }
+]

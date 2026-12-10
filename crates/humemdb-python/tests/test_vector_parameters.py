@@ -71,6 +71,32 @@ def test_a_search_query_vector(docs, call):
     assert [r["id"] for r in docs.cypher(query, v=[0.1, 0.9, 0])] == [2]
 
 
+SEARCHES = {
+    "unfiltered": "MATCH (n:doc) SEARCH n IN (VECTOR INDEX ve FOR $v LIMIT 2) SCORE AS s RETURN n.id AS id",
+    "filtered": "MATCH (n:doc) SEARCH n IN (VECTOR INDEX ve FOR $v WHERE n.id > 0 LIMIT 2) SCORE AS s RETURN n.id AS id",
+}
+
+
+@pytest.mark.parametrize("search", SEARCHES)
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_query_buffer_is_refused_like_the_list(docs, search, bad):
+    docs.cypher(CREATE, id=1, v=floats(1, 0, 0))
+    with pytest.raises(humemdb.Error):
+        docs.cypher(SEARCHES[search], v=[bad, 0.0, 1.0])
+    with pytest.raises(humemdb.Error, match="finite 32-bit floats"):
+        docs.cypher(SEARCHES[search], v=floats(bad, 0, 1))
+
+
+@pytest.mark.parametrize("search", SEARCHES)
+@pytest.mark.parametrize("length", [2, 4])
+def test_a_query_buffer_of_the_wrong_length_is_refused_like_the_list(docs, search, length):
+    docs.cypher(CREATE, id=1, v=floats(1, 0, 0))
+    with pytest.raises(humemdb.Error):
+        docs.cypher(SEARCHES[search], v=[0.5] * length)
+    with pytest.raises(humemdb.Error):
+        docs.cypher(SEARCHES[search], v=floats(*[0.5] * length))
+
+
 def test_a_cypher_vector_of_the_wrong_length_is_refused(docs):
     with pytest.raises(humemdb.Error, match="12 bytes"):
         docs.cypher(CREATE, id=1, v=floats(1, 0))

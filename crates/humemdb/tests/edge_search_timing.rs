@@ -35,7 +35,8 @@ fn query_relationships_k10() {
     let n: usize = std::env::var("HUMEMDB_EST_ROWS").map_or(10_000, |v| v.parse().unwrap());
     let up_to: i64 = std::env::var("HUMEMDB_EST_UPTO").map_or(1000, |v| v.parse().unwrap());
     let dir = std::env::temp_dir().join(format!("humemdb-est-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // A leftover directory stops the run here, before the cleanup could delete it.
+    std::fs::create_dir(&dir).expect("benchmark directory already exists; remove it and rerun");
     let file = dir.join("est.db");
     let mut rng = Rng(12345);
     {
@@ -121,7 +122,9 @@ fn query_relationships_key_index() {
     let indexed = std::env::var("HUMEMDB_EST_KEY_INDEX").is_ok_and(|x| x == "1");
     let base = std::env::var_os("HUMEMDB_EST_DIR").map_or_else(std::env::temp_dir, Into::into);
     let dir = base.join(format!("keyidx-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&base).unwrap();
+    // A leftover directory stops the run here, before the cleanup could delete it.
+    std::fs::create_dir(&dir).expect("benchmark directory already exists; remove it and rerun");
     let file = dir.join("est.db");
     let mut rng = Rng(777);
     let db = Database::open(&file).unwrap();

@@ -164,6 +164,11 @@ pub enum Step {
     /// Run `sql`, which takes no values; the first column of each row is a notice of the
     /// result.
     Notice { sql: String },
+    /// Have the temporary table [`write::HELD`] ready and empty, with the columns `columns`
+    /// (the list of a `CREATE TABLE`), with [`write::hold`]. A write program keeps the table
+    /// after it ends, emptied, so that the next call of the same shape does not change the
+    /// schema and prepare every statement again.
+    Hold { columns: String },
 }
 
 /// The two plans of a [`Step::Choose`] and what picks between them.

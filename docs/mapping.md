@@ -339,5 +339,6 @@ Keep two things in mind:
 
 - The stored graph is applied on top of the inferred mapping each time a statement compiles. A table or column that the graph names and that is later dropped makes a Cypher statement fail with the `DROP PROPERTY GRAPH` to run.
 - The statement is kept in the table `humemdb_objects`, which HumemDB creates in your database, in a row of its own. A copy of the file carries the graph.
+- Names that start with `humemdb_` are HumemDB's, as names that start with `sqlite_` are SQLite's. HumemDB makes tables by such names in your file (`humemdb_objects`, the key tables of its indexes) and in the temp schema of a connection (`temp.humemdb_held`, kept between Cypher writes), and the temp one hides a table of yours with the same name in a statement that does not name its schema. Give your own tables other names.
 
 The Rust API takes the same statements through `Database::execute`, and reads the mapping back with `Database::property_graph`. `Options::with_mapping` takes a `Mapping` value built in code, which the test suites use; the types are in the `humemdb-cypher` crate.

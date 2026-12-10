@@ -40,8 +40,8 @@ use crate::temporal::{self, Form};
 use crate::{Access, Dialect, Error, Parameter, ParameterCheck, Program, REFUSAL_PREFIX, Step};
 
 /// The temporary table that holds the rows of the reading part while a write runs. The program
-/// creates it and drops it again; a runner keeps its creation from counting as a table of the
-/// caller's own.
+/// has it made by [`hold`] and empties it at its end, so a connection keeps the table between
+/// calls; a runner keeps it from counting as a table of the caller's own.
 pub const HELD: &str = "humemdb_held";
 
 /// [`HELD`], named so that no table of another schema can stand in for it.
@@ -234,6 +234,36 @@ impl Insert {
             .collect();
         format!("UPDATE {HELD_SQL} SET {} WHERE rowid = ?1", set.join(", "))
     }
+}
+
+/// Have [`HELD`] with the columns `columns` and no rows, as a [`Step::Hold`] asks. A table that is
+/// there with the same columns is emptied and kept: creating one changes the schema of the
+/// connection, and then every prepared statement is prepared again, about 14 percent of a
+/// vector insert (#490). Any other table of the name, or one that a caller gave a trigger or an
+/// index, is dropped and made again (a trigger could skip the delete). The table
+/// lives in the transaction like any other write, so a rollback that undoes its creation leaves
+/// the next call to make it, because the lookup reads the schema as it is.
+pub fn hold<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
+    // SQLite stores the text of a `CREATE TEMP TABLE` as `CREATE TABLE`, the rest as written
+    let same = host.rows(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'table' AND name = {0} AND sql = {1}) \
+             AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE tbl_name = {0} COLLATE NOCASE AND type <> 'table')",
+            text(HELD),
+            text(&format!("CREATE TABLE {} ({columns})", quote(HELD)))
+        ),
+        &[],
+    )?;
+    if same.first().and_then(|r| r.first()).and_then(H::as_integer) == Some(1) {
+        host.rows(&format!("DELETE FROM {HELD_SQL}"), &[])?;
+    } else {
+        host.rows(&format!("DROP TABLE IF EXISTS {HELD_SQL}"), &[])?;
+        host.rows(
+            &format!("CREATE TEMP TABLE {} ({columns})", quote(HELD)),
+            &[],
+        )?;
+    }
+    Ok(())
 }
 
 /// What [`create`] asks of a runner's connection.
@@ -3861,11 +3891,9 @@ pub(crate) fn compile(
             .join(", ")
     };
     // columns without a type keep every value as it is
-    steps.push(execute_step(format!(
-        "CREATE TEMP TABLE {} ({})",
-        quote(HELD),
-        list(&all)
-    )));
+    steps.push(Step::Hold {
+        columns: list(&all),
+    });
     steps.push(Step::Execute {
         sql: format!(
             "INSERT INTO {HELD_SQL} ({}) {}",
@@ -4176,7 +4204,8 @@ pub(crate) fn compile(
         });
         binds.extend(b.iter().cloned());
     }
-    steps.push(execute_step(format!("DROP TABLE {HELD_SQL}")));
+    // emptied, not dropped: a schema change would make every statement prepare again
+    steps.push(execute_step(format!("DELETE FROM {HELD_SQL}")));
 
     let parameters = bound
         .parameters

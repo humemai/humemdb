@@ -1103,6 +1103,10 @@ fn write_steps(
                 db.execute(sql, rusqlite::params_from_iter(values(binds)))
                     .map_err(|e| write_error(&e, sql))?;
             }
+            Step::Hold { columns } => {
+                humemdb_cypher::write::hold(&mut Host(db), columns)
+                    .map_err(|e| write_error(&e, "hold"))?;
+            }
             Step::Create(create) => {
                 let done = humemdb_cypher::write::create(&mut Host(db), create)
                     .map_err(|e| write_stopped(e, "CREATE"))?;

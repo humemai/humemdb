@@ -487,18 +487,97 @@ fn a_failed_write_changes_nothing_and_a_block_keeps_its_earlier_writes() {
     });
     assert!(undone.is_err());
     assert_eq!(count(&db, "note"), Value::from(2));
-    // the table of held rows is gone, and reads still run beside the writer
+    // the table of held rows is kept, empty, and reads still run beside the writer
     let block = db.begin().unwrap();
     db.cypher("MATCH (n:note) RETURN count(n)", &[]).unwrap();
     db.query("SELECT count(*) FROM note", &[]).unwrap();
     assert_eq!(
         block
-            .query("SELECT count(*) FROM temp.sqlite_schema", &[])
+            .query("SELECT count(*) FROM temp.humemdb_held", &[])
             .unwrap()
             .to_values(),
         vec![vec![Value::from(0)]]
     );
     block.rollback().unwrap();
+}
+
+#[test]
+fn the_held_table_is_kept_between_calls_and_made_again_when_it_has_to_be() {
+    let (_file, db) = database();
+    // the writer's own temp schema, which a block reads
+    let held = |db: &Database, sql: &str| {
+        let block = db.begin().unwrap();
+        let seen = block.query(sql, &[]).unwrap().to_values();
+        block.rollback().unwrap();
+        seen
+    };
+    let tables = "SELECT count(*) FROM temp.sqlite_schema WHERE name = 'humemdb_held'";
+    let one = vec![vec![Value::from(1)]];
+    // a call that a rollback takes back, creation of the table included
+    let undone: Result<(), Error> = db.transaction(|tx| {
+        tx.cypher("CREATE (:note {body: 'gone'})", &[])?;
+        Err(Error::Rollback("give up".into()))
+    });
+    assert!(undone.is_err());
+    assert_eq!(count(&db, "note"), Value::from(0));
+    // statements of two shapes take turns on the one table, which stays one
+    for body in ["a", "b", "c"] {
+        db.cypher("CREATE (:note {body: $body})", &[("body", body.into())])
+            .unwrap();
+        db.cypher(
+            "CREATE (n:note {body: $body}) RETURN count(*) AS c",
+            &[("body", format!("{body}2").into())],
+        )
+        .unwrap();
+    }
+    assert_eq!(count(&db, "note"), Value::from(6));
+    assert_eq!(held(&db, tables), one);
+    // a failure in the middle of a statement leaves the table empty for the next call
+    db.execute_batch("CREATE UNIQUE INDEX note_body ON note(body)")
+        .unwrap();
+    assert!(db.cypher("CREATE (:note {body: 'a'})", &[]).is_err());
+    db.cypher("CREATE (:note {body: 'fresh'})", &[]).unwrap();
+    assert_eq!(
+        held(&db, "SELECT count(*) FROM temp.humemdb_held"),
+        vec![vec![Value::from(0)]]
+    );
+    assert_eq!(held(&db, tables), one);
+    // a trigger of the caller's on the kept table would skip its delete: the table is made again
+    db.execute_batch(
+        "CREATE TEMP TRIGGER keep_rows BEFORE DELETE ON humemdb_held BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    db.cypher("CREATE (:note {body: 'after trigger'})", &[])
+        .unwrap();
+    assert_eq!(
+        held(
+            &db,
+            "SELECT count(*) FROM temp.sqlite_schema WHERE type = 'trigger'"
+        ),
+        vec![vec![Value::from(0)]]
+    );
+    assert_eq!(
+        held(&db, "SELECT count(*) FROM temp.humemdb_held"),
+        vec![vec![Value::from(0)]]
+    );
+    // SQLite keeps the name as the caller spelled it in `ON`: an upper-case one is found too
+    db.execute_batch(
+        "CREATE TEMP TRIGGER keep_rows BEFORE DELETE ON HUMEMDB_HELD BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    db.cypher("CREATE (:note {body: 'after upper-case trigger'})", &[])
+        .unwrap();
+    assert_eq!(
+        held(
+            &db,
+            "SELECT count(*) FROM temp.sqlite_schema WHERE type = 'trigger'"
+        ),
+        vec![vec![Value::from(0)]]
+    );
+    assert_eq!(
+        held(&db, "SELECT count(*) FROM temp.humemdb_held"),
+        vec![vec![Value::from(0)]]
+    );
 }
 
 #[test]

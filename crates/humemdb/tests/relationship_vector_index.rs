@@ -369,3 +369,90 @@ fn an_edge_table_that_two_types_share_is_refused() {
     );
     assert!(e.contains("shares its table"), "{e}");
 }
+
+/// Edges that `MATCH` does not bind (a `NULL` end, a dangling end) are no hits of a search, and
+/// take none of the `k` places: the endpoint check runs before the nearest `k` are taken.
+fn orphans(key_type: &str) {
+    let db = database(key_type);
+    // the three orphans lie nearer to the query than the valid edges
+    db.execute_batch(&format!(
+        "INSERT INTO fact VALUES ({}, NULL, 2, 'x', vec1_from_json('[0.9, 0.1, 0]')),
+                                 ({}, 1, NULL, 'x', vec1_from_json('[0.95, 0.05, 0]')),
+                                 ({}, 1, 99, 'x', vec1_from_json('[0.99, 0.01, 0]')),
+                                 ({}, 2, 1, 'x', vec1_from_json('[0, 1, 0]')),
+                                 ({}, 2, 2, 'y', vec1_from_json('[0, 0, 1]'));",
+        id(key_type, 2),
+        id(key_type, 3),
+        id(key_type, 4),
+        id(key_type, 5),
+        id(key_type, 6)
+    ))
+    .unwrap();
+    let valid = |ids: Vec<(String, f64)>| ids.into_iter().map(|g| g.0).collect::<Vec<_>>();
+    let want = [1, 5, 6].map(|i| id(key_type, i).trim_matches('\'').to_owned());
+    let q = [1.0, 0.0, 0.0];
+    for k in [3, 10] {
+        assert_eq!(valid(nearest(&db, &q, k)), want, "queryRelationships k={k}");
+    }
+    assert_eq!(
+        valid(nearest(&db, &q, 2)),
+        want[..2],
+        "k valid hits, not fewer"
+    );
+    for filter in ["", "WHERE r.owner IN ['x', 'y'] "] {
+        let rows = db
+            .cypher(
+                &format!(
+                    "MATCH ()-[r:FACT]-() SEARCH r IN (VECTOR INDEX fe FOR $q {filter}LIMIT 3) \
+                     RETURN r.id AS id"
+                ),
+                &[("q", list(&q))],
+            )
+            .unwrap()
+            .to_values();
+        let got: Vec<String> = rows.iter().map(|r| show(&r[0])).collect();
+        assert_eq!(got, want, "SEARCH r {filter}");
+    }
+    // a node that goes later takes its edges out of the search at once
+    db.execute("DELETE FROM entity WHERE id = 1", &[]).unwrap();
+    assert_eq!(
+        valid(nearest(&db, &q, 10)),
+        want[2..],
+        "after a node is deleted"
+    );
+}
+
+#[test]
+fn an_edge_without_both_ends_is_no_hit_for_an_integer_key() {
+    orphans("INTEGER");
+}
+
+#[test]
+fn an_edge_without_both_ends_is_no_hit_for_a_text_key() {
+    orphans("TEXT");
+}
+
+#[test]
+fn a_table_that_is_also_a_node_table_is_refused_for_a_relationship_index() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id INTEGER PRIMARY KEY);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
+         INSERT INTO entity VALUES (1);
+         INSERT INTO fact VALUES (1, 1, 1, vec1_from_json('[1, 0]'));",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity, fact LABEL Note) \
+         EDGE TABLES (fact AS fact_edge SOURCE KEY (src) REFERENCES entity (id) \
+         DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT)",
+        &[],
+    )
+    .unwrap();
+    let e = refusal(
+        &db,
+        "CREATE VECTOR INDEX v IF NOT EXISTS FOR ()-[r:FACT]-() ON r.embedding",
+    );
+    assert!(e.contains("also gives as a node table"), "{e}");
+    assert!(e.contains("table of their own"), "{e}");
+}

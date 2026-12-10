@@ -375,6 +375,14 @@ fn indexed<'a>(
                          its own",
                     )
                 }
+                RelationshipOrigin::Table { table, .. } if mapping.node_of(table).is_some() => {
+                    Err(
+                        "this relationship type is on a table that the mapping also gives as a \
+                         node table, and a search index on that table ranks its rows as nodes, \
+                         so relationship search could not find it; give the edges a table of \
+                         their own that is not a node table",
+                    )
+                }
                 RelationshipOrigin::Table { table, key } => Ok(Indexed {
                     table,
                     key,

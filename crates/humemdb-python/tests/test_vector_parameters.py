@@ -154,3 +154,50 @@ def test_a_row_of_a_matrix_is_contiguous(docs, np):
     matrix = np.arange(6, dtype="float32").reshape(2, 3)
     docs.execute("INSERT INTO doc VALUES (1, ?)", (matrix[1],))
     assert stored(docs) == matrix[1].tobytes()
+
+
+def unaligned(*values):
+    """A float32 buffer whose address is not a multiple of 4: one byte into a bytearray."""
+    raw = bytearray(1) + bytearray(floats(*values).tobytes())
+    view = memoryview(raw)[1:].cast("f")
+    assert len(view) == len(values)
+    return view
+
+
+def test_an_unaligned_buffer_binds_like_an_aligned_one(docs):
+    # the same bytes at an address that is not 4-byte aligned (#505): SQL and Cypher, write
+    docs.execute("INSERT INTO doc VALUES (1, ?)", (floats(1.0, 0.5, -2.0),))
+    docs.execute("INSERT INTO doc VALUES (2, ?)", (unaligned(1.0, 0.5, -2.0),))
+    docs.cypher(CREATE, id=3, v=unaligned(1.0, 0.5, -2.0))
+    docs.cypher("MATCH (n:doc {id: 3}) SET n.embedding = $v", v=unaligned(1.0, 0.5, -2.0))
+    assert stored(docs, 1) == stored(docs, 2) == stored(docs, 3)
+
+
+def test_a_native_float32_written_as_at_f_binds_the_same_bytes(docs):
+    # `@f` is the format code `f` with the native prefix written out; the typed buffer took it before #505
+    view = memoryview(floats(1.0, 0.5, -2.0)).cast("B").cast("@f")
+    assert view.format == "@f"
+    docs.execute("INSERT INTO doc VALUES (1, ?)", (view,))
+    assert stored(docs, 1) == floats(1.0, 0.5, -2.0).tobytes()
+
+
+@pytest.mark.parametrize("call", ["procedure", "search"])
+def test_an_unaligned_query_buffer_finds_the_same_row(docs, call):
+    docs.cypher(CREATE, id=1, v=floats(1, 0, 0))
+    docs.cypher(CREATE, id=2, v=floats(0, 1, 0))
+    query = (
+        NEAREST
+        if call == "procedure"
+        else "MATCH (n:doc) SEARCH n IN (VECTOR INDEX ve FOR $v LIMIT 1) SCORE AS s RETURN n.id AS id"
+    )
+    aligned = [r["id"] for r in docs.cypher(query, v=floats(0.1, 0.9, 0))]
+    assert aligned == [2]
+    assert [r["id"] for r in docs.cypher(query, v=unaligned(0.1, 0.9, 0))] == aligned
+
+
+def test_the_errors_of_a_buffer_name_what_is_wrong(docs):
+    strided = memoryview(floats(1, 2, 3, 4, 5, 6))[::2]
+    with pytest.raises(humemdb.ProgrammingError, match="strided.*ascontiguousarray"):
+        docs.execute("INSERT INTO doc VALUES (1, ?)", (strided,))
+    with pytest.raises(humemdb.ProgrammingError, match="format 'd'.*astype"):
+        docs.execute("INSERT INTO doc VALUES (1, ?)", (array.array("d", [1, 2, 3]),))

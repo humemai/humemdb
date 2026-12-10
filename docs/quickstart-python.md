@@ -103,7 +103,7 @@ print(near.data())
 [{'text': 'tea'}, {'text': 'jazz'}]
 ```
 
-A vector can also be passed as an array. Any object with the buffer protocol that is one-dimensional, C-contiguous and of 32-bit floats (format `f`) is copied once into the blob that a vector column holds, in SQL and in Cypher, as a parameter to write or to search with. A NumPy `float32` array is one, and so is `array.array("f")` from the standard library, used here. A `float64` array or a 2-D one is refused with the fix named, never converted: write `array.astype("float32")` or `np.ascontiguousarray(array)` first. Results still read back as lists.
+A vector can also be passed as an array. Any object with the buffer protocol that is one-dimensional, C-contiguous and of 32-bit floats (format `f`) is copied once into the blob that a vector column holds, in SQL and in Cypher, as a parameter to write or to search with. A NumPy `float32` array is one, and so is `array.array("f")` from the standard library, used here. The buffer need not start on a 4-byte boundary. A `float64` array or a 2-D one is refused with the fix named, never converted: write `array.astype("float32")` or `np.ascontiguousarray(array)` first. Results still read back as lists.
 
 ```python
 import array

@@ -947,3 +947,215 @@ fn an_index_or_a_uniqueness_constraint_of_the_old_form_still_needs_if_not_exists
     )
     .unwrap();
 }
+
+// ---- CodeRabbit round 1 on #519 ---------------------------------------------------------------
+
+#[test]
+fn a_main_qualified_drop_table_forgets_the_declaration() {
+    let db = db();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute("DROP TABLE main.knows", &[]).unwrap();
+    db.execute("DROP TABLE IF EXISTS \"main\".\"lives_in\"", &[])
+        .unwrap();
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM humemdb_objects WHERE kind = 'GRAPH TABLE' AND entity = 'REL'"
+        ),
+        0
+    );
+    db.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
+}
+
+#[test]
+fn a_declared_table_that_is_gone_can_be_dropped_to_forget_it() {
+    let dir = std::env::temp_dir().join(format!("humemdb-hdb511-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("g.db");
+    {
+        let db = Database::open(&path).unwrap();
+        db.execute_batch("CREATE NODE TABLE a(id INT64, PRIMARY KEY (id))")
+            .unwrap();
+    }
+    // the table goes behind the declaration's back
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE a")
+        .unwrap();
+    let db = Database::open(&path).unwrap();
+    let e = db
+        .cypher("MATCH (n) RETURN n", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("DROP TABLE"), "{e}");
+    db.execute("DROP TABLE main.a", &[]).unwrap();
+    db.cypher("CREATE NODE TABLE a(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_table_declaration_does_not_replace_a_named_property_graph() {
+    let db = db();
+    db.execute("CREATE TABLE things(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.execute("CREATE PROPERTY GRAPH people VERTEX TABLES (things)", &[])
+        .unwrap();
+    db.cypher("CREATE NODE TABLE people(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM humemdb_objects WHERE kind = 'PROPERTY GRAPH'"
+        ),
+        1
+    );
+    assert!(db.property_graph().unwrap().contains("things"));
+}
+
+#[test]
+fn a_remake_keeps_nothing_it_cannot_and_says_so() {
+    let db = db();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute("CREATE INDEX person_name ON person (name)", &[])
+        .unwrap();
+    let e = db
+        .execute("ALTER TABLE person ADD age INT64 NOT NULL", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("index or trigger of yours"), "{e}");
+    assert!(sql_of(&db, "person").contains("name"), "table kept");
+    db.execute("DROP INDEX person_name", &[]).unwrap();
+    db.execute("ALTER TABLE person ADD age INT64 NOT NULL", &[])
+        .unwrap();
+}
+
+#[test]
+fn a_column_under_a_search_index_is_not_renamed_or_dropped() {
+    let db = db();
+    db.execute_batch(SCHEMA).unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX person_text IF NOT EXISTS FOR (p:person) ON EACH [p.name]",
+        &[],
+    )
+    .unwrap();
+    for sql in [
+        "ALTER TABLE person RENAME name TO headline",
+        "ALTER TABLE person DROP name",
+    ] {
+        let e = db.execute(sql, &[]).unwrap_err().to_string();
+        assert!(e.contains("DROP INDEX person_text"), "{sql}: {e}");
+    }
+}
+
+#[test]
+fn completing_a_declaration_applies_the_default() {
+    let db = db();
+    db.cypher(
+        "CREATE CONSTRAINT FOR (t:Item) REQUIRE t.email IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE NODE TABLE Item(id INT64, email STRING DEFAULT 'pending', PRIMARY KEY (id))",
+        &[],
+    )
+    .unwrap();
+    db.execute("INSERT INTO Item (id) VALUES (1)", &[]).unwrap();
+    assert_eq!(
+        texts(&db, "SELECT email FROM Item WHERE id = 1"),
+        ["pending"]
+    );
+}
+
+#[test]
+fn a_relationship_ends_at_declared_node_tables_only() {
+    let db = db();
+    db.execute("CREATE TABLE tags(id INTEGER PRIMARY KEY, code TEXT)", &[])
+        .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (tags KEY (code) LABEL Tag PROPERTIES (code))",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE NODE TABLE person(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    let e = db
+        .cypher("CREATE REL TABLE tagged(FROM person TO Tag)", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("CREATE NODE TABLE did not declare"), "{e}");
+    db.cypher("MATCH (p:person) RETURN p.id", &[]).unwrap();
+}
+
+#[test]
+fn a_node_key_holds_no_null() {
+    let db = db();
+    db.execute_batch(SCHEMA).unwrap();
+    db.cypher(
+        "CREATE CONSTRAINT FOR (p:person) REQUIRE p.name IS NODE KEY",
+        &[],
+    )
+    .unwrap();
+    assert!(
+        db.execute("INSERT INTO person (id) VALUES (1)", &[])
+            .is_err(),
+        "a key column accepts NULL"
+    );
+    // a table of the user's: refused, with the fix
+    db.execute("CREATE TABLE city2(id INTEGER PRIMARY KEY, code TEXT)", &[])
+        .unwrap();
+    let e = db
+        .cypher(
+            "CREATE CONSTRAINT FOR (c:city2) REQUIRE c.code IS NODE KEY",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("may hold NULL"), "{e}");
+}
+
+#[test]
+fn a_constraint_name_that_is_taken_is_refused() {
+    let db = db();
+    db.execute_batch(SCHEMA).unwrap();
+    db.cypher(
+        "CREATE CONSTRAINT c FOR (p:person) REQUIRE p.name IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    // the same constraint again is the same
+    db.cypher(
+        "CREATE CONSTRAINT c FOR (p:person) REQUIRE p.name IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher(
+            "CREATE CONSTRAINT c FOR (p:person) REQUIRE p.born IS UNIQUE",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("use another name"), "{e}");
+}
+
+#[test]
+fn graph_statements_run_in_a_transaction_and_in_a_script_with_its_own_begin() {
+    let db = db();
+    db.transaction(|t| {
+        t.execute("CREATE NODE TABLE a(id INT64, PRIMARY KEY (id))", &[])?;
+        t.execute("ALTER TABLE a ADD n STRING", &[])?;
+        t.query("DROP TABLE IF EXISTS nothing_at_all", &[])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(sql_of(&db, "a").contains("\"n\""));
+    db.execute_batch("BEGIN; ALTER TABLE a ADD age INT64; COMMIT;")
+        .unwrap();
+    assert!(sql_of(&db, "a").contains("\"age\""));
+    db.execute_batch("BEGIN; ALTER TABLE a ADD gone INT64; ROLLBACK;")
+        .unwrap();
+    assert!(!sql_of(&db, "a").contains("\"gone\""));
+}

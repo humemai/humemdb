@@ -152,6 +152,33 @@ fn index_check(table: &str, columns: &[String]) -> String {
     )
 }
 
+/// The check that the name of a uniqueness constraint is free, or is the unique index on these
+/// keys already: `CREATE UNIQUE INDEX IF NOT EXISTS` skips any object of that name, and a
+/// constraint must not report success for the other one.
+fn name_check(name: &str, table: &str, columns: &[String]) -> String {
+    let mut same = format!(
+        "s.type = 'index' AND s.tbl_name = {} AND (SELECT \"unique\" FROM pragma_index_list({}) \
+         WHERE name = s.name) = 1 AND (SELECT count(*) FROM pragma_index_info(s.name)) = {}",
+        literal(table),
+        literal(table),
+        columns.len()
+    );
+    for (i, c) in columns.iter().enumerate() {
+        same.push_str(&format!(
+            " AND (SELECT name FROM pragma_index_info(s.name) WHERE seqno = {i}) = {}",
+            literal(c)
+        ));
+    }
+    format!(
+        "SELECT 'Neo.ClientError.Schema.ConstraintAlreadyExists' AS code, 'There already exists \
+         an object named ' || s.name || ' that is not the uniqueness constraint on these keys of \
+         ' || {} || '; use another name' AS message FROM sqlite_schema AS s WHERE s.name = {} \
+         AND NOT ({same}) LIMIT 1",
+        literal(table),
+        literal(name)
+    )
+}
+
 fn index_name(
     given: Option<&Name>,
     kind: SchemaKind,
@@ -258,6 +285,7 @@ pub(crate) fn unique_steps(
     };
     vec![
         check(index_check(table, columns)),
+        check(name_check(&name, table, columns)),
         exec(RECORD_DDL.to_owned()),
         entry.insert("index", &name, &sql, true),
         exec(sql),

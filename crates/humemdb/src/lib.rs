@@ -1929,6 +1929,15 @@ impl Connection {
         }
     }
 
+    /// Run HumemDB's own steps for a statement: its savepoints and the SQL of its steps are not
+    /// the caller's SQL, which the authorizer holds to the caller's transaction (#511).
+    fn internally<T>(&self, run: impl FnOnce() -> T) -> T {
+        let was = self.seen.caller_in_block.swap(false, Ordering::Relaxed);
+        let out = run();
+        self.seen.caller_in_block.store(was, Ordering::Relaxed);
+        out
+    }
+
     /// [`Connection::execute`], or the property graph statement that `sql` is.
     fn execute_with(&self, sh: &Shared, sql: &str, params: &[Value]) -> Result<usize> {
         if sql_kind(sql) == Kind::Other && graph_ddl::is_graph_statement(sql) {
@@ -1936,7 +1945,7 @@ impl Connection {
             return Ok(0);
         }
         if self.is_graph_schema(sql) {
-            self.cypher(sh, sql, &[], false, None)?;
+            self.internally(|| self.cypher(sh, sql, &[], false, None))?;
             return Ok(0);
         }
         self.execute(sql, params)
@@ -1950,7 +1959,9 @@ impl Connection {
             return Ok(Rows::with_columns(Arc::from(Vec::new())));
         }
         if kind == Kind::Other && self.is_graph_schema(sql) {
-            return self.cypher(sh, sql, &[], false, None)?.rows();
+            return self
+                .internally(|| self.cypher(sh, sql, &[], false, None))?
+                .rows();
         }
         self.query_as(sql, kind, params)
     }
@@ -1966,7 +1977,18 @@ impl Connection {
         {
             return self.execute_batch(sql);
         }
-        let own = self.conn.is_autocommit();
+        // a text that holds its own BEGIN, COMMIT or SAVEPOINT is the caller's to bracket
+        let controls = parts.iter().any(|p| {
+            let word: String = p
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_alphabetic)
+                .collect();
+            ["begin", "commit", "end", "rollback", "savepoint", "release"]
+                .iter()
+                .any(|w| word.eq_ignore_ascii_case(w))
+        });
+        let own = self.conn.is_autocommit() && !controls;
         if own {
             self.conn
                 .execute_batch("BEGIN IMMEDIATE")
@@ -1977,7 +1999,7 @@ impl Connection {
                 if graph_ddl::is_graph_statement(part) {
                     self.property_graph(sh, part)?;
                 } else if self.is_graph_schema(part) {
-                    self.cypher(sh, part, &[], false, None)?;
+                    self.internally(|| self.cypher(sh, part, &[], false, None))?;
                 } else {
                     self.execute_batch(part)?;
                 }
@@ -2766,26 +2788,41 @@ impl Connection {
         version: MappingVersion,
         clean: bool,
     ) -> Result<Program> {
-        let mapping = if clean {
-            let held = lock(&sh.mapping)
-                .as_ref()
-                .filter(|(v, _)| *v == version)
-                .map(|(_, m)| m.clone());
-            match held {
-                Some(m) => m,
-                None => {
-                    let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
-                    self.note_traversal(sh, &m);
-                    *lock(&sh.mapping) = Some((version, m.clone()));
-                    m
+        let load = || -> Result<Arc<Mapping>> {
+            if clean {
+                let held = lock(&sh.mapping)
+                    .as_ref()
+                    .filter(|(v, _)| *v == version)
+                    .map(|(_, m)| m.clone());
+                if let Some(m) = held {
+                    return Ok(m);
                 }
+                let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+                self.note_traversal(sh, &m);
+                *lock(&sh.mapping) = Some((version, m.clone()));
+                Ok(m)
+            } else {
+                let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+                self.note_traversal(sh, &m);
+                Ok(m)
             }
-        } else {
-            let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
-            self.note_traversal(sh, &m);
-            m
         };
-        if humemdb_cypher::graph_schema::route(query).is_some() {
+        let route = humemdb_cypher::graph_schema::route(query);
+        let mapping = match load() {
+            Ok(m) => m,
+            // DROP TABLE of a declared table that is gone is the fix that the error names, so it
+            // is compiled without the declarations that no longer fit (#511)
+            Err(e) => match &route {
+                Some(humemdb_cypher::graph_schema::Route::OnTable(_)) => {
+                    let catalog = catalog::read_catalog(&self.conn)?;
+                    let mut m = catalog::base_mapping(&catalog, sh.declared.as_ref())?;
+                    m.record(catalog::read_record(&self.conn)?);
+                    Arc::new(m)
+                }
+                _ => return Err(e),
+            },
+        };
+        if route.is_some() {
             let world = humemdb_cypher::graph_schema::World {
                 mapping: &mapping,
                 catalog: &catalog::read_catalog(&self.conn)?,

@@ -298,9 +298,21 @@ pub enum Route {
 pub fn route(sql: &str) -> Option<Route> {
     let toks = lex(sql).ok()?;
     let w = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
-    let name = |i: usize| match toks.get(i) {
-        Some(T::Word(x) | T::Quoted(x)) => Some(x.clone()),
-        _ => None,
+    // a table name, with the schema `main`; any other schema is not a declared table's
+    let name = |i: usize| {
+        let i = match (toks.get(i), toks.get(i + 1)) {
+            (Some(T::Word(x) | T::Quoted(x)), Some(T::Sym('.')))
+                if x.eq_ignore_ascii_case("main") =>
+            {
+                i + 2
+            }
+            _ => i,
+        };
+        match (toks.get(i), toks.get(i + 1)) {
+            (_, Some(T::Sym('.'))) => None,
+            (Some(T::Word(x) | T::Quoted(x)), _) => Some(x.clone()),
+            _ => None,
+        }
     };
     if w(0, "create") && (w(1, "node") || w(1, "rel") || w(1, "relationship")) && w(2, "table") {
         return Some(Route::Create);
@@ -368,6 +380,20 @@ impl P {
                 Ok(x.clone())
             }
             _ => self.fail(what, form),
+        }
+    }
+
+    /// A table name, with the schema `main` that SQL lets it carry.
+    fn table(&mut self, what: &str, form: &str) -> Parsed<String> {
+        self.main_prefix();
+        self.name(what, form)
+    }
+
+    fn main_prefix(&mut self) {
+        if matches!(self.toks.get(self.at), Some(T::Word(x) | T::Quoted(x)) if x.eq_ignore_ascii_case("main"))
+            && matches!(self.toks.get(self.at + 1), Some(T::Sym('.')))
+        {
+            self.at += 2;
         }
     }
 
@@ -501,7 +527,7 @@ pub fn parse(sql: &str) -> Parsed<Command> {
         let form = if rel { REL_FORM } else { NODE_FORM };
         p.kw("table");
         let if_not_exists = p.if_not_exists();
-        let name = p.name("a table name", form)?;
+        let name = p.table("a table name", form)?;
         if !p.sym('(') {
             return p.fail("`(`", form);
         }
@@ -590,7 +616,7 @@ pub fn parse(sql: &str) -> Parsed<Command> {
     }
     if p.kw("alter") {
         p.kw("table");
-        let table = p.name("a table name", ALTER_FORM)?;
+        let table = p.table("a table name", ALTER_FORM)?;
         let cmd = if p.kw("add") {
             p.kw("column");
             let if_not_exists = p.if_not_exists();
@@ -643,7 +669,7 @@ pub fn parse(sql: &str) -> Parsed<Command> {
     if p.kw("drop") {
         p.kw("table");
         let if_exists = p.if_exists();
-        let name = p.name("a table name", "DROP TABLE person")?;
+        let name = p.table("a table name", "DROP TABLE person")?;
         p.end("DROP TABLE person")?;
         return Ok(Command::DropTable { name, if_exists });
     }
@@ -725,6 +751,9 @@ struct Model {
     alters: Vec<String>,
     /// A change that needs the table made again, which is done only when it holds no rows.
     remake: Option<String>,
+    /// The remake drops the key HumemDB made, which the foreign keys of the relationship tables
+    /// name; any other remake keeps every column a foreign key names.
+    rekey: bool,
 }
 
 struct MCol {
@@ -882,6 +911,7 @@ fn model_of(q: &str, w: &World, d: &Declared) -> Result<Model, Error> {
         open: d.by_constraint,
         alters: Vec::new(),
         remake: None,
+        rekey: false,
     })
 }
 
@@ -918,6 +948,7 @@ fn fresh_node(name: &str) -> Model {
         open: true,
         alters: Vec::new(),
         remake: None,
+        rekey: false,
     }
 }
 
@@ -986,6 +1017,25 @@ impl Model {
         }
     }
 
+    /// The column gets the default: SQLite keeps no default of a column it has, so the table is
+    /// made again.
+    fn set_default(&mut self, column: &str, default: &str) {
+        let same = self.col(column).is_some_and(|c| {
+            c.default
+                .as_deref()
+                .is_some_and(|d| d.trim() == default.trim())
+        });
+        if same {
+            return;
+        }
+        if let Some(c) = self.cols.iter_mut().find(|c| eq(&c.name, column)) {
+            c.default = Some(default.to_owned());
+        }
+        if self.exists {
+            self.remake = Some(format!("give {column} the default {default}"));
+        }
+    }
+
     /// The key becomes `key`: the table made again (or created so), without the key HumemDB made.
     fn set_key(&mut self, key: &[String]) {
         for k in key {
@@ -999,6 +1049,7 @@ impl Model {
         self.element.key = Some(key.to_vec());
         if was_made && self.exists {
             self.remake = Some(format!("make {} the key", key.join(", ")));
+            self.rekey = true;
         }
     }
 }
@@ -1021,7 +1072,8 @@ fn put(m: &Model, by_constraint: bool) -> Vec<Step> {
             lit(KIND),
             lit(entity),
             lit(&m.name),
-            lit(&m.name),
+            // not the table name alone: a stored property graph keys its row by its name
+            lit(&format!("{KIND} {}", m.name)),
             lit(&graph_ddl::element_text(&m.element)),
         )),
     ]
@@ -1053,10 +1105,11 @@ fn finish(q: &str, w: &World, m: Model) -> Result<Vec<Step>, Error> {
                 ),
             ));
         }
-        let referenced = w.declared.iter().filter(|d| !d.node).any(|d| {
-            d.text
-                .contains(&format!("REFERENCES {}", graph_ddl::ident(&m.name)))
-        });
+        let referenced = m.rekey
+            && w.declared.iter().filter(|d| !d.node).any(|d| {
+                d.text
+                    .contains(&format!("REFERENCES {}", graph_ddl::ident(&m.name)))
+            });
         if referenced {
             return Err(fail(
                 q,
@@ -1068,6 +1121,29 @@ fn finish(q: &str, w: &World, m: Model) -> Result<Vec<Step>, Error> {
                 ),
             ));
         }
+        // an index or trigger that the user made is not in the record, and the new table would
+        // not have it
+        let known = rows
+            .iter()
+            .map(|r| lit(&r.object))
+            .collect::<Vec<_>>()
+            .join(", ");
+        steps.push(check(format!(
+            "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM sqlite_schema \
+             WHERE tbl_name = {} AND type IN ('index', 'trigger') AND sql IS NOT NULL \
+             AND name NOT IN ({}) LIMIT 1",
+            lit(&format!(
+                "to {why} the table {} is made again, and an index or trigger of yours is on it \
+                 (SQLite would drop it): DROP it, make the change, and create it again",
+                m.name
+            )),
+            lit(&m.name),
+            if known.is_empty() {
+                "''".to_owned()
+            } else {
+                known
+            }
+        )));
         steps.push(check(format!(
             "SELECT 'HumemDB.Unsupported.{FEATURE}' AS code, {} AS message FROM {} LIMIT 1",
             lit(&format!(
@@ -1283,18 +1359,22 @@ fn alter(
     };
     let mut m = model_of(q, w, d)?;
     f(&mut m).map_err(|e| fail(q, e))?;
-    // a column that an index of the record covers is not dropped or renamed in place
+    // a column that an index of the record covers (a search index too: its virtual table names
+    // the column) is not dropped or renamed in place
     for r in recorded(w, &m.name) {
-        let covered: Vec<String> = serde_columns(&r.columns);
-        for c in &covered {
-            if !m.cols.iter().any(|x| &x.name == c) && r.object_type == "index" {
+        for c in serde_columns(&r.columns) {
+            if !m.cols.iter().any(|x| x.name == c) {
+                let fix = if r.object_type == "index" {
+                    format!(
+                        "run DROP CONSTRAINT {} (or DROP INDEX {}) first",
+                        r.name, r.name
+                    )
+                } else {
+                    format!("run DROP INDEX {} first", r.name)
+                };
                 return Err(fail(
                     q,
-                    format!(
-                        "the column {c} is covered by {}: run DROP CONSTRAINT {} (or DROP INDEX) \
-                         first",
-                        r.name, r.name
-                    ),
+                    format!("the column {c} is covered by {}: {fix}", r.name),
                 ));
             }
         }
@@ -1488,6 +1568,9 @@ fn create_node(
                 None => m.add_column(c),
                 Some(real) => {
                     retype(&mut m, &real, c.ty).map_err(|e| fail(q, e))?;
+                    if let Some(d) = &c.default {
+                        m.set_default(&real, d);
+                    }
                     if c.not_null {
                         m.set_not_null(&real);
                     }
@@ -1564,6 +1647,17 @@ fn create_rel(
     if name_free(q, w, name, false, if_not_exists)? {
         return Ok(program(Vec::new()));
     }
+    // a table of the user's that its keys map by themselves is an end too: the declarations
+    // reload on top of that mapping, and its key is a primary key. A table that a stored
+    // `CREATE PROPERTY GRAPH` maps in another way is not.
+    let base = Mapping::infer(w.catalog).ok().map(|i| i.mapping);
+    let inferred = |n: &crate::mapping::NodeSource| {
+        base.as_ref().is_some_and(|b| {
+            b.nodes
+                .iter()
+                .any(|x| x.table == n.table && x.key == n.key && x.labels == n.labels)
+        })
+    };
     let end = |label: &str| -> Result<&crate::mapping::NodeSource, Error> {
         let found: Vec<_> = w
             .mapping
@@ -1572,7 +1666,19 @@ fn create_rel(
             .filter(|n| n.labels.iter().any(|l| eq(l, label)))
             .collect();
         match found.as_slice() {
-            [one] => Ok(one),
+            // a table that this module declared has a key that a foreign key may name, and the
+            // declarations reload without the stored property graph; another table has neither
+            [one] if declared_of(w, &one.table).is_some_and(|d| d.node) || inferred(one) => Ok(one),
+            [one] => Err(fail(
+                q,
+                format!(
+                    "the label {label} maps the table {}, which CREATE NODE TABLE did not \
+                     declare and its keys do not map by themselves, and a relationship table \
+                     ends at declared node tables or at tables mapped by their keys: declare \
+                     the node table with CREATE NODE TABLE",
+                    one.table
+                ),
+            )),
             [] => Err(fail(
                 q,
                 format!(
@@ -1626,6 +1732,7 @@ fn create_rel(
         open: false,
         alters: Vec::new(),
         remake: None,
+        rekey: false,
     };
     let mut ends = Vec::new();
     for (node, prefix) in [(a, "src"), (b, "dst")] {
@@ -1853,6 +1960,10 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
             } else if m.made_key() && m.open {
                 m.set_key(&real);
             } else {
+                // a node key holds no NULL: the columns are NOT NULL as well as unique
+                for r in &real {
+                    m.set_not_null(r);
+                }
                 unique = Some(real.clone());
             }
         }
@@ -1880,6 +1991,15 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
         ));
     }
     Ok(program(steps))
+}
+
+fn not_null(w: &World, node: &crate::mapping::NodeSource, column: &str) -> bool {
+    w.mapping
+        .tables
+        .get(&node.table)
+        .and_then(|f| f.columns.iter().find(|c| c.name == column))
+        .is_some_and(|c| c.not_null)
+        || node.key.iter().any(|k| k == column)
 }
 
 /// A constraint on a label whose table the user made (inference or `CREATE PROPERTY GRAPH`).
@@ -1918,6 +2038,20 @@ fn user_node_constraint(
             if s.kind == SchemaKind::Key && node.key == columns {
                 return Ok(program(Vec::new()));
             }
+            if s.kind == SchemaKind::Key
+                && let Some(c) = columns.iter().find(|c| !not_null(w, node, c))
+            {
+                return Err(fail(
+                    q,
+                    format!(
+                        "{label}.{c} may hold NULL, and a node key holds none, and SQLite cannot \
+                         add NOT NULL to a column: the table {} is yours, so make a table with \
+                         the column NOT NULL, copy the rows with INSERT ... SELECT, and drop this \
+                         one (or use IS UNIQUE, which allows NULL)",
+                        node.table
+                    ),
+                ));
+            }
             Ok(program(schema::unique_steps(
                 s.name.as_ref().map(|n| n.text.as_str()),
                 label,
@@ -1948,14 +2082,7 @@ fn user_node_constraint(
             ))
         }
         SchemaKind::NotNull => {
-            let not_null = w
-                .mapping
-                .tables
-                .get(&node.table)
-                .and_then(|f| f.columns.iter().find(|c| c.name == columns[0]))
-                .is_some_and(|c| c.not_null)
-                || node.key.contains(&columns[0]);
-            if not_null {
+            if not_null(w, node, &columns[0]) {
                 return Ok(program(Vec::new()));
             }
             Err(fail(

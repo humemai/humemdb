@@ -36,12 +36,22 @@ pub struct Traversal {
 }
 
 impl Traversal {
-    /// The name of the index in SQLite and in the record.
+    /// The name of the index in SQLite and in the record: the names that read well, and a hash of
+    /// the table and the columns (FNV-1a over the parts and a separator), so that `a_b(c)` and
+    /// `a(b_c)` never share a name.
     pub fn name(&self) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for part in std::iter::once(&self.table).chain(&self.columns) {
+            for byte in part.to_ascii_lowercase().bytes().chain([0u8]) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
         format!(
-            "humemdb_traversal_{}_{}",
+            "humemdb_traversal_{}_{}_{:08x}",
             self.table,
-            self.columns.join("_")
+            self.columns.join("_"),
+            hash & 0xffff_ffff
         )
     }
 
@@ -49,7 +59,7 @@ impl Traversal {
     pub fn create_sql(&self) -> String {
         let columns: Vec<String> = self.columns.iter().map(|c| quote(c)).collect();
         format!(
-            "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+            "CREATE INDEX IF NOT EXISTS main.{} ON {} ({})",
             quote(&self.name()),
             quote(&self.table),
             columns.join(", ")
@@ -65,7 +75,7 @@ impl Traversal {
         format!(
             "INSERT OR IGNORE INTO {} (name, kind, entity, tbl, columns, similarity, dimensions, \
              tokenizer, type, object, sql) SELECT {}, {}, {}, {}, {}, NULL, NULL, NULL, 'index', \
-             {}, {} WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = {})",
+             {}, {} WHERE NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = {} COLLATE NOCASE)",
             crate::mapping::RECORD_TABLE,
             lit(&name),
             lit(RECORD_KIND),
@@ -89,18 +99,34 @@ pub struct UnkeyedKey {
 }
 
 impl UnkeyedKey {
-    /// The Cypher statement that makes the key unique.
+    /// The Cypher statement that makes the key unique, with every name written as the parser
+    /// reads it (a name that is not a plain identifier goes in backticks).
     pub fn constraint(&self) -> String {
-        let on: Vec<String> = self.properties.iter().map(|p| format!("n.{p}")).collect();
+        let ident = |s: &str| {
+            let plain = s
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if plain {
+                s.to_owned()
+            } else {
+                format!("`{}`", s.replace('`', "``"))
+            }
+        };
+        let on: Vec<String> = self
+            .properties
+            .iter()
+            .map(|p| format!("n.{}", ident(p)))
+            .collect();
         let on = match on.as_slice() {
             [one] => one.clone(),
             more => format!("({})", more.join(", ")),
         };
         format!(
-            "CREATE CONSTRAINT {}_{} IF NOT EXISTS FOR (n:{}) REQUIRE {on} IS UNIQUE",
-            self.label,
-            self.properties.join("_"),
-            self.label
+            "CREATE CONSTRAINT {} IF NOT EXISTS FOR (n:{}) REQUIRE {on} IS UNIQUE",
+            ident(&format!("{}_{}", self.label, self.properties.join("_"))),
+            ident(&self.label)
         )
     }
 }
@@ -419,5 +445,18 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("conn.property_graph()"));
+    }
+
+    #[test]
+    fn the_suggested_constraint_quotes_names_that_are_not_identifiers() {
+        let key = UnkeyedKey {
+            table: "city data".into(),
+            label: "city data".into(),
+            properties: vec!["postal code".into()],
+        };
+        assert_eq!(
+            key.constraint(),
+            "CREATE CONSTRAINT `city data_postal code` IF NOT EXISTS FOR (n:`city data`) REQUIRE n.`postal code` IS UNIQUE"
+        );
     }
 }

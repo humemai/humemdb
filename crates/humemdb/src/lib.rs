@@ -1981,6 +1981,18 @@ impl Connection {
                 .execute_batch("BEGIN IMMEDIATE")
                 .map_err(|e| self.sql_error(e))?;
         }
+        // inside a caller's transaction a failed step must leave nothing of the statement (the
+        // graph row, its record) pending in it, so the statement is a savepoint of its own
+        let savepoint = |text: &str| {
+            // HumemDB's own savepoint, prepared outside the caller's SQL
+            let was = self.seen.caller_in_block.swap(false, Ordering::Relaxed);
+            let out = self.conn.execute_batch(text).map_err(|e| self.sql_error(e));
+            self.seen.caller_in_block.store(was, Ordering::Relaxed);
+            out
+        };
+        if !own {
+            savepoint("SAVEPOINT humemdb_graph")?;
+        }
         let out = self.store_graph(sh, sql, stmt);
         if own {
             let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
@@ -1988,7 +2000,14 @@ impl Connection {
             out?;
             return ended;
         }
-        out
+        let end = if out.is_ok() {
+            "RELEASE humemdb_graph"
+        } else {
+            "ROLLBACK TO humemdb_graph; RELEASE humemdb_graph"
+        };
+        let ended = savepoint(end);
+        out?;
+        ended
     }
 
     fn store_graph(&self, sh: &Shared, sql: &str, stmt: graph_ddl::Statement) -> Result<()> {
@@ -2311,7 +2330,12 @@ impl Connection {
             .flatten();
         let mut told = lock(&sh.traversal);
         match text {
-            None => told.told = None,
+            None => {
+                // nothing is lacking now: what waited to be told is stale too
+                told.told = None;
+                told.pending = None;
+                sh.traversal_pending.store(false, Ordering::Relaxed);
+            }
             Some(t) if told.told.as_ref() != Some(&t) => {
                 told.told = Some(t.clone());
                 told.pending = Some(t);
@@ -2544,6 +2568,9 @@ impl Connection {
             .map(|(n, v)| ((*n).to_owned(), value_type(v)))
             .collect();
         let program = self.compile(sh, query, &types, version, false)?;
+        // the warning of the mapping just read is part of what the statement would say; the one
+        // that waits for a statement to carry it stays
+        let traversal = lock(&sh.traversal).told.clone();
         let names = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             for b in binds {
@@ -2563,6 +2590,7 @@ impl Connection {
             out
         };
         let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
+        notices.extend(traversal);
         let mut steps = Vec::new();
         for step in &program.steps {
             let mut out = ExplainStep::default();

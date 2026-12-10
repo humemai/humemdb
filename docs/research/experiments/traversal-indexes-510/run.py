@@ -46,8 +46,24 @@ class Conn:
         self._seen.extend(result.notices)
         return result
 
+    def transaction(self, *args, **kwargs):
+        return Block(self._conn.transaction(*args, **kwargs), self._seen)
+
     def __getattr__(self, name):
         return getattr(self._conn, name)
+
+
+class Block:
+    """`with conn.transaction() as tx:` hands the script a recording `tx`."""
+
+    def __init__(self, block, seen):
+        self._block, self._seen = block, seen
+
+    def __enter__(self):
+        return Conn(self._block.__enter__(), self._seen)
+
+    def __exit__(self, *exc):
+        return self._block.__exit__(*exc)
 
 
 class Module:

@@ -275,7 +275,7 @@ pub(crate) fn read_indexes(db: &Connection, catalog: &Catalog) -> Result<Vec<Ind
             });
         }
         let mut st = db.prepare(
-            "SELECT il.name, il.\"unique\", ix.name FROM pragma_index_list(?1, 'main') AS il, \
+            "SELECT il.name, il.\"unique\", ix.name, ix.coll FROM pragma_index_list(?1, 'main') AS il, \
              pragma_index_xinfo(il.name, 'main') AS ix WHERE il.partial = 0 AND ix.key \
              ORDER BY il.seq, ix.seqno",
         )?;
@@ -283,8 +283,8 @@ pub(crate) fn read_indexes(db: &Connection, catalog: &Catalog) -> Result<Vec<Ind
         let mut last: Option<String> = None;
         let mut broken = false;
         while let Some(r) = rows.next()? {
-            let (index, unique, column): (String, bool, Option<String>) =
-                (r.get(0)?, r.get(1)?, r.get(2)?);
+            let (index, unique, column, coll): (String, bool, Option<String>, Option<String>) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
             if last.as_deref() != Some(index.as_str()) {
                 out.push(IndexInfo {
                     table: t.name.clone(),
@@ -294,10 +294,23 @@ pub(crate) fn read_indexes(db: &Connection, catalog: &Catalog) -> Result<Vec<Ind
                 last = Some(index);
                 broken = false;
             }
+            // a lookup by the column compares it by the column's own collation: an index that
+            // orders it by another serves no such lookup
+            let compatible = |c: &str| {
+                let own = collation(db, &t.name, c).unwrap_or_else(|| "BINARY".to_owned());
+                coll.as_deref()
+                    .unwrap_or("BINARY")
+                    .eq_ignore_ascii_case(&own)
+            };
+            let last_index = out.last_mut().expect("pushed above");
             match column {
-                Some(c) if !broken => out.last_mut().expect("pushed above").columns.push(c),
-                // an index on an expression serves no lookup by a column that follows it
-                _ => broken = true,
+                Some(c) if !broken && compatible(&c) => last_index.columns.push(c),
+                // an index on an expression or another collation serves no lookup by a column
+                // that follows it, and the columns before it are no longer a unique key
+                _ => {
+                    broken = true;
+                    last_index.unique = false;
+                }
             }
         }
     }
@@ -343,7 +356,7 @@ pub(crate) fn traversal_drop(db: &Connection) -> Result<()> {
         .collect();
     for index in made {
         db.execute_batch(&format!(
-            "DROP INDEX IF EXISTS \"{}\"",
+            "DROP INDEX IF EXISTS main.\"{}\"",
             index.replace('"', "\"\"")
         ))?;
     }

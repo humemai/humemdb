@@ -248,7 +248,7 @@ pub fn hold<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
     let same = host.rows(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'table' AND name = {0} AND sql = {1}) \
-             AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE tbl_name = {0} AND type <> 'table')",
+             AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE tbl_name = {0} COLLATE NOCASE AND type <> 'table')",
             text(HELD),
             text(&format!("CREATE TABLE {} ({columns})", quote(HELD)))
         ),

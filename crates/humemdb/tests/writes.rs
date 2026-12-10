@@ -560,6 +560,24 @@ fn the_held_table_is_kept_between_calls_and_made_again_when_it_has_to_be() {
         held(&db, "SELECT count(*) FROM temp.humemdb_held"),
         vec![vec![Value::from(0)]]
     );
+    // SQLite keeps the name as the caller spelled it in `ON`: an upper-case one is found too
+    db.execute_batch(
+        "CREATE TEMP TRIGGER keep_rows BEFORE DELETE ON HUMEMDB_HELD BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    db.cypher("CREATE (:note {body: 'after upper-case trigger'})", &[])
+        .unwrap();
+    assert_eq!(
+        held(
+            &db,
+            "SELECT count(*) FROM temp.sqlite_schema WHERE type = 'trigger'"
+        ),
+        vec![vec![Value::from(0)]]
+    );
+    assert_eq!(
+        held(&db, "SELECT count(*) FROM temp.humemdb_held"),
+        vec![vec![Value::from(0)]]
+    );
 }
 
 #[test]

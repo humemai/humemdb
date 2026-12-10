@@ -2971,10 +2971,7 @@ fn bind_refs<'g>(
         if let Some(blob) = b.vector.and_then(|d| value::vector_blob(&v, d)) {
             return ToSqlOutput::Owned(S::Blob(blob));
         }
-        match given
-            .get(&b.parameter)
-            .unwrap_or(std::borrow::Cow::Borrowed(&Value::Null))
-        {
+        match v {
             std::borrow::Cow::Borrowed(v) if !b.json => match v {
                 Value::Null => ToSqlOutput::Borrowed(ValueRef::Null),
                 Value::Boolean(x) => ToSqlOutput::Owned(S::Integer(i64::from(*x))),

@@ -111,15 +111,16 @@ fn query_relationships_k10() {
 
 /// Cost of the endpoint check when the referenced key column of the vertex table has no index.
 /// HUMEMDB_EST_VERTICES sets the vertex count (default 100000), HUMEMDB_EST_ROWS the edge count
-/// (default 10000), HUMEMDB_EST_KEY_INDEX=1 puts a unique index on the key column.
+/// (default 10000), HUMEMDB_EST_KEY_INDEX=1 puts a unique index on the key column,
+/// HUMEMDB_EST_DIR sets the folder of the database file (default: the temp dir).
 #[test]
 #[ignore = "sizing, not a check"]
 fn query_relationships_key_index() {
     let v: usize = std::env::var("HUMEMDB_EST_VERTICES").map_or(100_000, |x| x.parse().unwrap());
     let n: usize = std::env::var("HUMEMDB_EST_ROWS").map_or(10_000, |x| x.parse().unwrap());
     let indexed = std::env::var("HUMEMDB_EST_KEY_INDEX").is_ok_and(|x| x == "1");
-    let base = std::env::var("HUMEMDB_EST_DIR").expect("HUMEMDB_EST_DIR");
-    let dir = std::path::PathBuf::from(base).join(format!("keyidx-{}", std::process::id()));
+    let base = std::env::var_os("HUMEMDB_EST_DIR").map_or_else(std::env::temp_dir, Into::into);
+    let dir = base.join(format!("keyidx-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("est.db");
     let mut rng = Rng(777);

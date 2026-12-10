@@ -1916,10 +1916,27 @@ impl Connection {
         }
     }
 
+    /// Whether a SQL entry point hands the statement to the graph schema (#511): `CREATE NODE
+    /// TABLE` and `CREATE REL TABLE`, which SQLite does not know, and `ALTER TABLE` or `DROP
+    /// TABLE` of a table that they declared.
+    fn is_graph_schema(&self, sql: &str) -> bool {
+        use humemdb_cypher::graph_schema::Route;
+        match humemdb_cypher::graph_schema::route(sql) {
+            Some(Route::Create) => true,
+            Some(Route::OnTable(table)) => catalog::read_declared(&self.conn)
+                .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table))),
+            _ => false,
+        }
+    }
+
     /// [`Connection::execute`], or the property graph statement that `sql` is.
     fn execute_with(&self, sh: &Shared, sql: &str, params: &[Value]) -> Result<usize> {
         if sql_kind(sql) == Kind::Other && graph_ddl::is_graph_statement(sql) {
             self.property_graph(sh, sql)?;
+            return Ok(0);
+        }
+        if self.is_graph_schema(sql) {
+            self.cypher(sh, sql, &[], false, None)?;
             return Ok(0);
         }
         self.execute(sql, params)
@@ -1932,6 +1949,9 @@ impl Connection {
             self.property_graph(sh, sql)?;
             return Ok(Rows::with_columns(Arc::from(Vec::new())));
         }
+        if kind == Kind::Other && self.is_graph_schema(sql) {
+            return self.cypher(sh, sql, &[], false, None)?.rows();
+        }
         self.query_as(sql, kind, params)
     }
 
@@ -1940,7 +1960,10 @@ impl Connection {
     /// of several statements always does.
     fn execute_batch_with(&self, sh: &Shared, sql: &str) -> Result<()> {
         let parts = statements_of(sql);
-        if !parts.iter().any(|p| graph_ddl::is_graph_statement(p)) {
+        if !parts
+            .iter()
+            .any(|p| graph_ddl::is_graph_statement(p) || self.is_graph_schema(p))
+        {
             return self.execute_batch(sql);
         }
         let own = self.conn.is_autocommit();
@@ -1953,6 +1976,8 @@ impl Connection {
             for part in &parts {
                 if graph_ddl::is_graph_statement(part) {
                     self.property_graph(sh, part)?;
+                } else if self.is_graph_schema(part) {
+                    self.cypher(sh, part, &[], false, None)?;
                 } else {
                     self.execute_batch(part)?;
                 }
@@ -2045,7 +2070,11 @@ impl Connection {
                 // checked against the tables before anything is stored: the graph on top of the
                 // mapping without the stored one
                 let tables = catalog::read_catalog(&self.conn)?;
-                let base = catalog::base_mapping(&tables, sh.declared.as_ref())?;
+                let base = catalog::with_declared(
+                    &catalog::read_declared(&self.conn)?,
+                    &tables,
+                    catalog::base_mapping(&tables, sh.declared.as_ref())?,
+                )?;
                 let resolved = graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
                 self.conn
                     .execute_batch(mapping::RECORD_DDL)
@@ -2086,6 +2115,24 @@ impl Connection {
                     .execute(catalog::GRAPH_DELETE, [])
                     .map_err(sqlite)?;
                 catalog::traversal_drop(&self.conn)?;
+                // the traversal indexes of the declared tables (#511) belong to them, not to the graph
+                let tables = catalog::read_catalog(&self.conn)?;
+                let own = catalog::mapping(&self.conn, sh.declared.as_ref())?;
+                let declared = catalog::read_declared(&self.conn)?;
+                for index in catalog::traversal_gap(&self.conn, &tables, &own)?.missing {
+                    if declared
+                        .iter()
+                        .any(|d| d.table.eq_ignore_ascii_case(&index.table))
+                    {
+                        self.conn
+                            .execute_batch(&format!(
+                                "{}; {}",
+                                index.record_sql(),
+                                index.create_sql()
+                            ))
+                            .map_err(sqlite)?;
+                    }
+                }
             }
         }
         // a program is compiled against a mapping version, which is SQLite's schema version:
@@ -2738,6 +2785,16 @@ impl Connection {
             self.note_traversal(sh, &m);
             m
         };
+        if humemdb_cypher::graph_schema::route(query).is_some() {
+            let world = humemdb_cypher::graph_schema::World {
+                mapping: &mapping,
+                catalog: &catalog::read_catalog(&self.conn)?,
+                declared: &catalog::read_declared(&self.conn)?,
+            };
+            if let Some(program) = humemdb_cypher::graph_schema::compile(query, &world)? {
+                return Ok(program);
+            }
+        }
         Ok(humemdb_cypher::compile_with_types(
             query,
             &mapping,

@@ -139,6 +139,10 @@ fn recorded() -> BTreeMap<(String, String), String> {
         .collect()
 }
 
+/// Cases that a database answers where the compiler alone refuses, since the graph schema makes
+/// the node table of a constraint (#511).
+const GRAPH_SCHEMA_CASES: &[&str] = &["llama-index.__init__.93"];
+
 fn same_outcomes_as_the_compiler(name: &str) -> usize {
     let suite = Suite::load(name).unwrap();
     let want = recorded();
@@ -159,6 +163,11 @@ fn same_outcomes_as_the_compiler(name: &str) -> usize {
         }
         let (outcome, detail) = judge(&expected, &got, case.ordered);
         let recorded = &want[&(name.to_owned(), case.id.clone())];
+        // a constraint on a label with no table: the compiler alone cannot see the tables and
+        // refuses, and a database creates the node table (#511)
+        if GRAPH_SCHEMA_CASES.contains(&case.id.as_str()) {
+            continue;
+        }
         if outcome.name() != recorded {
             differ.push(format!(
                 "{}: {} ({detail}), the compiler's runner: {recorded}",

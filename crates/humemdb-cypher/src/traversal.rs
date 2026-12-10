@@ -7,9 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::mapping::{
-    Mapping, NodeSource, RelationshipOrigin, RelationshipSource, ValueType, json_strings,
-};
+use crate::mapping::{Mapping, RelationshipOrigin, RelationshipSource, json_strings};
 use crate::render::quote;
 
 /// The kind that the record ([`crate::mapping::RECORD_TABLE`]) gives HumemDB's own traversal
@@ -237,73 +235,6 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
         }
     }
     out
-}
-
-/// The SQL that makes a table of relationships of `rel_type` from the rows of `start` to the
-/// rows of `end`, with the index of its second end: the key of the table leads with the first, so
-/// a traversal runs by an index both ways. A refusal hands it out (#510).
-pub fn relationship_table(rel_type: &str, start: &NodeSource, end: &NodeSource) -> String {
-    let end_of = |node: &NodeSource, prefix: &str| -> (Vec<String>, Vec<String>) {
-        let mut own = Vec::new();
-        for column in &node.key {
-            let sql_type = match node
-                .properties
-                .iter()
-                .find(|p| same(&p.column, column))
-                .map(|p| p.value_type)
-            {
-                Some(ValueType::Integer) => " INTEGER",
-                Some(ValueType::String) => " TEXT",
-                _ => "",
-            };
-            let name = if node.key.len() == 1 {
-                prefix.to_owned()
-            } else {
-                format!("{prefix}_{column}")
-            };
-            own.push(format!("{}{sql_type}", quote(&name)));
-        }
-        let names = (0..node.key.len())
-            .map(|i| {
-                if node.key.len() == 1 {
-                    prefix.to_owned()
-                } else {
-                    format!("{prefix}_{}", node.key[i])
-                }
-            })
-            .collect();
-        (own, names)
-    };
-    let (src_defs, src_names) = end_of(start, "src");
-    let (dst_defs, dst_names) = end_of(end, "dst");
-    let list = |names: &[String]| {
-        names
-            .iter()
-            .map(|n| quote(n))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let reference = |node: &NodeSource| format!("{} ({})", quote(&node.table), list(&node.key));
-    let table = Traversal {
-        table: rel_type.to_owned(),
-        columns: dst_names.clone(),
-        rel_types: Vec::new(),
-    };
-    format!(
-        "CREATE TABLE {t} ({}, {}, FOREIGN KEY ({}) REFERENCES {}, FOREIGN KEY ({}) REFERENCES {}, \
-         PRIMARY KEY ({}, {})); CREATE INDEX {} ON {t} ({})",
-        src_defs.join(", "),
-        dst_defs.join(", "),
-        list(&src_names),
-        reference(start),
-        list(&dst_names),
-        reference(end),
-        list(&src_names),
-        list(&dst_names),
-        quote(&format!("{rel_type}_{}", dst_names.join("_"))),
-        list(&table.columns),
-        t = quote(rel_type),
-    )
 }
 
 /// The one notice of an inferred mapping, or `None` when nothing is lacking: which traversal

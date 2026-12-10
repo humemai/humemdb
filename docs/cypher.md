@@ -444,7 +444,7 @@ Neo.ClientError.Statement.ParameterMissing: expected parameter $id
 
 ## Indexes and constraints
 
-`CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An index that you created in SQL is yours: drop it in SQL.
+`CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. The other constraints of Neo4j on a node label (`IS NODE KEY`, `IS NOT NULL`, `IS :: TYPE`) declare the graph schema: on a label that no table carries they make its node table, see [Declaring a graph in graph terms](mapping.md#declaring-a-graph-in-graph-terms), and a uniqueness constraint takes no `IF NOT EXISTS` there. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An index that you created in SQL is yours: drop it in SQL.
 
 The indexes of a traversal are another matter: `CREATE PROPERTY GRAPH` makes them from the mapping, and `DROP INDEX` can drop one by its name (`humemdb_traversal_<table>_<columns>`), see [Indexes for traversals](mapping.md#indexes-for-traversals).
 

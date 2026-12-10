@@ -1,0 +1,69 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "form": "constraints_only",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.observed_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)",
+    "CREATE CONSTRAINT FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.observed_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "score": {
+    "typed": 3,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   },
+   "refused": {
+    "statement": "CREATE CONSTRAINT FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT",
+    "message": "not supported yet (schema.graph.table): the relationship type MENTIONS has no property confidence of the type DOUBLE: nothing is changed. Add it with ALTER TABLE MENTIONS ADD confidence DOUBLE",
+    "class": "property not declared, ALTER TABLE named",
+    "followed": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "ALTER TABLE MENTIONS ADD confidence DOUBLE",
+    "CREATE CONSTRAINT FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT"
+   ],
+   "accepted": [
+    "ALTER TABLE MENTIONS ADD confidence DOUBLE",
+    "CREATE CONSTRAINT FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT"
+   ],
+   "score": {
+    "typed": 4,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   }
+  }
+ ],
+ "full": false,
+ "full_round": null
+}

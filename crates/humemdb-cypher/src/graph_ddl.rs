@@ -700,7 +700,7 @@ fn value_type(words: &str) -> Option<ValueType> {
     })
 }
 
-fn type_name(t: ValueType) -> Option<&'static str> {
+pub(crate) fn type_name(t: ValueType) -> Option<&'static str> {
     Some(match t {
         ValueType::Integer => "INTEGER",
         ValueType::Float => "DOUBLE",
@@ -714,6 +714,66 @@ fn type_name(t: ValueType) -> Option<&'static str> {
         ValueType::Point => "POINT",
         ValueType::Any => return None,
     })
+}
+
+/// Parse the elements of the tables that `CREATE NODE TABLE` and `CREATE REL TABLE` declared
+/// (#511), kept as `VERTEX TABLES (...) EDGE TABLES (...)` without the statement around them (an
+/// edge may end at a table that inference maps, so the vertex list may be missing).
+pub fn parse_declared(text: &str) -> Result<GraphDef, String> {
+    let toks = tokens(text)?;
+    let mut p = Parser { toks, at: 0 };
+    let mut def = GraphDef {
+        name: "declared".into(),
+        vertex_tables: Vec::new(),
+        edge_tables: Vec::new(),
+    };
+    if p.kw("vertex") {
+        p.expect_kw("tables")?;
+        def.vertex_tables = p.elements(false)?;
+    }
+    if p.kw("edge") {
+        p.expect_kw("tables")?;
+        def.edge_tables = p.elements(true)?;
+    }
+    p.end()?;
+    Ok(def)
+}
+
+/// One element written as [`parse_declared`] reads it.
+pub fn element_text(el: &Element) -> String {
+    let mut out = ident(&el.table);
+    if let Some(key) = &el.key {
+        out.push_str(&format!(" KEY ({})", list(key)));
+    }
+    for (word, end) in [("SOURCE", &el.source), ("DESTINATION", &el.destination)] {
+        if let Some(e) = end {
+            out.push_str(&format!(" {word}"));
+            if let Some(k) = &e.key {
+                out.push_str(&format!(" KEY ({}) REFERENCES", list(k)));
+            }
+            out.push_str(&format!(" {}", ident(&e.element)));
+            if let Some(r) = &e.referenced {
+                out.push_str(&format!(" ({})", list(r)));
+            }
+        }
+    }
+    match el.labels.first().and_then(|l| l.properties.as_ref()) {
+        Some(PropertyList::Columns(items)) if items.is_empty() => out.push_str(" NO PROPERTIES"),
+        Some(PropertyList::Columns(items)) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|p| match p.cast.and_then(type_name) {
+                    Some(t) => format!("CAST({} AS {t}) AS {}", ident(&p.column), ident(&p.name)),
+                    None if p.name == p.column => ident(&p.column),
+                    None => format!("{} AS {}", ident(&p.column), ident(&p.name)),
+                })
+                .collect();
+            out.push_str(&format!(" PROPERTIES ({})", items.join(", ")));
+        }
+        Some(PropertyList::None) => out.push_str(" NO PROPERTIES"),
+        _ => {}
+    }
+    out
 }
 
 /// Parse one statement. The error names what is wrong and the fix.
@@ -1140,7 +1200,7 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
 
 // ---- render ----------------------------------------------------------------------------------
 
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     let plain = !name.is_empty()
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !name.chars().next().is_some_and(|c| c.is_ascii_digit())

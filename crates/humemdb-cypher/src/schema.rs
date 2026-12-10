@@ -219,6 +219,51 @@ impl Entry<'_> {
     }
 }
 
+/// The steps of a uniqueness constraint on `columns` of `table`, for a label, as `CREATE
+/// CONSTRAINT ... REQUIRE n.p IS UNIQUE` makes it: the check, the record, the unique index.
+/// The graph schema (#511) uses it for a key or a uniqueness constraint on a table it made.
+pub(crate) fn unique_steps(
+    given: Option<&str>,
+    label: &str,
+    table: &str,
+    columns: &[String],
+    mapping: &Mapping,
+) -> Vec<Step> {
+    let name = given.map_or_else(
+        || format!("humemdb_{table}_{}_unique", columns.join("_")),
+        str::to_owned,
+    );
+    let cols: Vec<String> = columns
+        .iter()
+        .map(|c| match mapping.collation(table, c) {
+            Collation::Binary => quote(c),
+            _ => format!("{} COLLATE BINARY", quote(c)),
+        })
+        .collect();
+    let sql = format!(
+        "CREATE UNIQUE INDEX IF NOT EXISTS {} ON {} ({})",
+        quote(&name),
+        quote(table),
+        cols.join(", ")
+    );
+    let entry = Entry {
+        name: &name,
+        kind: "UNIQUENESS",
+        entity: label,
+        table,
+        columns,
+        similarity: None,
+        dimensions: None,
+        tokenizer: None,
+    };
+    vec![
+        check(index_check(table, columns)),
+        exec(RECORD_DDL.to_owned()),
+        entry.insert("index", &name, &sql, true),
+        exec(sql),
+    ]
+}
+
 pub(crate) fn compile(
     query: &str,
     s: &Schema,
@@ -226,7 +271,34 @@ pub(crate) fn compile(
     dialect: Dialect,
 ) -> Result<Program, Error> {
     let Dialect::Sqlite = dialect;
+    let creates = matches!(
+        s.kind,
+        SchemaKind::Index | SchemaKind::Unique | SchemaKind::FullText | SchemaKind::Vector
+    );
+    if creates && !s.if_not_exists {
+        let row = match s.kind {
+            SchemaKind::Unique => "schema.constraint.unique",
+            SchemaKind::Index => "schema.index.create",
+            _ => SEARCH_ROW,
+        };
+        return Err(refuse(
+            query,
+            row,
+            s.span,
+            "add IF NOT EXISTS: without it Neo4j's error depends on what exists already, which \
+             compile() cannot see",
+        ));
+    }
     let steps = match s.kind {
+        SchemaKind::Key | SchemaKind::NotNull | SchemaKind::Type => {
+            return Err(refuse(
+                query,
+                "schema.constraint.unique",
+                s.span,
+                "a key, NOT NULL, or type constraint declares the graph schema: run it on a \
+                 connection (compile alone cannot see the tables)",
+            ));
+        }
         SchemaKind::DropIndex { if_exists } => drop(s, mapping, false, if_exists),
         SchemaKind::DropConstraint { if_exists } => drop(s, mapping, true, if_exists),
         SchemaKind::FullText | SchemaKind::Vector => search(query, s, mapping)?,

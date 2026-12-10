@@ -1,0 +1,39 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "shop",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id))",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS UNIQUE",
+    "CREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku))",
+    "CREATE NODE TABLE `Order`(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number))",
+    "CREATE REL TABLE PLACED(FROM Customer TO `Order`)",
+    "CREATE REL TABLE CONTAINS(FROM `Order` TO Product, quantity INT64)"
+   ],
+   "accepted": [
+    "CREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id))",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS UNIQUE",
+    "CREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku))",
+    "CREATE NODE TABLE `Order`(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number))",
+    "CREATE REL TABLE PLACED(FROM Customer TO `Order`)",
+    "CREATE REL TABLE CONTAINS(FROM `Order` TO Product, quantity INT64)"
+   ],
+   "score": {
+    "typed": 9,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0,
+ "form": "page"
+}

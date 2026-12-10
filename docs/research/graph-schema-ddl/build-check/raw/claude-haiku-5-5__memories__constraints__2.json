@@ -1,0 +1,41 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "form": "constraints",
+ "sample": 2,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.observed_at IS :: LOCAL DATETIME",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.observed_at IS :: LOCAL DATETIME",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "score": {
+    "typed": 4,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   }
+  }
+ ],
+ "full": false,
+ "full_round": null
+}

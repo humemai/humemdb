@@ -1,0 +1,45 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "projects",
+ "form": "constraints_only",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.full_name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.active IS :: BOOLEAN",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE)",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.full_name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.active IS :: BOOLEAN",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE)",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)"
+   ],
+   "score": {
+    "typed": 4,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   }
+  }
+ ],
+ "full": false,
+ "full_round": null
+}

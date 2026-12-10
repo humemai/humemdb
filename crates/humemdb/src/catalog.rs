@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use humemdb_cypher::graph_ddl;
+use humemdb_cypher::graph_schema::{self, Declared};
 use humemdb_cypher::mapping::{
     Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
     RelationshipOrigin, Table,
@@ -136,7 +137,7 @@ fn is_vec1(sql: &str) -> bool {
 /// not part of it.
 pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
     let mut rows = read_record_rows(db)?;
-    rows.retain(|r| r.kind != "PROPERTY GRAPH");
+    rows.retain(|r| r.kind != "PROPERTY GRAPH" && r.kind != graph_schema::KIND);
     Ok(rows)
 }
 
@@ -211,6 +212,58 @@ pub(crate) fn read_graphs(db: &Connection) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
+/// The tables that `CREATE NODE TABLE`, `CREATE REL TABLE` and the constraints declared (#511),
+/// nodes first, in the order they were made.
+pub(crate) fn read_declared(db: &Connection) -> Result<Vec<Declared>> {
+    let mut out: Vec<Declared> = read_record_rows(db)?
+        .into_iter()
+        .filter(|r| r.kind == graph_schema::KIND)
+        .map(|r| Declared {
+            node: r.entity.starts_with("NODE"),
+            by_constraint: r.entity == "NODE BY CONSTRAINT",
+            table: r.table,
+            text: r.sql,
+        })
+        .collect();
+    out.sort_by_key(|d| !d.node);
+    Ok(out)
+}
+
+/// The mapping with the declared tables on top (#511): their elements, read as `CREATE PROPERTY
+/// GRAPH` reads them. A graph that the user stored goes on top of these.
+pub(crate) fn with_declared(
+    declared: &[Declared],
+    catalog: &Catalog,
+    mapping: Mapping,
+) -> Result<Mapping> {
+    if declared.is_empty() {
+        return Ok(mapping);
+    }
+    let list = |node: bool| {
+        declared
+            .iter()
+            .filter(|d| d.node == node)
+            .map(|d| d.text.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut text = String::new();
+    if declared.iter().any(|d| d.node) {
+        text.push_str(&format!("VERTEX TABLES ({}) ", list(true)));
+    }
+    if declared.iter().any(|d| !d.node) {
+        text.push_str(&format!("EDGE TABLES ({})", list(false)));
+    }
+    let fit = |why: String| {
+        crate::Error::Misuse(format!(
+            "the tables declared by CREATE NODE TABLE and CREATE REL TABLE no longer fit the \
+             database ({why}): restore what they name, or DROP TABLE the table that is gone"
+        ))
+    };
+    let def = graph_ddl::parse_declared(&text).map_err(fit)?;
+    graph_ddl::resolve(&def, catalog, &mapping).map_err(fit)
+}
+
 /// The mapping before a stored graph is applied: the declared one, or the inferred one.
 pub(crate) fn base_mapping(catalog: &Catalog, declared: Option<&Mapping>) -> Result<Mapping> {
     Ok(match declared {
@@ -224,6 +277,7 @@ pub(crate) fn base_mapping(catalog: &Catalog, declared: Option<&Mapping>) -> Res
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
+    mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
     for (name, sql) in read_graphs(db)? {
         let fit = |why: String| {
             crate::Error::Misuse(format!(

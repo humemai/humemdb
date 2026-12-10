@@ -658,14 +658,6 @@ mod tests {
                 "ext.schema",
             ),
             (
-                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS NOT NULL",
-                "ext.schema",
-            ),
-            (
-                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS :: STRING",
-                "ext.schema",
-            ),
-            (
                 "CREATE FULLTEXT INDEX i IF NOT EXISTS FOR (m:Memory) ON EACH [x.a]",
                 "",
             ),
@@ -752,18 +744,6 @@ mod tests {
                 "ext.schema",
             ),
             (
-                "CREATE INDEX i FOR (n:Person) ON (n.name)",
-                "schema.index.create",
-            ),
-            (
-                "CREATE CONSTRAINT c FOR (n:Person) REQUIRE n.id IS UNIQUE",
-                "schema.constraint.unique",
-            ),
-            (
-                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS NOT NULL",
-                "ext.schema",
-            ),
-            (
                 "CREATE INDEX i IF NOT EXISTS FOR (n:Person) ON (n.name) OPTIONS {indexProvider: 'range-1.0'}",
                 "schema.index.create",
             ),
@@ -774,6 +754,34 @@ mod tests {
             parse_statement("CREATE CONSTRAINT IF NOT EXISTS ON (n:Entity) ASSERT n.id IS UNIQUE"),
             Err(Error::Syntax(_))
         ));
+        // the graph schema constraints are read, with what they say (#511); a constraint without
+        // IF NOT EXISTS is read too, and the compiler of schema commands refuses it
+        for (q, kind, ty) in [
+            (
+                "CREATE CONSTRAINT FOR (n:Person) REQUIRE n.id IS NODE KEY",
+                SchemaKind::Key,
+                None,
+            ),
+            (
+                "CREATE CONSTRAINT c IF NOT EXISTS FOR (n:Person) REQUIRE n.id IS NOT NULL",
+                SchemaKind::NotNull,
+                None,
+            ),
+            (
+                "CREATE CONSTRAINT FOR (n:Person) REQUIRE n.id IS :: INTEGER",
+                SchemaKind::Type,
+                Some("INTEGER"),
+            ),
+            (
+                "CREATE CONSTRAINT c FOR (n:Person) REQUIRE n.id IS UNIQUE",
+                SchemaKind::Unique,
+                None,
+            ),
+        ] {
+            let s = schema(q);
+            assert_eq!((s.kind, s.type_name.as_deref()), (kind, ty), "{q}");
+        }
+        assert!(!schema("CREATE CONSTRAINT c FOR (n:Person) REQUIRE n.id IS UNIQUE").if_not_exists);
         // a read is a read
         assert!(matches!(
             parse_statement("MATCH (n) RETURN n"),

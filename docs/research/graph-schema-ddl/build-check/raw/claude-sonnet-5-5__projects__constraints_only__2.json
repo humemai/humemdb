@@ -1,0 +1,75 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "projects",
+ "form": "constraints_only",
+ "sample": 2,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.full_name IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.active IS :: BOOLEAN",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.full_name IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.active IS :: BOOLEAN",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS NODE KEY"
+   ],
+   "score": {
+    "typed": 6,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 0,
+    "rels": 2,
+    "indexed": 0,
+    "full": false
+   },
+   "refused": {
+    "statement": "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE",
+    "message": "not supported yet (schema.graph.table): Refused: `CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE`. The relationship type MEMBER_OF has no declaration, and a constraint cannot name the node tables at its two ends. Declare it with them: `CREATE REL TABLE MEMBER_OF(FROM <source label> TO <target label>, since DATE);` I cannot tell from this statement alone: the two node labels and the relationship's other properties. Node labels now: Employee, Project, Team. Then run the constraint again if you still want it.",
+    "class": "relationship constraint refused, CREATE REL TABLE named",
+    "followed": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE"
+   ],
+   "accepted": [
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE"
+   ],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 1
+}

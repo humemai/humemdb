@@ -1,0 +1,37 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "sample": 0,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE NODE TABLE Document(uuid STRING, title STRING, created_at TIMESTAMP, PRIMARY KEY (uuid))",
+    "CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label))",
+    "CREATE REL TABLE WROTE(FROM Author TO Document)",
+    "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)"
+   ],
+   "accepted": [
+    "CREATE NODE TABLE Document(uuid STRING, title STRING, created_at TIMESTAMP, PRIMARY KEY (uuid))",
+    "CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label))",
+    "CREATE REL TABLE WROTE(FROM Author TO Document)",
+    "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)"
+   ],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0,
+ "form": "page"
+}

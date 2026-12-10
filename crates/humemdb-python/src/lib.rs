@@ -571,7 +571,8 @@ fn float32_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
         .getattr("memoryview")?
         .call1((ob,))?;
     let format: String = view.getattr("format")?.extract()?;
-    if format != "f" && format != "=f" {
+    // `@f` is native float32 written out, which the typed PyO3 buffer accepted before #505
+    if !matches!(format.as_str(), "f" | "@f" | "=f") {
         return Err(ProgrammingError::new_err(format!(
             "a vector parameter is a float32 buffer (format 'f'), this buffer has format \
              '{format}': pass `array.astype(\"float32\")`, or bytes for a blob"

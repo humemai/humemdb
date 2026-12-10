@@ -173,6 +173,14 @@ def test_an_unaligned_buffer_binds_like_an_aligned_one(docs):
     assert stored(docs, 1) == stored(docs, 2) == stored(docs, 3)
 
 
+def test_a_native_float32_written_as_at_f_binds_the_same_bytes(docs):
+    # `@f` is the format code `f` with the native prefix written out; the typed buffer took it before #505
+    view = memoryview(floats(1.0, 0.5, -2.0)).cast("B").cast("@f")
+    assert view.format == "@f"
+    docs.execute("INSERT INTO doc VALUES (1, ?)", (view,))
+    assert stored(docs, 1) == floats(1.0, 0.5, -2.0).tobytes()
+
+
 @pytest.mark.parametrize("call", ["procedure", "search"])
 def test_an_unaligned_query_buffer_finds_the_same_row(docs, call):
     docs.cypher(CREATE, id=1, v=floats(1, 0, 0))

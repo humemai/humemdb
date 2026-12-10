@@ -158,6 +158,10 @@ pub struct Selection {
     pub column: String,
     pub filter: SExpr,
     pub method: SearchMethod,
+    /// The filter is only the endpoint check of an edge table (no filter of the caller). The
+    /// plain `k` nearest rows of the `vec1` table answer when all of them pass it; the plan
+    /// above runs only when one does not.
+    pub endpoints_only: bool,
 }
 
 /// How a filtered vector search finds the `k` nearest of the rows its filter selects. Both are
@@ -1587,6 +1591,7 @@ impl Planner<'_> {
         if let Some(f) = filter {
             tests.push(self.value(f)?);
         }
+        let endpoints_only = filter.is_none();
         let filter = and(tests);
         Ok(Selection {
             node: table,
@@ -1595,6 +1600,7 @@ impl Planner<'_> {
             column: self.m.search[s.index].columns[0].clone(),
             filter,
             method: self.search_method,
+            endpoints_only,
         })
     }
 

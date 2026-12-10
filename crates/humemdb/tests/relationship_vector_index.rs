@@ -399,6 +399,12 @@ fn orphans(key_type: &str) {
         want[..2],
         "k valid hits, not fewer"
     );
+    // orphans exist but none is among the nearest k: the plain search answers
+    assert_eq!(
+        valid(nearest(&db, &[0.0, 1.0, 0.0], 1)),
+        [id(key_type, 5).trim_matches('\'').to_owned()],
+        "orphans outside the nearest k"
+    );
     for filter in ["", "WHERE r.owner IN ['x', 'y'] "] {
         let rows = db
             .cypher(

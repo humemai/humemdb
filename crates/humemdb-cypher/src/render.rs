@@ -496,15 +496,12 @@ impl Renderer {
                         format!("1.0 / (1.0 + vec1_l2_distance({c}, {qv}))")
                     }
                 };
-                if let Some(sel) = selection {
-                    return self.filtered_vector(table, similarity, query, k, keys, sel);
-                }
                 let hits = format!(
                     "{}({qv}, '{{K:' || CAST({} AS INTEGER) || '}}') AS {v}",
                     quote(table),
                     self.expr(k)
                 );
-                match keys {
+                let plain = match keys {
                     None => {
                         format!("SELECT {v}.rowid AS \"key\", {score} AS \"score\" FROM {hits}")
                     }
@@ -512,6 +509,35 @@ impl Renderer {
                         let kt = quote(&k.table);
                         format!(
                             "SELECT {kt}.\"key\" AS \"key\", \"h\".\"score\" AS \"score\" FROM (SELECT {v}.rowid AS \"rid\", {score} AS \"score\" FROM {hits}) AS \"h\" JOIN {kt} ON {kt}.\"rid\" = \"h\".\"rid\""
+                        )
+                    }
+                };
+                match selection {
+                    None => plain,
+                    Some(sel) if !sel.endpoints_only => {
+                        self.filtered_vector(table, similarity, (query, k), keys, sel, None)
+                    }
+                    // The `k` nearest rows answer when every one passes the endpoint check: they
+                    // are then the `k` nearest of the rows that pass. When one fails, the plan
+                    // that checks first runs instead; SQLite skips a branch whose guard is false.
+                    Some(sel) => {
+                        let (f, node) = (quote(&sel.alias), quote(&sel.node));
+                        let passing = format!(
+                            "SELECT count(*) FROM \"fast_hits\" JOIN {node} AS {f} ON {f}.{} = \"fast_hits\".\"key\" WHERE ({})",
+                            quote(&sel.key),
+                            self.expr(&sel.filter)
+                        );
+                        let ok = "(SELECT \"ok\" FROM \"fast_ok\")";
+                        let filtered = self.filtered_vector(
+                            table,
+                            similarity,
+                            (query, k),
+                            keys,
+                            sel,
+                            Some(ok),
+                        );
+                        format!(
+                            "WITH \"fast_hits\" AS MATERIALIZED ({plain}), \"fast_ok\" AS (SELECT (SELECT count(*) FROM \"fast_hits\") = ({passing}) AS \"ok\") SELECT \"key\", \"score\" FROM \"fast_hits\" WHERE (SELECT \"ok\" FROM \"fast_ok\") UNION ALL SELECT \"key\", \"score\" FROM ({filtered}) WHERE NOT (SELECT \"ok\" FROM \"fast_ok\")"
                         )
                     }
                 }
@@ -525,15 +551,22 @@ impl Renderer {
         &self,
         table: &str,
         similarity: &Similarity,
-        query: &SExpr,
-        k: &SExpr,
+        (query, k): (&SExpr, &SExpr),
         keys: &Option<KeyTable>,
         sel: &Selection,
+        skip_when: Option<&str>,
     ) -> String {
         let (f, node, vtab) = (quote(&sel.alias), quote(&sel.node), quote(table));
         let node_key = format!("{f}.{}", quote(&sel.key));
         let filter = self.expr(&sel.filter);
-        let limit = format!("CAST({} AS INTEGER)", self.expr(k));
+        // `LIMIT 0` makes SQLite skip the whole query
+        let limit = match skip_when {
+            None => format!("CAST({} AS INTEGER)", self.expr(k)),
+            Some(g) => format!(
+                "CASE WHEN {g} THEN 0 ELSE CAST({} AS INTEGER) END",
+                self.expr(k)
+            ),
+        };
         let qv = format!("vec1_from_json({})", self.expr(query));
         let (v, vector) = (quote("v"), quote(&sel.column));
         let score = match similarity {

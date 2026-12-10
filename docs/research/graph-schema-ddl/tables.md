@@ -24,4 +24,4 @@ Quality of the unprompted statements, by the same scorer:
 | haiku-5-5 | Neo4j constraints | 15 | 15/15 | 0.98 | 15/15 |
 | sonnet-5-5 | Neo4j constraints | 8 | 8/8 | 1.00 | 8/8 |
 
-Total spend: 0.51 USD over 120 calls.
+Total spend: 0.66 USD over 166 calls.

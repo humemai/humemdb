@@ -30,3 +30,25 @@ unq = "\n".join(rows)
 spend = f"{sum(x['usd'] for x in led):.2f}"
 (H / "tables.md").write_text(f"### Forms with a one-paragraph hint\n\n{forms}\n\n### Unprompted choice\n\n{unp}\n\nQuality of the unprompted statements, by the same scorer:\n\n{unq}\n\nTotal spend: {spend} USD over {len(led)} calls.\n")
 print((H / "tables.md").read_text())
+
+# ---- repair loop tables
+R = json.loads((H / "repair_scores.json").read_text())
+agg = collections.OrderedDict()
+for r in R:
+    a = agg.setdefault((r["variant"], r["model"]), collections.Counter())
+    a["n"] += 1; a["full0"] += r["rounds"] == 0; a["full1"] += r["rounds"] == 1
+    if r["start"] == "constraints":
+        a["nc"] += 1; a["refused"] += r["refused"]; a["stm"] += r["statements"]
+        x = r["after"]
+        if r["rounds"] is None:
+            a["short_ep"] += not x["endpoints"]; a["short_ty"] += x["typed"] < 1
+rows = ["| variant | model | samples | started from constraints | refused statements per such sample | full schema with no repair (started with graph-table DDL) | full after one round | not full after one round | share full within one round |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+for (v, m), a in sorted(agg.items()):
+    rows.append(f"| {v} | {short(m)} | {a['n']} | {a['nc']} | {a['refused'] / a['nc']:.1f} of {a['stm'] / a['nc']:.1f} | {a['full0']} | {a['full1']} | {a['n'] - a['full0'] - a['full1']} | {(a['full0'] + a['full1']) / a['n']:.0%} |")
+rep = "\n".join(rows)
+why = ["| variant | model | not full: endpoints missing | not full: a property untyped or renamed |", "| --- | --- | --- | --- |"]
+for (v, m), a in sorted(agg.items()):
+    why.append(f"| {v} | {short(m)} | {a['short_ep']} | {a['short_ty']} |")
+spend = f"{sum(x['usd'] for x in led):.2f}"
+(H / "repair_tables.md").write_text(f"{rep}\n\n{chr(10).join(why)}\n\nTotal spend, all calls so far: {spend} USD over {len(led)} calls.\n")
+print((H / "repair_tables.md").read_text())

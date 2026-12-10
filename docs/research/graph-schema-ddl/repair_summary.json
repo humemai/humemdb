@@ -1,0 +1,54 @@
+{
+ "A|claude-haiku-5-5": {
+  "n": 15,
+  "n_constraints": 15,
+  "full0": 0,
+  "full1": 13,
+  "never": 2,
+  "refused": 153,
+  "statements": 153,
+  "wf": 15,
+  "typed1": 13,
+  "keyed": 15,
+  "endpoints": 15
+ },
+ "B|claude-haiku-5-5": {
+  "n": 15,
+  "n_constraints": 15,
+  "full0": 0,
+  "full1": 9,
+  "never": 6,
+  "refused": 16,
+  "statements": 153,
+  "wf": 15,
+  "typed1": 13,
+  "keyed": 15,
+  "endpoints": 11
+ },
+ "A|claude-sonnet-5-5": {
+  "n": 15,
+  "n_constraints": 8,
+  "full0": 7,
+  "full1": 8,
+  "never": 0,
+  "refused": 107,
+  "statements": 107,
+  "wf": 8,
+  "typed1": 8,
+  "keyed": 8,
+  "endpoints": 8
+ },
+ "B|claude-sonnet-5-5": {
+  "n": 15,
+  "n_constraints": 8,
+  "full0": 7,
+  "full1": 8,
+  "never": 0,
+  "refused": 12,
+  "statements": 107,
+  "wf": 8,
+  "typed1": 8,
+  "keyed": 8,
+  "endpoints": 8
+ }
+}

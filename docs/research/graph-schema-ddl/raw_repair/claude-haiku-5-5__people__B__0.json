@@ -1,0 +1,12 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "people",
+ "variant": "B",
+ "sample": 0,
+ "feedback": "Results of your statements:\n\nAccepted: `CREATE CONSTRAINT person_id_unique IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS UNIQUE`. The label `Person` was declared from your constraints: `CREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));`\nAccepted: `CREATE CONSTRAINT person_id_type IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT person_name_type IF NOT EXISTS FOR (p:Person) REQUIRE p.name IS :: STRING`.\nAccepted: `CREATE CONSTRAINT person_birth_year_type IF NOT EXISTS FOR (p:Person) REQUIRE p.birth_year IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT city_id_unique IF NOT EXISTS FOR (c:City) REQUIRE c.id IS UNIQUE`. The label `City` was declared from your constraints: `CREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));`\nAccepted: `CREATE CONSTRAINT city_id_type IF NOT EXISTS FOR (c:City) REQUIRE c.id IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT city_name_type IF NOT EXISTS FOR (c:City) REQUIRE c.name IS :: STRING`.\nAccepted: `CREATE CONSTRAINT city_population_type IF NOT EXISTS FOR (c:City) REQUIRE c.population IS :: INTEGER`.\nRefused: `CREATE CONSTRAINT knows_since_type IF NOT EXISTS FOR ()-[k:KNOWS]-() REQUIRE k.since IS :: DATE`. The relationship type `KNOWS` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE KNOWS(FROM <source label> TO <target label>, since DATE);`\n\nFix what was refused. Output only the statements still to run, in one code block, each ending with a semicolon.",
+ "refused": 1,
+ "statements": 9,
+ "repair": "```cypher\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\nCREATE REL TABLE LIVES_IN(FROM Person TO City);\n```",
+ "in": 1515,
+ "out": 540
+}

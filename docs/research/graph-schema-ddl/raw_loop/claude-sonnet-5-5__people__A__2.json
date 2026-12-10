@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 1 of 16.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE CONSTRAINT person_id_unique IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS UNIQUE`. The label `Person` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE Person(id <type>, PRIMARY KEY (id));` I cannot tell from this statement alone: the type of `id`, the label's other properties. Then run the constraint again if you still want it.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));\nCREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));\nCREATE REL TABLE LIVES_IN(FROM Person TO City, MANY_ONE);\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-sonnet-5-5",
+ "task": "people",
+ "variant": "A",
+ "sample": 2,
+ "start": "neo4j_constraints"
+}

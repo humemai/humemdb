@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 1 of 14.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE CONSTRAINT memory_id_unique IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE`. The label `Memory` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE Memory(id <type>, PRIMARY KEY (id));` I cannot tell from this statement alone: the type of `id`, the label's other properties. Then run the constraint again if you still want it.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP, PRIMARY KEY (id));\nCREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name));\nCREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE);\nCREATE REL TABLE FOLLOWS(FROM Memory TO Memory);\n```\n\nThe primary keys cover uniqueness for `Memory.id` and `Entity.name`, so the earlier `CREATE CONSTRAINT` statements are no longer needed. `FOLLOWS` points from the later memory to the one before it."
+  }
+ ],
+ "end": "full",
+ "model": "claude-sonnet-5-5",
+ "task": "memories",
+ "variant": "A",
+ "sample": 1,
+ "start": "neo4j_constraints"
+}

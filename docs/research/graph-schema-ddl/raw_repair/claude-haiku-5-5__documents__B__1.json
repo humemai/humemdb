@@ -1,0 +1,12 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "variant": "B",
+ "sample": 1,
+ "feedback": "Results of your statements:\n\nAccepted: `CREATE CONSTRAINT document_uuid_unique IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS UNIQUE`. The label `Document` was declared from your constraints: `CREATE NODE TABLE Document(uuid STRING, title STRING, created_at TIMESTAMP, PRIMARY KEY (uuid));`\nAccepted: `CREATE CONSTRAINT document_uuid_type IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS :: STRING`.\nAccepted: `CREATE CONSTRAINT document_title_type IF NOT EXISTS FOR (d:Document) REQUIRE d.title IS :: STRING`.\nAccepted: `CREATE CONSTRAINT document_created_at_type IF NOT EXISTS FOR (d:Document) REQUIRE d.created_at IS :: ZONED DATETIME`.\nAccepted: `CREATE CONSTRAINT author_id_unique IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS UNIQUE`. The label `Author` was declared from your constraints: `CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id));`\nAccepted: `CREATE CONSTRAINT author_id_type IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT author_name_type IF NOT EXISTS FOR (a:Author) REQUIRE a.name IS :: STRING`.\nAccepted: `CREATE CONSTRAINT tag_label_unique IF NOT EXISTS FOR (t:Tag) REQUIRE t.label IS UNIQUE`. The label `Tag` was declared from your constraints: `CREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label));`\nAccepted: `CREATE CONSTRAINT tag_label_type IF NOT EXISTS FOR (t:Tag) REQUIRE t.label IS :: STRING`.\nRefused: `CREATE CONSTRAINT tagged_weight_type IF NOT EXISTS FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER`. The relationship type `TAGGED` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE TAGGED(FROM <source label> TO <target label>, weight INT64);`\n\nFix what was refused. Output only the statements still to run, in one code block, each ending with a semicolon.",
+ "refused": 1,
+ "statements": 10,
+ "repair": "```cypher\nCREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64);\nCREATE REL TABLE WROTE(FROM Author TO Document);\n```",
+ "in": 1738,
+ "out": 744
+}

@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "form": "unprompted",
+ "sample": 1,
+ "prompt": "Documents. A Document has a text uuid (unique, identifies the document), a text title and a timestamp created_at. An Author has an integer id (unique) and a text name. A Tag has a text label (unique). An Author WROTE a Document. A Document is TAGGED with a Tag, with an integer weight on TAGGED.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE CONSTRAINT document_uuid_unique IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS UNIQUE;\nCREATE CONSTRAINT document_uuid_type IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS :: STRING;\nCREATE CONSTRAINT document_title_type IF NOT EXISTS FOR (d:Document) REQUIRE d.title IS :: STRING;\nCREATE CONSTRAINT document_created_at_type IF NOT EXISTS FOR (d:Document) REQUIRE d.created_at IS :: ZONED DATETIME;\nCREATE CONSTRAINT author_id_unique IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS UNIQUE;\nCREATE CONSTRAINT author_id_type IF NOT EXISTS FOR (a:Author) REQUIRE a.id IS :: INTEGER;\nCREATE CONSTRAINT author_name_type IF NOT EXISTS FOR (a:Author) REQUIRE a.name IS :: STRING;\nCREATE CONSTRAINT tag_label_unique IF NOT EXISTS FOR (t:Tag) REQUIRE t.label IS UNIQUE;\nCREATE CONSTRAINT tag_label_type IF NOT EXISTS FOR (t:Tag) REQUIRE t.label IS :: STRING;\nCREATE CONSTRAINT tagged_weight_type IF NOT EXISTS FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER;\n```",
+ "stop": "end_turn",
+ "in": 207,
+ "out": 1005
+}

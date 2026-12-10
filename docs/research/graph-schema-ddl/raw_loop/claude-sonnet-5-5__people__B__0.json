@@ -1,0 +1,11 @@
+{
+ "rounds": 0,
+ "refusals": 0,
+ "log": [],
+ "end": "full",
+ "model": "claude-sonnet-5-5",
+ "task": "people",
+ "variant": "B",
+ "sample": 0,
+ "start": "ladybug"
+}

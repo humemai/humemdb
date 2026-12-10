@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "people",
+ "form": "unprompted",
+ "sample": 0,
+ "prompt": "People and cities. A Person has an integer id (unique, identifies the person), a text name and an integer birth_year. A City has an integer id (unique), a text name and an integer population. A Person LIVES_IN one City, and a Person KNOWS another Person, with a date `since` on KNOWS.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE NODE TABLE Person(id INT64, name STRING, birth_year INT64, PRIMARY KEY (id));\nCREATE NODE TABLE City(id INT64, name STRING, population INT64, PRIMARY KEY (id));\nCREATE REL TABLE LIVES_IN(FROM Person TO City, MANY_ONE);\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\n```",
+ "stop": "end_turn",
+ "in": 197,
+ "out": 702
+}

@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 1 of 10.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE CONSTRAINT employee_login_unique IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS UNIQUE`. The label `Employee` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE Employee(login <type>, PRIMARY KEY (login));` I cannot tell from this statement alone: the type of `login`, the label's other properties. Then run the constraint again if you still want it.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Employee(login STRING, full_name STRING, PRIMARY KEY (login));\nCREATE NODE TABLE Project(id INT64, name STRING, active BOOLEAN, PRIMARY KEY (id));\nCREATE NODE TABLE Team(name STRING, PRIMARY KEY (name));\nCREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE);\nCREATE REL TABLE OWNS(FROM Team TO Project);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-haiku-5-5",
+ "task": "projects",
+ "variant": "A",
+ "sample": 1,
+ "start": "neo4j_constraints"
+}

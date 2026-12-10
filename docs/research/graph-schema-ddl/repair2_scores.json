@@ -1,0 +1,602 @@
+[
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "variant": "A",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "variant": "B",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "variant": "A",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 2,
+  "refusals": 2,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "variant": "B",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "variant": "A",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "variant": "B",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "variant": "A",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 3,
+  "refusals": 3,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "variant": "B",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "variant": "A",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 2,
+  "refusals": 2,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "variant": "B",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "variant": "A",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "variant": "A",
+  "sample": 1,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "variant": "A",
+  "sample": 2,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "variant": "B",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "variant": "B",
+  "sample": 1,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "variant": "B",
+  "sample": 2,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "variant": "A",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "variant": "A",
+  "sample": 2,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "variant": "B",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "variant": "B",
+  "sample": 2,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "variant": "A",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "variant": "B",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "variant": "A",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "variant": "B",
+  "sample": 0,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "variant": "A",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "variant": "A",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "variant": "A",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "variant": "B",
+  "sample": 0,
+  "start": "ladybug",
+  "rounds": 0,
+  "refusals": 0,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "variant": "B",
+  "sample": 1,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "variant": "B",
+  "sample": 2,
+  "start": "neo4j_constraints",
+  "rounds": 1,
+  "refusals": 1,
+  "end": "full"
+ }
+]

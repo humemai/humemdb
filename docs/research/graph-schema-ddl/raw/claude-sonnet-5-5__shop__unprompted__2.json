@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "form": "unprompted",
+ "sample": 2,
+ "prompt": "A shop. A Customer has an integer id (unique), a text email and a date joined. A Product has a text sku (unique), a text title and a float price. An Order has an integer number (unique) and a timestamp placed_at. A Customer PLACED an Order. An Order CONTAINS a Product, with an integer quantity on CONTAINS.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE CONSTRAINT customer_id_unique FOR (c:Customer) REQUIRE c.id IS UNIQUE;\nCREATE CONSTRAINT customer_id_type FOR (c:Customer) REQUIRE c.id IS :: INTEGER;\nCREATE CONSTRAINT customer_email_type FOR (c:Customer) REQUIRE c.email IS :: STRING;\nCREATE CONSTRAINT customer_joined_type FOR (c:Customer) REQUIRE c.joined IS :: DATE;\n\nCREATE CONSTRAINT product_sku_unique FOR (p:Product) REQUIRE p.sku IS UNIQUE;\nCREATE CONSTRAINT product_sku_type FOR (p:Product) REQUIRE p.sku IS :: STRING;\nCREATE CONSTRAINT product_title_type FOR (p:Product) REQUIRE p.title IS :: STRING;\nCREATE CONSTRAINT product_price_type FOR (p:Product) REQUIRE p.price IS :: FLOAT;\n\nCREATE CONSTRAINT order_number_unique FOR (o:Order) REQUIRE o.number IS UNIQUE;\nCREATE CONSTRAINT order_number_type FOR (o:Order) REQUIRE o.number IS :: INTEGER;\nCREATE CONSTRAINT order_placed_at_type FOR (o:Order) REQUIRE o.placed_at IS :: ZONED DATETIME;\n\nCREATE CONSTRAINT contains_quantity_type FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER;\n```",
+ "stop": "end_turn",
+ "in": 212,
+ "out": 1172
+}

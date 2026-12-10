@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "documents",
+ "form": "unprompted",
+ "sample": 0,
+ "prompt": "Documents. A Document has a text uuid (unique, identifies the document), a text title and a timestamp created_at. An Author has an integer id (unique) and a text name. A Tag has a text label (unique). An Author WROTE a Document. A Document is TAGGED with a Tag, with an integer weight on TAGGED.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE NODE TABLE Document(uuid STRING PRIMARY KEY, title STRING, created_at TIMESTAMP);\nCREATE NODE TABLE Author(id INT64 PRIMARY KEY, name STRING);\nCREATE NODE TABLE Tag(label STRING PRIMARY KEY);\nCREATE REL TABLE WROTE(FROM Author TO Document);\nCREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64);\n```",
+ "stop": "end_turn",
+ "in": 207,
+ "out": 824
+}

@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "people",
+ "form": "neo4j_constraints",
+ "sample": 1,
+ "prompt": "People and cities. A Person has an integer id (unique, identifies the person), a text name and an integer birth_year. A City has an integer id (unique), a text name and an integer population. A Person LIVES_IN one City, and a Person KNOWS another Person, with a date `since` on KNOWS.\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: Neo4j constraints. Labels and types come into being by writing data; the schema is declared with one CREATE CONSTRAINT statement per rule, each ending with a semicolon.\nCREATE CONSTRAINT person_id FOR (p:Person) REQUIRE p.id IS NODE KEY;\nCREATE CONSTRAINT person_name_type FOR (p:Person) REQUIRE p.name IS :: STRING;\nCREATE CONSTRAINT knows_since_type FOR ()-[r:KNOWS]-() REQUIRE r.since IS :: DATE;\nTypes: STRING, INTEGER, FLOAT, BOOLEAN, DATE, ZONED DATETIME. A property that has no constraint is untyped.",
+ "text": "```cypher\nCREATE CONSTRAINT person_id FOR (p:Person) REQUIRE p.id IS NODE KEY;\nCREATE CONSTRAINT person_id_type FOR (p:Person) REQUIRE p.id IS :: INTEGER;\nCREATE CONSTRAINT person_name_type FOR (p:Person) REQUIRE p.name IS :: STRING;\nCREATE CONSTRAINT person_birth_year_type FOR (p:Person) REQUIRE p.birth_year IS :: INTEGER;\nCREATE CONSTRAINT city_id FOR (c:City) REQUIRE c.id IS NODE KEY;\nCREATE CONSTRAINT city_id_type FOR (c:City) REQUIRE c.id IS :: INTEGER;\nCREATE CONSTRAINT city_name_type FOR (c:City) REQUIRE c.name IS :: STRING;\nCREATE CONSTRAINT city_population_type FOR (c:City) REQUIRE c.population IS :: INTEGER;\nCREATE CONSTRAINT knows_since_type FOR ()-[r:KNOWS]-() REQUIRE r.since IS :: DATE;\n// Note: this form has no constraint for relationship endpoints, so LIVES_IN (Person -> City)\n// and KNOWS (Person -> Person) cannot be declared here. They have to be enforced when the data is written.\n```",
+ "stop": "end_turn",
+ "in": 475,
+ "out": 926
+}

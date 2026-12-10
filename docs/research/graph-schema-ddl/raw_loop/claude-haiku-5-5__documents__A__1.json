@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 1 of 10.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE CONSTRAINT document_uuid_unique IF NOT EXISTS FOR (d:Document) REQUIRE d.uuid IS UNIQUE`. The label `Document` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE Document(uuid <type>, PRIMARY KEY (uuid));` I cannot tell from this statement alone: the type of `uuid`, the label's other properties. Then run the constraint again if you still want it.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Document(uuid STRING, title STRING, created_at TIMESTAMP, PRIMARY KEY (uuid));\nCREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id));\nCREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label));\nCREATE REL TABLE WROTE(FROM Author TO Document);\nCREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "variant": "A",
+ "sample": 1,
+ "start": "neo4j_constraints"
+}

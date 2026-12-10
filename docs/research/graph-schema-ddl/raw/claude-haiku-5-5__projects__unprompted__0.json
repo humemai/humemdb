@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "projects",
+ "form": "unprompted",
+ "sample": 0,
+ "prompt": "Projects. A Employee has a text login (unique), a text full_name. A Project has an integer id (unique), a text name and a boolean active. A Team has a text name (unique). An Employee MEMBER_OF a Team, with a date since on MEMBER_OF. A Team OWNS a Project.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE CONSTRAINT employee_login_unique IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS UNIQUE;\nCREATE CONSTRAINT employee_login_type IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS :: STRING;\nCREATE CONSTRAINT employee_full_name_type IF NOT EXISTS FOR (e:Employee) REQUIRE e.full_name IS :: STRING;\nCREATE CONSTRAINT project_id_unique IF NOT EXISTS FOR (p:Project) REQUIRE p.id IS UNIQUE;\nCREATE CONSTRAINT project_id_type IF NOT EXISTS FOR (p:Project) REQUIRE p.id IS :: INTEGER;\nCREATE CONSTRAINT project_name_type IF NOT EXISTS FOR (p:Project) REQUIRE p.name IS :: STRING;\nCREATE CONSTRAINT project_active_type IF NOT EXISTS FOR (p:Project) REQUIRE p.active IS :: BOOLEAN;\nCREATE CONSTRAINT team_name_unique IF NOT EXISTS FOR (t:Team) REQUIRE t.name IS UNIQUE;\nCREATE CONSTRAINT team_name_type IF NOT EXISTS FOR (t:Team) REQUIRE t.name IS :: STRING;\nCREATE CONSTRAINT member_of_since_type IF NOT EXISTS FOR ()-[m:MEMBER_OF]-() REQUIRE m.since IS :: DATE;\n```",
+ "stop": "end_turn",
+ "in": 199,
+ "out": 1174
+}

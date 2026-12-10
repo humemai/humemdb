@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 10 of 10.\n\nAccepted:\n- `CREATE CONSTRAINT employee_login_unique IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS UNIQUE`. `Employee` is now `CREATE NODE TABLE Employee(login <type>, PRIMARY KEY (login));`\n- `CREATE CONSTRAINT employee_login_type IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS :: STRING`. `Employee` is now `CREATE NODE TABLE Employee(login STRING, PRIMARY KEY (login));`\n- `CREATE CONSTRAINT employee_full_name_type IF NOT EXISTS FOR (e:Employee) REQUIRE e.full_name IS :: STRING`. `Employee` is now `CREATE NODE TABLE Employee(login STRING, full_name STRING, PRIMARY KEY (login));`\n- `CREATE CONSTRAINT project_id_unique IF NOT EXISTS FOR (p:Project) REQUIRE p.id IS UNIQUE`. `Project` is now `CREATE NODE TABLE Project(id <type>, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT project_id_type IF NOT EXISTS FOR (p:Project) REQUIRE p.id IS :: INTEGER`. `Project` is now `CREATE NODE TABLE Project(id INT64, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT project_name_type IF NOT EXISTS FOR (p:Project) REQUIRE p.name IS :: STRING`. `Project` is now `CREATE NODE TABLE Project(id INT64, name STRING, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT project_active_type IF NOT EXISTS FOR (p:Project) REQUIRE p.active IS :: BOOLEAN`. `Project` is now `CREATE NODE TABLE Project(id INT64, name STRING, active BOOL, PRIMARY KEY (id));`\n- `CREATE CONSTRAINT team_name_unique IF NOT EXISTS FOR (t:Team) REQUIRE t.name IS UNIQUE`. `Team` is now `CREATE NODE TABLE Team(name <type>, PRIMARY KEY (name));`\n- `CREATE CONSTRAINT team_name_type IF NOT EXISTS FOR (t:Team) REQUIRE t.name IS :: STRING`. `Team` is now `CREATE NODE TABLE Team(name STRING, PRIMARY KEY (name));`\n\nRefused: `CREATE CONSTRAINT member_of_since_type IF NOT EXISTS FOR ()-[m:MEMBER_OF]-() REQUIRE m.since IS :: DATE`. The relationship type `MEMBER_OF` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE MEMBER_OF(FROM <source label> TO <target label>, since DATE);` I cannot tell from this statement alone: the two node labels and the relationship's other properties.\n\nDeclared now:\n- `CREATE NODE TABLE Employee(login STRING, full_name STRING, PRIMARY KEY (login));`\n- `CREATE NODE TABLE Project(id INT64, name STRING, active BOOL, PRIMARY KEY (id));`\n- `CREATE NODE TABLE Team(name STRING, PRIMARY KEY (name));`\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE);\nCREATE REL TABLE OWNS(FROM Team TO Project);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-haiku-5-5",
+ "task": "projects",
+ "variant": "B",
+ "sample": 1,
+ "start": "neo4j_constraints"
+}

@@ -1,0 +1,12 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "projects",
+ "variant": "B",
+ "sample": 2,
+ "feedback": "Results of your statements:\n\nAccepted: `CREATE CONSTRAINT employee_login_unique IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS UNIQUE`. The label `Employee` was declared from your constraints: `CREATE NODE TABLE Employee(login STRING, full_name STRING, PRIMARY KEY (login));`\nAccepted: `CREATE CONSTRAINT employee_login_type IF NOT EXISTS FOR (e:Employee) REQUIRE e.login IS :: STRING`.\nAccepted: `CREATE CONSTRAINT employee_full_name_type IF NOT EXISTS FOR (e:Employee) REQUIRE e.full_name IS :: STRING`.\nAccepted: `CREATE CONSTRAINT project_id_unique IF NOT EXISTS FOR (p:Project) REQUIRE p.id IS UNIQUE`. The label `Project` was declared from your constraints: `CREATE NODE TABLE Project(id INT64, name STRING, active BOOL, PRIMARY KEY (id));`\nAccepted: `CREATE CONSTRAINT project_id_type IF NOT EXISTS FOR (p:Project) REQUIRE p.id IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT project_name_type IF NOT EXISTS FOR (p:Project) REQUIRE p.name IS :: STRING`.\nAccepted: `CREATE CONSTRAINT project_active_type IF NOT EXISTS FOR (p:Project) REQUIRE p.active IS :: BOOLEAN`.\nAccepted: `CREATE CONSTRAINT team_name_unique IF NOT EXISTS FOR (t:Team) REQUIRE t.name IS UNIQUE`. The label `Team` was declared from your constraints: `CREATE NODE TABLE Team(name STRING, PRIMARY KEY (name));`\nAccepted: `CREATE CONSTRAINT team_name_type IF NOT EXISTS FOR (t:Team) REQUIRE t.name IS :: STRING`.\nRefused: `CREATE CONSTRAINT member_of_since_type IF NOT EXISTS FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE`. The relationship type `MEMBER_OF` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE MEMBER_OF(FROM <source label> TO <target label>, since DATE);`\n\nFix what was refused. Output only the statements still to run, in one code block, each ending with a semicolon.",
+ "refused": 1,
+ "statements": 10,
+ "repair": "```cypher\nCREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since DATE);\nCREATE REL TABLE OWNS(FROM Team TO Project);\n```",
+ "in": 1709,
+ "out": 191
+}

@@ -1,0 +1,16 @@
+{
+ "rounds": 1,
+ "refusals": 1,
+ "log": [
+  {
+   "feedback": "Your script stopped at statement 1 of 12.\n\nAccepted:\nNothing was accepted.\n\nRefused: `CREATE CONSTRAINT customer_id_unique FOR (c:Customer) REQUIRE c.id IS UNIQUE`. The label `Customer` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: `CREATE NODE TABLE Customer(id <type>, PRIMARY KEY (id));` I cannot tell from this statement alone: the type of `id`, the label's other properties. Then run the constraint again if you still want it.\n\nDeclared now:\nNothing is declared yet.\n\nOutput the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.",
+   "answer": "```cypher\nCREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id));\nCREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));\nCREATE NODE TABLE `Order`(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number));\nCREATE REL TABLE PLACED(FROM Customer TO `Order`);\nCREATE REL TABLE `CONTAINS`(FROM `Order` TO Product, quantity INT64);\n```"
+  }
+ ],
+ "end": "full",
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "variant": "A",
+ "sample": 2,
+ "start": "neo4j_constraints"
+}

@@ -1,0 +1,1344 @@
+[
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "sample": 0,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "sample": 0,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "documents",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "sample": 0,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 14,
+  "statements": 14,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "sample": 0,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 2,
+  "statements": 14,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.833,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 8,
+  "statements": 8,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 8,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.833,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 8,
+  "statements": 8,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "memories",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 8,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.833,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "sample": 0,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 9,
+  "statements": 9,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "sample": 0,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 9,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 9,
+  "statements": 9,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 9,
+  "rounds": null,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 9,
+  "statements": 9,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "people",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 9,
+  "rounds": null,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "sample": 0,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "sample": 0,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": null,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": null,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "projects",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "sample": 0,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 12,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "sample": 0,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.889,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 12,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.889,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 12,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-haiku-5-5",
+  "task": "shop",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.889,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "sample": 0,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "sample": 0,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "sample": 1,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "sample": 1,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "sample": 2,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "documents",
+  "sample": 2,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "sample": 0,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 4,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "sample": 0,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 4,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 14,
+  "statements": 14,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 2,
+  "statements": 14,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.833,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "sample": 2,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 4,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "memories",
+  "sample": 2,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 4,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "sample": 0,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 4,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "sample": 0,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 4,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 16,
+  "statements": 16,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 2,
+  "statements": 16,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 16,
+  "statements": 16,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "people",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 2,
+  "statements": 16,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "sample": 0,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 17,
+  "statements": 17,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "sample": 0,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 2,
+  "statements": 17,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 10,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "projects",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 10,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.857,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "sample": 0,
+  "variant": "A",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "sample": 0,
+  "variant": "B",
+  "start": "ladybug",
+  "refused": 0,
+  "statements": 5,
+  "rounds": 0,
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "sample": 1,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 12,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "sample": 1,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.889,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "sample": 2,
+  "variant": "A",
+  "start": "constraints",
+  "refused": 12,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0,
+   "keyed": false,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ },
+ {
+  "model": "claude-sonnet-5-5",
+  "task": "shop",
+  "sample": 2,
+  "variant": "B",
+  "start": "constraints",
+  "refused": 1,
+  "statements": 12,
+  "rounds": 1,
+  "before": {
+   "wf": false,
+   "typed": 0.889,
+   "keyed": true,
+   "endpoints": false,
+   "full": false
+  },
+  "after": {
+   "wf": true,
+   "typed": 1.0,
+   "keyed": true,
+   "endpoints": true,
+   "full": true
+  }
+ }
+]

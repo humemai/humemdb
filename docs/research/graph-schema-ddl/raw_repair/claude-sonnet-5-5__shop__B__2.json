@@ -1,0 +1,12 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "variant": "B",
+ "sample": 2,
+ "feedback": "Results of your statements:\n\nAccepted: `CREATE CONSTRAINT customer_id_unique FOR (c:Customer) REQUIRE c.id IS UNIQUE`. The label `Customer` was declared from your constraints: `CREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id));`\nAccepted: `CREATE CONSTRAINT customer_id_type FOR (c:Customer) REQUIRE c.id IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT customer_email_type FOR (c:Customer) REQUIRE c.email IS :: STRING`.\nAccepted: `CREATE CONSTRAINT customer_joined_type FOR (c:Customer) REQUIRE c.joined IS :: DATE`.\nAccepted: `CREATE CONSTRAINT product_sku_unique FOR (p:Product) REQUIRE p.sku IS UNIQUE`. The label `Product` was declared from your constraints: `CREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));`\nAccepted: `CREATE CONSTRAINT product_sku_type FOR (p:Product) REQUIRE p.sku IS :: STRING`.\nAccepted: `CREATE CONSTRAINT product_title_type FOR (p:Product) REQUIRE p.title IS :: STRING`.\nAccepted: `CREATE CONSTRAINT product_price_type FOR (p:Product) REQUIRE p.price IS :: FLOAT`.\nAccepted: `CREATE CONSTRAINT order_number_unique FOR (o:Order) REQUIRE o.number IS UNIQUE`. The label `Order` was declared from your constraints: `CREATE NODE TABLE Order(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number));`\nAccepted: `CREATE CONSTRAINT order_number_type FOR (o:Order) REQUIRE o.number IS :: INTEGER`.\nAccepted: `CREATE CONSTRAINT order_placed_at_type FOR (o:Order) REQUIRE o.placed_at IS :: ZONED DATETIME`.\nRefused: `CREATE CONSTRAINT contains_quantity_type FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER`. The relationship type `CONTAINS` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE CONTAINS(FROM <source label> TO <target label>, quantity INT64);`\n\nFix what was refused. Output only the statements still to run, in one code block, each ending with a semicolon.",
+ "refused": 1,
+ "statements": 12,
+ "repair": "```cypher\nCREATE REL TABLE PLACED(FROM Customer TO Order);\nCREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64);\n```\n\nI also added `PLACED`, which I left out of my first attempt. The relationship type was never declared, so it would have been refused as well.",
+ "in": 1769,
+ "out": 358
+}

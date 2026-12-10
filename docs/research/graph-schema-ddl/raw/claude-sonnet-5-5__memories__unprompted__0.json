@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "memories",
+ "form": "unprompted",
+ "sample": 0,
+ "prompt": "Agent memory. A Memory has a text id (unique), a text content and a timestamp observed_at. An Entity has a text name (unique) and a text kind. A Memory MENTIONS an Entity, with a float confidence on MENTIONS. A Memory FOLLOWS another Memory (the previous one in time).\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE NODE TABLE Memory(id STRING PRIMARY KEY, content STRING, observed_at TIMESTAMP);\nCREATE NODE TABLE Entity(name STRING PRIMARY KEY, kind STRING);\nCREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE);\nCREATE REL TABLE FOLLOWS(FROM Memory TO Memory);\n```",
+ "stop": "end_turn",
+ "in": 205,
+ "out": 895
+}

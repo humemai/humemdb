@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "memories",
+ "form": "ladybug",
+ "sample": 2,
+ "prompt": "Agent memory. A Memory has a text id (unique), a text content and a timestamp observed_at. An Entity has a text name (unique) and a text kind. A Memory MENTIONS an Entity, with a float confidence on MENTIONS. A Memory FOLLOWS another Memory (the previous one in time).\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: graph-table DDL. One statement per label or relationship type, each ending with a semicolon.\nCREATE NODE TABLE Person(id INT64, name STRING, born DATE, PRIMARY KEY (id));\nCREATE REL TABLE KNOWS(FROM Person TO Person, since DATE);\nA node table needs a primary key. A relationship table declares its endpoints with FROM <node table> TO <node table> (several FROM..TO pairs separated by commas allowed) followed by its properties. Types: STRING, INT64, DOUBLE, BOOL, DATE, TIMESTAMP.",
+ "text": "```cypher\nCREATE NODE TABLE Memory(id STRING, content STRING, observed_at TIMESTAMP, PRIMARY KEY (id));\nCREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name));\nCREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE);\nCREATE REL TABLE FOLLOWS(FROM Memory TO Memory);\n```",
+ "stop": "end_turn",
+ "in": 433,
+ "out": 169
+}

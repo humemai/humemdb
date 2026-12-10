@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "form": "graph_type",
+ "sample": 0,
+ "prompt": "Agent memory. A Memory has a text id (unique), a text content and a timestamp observed_at. An Entity has a text name (unique) and a text kind. A Memory MENTIONS an Entity, with a float confidence on MENTIONS. A Memory FOLLOWS another Memory (the previous one in time).\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: graph type (Neo4j Cypher 25 / ISO GQL style). One statement declares the whole schema, ending with a semicolon.\nALTER CURRENT GRAPH TYPE SET {\n  (p:Person => {id :: INTEGER NOT NULL, name :: STRING, born :: DATE}) REQUIRE (p.id) IS KEY,\n  (:Pet => {tag :: STRING IS KEY}),\n  (:Person)-[:KNOWS => {since :: DATE}]->(:Person)\n};\nA node element is (alias:Label => {property :: TYPE, ...}); a key is declared with IS KEY on a property or with REQUIRE (alias.prop, ...) IS KEY; a relationship element names its source and target node types: (:Source)-[:TYPE => {property :: TYPE}]->(:Target). Types: STRING, INTEGER, FLOAT, BOOLEAN, DATE, ZONED DATETIME.",
+ "text": "```cypher\nALTER CURRENT GRAPH TYPE SET {\n  (m:Memory => {id :: STRING NOT NULL, content :: STRING, observed_at :: ZONED DATETIME}) REQUIRE (m.id) IS KEY,\n  (e:Entity => {name :: STRING NOT NULL, kind :: STRING}) REQUIRE (e.name) IS KEY,\n  (:Memory)-[:MENTIONS => {confidence :: FLOAT}]->(:Entity),\n  (:Memory)-[:FOLLOWS]->(:Memory)\n};\n```",
+ "stop": "end_turn",
+ "in": 555,
+ "out": 663
+}

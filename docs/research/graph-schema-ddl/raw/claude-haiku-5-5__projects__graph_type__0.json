@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "projects",
+ "form": "graph_type",
+ "sample": 0,
+ "prompt": "Projects. A Employee has a text login (unique), a text full_name. A Project has an integer id (unique), a text name and a boolean active. A Team has a text name (unique). An Employee MEMBER_OF a Team, with a date since on MEMBER_OF. A Team OWNS a Project.\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: graph type (Neo4j Cypher 25 / ISO GQL style). One statement declares the whole schema, ending with a semicolon.\nALTER CURRENT GRAPH TYPE SET {\n  (p:Person => {id :: INTEGER NOT NULL, name :: STRING, born :: DATE}) REQUIRE (p.id) IS KEY,\n  (:Pet => {tag :: STRING IS KEY}),\n  (:Person)-[:KNOWS => {since :: DATE}]->(:Person)\n};\nA node element is (alias:Label => {property :: TYPE, ...}); a key is declared with IS KEY on a property or with REQUIRE (alias.prop, ...) IS KEY; a relationship element names its source and target node types: (:Source)-[:TYPE => {property :: TYPE}]->(:Target). Types: STRING, INTEGER, FLOAT, BOOLEAN, DATE, ZONED DATETIME.",
+ "text": "```cypher\nALTER CURRENT GRAPH TYPE SET {\n  (e:Employee => {login :: STRING IS KEY, full_name :: STRING}),\n  (p:Project => {id :: INTEGER IS KEY, name :: STRING, active :: BOOLEAN}),\n  (t:Team => {name :: STRING IS KEY}),\n  (:Employee)-[:MEMBER_OF => {since :: DATE}]->(:Team),\n  (:Team)-[:OWNS]->(:Project)\n};\n```",
+ "stop": "end_turn",
+ "in": 549,
+ "out": 662
+}

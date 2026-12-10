@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "people",
+ "form": "unprompted",
+ "sample": 2,
+ "prompt": "People and cities. A Person has an integer id (unique, identifies the person), a text name and an integer birth_year. A City has an integer id (unique), a text name and an integer population. A Person LIVES_IN one City, and a Person KNOWS another Person, with a date `since` on KNOWS.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE CONSTRAINT person_id_unique IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS UNIQUE;\nCREATE CONSTRAINT person_id_type IF NOT EXISTS FOR (p:Person) REQUIRE p.id IS :: INTEGER;\nCREATE CONSTRAINT person_name_type IF NOT EXISTS FOR (p:Person) REQUIRE p.name IS :: STRING;\nCREATE CONSTRAINT person_birth_year_type IF NOT EXISTS FOR (p:Person) REQUIRE p.birth_year IS :: INTEGER;\n\nCREATE CONSTRAINT city_id_unique IF NOT EXISTS FOR (c:City) REQUIRE c.id IS UNIQUE;\nCREATE CONSTRAINT city_id_type IF NOT EXISTS FOR (c:City) REQUIRE c.id IS :: INTEGER;\nCREATE CONSTRAINT city_name_type IF NOT EXISTS FOR (c:City) REQUIRE c.name IS :: STRING;\nCREATE CONSTRAINT city_population_type IF NOT EXISTS FOR (c:City) REQUIRE c.population IS :: INTEGER;\n\nCREATE CONSTRAINT knows_since_type IF NOT EXISTS FOR ()-[k:KNOWS]-() REQUIRE k.since IS :: DATE;\n```",
+ "stop": "end_turn",
+ "in": 197,
+ "out": 930
+}

@@ -1,0 +1,11 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "form": "neo4j_constraints",
+ "sample": 1,
+ "prompt": "Agent memory. A Memory has a text id (unique), a text content and a timestamp observed_at. An Entity has a text name (unique) and a text kind. A Memory MENTIONS an Entity, with a float confidence on MENTIONS. A Memory FOLLOWS another Memory (the previous one in time).\n\nDeclare the schema for this data using the form described below. Declare the types and the keys, and for every relationship the node types it connects. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.\n\nForm: Neo4j constraints. Labels and types come into being by writing data; the schema is declared with one CREATE CONSTRAINT statement per rule, each ending with a semicolon.\nCREATE CONSTRAINT person_id FOR (p:Person) REQUIRE p.id IS NODE KEY;\nCREATE CONSTRAINT person_name_type FOR (p:Person) REQUIRE p.name IS :: STRING;\nCREATE CONSTRAINT knows_since_type FOR ()-[r:KNOWS]-() REQUIRE r.since IS :: DATE;\nTypes: STRING, INTEGER, FLOAT, BOOLEAN, DATE, ZONED DATETIME. A property that has no constraint is untyped.",
+ "text": "```cypher\n// Memory\nCREATE CONSTRAINT memory_id_unique FOR (m:Memory) REQUIRE m.id IS UNIQUE;\nCREATE CONSTRAINT memory_id_type FOR (m:Memory) REQUIRE m.id IS :: STRING;\nCREATE CONSTRAINT memory_content_type FOR (m:Memory) REQUIRE m.content IS :: STRING;\nCREATE CONSTRAINT memory_observed_at_type FOR (m:Memory) REQUIRE m.observed_at IS :: ZONED DATETIME;\n\n// Entity\nCREATE CONSTRAINT entity_name_unique FOR (e:Entity) REQUIRE e.name IS UNIQUE;\nCREATE CONSTRAINT entity_name_type FOR (e:Entity) REQUIRE e.name IS :: STRING;\nCREATE CONSTRAINT entity_kind_type FOR (e:Entity) REQUIRE e.kind IS :: STRING;\n\n// MENTIONS: (:Memory)-[:MENTIONS]->(:Entity)\nCREATE CONSTRAINT mentions_confidence_type FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT;\n\n// FOLLOWS: (:Memory)-[:FOLLOWS]->(:Memory), no properties, so no property constraints.\n// Neo4j CREATE CONSTRAINT cannot declare which node labels a relationship connects;\n// the endpoint types above are enforced only by how data is written.\n```",
+ "stop": "end_turn",
+ "in": 483,
+ "out": 1204
+}

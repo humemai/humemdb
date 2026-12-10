@@ -1,0 +1,11 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "form": "unprompted",
+ "sample": 0,
+ "prompt": "A shop. A Customer has an integer id (unique), a text email and a date joined. A Product has a text sku (unique), a text title and a float price. An Order has an integer number (unique) and a timestamp placed_at. A Customer PLACED an Order. An Order CONTAINS a Product, with an integer quantity on CONTAINS.\n\nDeclare the schema for this data in the database's schema language. Output only the schema declaration statements in one code block, each ending with a semicolon. Use exactly the label, relationship, and property names given.",
+ "text": "```cypher\nCREATE NODE TABLE Customer(id INT64, email STRING, joined DATE, PRIMARY KEY (id));\nCREATE NODE TABLE Product(sku STRING, title STRING, price DOUBLE, PRIMARY KEY (sku));\nCREATE NODE TABLE `Order`(number INT64, placed_at TIMESTAMP, PRIMARY KEY (number));\nCREATE REL TABLE PLACED(FROM Customer TO `Order`);\nCREATE REL TABLE `CONTAINS`(FROM `Order` TO Product, quantity INT64);\n```",
+ "stop": "end_turn",
+ "in": 212,
+ "out": 1038
+}

@@ -1,0 +1,78 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "shop",
+ "form": "constraints_only_notice",
+ "sample": 0,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: ZONED DATETIME",
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64)",
+    "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: ZONED DATETIME",
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64)",
+    "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER"
+   ],
+   "notices": [
+    "the property id of Customer has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Customer) REQUIRE n.id IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)",
+    "the property sku of Product has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Product) REQUIRE n.sku IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)",
+    "the property number of Order has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Order) REQUIRE n.number IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)"
+   ],
+   "score": {
+    "typed": 6,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "CREATE CONSTRAINT FOR (n:Customer) REQUIRE n.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (n:Product) REQUIRE n.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Order) REQUIRE n.number IS :: INTEGER"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (n:Customer) REQUIRE n.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (n:Product) REQUIRE n.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Order) REQUIRE n.number IS :: INTEGER"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 9,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 1
+}

@@ -1,0 +1,79 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "projects",
+ "form": "constraints_only_notice",
+ "sample": 2,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.full_name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.active IS :: BOOLEAN",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.login IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Employee) REQUIRE e.full_name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Team) REQUIRE t.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Project) REQUIRE p.active IS :: BOOLEAN",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 6,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   },
+   "refused": {
+    "statement": "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE",
+    "message": "not supported yet (schema.graph.table): the relationship type MEMBER_OF has no property since of the type DATE: nothing is changed. Add it with ALTER TABLE MEMBER_OF ADD since DATE",
+    "class": "property not declared, ALTER TABLE named",
+    "followed": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "ALTER TABLE MEMBER_OF ADD since DATE",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE"
+   ],
+   "accepted": [
+    "ALTER TABLE MEMBER_OF ADD since DATE",
+    "CREATE CONSTRAINT FOR ()-[r:MEMBER_OF]-() REQUIRE r.since IS :: DATE"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 1
+}

@@ -1,0 +1,79 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "shop",
+ "form": "constraints_only_notice",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: LOCAL DATETIME",
+    "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: LOCAL DATETIME"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 8,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 0,
+    "rels": 2,
+    "indexed": 0,
+    "full": false
+   },
+   "refused": {
+    "statement": "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER",
+    "message": "not supported yet (schema.graph.table): Refused: `CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER`. The relationship type CONTAINS has no declaration, and a constraint cannot name the node tables at its two ends. Declare it with them: `CREATE REL TABLE CONTAINS(FROM <source label> TO <target label>, quantity INT64);` I cannot tell from this statement alone: the two node labels and the relationship's other properties. Node labels now: Customer, Order, Product. Then run the constraint again if you still want it.",
+    "class": "relationship constraint refused, CREATE REL TABLE named",
+    "followed": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64)"
+   ],
+   "accepted": [
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product, quantity INT64)"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 9,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 1
+}

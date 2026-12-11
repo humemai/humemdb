@@ -1,0 +1,48 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "memories",
+ "form": "constraints_only_notice",
+ "sample": 0,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.observed_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence FLOAT)",
+    "CREATE CONSTRAINT FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.observed_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence FLOAT)",
+    "CREATE CONSTRAINT FOR ()-[r:MENTIONS]-() REQUIRE r.confidence IS :: FLOAT",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 6,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0
+}

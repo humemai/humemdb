@@ -1,0 +1,48 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "people",
+ "form": "constraints_only_notice",
+ "sample": 2,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.birth_year IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.population IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.id IS NODE KEY",
+    "CREATE REL TABLE LIVES_IN(FROM Person TO City)",
+    "CREATE REL TABLE KNOWS(FROM Person TO Person, since DATE)"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.birth_year IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.population IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:City) REQUIRE c.id IS NODE KEY",
+    "CREATE REL TABLE LIVES_IN(FROM Person TO City)",
+    "CREATE REL TABLE KNOWS(FROM Person TO Person, since DATE)"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0
+}

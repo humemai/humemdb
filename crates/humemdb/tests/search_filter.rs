@@ -251,10 +251,11 @@ fn the_count_of_selected_rows_picks_the_plan() {
             format!("-- {plan}: {counted} rows selected, a scan when {scan_up_to} or fewer"),
             "{tenant_name} with {scan_up_to}"
         );
-        // the plan's own SQL: the scan reads the vec1 table by rowid, the index asks it for
-        // every vector
+        // the plan's own SQL: the scan scores the rows from the node column and never reads
+        // the vec1 table, the index asks it for every vector
         if plan == "scan" {
-            assert!(sql.contains(".rowid = "), "{sql}");
+            assert!(!sql.contains("\"humemdb_vec"), "{sql}");
+            assert!(sql.contains("\"embedding\" IS NOT NULL"), "{sql}");
             assert!(
                 !sql.contains("max(1, count(*)) FROM \"humemdb_vec"),
                 "{sql}"
@@ -396,4 +397,63 @@ fn the_filter_may_be_more_than_neo4j_allows() {
     let inn = all("m.tenant IN ['rare', 'some']");
     assert_eq!(or, inn);
     assert_eq!(inn.len(), 6);
+}
+
+/// A node whose vector is NULL is in neither plan's hits: the scan scores the rows from the node
+/// column, and the `IS NOT NULL` keeps what the join to the `vec1` table left out (#525).
+#[test]
+fn a_row_with_no_vector_is_not_a_hit_in_either_plan() {
+    for scan_up_to in [i64::MAX, 0] {
+        let db =
+            Database::open_in_memory_with(Options::default().with_search_scan_up_to(scan_up_to))
+                .unwrap();
+        db.execute(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, topic INTEGER NOT NULL, embedding BLOB)",
+            &[],
+        )
+        .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        // every row of `many` whose id is a multiple of 3 has no vector
+        let has_vector = |id: i64| tenant(id) != "many" || id % 3 != 0;
+        for (i, v) in vectors().iter().enumerate() {
+            let id = i as i64 + 1;
+            let embedding = if has_vector(id) {
+                vec1_blob(v)
+            } else {
+                Value::Null
+            };
+            db.execute(
+                "INSERT INTO memory VALUES (?1, ?2, ?3, ?4)",
+                &[id.into(), tenant(id).into(), (id % 5).into(), embedding],
+            )
+            .unwrap();
+        }
+        let q = query_vector();
+        let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let mut want: Vec<(String, f64)> = vectors()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| tenant(*i as i64 + 1) == "many" && has_vector(*i as i64 + 1))
+            .map(|(i, v)| {
+                let dot: f64 = v.iter().zip(&q).map(|(a, b)| a * b).sum();
+                (
+                    format!("{:03}", i + 1),
+                    (1.0 + dot / (norm(v) * norm(&q))) / 2.0,
+                )
+            })
+            .collect();
+        want.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        want.truncate(200);
+        let got = run(&db, SEARCH, "many", 200);
+        same(&got, &want, &format!("scan_up_to {scan_up_to}"));
+        assert!(
+            got.iter()
+                .all(|(id, _)| id.parse::<i64>().unwrap() % 3 != 0)
+        );
+    }
 }

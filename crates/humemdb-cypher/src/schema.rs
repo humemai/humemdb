@@ -648,6 +648,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         } else {
             vec![VECTOR_COLUMN.to_owned()]
         },
+        node_column: (!fulltext).then(|| columns[0].clone()),
     };
     let (t, key, st) = (quote(n.table), quote(&n.key[0]), quote(&search_table));
     let kt = quote(&key_table);
@@ -1022,6 +1023,7 @@ fn drop(s: &Schema, mapping: &Mapping, constraint: bool, if_exists: bool) -> Vec
             search_table: v.object.clone(),
             key_table: None,
             columns: vec![VECTOR_COLUMN.to_owned()],
+            node_column: None,
         };
         steps.push(extension_check(&index));
     }

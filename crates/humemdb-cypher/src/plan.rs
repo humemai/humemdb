@@ -151,7 +151,7 @@ pub enum SearchPlan {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
     /// The node table, the alias that `filter` reads it by, its key column, and the column of the
-    /// `vec1` table that holds the vector.
+    /// node table that holds the vector (the search scores the rows from it).
     pub node: String,
     pub alias: String,
     pub key: String,
@@ -1609,11 +1609,17 @@ impl Planner<'_> {
         }
         let endpoints_only = filter.is_none();
         let filter = and(tests);
+        let Some(column) = self.m.search[s.index].node_column.clone() else {
+            return Err(self.refuse(
+                "search.vector.node_column",
+                "the mapping of a vector index names the column of its table that holds the vector (`node_column`)",
+            ));
+        };
         Ok(Selection {
             node: table,
             alias,
             key,
-            column: self.m.search[s.index].columns[0].clone(),
+            column,
             filter,
             method: self.search_method,
             endpoints_only,

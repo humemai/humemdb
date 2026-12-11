@@ -18,7 +18,7 @@
 
 mod filtered_vector;
 
-use filtered_vector::{CLUSTERS, DIM, Rng, json, vectors};
+use filtered_vector::{CLUSTERS, DIM, Rng, blob, json, vectors};
 use humemdb::{Database, Options, Value};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -88,7 +88,7 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
 
     let db = Database::open_in_memory().unwrap();
     db.execute(
-        "CREATE TABLE memory(id INTEGER PRIMARY KEY, bucket INTEGER NOT NULL, embedding TEXT NOT NULL)",
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, bucket INTEGER NOT NULL, embedding BLOB NOT NULL)",
         &[],
     )
     .unwrap();
@@ -104,7 +104,7 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
         for (i, v) in data.iter().enumerate() {
             tx.execute(
                 "INSERT INTO memory VALUES (?1, ?2, ?3)",
-                &[(i as i64 + 1).into(), bucket[i].into(), json(v).into()],
+                &[(i as i64 + 1).into(), bucket[i].into(), blob(v).into()],
             )?;
         }
         Ok(())

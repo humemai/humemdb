@@ -24,7 +24,7 @@
 
 mod filtered_vector;
 
-use filtered_vector::{DIM, Rng, json, vectors};
+use filtered_vector::{DIM, Rng, blob, vectors};
 use humemdb::{Database, Options, Value};
 use std::time::Instant;
 
@@ -85,7 +85,7 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
     {
         let db = Database::open(&file).unwrap();
         db.execute(
-            "CREATE TABLE memory(id INTEGER PRIMARY KEY, bucket INTEGER NOT NULL, embedding TEXT NOT NULL)",
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, bucket INTEGER NOT NULL, embedding BLOB NOT NULL)",
             &[],
         )
         .unwrap();
@@ -103,7 +103,7 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
             for (i, v) in data.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO memory VALUES (?1, ?2, ?3)",
-                    &[(i as i64 + 1).into(), bucket[i].into(), json(v).into()],
+                    &[(i as i64 + 1).into(), bucket[i].into(), blob(v).into()],
                 )?;
             }
             Ok(())

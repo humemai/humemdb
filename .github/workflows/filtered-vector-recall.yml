@@ -6,7 +6,7 @@ name: filtered-vector-recall
 # with the filter in a join after it finds about a tenth (the vector note measured 1.000, 0.103,
 # and 0.009 on 99,000 dbpedia vectors). Only recall is read, no time, so a shared runner is
 # enough; the timing of the two plans stays on a timed lane (the open part of #160). By hand, or
-# when the test or this file changes. By hand: gh workflow run filtered-vector-recall.yml -f rows=99000
+# when the library, the test or this file changes. By hand: gh workflow run filtered-vector-recall.yml -f rows=99000
 
 on:
   push:
@@ -14,10 +14,16 @@ on:
     paths:
       - "crates/humemdb/tests/filtered_vector_recall.rs"
       - ".github/workflows/filtered-vector-recall.yml"
+      - "crates/humemdb/src/**"
+      - "crates/humemdb/Cargo.toml"
+      - "Cargo.lock"
   pull_request:
     paths:
       - "crates/humemdb/tests/filtered_vector_recall.rs"
       - ".github/workflows/filtered-vector-recall.yml"
+      - "crates/humemdb/src/**"
+      - "crates/humemdb/Cargo.toml"
+      - "Cargo.lock"
   workflow_dispatch:
     inputs:
       rows:

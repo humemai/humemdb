@@ -3,6 +3,7 @@ a quiet machine (the test allows half a second), the connection works afterwards
 Python thread keeps running while the statement does."""
 
 import _thread
+import hashlib
 import threading
 import time
 
@@ -53,7 +54,12 @@ def test_ctrl_c_stops_a_long_query_in_a_transaction_block_and_rolls_it_back(mem)
 
 
 def test_another_thread_keeps_running_while_a_query_waits_for_ctrl_c(mem):
-    """The plan's measure: the rate of another thread during the query, against its rate idle."""
+    """The plan's measure: the rate of another thread during the query, against its rate while a
+    thread that releases the interpreter lock for its whole run (hashing 1 MB chunks) uses one core
+    in the same way. The query takes the interpreter lock only for a look at the signals every 10
+    ms, so the two rates differ by what that costs. The idle rate is no base (#527): on the
+    three-core macOS x86-64 runner the other thread ran at 0.36 to 0.47 of its idle rate, because
+    a busy core is gone from the machine, which a query cannot give back; here that is in both."""
     ticks = []
     stop = threading.Event()
 
@@ -62,22 +68,37 @@ def test_another_thread_keeps_running_while_a_query_waits_for_ctrl_c(mem):
             ticks.append(time.perf_counter())
             time.sleep(0.01)
 
-    thread = threading.Thread(target=tick)
-    thread.start()
-    time.sleep(0.5)
-    idle = len(ticks) / 0.5
-    ticks.clear()
-    started = time.perf_counter()
-    fired, timer = interrupt_after(1.0)
-    try:
+    def burn(until):
+        chunk = bytes(1 << 20)
+        while time.perf_counter() < until:
+            hashlib.sha256(chunk).digest()
+
+    def query():
         with pytest.raises(KeyboardInterrupt):
             mem.execute(FOREVER).fetchone()
+
+    def rate(work):
+        ticks.clear()
+        started = time.perf_counter()
+        work()
+        return len(ticks) / (time.perf_counter() - started)
+
+    thread = threading.Thread(target=tick)
+    thread.start()
+    timer = None
+    try:
+        time.sleep(0.2)
+        burner = threading.Thread(target=burn, args=(time.perf_counter() + 1.0,))
+        burner.start()
+        loaded = rate(burner.join)
+        fired, timer = interrupt_after(1.0)
+        busy = rate(query)
     finally:
-        busy = len(ticks) / (time.perf_counter() - started)
         stop.set()
         thread.join()
-        timer.join()
-    assert busy > 0.5 * idle, (busy, idle)
+        if timer is not None:
+            timer.join()
+    assert busy > 0.5 * loaded, (busy, loaded)
 
 
 def test_a_short_query_is_not_stopped_by_a_signal_that_comes_after_it(mem):

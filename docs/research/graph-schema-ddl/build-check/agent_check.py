@@ -154,8 +154,10 @@ def inspect(conn, task: str) -> dict:
     def column_type(table: str, column: str) -> str:
         # the column is written bare or quoted ("x", `x`) by the property graph
         q = rf"""["`]?{re.escape(column)}["`]?"""
-        m = re.search(rf"CAST\({q} AS ([A-Z ]+)\) AS {q}", graph, re.I)
-        if m and table.lower() in graph.lower():
+        # only the entry of this table: another table's cast must not type this column
+        entry = next((e for e in re.split(r"\n {4}(?=\S)", graph) if re.match(rf"""["`]?{re.escape(table)}["`]?\b""", e, re.I)), "")
+        m = re.search(rf"CAST\({q} AS ([A-Z ]+)\) AS {q}", entry, re.I)
+        if m:
             return m.group(1).upper()
         for r in conn.execute(f"SELECT name, type FROM pragma_table_info('{table}')"):
             if r[0].lower() == column.lower():

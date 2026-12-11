@@ -3,7 +3,7 @@ name: filtered-vector-timing
 # The kit of the timing half of filtered vector search (#160, bench/filtered-vector-timing): the
 # smallest scale, 2,000 rows and 10 queries, checks that both plans return the same rows, that the
 # JSON parses, and that the summary runs. It reads no time and is not a result; the timed run is a
-# job of the Tower queue. By hand, or when the test, the summary, or this file changes.
+# job of the Tower queue. By hand, or when the library, the test, the summary, or this file changes.
 
 on:
   push:
@@ -13,12 +13,18 @@ on:
       - "crates/humemdb/tests/filtered_vector/**"
       - "bench/filtered-vector-timing/**"
       - ".github/workflows/filtered-vector-timing.yml"
+      - "crates/humemdb/src/**"
+      - "crates/humemdb/Cargo.toml"
+      - "Cargo.lock"
   pull_request:
     paths:
       - "crates/humemdb/tests/filtered_vector_timing.rs"
       - "crates/humemdb/tests/filtered_vector/**"
       - "bench/filtered-vector-timing/**"
       - ".github/workflows/filtered-vector-timing.yml"
+      - "crates/humemdb/src/**"
+      - "crates/humemdb/Cargo.toml"
+      - "Cargo.lock"
   workflow_dispatch:
 
 permissions:

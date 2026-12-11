@@ -37,6 +37,11 @@ pub fn vectors(n: usize, queries: usize) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
     (rows, queries)
 }
 
+/// The float32 blob of a vector, as the column stores it (#484): packed little-endian floats.
+pub fn blob(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
 pub fn json(v: &[f32]) -> String {
     format!(
         "[{}]",

@@ -35,17 +35,17 @@
     "CREATE CONSTRAINT FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER"
    ],
    "score": {
-    "typed": 6,
+    "typed": 7,
     "props": 7,
     "keyed": 3,
     "labels": 3,
     "ends": 2,
     "rels": 2,
     "indexed": 2,
-    "full": false
+    "full": true
    }
   }
  ],
- "full": false,
- "full_round": null
+ "full": true,
+ "full_round": 0
 }

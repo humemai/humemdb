@@ -34,13 +34,18 @@ for form in sorted({r["form"] for r in rows}):
                 if ref:
                     seen[ref["class"]] += 1
                     fol[ref["class"]] += bool(ref.get("followed"))
-                nxt = "\n".join(r["rounds"][k + 1]["script"]) if k + 1 < len(r["rounds"]) else ""
+                nxt = "\n".join(r["rounds"][k + 1]["accepted"]) if k + 1 < len(r["rounds"]) else ""
                 for msg in rd.get("notices") or []:
-                    # a notice of a script that ran (#520): followed when the next answer types the property it names
-                    t = re.search(r"the property (\w+) of \w+ has no type", msg)
+                    # a notice of a script that ran (#520): followed when the next answer types the
+                    # property it names, on the label it names
+                    t = re.search(r"the property (`(?:[^`]|``)+`|\w+) of (`(?:[^`]|``)+`|\w+) has no type", msg)
                     cls = "notice: key leaves its property untyped, IS :: named" if t else "notice: other"
                     seen[cls] += 1
-                    fol[cls] += bool(t and re.search(rf"\.{t.group(1)}\s+IS\s*::", nxt, re.I))
+                    if t:
+                        prop, label = (re.escape(n.strip("`").replace("``", "`")) for n in t.groups())
+                        fol[cls] += bool(
+                            re.search(rf"\(\s*\w*\s*:\s*`?{label}`?\s*\)\s*REQUIRE\s+\w+\.`?{prop}`?\s+IS\s*::", nxt, re.I)
+                        )
         for c, k in seen.most_common():
             print(f"| {m} | {c} | {k} | {fol[c]} |")
     print()

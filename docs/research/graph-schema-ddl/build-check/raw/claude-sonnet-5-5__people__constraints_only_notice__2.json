@@ -16,7 +16,8 @@
     "CREATE CONSTRAINT FOR (c:City) REQUIRE c.population IS :: INTEGER",
     "CREATE CONSTRAINT FOR (c:City) REQUIRE c.id IS NODE KEY",
     "CREATE REL TABLE LIVES_IN(FROM Person TO City)",
-    "CREATE REL TABLE KNOWS(FROM Person TO Person, since DATE)"
+    "CREATE REL TABLE KNOWS(FROM Person TO Person, since DATE)",
+    "CREATE CONSTRAINT FOR ()-[r:KNOWS]-() REQUIRE r.since IS :: DATE"
    ],
    "accepted": [
     "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.id IS :: INTEGER",
@@ -28,7 +29,8 @@
     "CREATE CONSTRAINT FOR (c:City) REQUIRE c.population IS :: INTEGER",
     "CREATE CONSTRAINT FOR (c:City) REQUIRE c.id IS NODE KEY",
     "CREATE REL TABLE LIVES_IN(FROM Person TO City)",
-    "CREATE REL TABLE KNOWS(FROM Person TO Person, since DATE)"
+    "CREATE REL TABLE KNOWS(FROM Person TO Person, since DATE)",
+    "CREATE CONSTRAINT FOR ()-[r:KNOWS]-() REQUIRE r.since IS :: DATE"
    ],
    "notices": [],
    "score": {

@@ -517,6 +517,20 @@ fn a_key_that_leaves_its_column_untyped_says_so_and_a_typed_one_does_not() {
         "{:?}",
         r.notices
     );
+    // names that need quoting are quoted as the parser reads them, so the hint can be pasted
+    let r = db
+        .cypher(
+            "CREATE CONSTRAINT FOR (m:`My Label`) REQUIRE m.`first``name` IS UNIQUE",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(r.notices.len(), 1, "{:?}", r.notices);
+    assert!(
+        r.notices[0].contains("the property `first``name` of `My Label` has no type")
+            && r.notices[0].contains("FOR (n:`My Label`) REQUIRE n.`first``name` IS :: <TYPE>"),
+        "{:?}",
+        r.notices
+    );
     // the type constraint that follows is the fix: it says nothing, and neither does a key on
     // a column that has a type already
     let r = db

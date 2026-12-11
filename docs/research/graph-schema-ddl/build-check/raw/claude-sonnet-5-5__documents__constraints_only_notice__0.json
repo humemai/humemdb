@@ -7,30 +7,58 @@
   {
    "round": 0,
    "script": [
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS :: STRING",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.title IS :: STRING",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: LOCAL DATETIME",
-    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS :: INTEGER",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.name IS :: STRING",
-    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
-    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS :: STRING",
     "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS NODE KEY",
+    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS :: STRING",
     "CREATE REL TABLE WROTE(FROM Author TO Document)",
     "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)"
    ],
    "accepted": [
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS :: STRING",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.title IS :: STRING",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: LOCAL DATETIME",
-    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS :: INTEGER",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.name IS :: STRING",
-    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
-    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS :: STRING",
     "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS NODE KEY",
+    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS :: STRING",
     "CREATE REL TABLE WROTE(FROM Author TO Document)",
     "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)"
+   ],
+   "notices": [
+    "the property uuid of Document has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Document) REQUIRE n.uuid IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)",
+    "the property id of Author has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Author) REQUIRE n.id IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)",
+    "the property label of Tag has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Tag) REQUIRE n.label IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)"
+   ],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "CREATE CONSTRAINT FOR (n:Document) REQUIRE n.uuid IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Author) REQUIRE n.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (n:Tag) REQUIRE n.label IS :: STRING"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (n:Document) REQUIRE n.uuid IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Author) REQUIRE n.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (n:Tag) REQUIRE n.label IS :: STRING"
    ],
    "notices": [],
    "score": {

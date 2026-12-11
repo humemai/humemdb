@@ -28,7 +28,7 @@ use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
 use crate::syntax::{self, Span};
-use crate::traversal::Traversal;
+use crate::traversal::{Traversal, ident};
 use crate::{Access, Error, Program, Step};
 
 /// The kind of the rows of `humemdb_objects` that hold a declared table.
@@ -2047,6 +2047,7 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
     let table = m.name.clone();
     let mut steps = finish(q, w, m)?;
     for p in untyped {
+        let (p, label) = (ident(p), ident(label));
         steps.push(Step::Notice {
             sql: format!(
                 "SELECT {}",

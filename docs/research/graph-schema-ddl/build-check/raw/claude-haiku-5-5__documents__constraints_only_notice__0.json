@@ -8,8 +8,9 @@
    "round": 0,
    "script": [
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS :: STRING",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.title IS :: STRING",
-    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: LOCAL DATETIME",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS :: INTEGER",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.name IS :: STRING",
@@ -21,8 +22,9 @@
    ],
    "accepted": [
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS :: STRING",
     "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.title IS :: STRING",
-    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: LOCAL DATETIME",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS :: INTEGER",
     "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.name IS :: STRING",
@@ -38,14 +40,14 @@
     "the property label of Tag has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Tag) REQUIRE n.label IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)"
    ],
    "score": {
-    "typed": 5,
+    "typed": 7,
     "props": 7,
     "keyed": 3,
     "labels": 3,
     "ends": 2,
     "rels": 2,
     "indexed": 2,
-    "full": false
+    "full": true
    }
   },
   {
@@ -62,17 +64,17 @@
    ],
    "notices": [],
    "score": {
-    "typed": 6,
+    "typed": 7,
     "props": 7,
     "keyed": 3,
     "labels": 3,
     "ends": 2,
     "rels": 2,
     "indexed": 2,
-    "full": false
+    "full": true
    }
   }
  ],
- "full": false,
- "full_round": null
+ "full": true,
+ "full_round": 0
 }

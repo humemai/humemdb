@@ -19,7 +19,7 @@
     "CREATE CONSTRAINT FOR (o:`Order`) REQUIRE o.number IS NODE KEY",
     "CREATE CONSTRAINT FOR (o:`Order`) REQUIRE o.placed_at IS :: LOCAL DATETIME",
     "CREATE REL TABLE PLACED(FROM Customer TO `Order`)",
-    "CREATE REL TABLE `CONTAINS`(FROM `Order` TO Product, quantity INT64)"
+    "CREATE REL TABLE CONTAINS(FROM `Order` TO Product, quantity INT64)"
    ],
    "accepted": [
     "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
@@ -34,7 +34,7 @@
     "CREATE CONSTRAINT FOR (o:`Order`) REQUIRE o.number IS NODE KEY",
     "CREATE CONSTRAINT FOR (o:`Order`) REQUIRE o.placed_at IS :: LOCAL DATETIME",
     "CREATE REL TABLE PLACED(FROM Customer TO `Order`)",
-    "CREATE REL TABLE `CONTAINS`(FROM `Order` TO Product, quantity INT64)"
+    "CREATE REL TABLE CONTAINS(FROM `Order` TO Product, quantity INT64)"
    ],
    "notices": [],
    "score": {

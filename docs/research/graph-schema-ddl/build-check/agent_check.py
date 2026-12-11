@@ -70,6 +70,9 @@ FORMS = {
     ),
 }
 
+# the same prompt, run again after #520: a script that ran with notices is answered with them
+FORMS["constraints_only_notice"] = FORMS["constraints_only"]
+
 
 def first_prompt(task: str, form: str) -> str:
     return (
@@ -89,15 +92,15 @@ def statements(reply: str) -> list[str]:
 
 
 def run_script(conn, script: list[str]):
-    """Run statement by statement; stop at the first refusal. Returns (accepted, refused)."""
-    accepted = []
+    """Run statement by statement; stop at the first refusal. Returns (accepted, refused, notices)."""
+    accepted, notices = [], []
     for s in script:
         try:
-            conn.cypher(s)
+            notices += conn.cypher(s).notices
         except Exception as e:  # noqa: BLE001 - the text is what the agent sees
-            return accepted, (s, str(e))
+            return accepted, (s, str(e)), notices
         accepted.append(s)
-    return accepted, None
+    return accepted, None, notices
 
 
 CLASSES = [
@@ -234,16 +237,28 @@ def sample(job):
     for r in range(4):  # the first answer and up to 3 repairs
         reply = call(model, messages, f"{model}/{task}/{form}/{i}/r{r}")
         script = statements(reply)
-        accepted, refused = run_script(conn, script)
+        accepted, refused, notices = run_script(conn, script)
         accepted_all += accepted
         score = inspect(conn, task)
-        rec = {"round": r, "script": script, "accepted": accepted, "score": score}
+        rec = {"round": r, "script": script, "accepted": accepted, "notices": notices, "score": score}
         if refused:
             stmt, msg = refused
             rec["refused"] = {"statement": stmt, "message": msg, "class": classify(msg)}
         rounds.append(rec)
-        if not refused:
+        if not refused and not (notices and r < 3):
             break
+        if not refused:
+            # a notice is the signal of a script that ran: the agent sees it and may send more
+            messages += [
+                {"role": "assistant", "content": reply},
+                {
+                    "role": "user",
+                    "content": "HumemDB accepted every statement and gave these notices:\n" + "\n".join(notices)
+                    + "\n\nSend the statements that are still to run, in one code block, each ending with a semicolon, "
+                    "or an empty code block if nothing is left.",
+                },
+            ]
+            continue
         messages += [
             {"role": "assistant", "content": reply},
             {

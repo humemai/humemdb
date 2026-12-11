@@ -489,6 +489,53 @@ fn refusals_name_the_fix() {
 // ---- Neo4j constraints -------------------------------------------------------------------
 
 #[test]
+fn a_key_that_leaves_its_column_untyped_says_so_and_a_typed_one_does_not() {
+    let db = db();
+    let r = db
+        .cypher(
+            "CREATE CONSTRAINT FOR (p:Person) REQUIRE (p.country, p.name) IS NODE KEY",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(r.notices.len(), 2, "{:?}", r.notices);
+    for (n, p) in r.notices.iter().zip(["country", "name"]) {
+        assert!(
+            n.contains(&format!("the property {p} of Person has no type"))
+                && n.contains(&format!("REQUIRE n.{p} IS :: <TYPE>")),
+            "{n}"
+        );
+    }
+    let r = db
+        .cypher(
+            "CREATE CONSTRAINT FOR (u:User) REQUIRE u.email IS UNIQUE",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(r.notices.len(), 1, "{:?}", r.notices);
+    assert!(
+        r.notices[0].contains("the property email of User"),
+        "{:?}",
+        r.notices
+    );
+    // the type constraint that follows is the fix: it says nothing, and neither does a key on
+    // a column that has a type already
+    let r = db
+        .cypher(
+            "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.age IS :: INTEGER",
+            &[],
+        )
+        .unwrap();
+    assert!(r.notices.is_empty(), "{:?}", r.notices);
+    let r = db
+        .cypher(
+            "CREATE CONSTRAINT FOR (p:Person) REQUIRE p.age IS UNIQUE",
+            &[],
+        )
+        .unwrap();
+    assert!(r.notices.is_empty(), "{:?}", r.notices);
+}
+
+#[test]
 fn a_node_key_on_an_undeclared_label_is_the_primary_key() {
     let db = db();
     db.cypher(

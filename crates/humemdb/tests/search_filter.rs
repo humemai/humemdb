@@ -251,10 +251,14 @@ fn the_count_of_selected_rows_picks_the_plan() {
             format!("-- {plan}: {counted} rows selected, a scan when {scan_up_to} or fewer"),
             "{tenant_name} with {scan_up_to}"
         );
-        // the plan's own SQL: the scan reads the vec1 table by rowid, the index asks it for
-        // every vector
+        // the plan's own SQL: the scan scores the rows from the node column and never reads
+        // the vec1 table, the index asks it for every vector
         if plan == "scan" {
-            assert!(sql.contains(".rowid = "), "{sql}");
+            assert!(!sql.contains("\"humemdb_vec"), "{sql}");
+            assert!(
+                sql.contains("typeof(\"f1\".\"embedding\") = 'blob'"),
+                "{sql}"
+            );
             assert!(
                 !sql.contains("max(1, count(*)) FROM \"humemdb_vec"),
                 "{sql}"
@@ -396,4 +400,142 @@ fn the_filter_may_be_more_than_neo4j_allows() {
     let inn = all("m.tenant IN ['rare', 'some']");
     assert_eq!(or, inn);
     assert_eq!(inn.len(), 6);
+}
+
+/// A node whose vector is NULL is in neither plan's hits: the scan scores the rows from the node
+/// column, and the `IS NOT NULL` keeps what the join to the `vec1` table left out (#525).
+#[test]
+fn a_row_with_no_vector_is_not_a_hit_in_either_plan() {
+    for scan_up_to in [i64::MAX, 0] {
+        let db =
+            Database::open_in_memory_with(Options::default().with_search_scan_up_to(scan_up_to))
+                .unwrap();
+        db.execute(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, topic INTEGER NOT NULL, embedding BLOB)",
+            &[],
+        )
+        .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        // every row of `many` whose id is a multiple of 3 has no vector
+        let has_vector = |id: i64| tenant(id) != "many" || id % 3 != 0;
+        for (i, v) in vectors().iter().enumerate() {
+            let id = i as i64 + 1;
+            let embedding = if has_vector(id) {
+                vec1_blob(v)
+            } else {
+                Value::Null
+            };
+            db.execute(
+                "INSERT INTO memory VALUES (?1, ?2, ?3, ?4)",
+                &[id.into(), tenant(id).into(), (id % 5).into(), embedding],
+            )
+            .unwrap();
+        }
+        let q = query_vector();
+        let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let mut want: Vec<(String, f64)> = vectors()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| tenant(*i as i64 + 1) == "many" && has_vector(*i as i64 + 1))
+            .map(|(i, v)| {
+                let dot: f64 = v.iter().zip(&q).map(|(a, b)| a * b).sum();
+                (
+                    format!("{:03}", i + 1),
+                    (1.0 + dot / (norm(v) * norm(&q))) / 2.0,
+                )
+            })
+            .collect();
+        want.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        want.truncate(200);
+        let got = run(&db, SEARCH, "many", 200);
+        same(&got, &want, &format!("scan_up_to {scan_up_to}"));
+        assert!(
+            got.iter()
+                .all(|(id, _)| id.parse::<i64>().unwrap() % 3 != 0)
+        );
+    }
+}
+
+/// A value that is not a vector (here the integer 7) before the index exists is left out by
+/// backfill, so neither plan may score it: the scan has the same condition, and nothing raises
+/// (#525).
+#[test]
+fn a_value_that_backfill_left_out_is_not_a_hit_and_does_not_raise() {
+    for scan_up_to in [i64::MAX, 0] {
+        let db =
+            Database::open_in_memory_with(Options::default().with_search_scan_up_to(scan_up_to))
+                .unwrap();
+        db.execute(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, topic INTEGER NOT NULL, embedding BLOB)",
+            &[],
+        )
+        .unwrap();
+        db.execute("INSERT INTO memory VALUES (1000, 'many', 0, 7)", &[])
+            .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        for (i, v) in vectors().iter().enumerate() {
+            let id = i as i64 + 1;
+            db.execute(
+                "INSERT INTO memory VALUES (?1, ?2, ?3, ?4)",
+                &[id.into(), tenant(id).into(), (id % 5).into(), vec1_blob(v)],
+            )
+            .unwrap();
+        }
+        let got = run(&db, SEARCH, "many", 10);
+        same(
+            &got,
+            &oracle("many", 10),
+            &format!("scan_up_to {scan_up_to}"),
+        );
+        let all = run(&db, SEARCH, "many", 1000);
+        assert!(all.iter().all(|(id, _)| id != "1000"), "{all:?}");
+    }
+}
+
+/// An index made before vectors were blobs holds JSON text in the node column, which the score
+/// cannot read: a filtered search on it is refused with the fix, in both plans, as a write is.
+#[test]
+fn a_filtered_search_on_a_legacy_index_is_refused_with_the_fix() {
+    for scan_up_to in [i64::MAX, 0] {
+        let db = open(scan_up_to, false);
+        db.execute_batch(
+            "DROP TRIGGER humemdb_vec_mem_vec_insert;
+             DROP TRIGGER humemdb_vec_mem_vec_delete;
+             DROP TRIGGER humemdb_vec_mem_vec_update;
+             CREATE TRIGGER humemdb_vec_mem_vec_insert AFTER INSERT ON memory BEGIN
+               INSERT INTO humemdb_vec_mem_vec(rowid, vector)
+               SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
+             CREATE TRIGGER humemdb_vec_mem_vec_delete AFTER DELETE ON memory BEGIN
+               DELETE FROM humemdb_vec_mem_vec WHERE rowid = old.id; END;
+             CREATE TRIGGER humemdb_vec_mem_vec_update AFTER UPDATE OF id, embedding ON memory BEGIN
+               DELETE FROM humemdb_vec_mem_vec WHERE rowid = old.id;
+               INSERT INTO humemdb_vec_mem_vec(rowid, vector)
+               SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
+             UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
+               WHERE type = 'trigger';",
+        )
+        .unwrap();
+        let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+        let error = db
+            .cypher(
+                SEARCH,
+                &[("q", q), ("t", "many".into()), ("k", 3i64.into())],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("DROP INDEX `mem_vec`") && error.contains("vec1_from_json"),
+            "scan_up_to {scan_up_to}: {error}"
+        );
+    }
 }

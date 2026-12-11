@@ -210,7 +210,7 @@ def write_fixture():
         "search": [
             {"name": "memory_text", "kind": "fulltext", "table": "memory", "search_table": "memory_text", "columns": ["text"]},
             {"name": "memory_cjk", "kind": "fulltext", "table": "memory", "search_table": "memory_cjk", "columns": ["text", "kind"]},
-            {"name": "memory_embedding", "kind": "vector", "similarity": "cosine", "table": "memory", "search_table": "memory_vec", "columns": ["vector"]},
+            {"name": "memory_embedding", "kind": "vector", "similarity": "cosine", "table": "memory", "search_table": "memory_vec", "columns": ["vector"], "node_column": "embedding"},
         ],
         "needs": ["vec1"],
     }

@@ -580,36 +580,38 @@ impl Renderer {
             ),
         };
         let qv = self.query_vector(query);
-        let (v, vector) = (quote("v"), quote(&sel.column));
+        // the score is read from the node row, which holds the same blob as the `vec1` table:
+        // reading the vector from `vec1` by rowid walks its chunk index, linear in the table (#525)
+        let (v, vector) = (quote("v"), format!("{f}.{}", quote(&sel.column)));
+        let eligible = crate::schema::vector_valid(&vector, sel.dimensions);
         let score = match similarity {
             Similarity::Cosine => {
-                format!("1.0 - vec1_cos_distance({v}.{vector}, {qv}) / 2.0")
+                format!("1.0 - vec1_cos_distance({vector}, {qv}) / 2.0")
             }
             Similarity::Euclidean => {
-                format!("1.0 / (1.0 + vec1_l2_distance({v}.{vector}, {qv}))")
+                format!("1.0 / (1.0 + vec1_l2_distance({vector}, {qv}))")
             }
         };
-        // the rowid of a row in the `vec1` table: the key itself, or the rid of its key table
-        let (join_key, rid) = match keys {
-            None => (String::new(), node_key.clone()),
+        // a key table maps the key to the rid that the `vec1` table holds
+        let join_key = match keys {
+            None => String::new(),
             Some(kt) => {
                 let ktab = quote(&kt.table);
-                (
-                    format!(" JOIN {ktab} ON {ktab}.\"key\" = {node_key}"),
-                    format!("{ktab}.\"rid\""),
-                )
+                format!(" JOIN {ktab} ON {ktab}.\"key\" = {node_key}")
             }
         };
         match sel.method {
-            // the rows the filter selects, each looked up in the table by its rowid
+            // the rows the filter selects that the `vec1` table holds (a vector of the index's
+            // dimensions, as backfill takes them), scored from their own row
             SearchMethod::Scan => format!(
-                "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} JOIN {vtab} AS {v} ON {v}.rowid = {rid} WHERE ({filter}) ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
+                "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
             ),
-            // every vector in the table, nearest first, and the first `k` rows that pass
+            // every row of the `vec1` table, nearest first, scored from the node row, and the
+            // first `k` rows that pass
             SearchMethod::Index => {
                 let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
                 format!(
-                    "SELECT {node_key} AS \"key\", \"h\".\"score\" AS \"score\" FROM (SELECT {v}.rowid AS \"rid\", {score} AS \"score\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"h\".\"score\" DESC, {node_key} LIMIT {limit}",
+                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM (SELECT {v}.rowid AS \"rid\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"score\" DESC, {node_key} LIMIT {limit}",
                     join = match keys {
                         None => String::new(),
                         Some(kt) => format!(

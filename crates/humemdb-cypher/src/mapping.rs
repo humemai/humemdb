@@ -418,6 +418,11 @@ pub struct SearchIndex {
     /// for queries shorter than three characters on a `trigram` table reads them), for `vec1`
     /// the one vector column.
     pub columns: Vec<String>,
+    /// For a vector index, the column of `table` that holds the vector (the blob that `vec1`
+    /// is given a copy of). A filtered search scores the rows from it, so it never reads the
+    /// vector back from `search_table` by rowid, which walks the chunk index (#525). `None` for
+    /// full-text.
+    pub node_column: Option<String>,
 }
 
 /// What inference reports so that a person can check it.
@@ -890,6 +895,12 @@ impl Mapping {
                 SearchKind::FullText => parse_json_strings(&r.columns).unwrap_or_default(),
                 SearchKind::Vector(_) => vec![crate::schema::VECTOR_COLUMN.to_owned()],
             };
+            let node_column = match kind {
+                SearchKind::FullText => None,
+                SearchKind::Vector(_) => {
+                    parse_json_strings(&r.columns).and_then(|c| c.into_iter().next())
+                }
+            };
             self.search.push(SearchIndex {
                 name: r.name.clone(),
                 kind,
@@ -897,6 +908,7 @@ impl Mapping {
                 search_table: r.object.clone(),
                 key_table,
                 columns,
+                node_column,
             });
         }
         for r in rows

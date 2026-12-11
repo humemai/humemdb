@@ -411,3 +411,46 @@ fn explain_carries_the_warning_and_a_stale_one_is_not_told() {
         .unwrap();
     assert!(rows.notices.is_empty(), "{:?}", rows.notices);
 }
+
+#[test]
+fn a_temp_table_of_the_same_name_does_not_give_its_collation_to_the_main_column() {
+    let db = database();
+    // a NOCASE index does not cover the BINARY column of the main table; a temp table that shadows
+    // it declares the column NOCASE, which must not be read for the main one
+    db.execute_batch("CREATE INDEX person_city_nocase ON person(city_id COLLATE NOCASE)")
+        .unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE person(id INTEGER PRIMARY KEY, city_id INTEGER COLLATE NOCASE)",
+    )
+    .unwrap();
+    pin(&db);
+    assert!(made(&db).contains(&person_city()), "{:?}", made(&db));
+}
+
+#[test]
+fn an_explain_in_a_rolled_back_transaction_leaves_the_notice_state_of_the_held_mapping() {
+    let db = database();
+    let q = "MATCH (p:person) RETURN p.name AS n";
+    // 1. a statement reads the mapping and carries its notice
+    assert_eq!(db.cypher(q, &[]).unwrap().notices.len(), 1);
+    // 2. an explain in a transaction that makes the graph sees no gap; the transaction is undone
+    let statement = db.property_graph().unwrap();
+    let undone = db.transaction(|tx| {
+        tx.execute(&statement, &[])?;
+        let plan = tx.explain(q, &[])?;
+        assert!(plan.notices.is_empty(), "{:?}", plan.notices);
+        Err::<(), _>(humemdb::Error::Rollback("undo".into()))
+    });
+    assert!(undone.is_err());
+    assert!(made(&db).is_empty());
+    // 3. the mapping is the one of step 1 and was told: a schema change that leaves the same gap
+    //    does not tell it again
+    db.execute_batch("CREATE TABLE other(x)").unwrap();
+    let rows = db.cypher(q, &[]).unwrap();
+    assert!(rows.notices.is_empty(), "{:?}", rows.notices);
+    // and a committed fix still clears the state: the gap comes back, it is told again
+    pin(&db);
+    assert!(db.cypher(q, &[]).unwrap().notices.is_empty());
+    db.execute("DROP PROPERTY GRAPH inferred", &[]).unwrap();
+    assert_eq!(db.cypher(q, &[]).unwrap().notices.len(), 1);
+}

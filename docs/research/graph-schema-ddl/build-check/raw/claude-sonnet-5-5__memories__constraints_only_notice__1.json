@@ -1,0 +1,71 @@
+{
+ "model": "claude-sonnet-5-5",
+ "task": "memories",
+ "form": "constraints_only_notice",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.observed_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.id IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.content IS :: STRING",
+    "CREATE CONSTRAINT FOR (m:Memory) REQUIRE m.observed_at IS :: ZONED DATETIME",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS NODE KEY",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (e:Entity) REQUIRE e.kind IS :: STRING",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)"
+   ],
+   "notices": [
+    "the property id of Memory has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)",
+    "the property name of Entity has no type: the constraint made its column without one, so nothing checks its values; give it one with CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS :: <TYPE> (INTEGER, FLOAT, STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)"
+   ],
+   "score": {
+    "typed": 6,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS :: STRING"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (n:Memory) REQUIRE n.id IS :: STRING",
+    "CREATE CONSTRAINT FOR (n:Entity) REQUIRE n.name IS :: STRING"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 6,
+    "props": 6,
+    "keyed": 2,
+    "labels": 2,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0
+}

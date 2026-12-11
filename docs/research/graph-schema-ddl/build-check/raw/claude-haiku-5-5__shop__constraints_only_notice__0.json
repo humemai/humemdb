@@ -1,0 +1,83 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "shop",
+ "form": "constraints_only_notice",
+ "sample": 0,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: LOCAL DATETIME",
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product)",
+    "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.email IS :: STRING",
+    "CREATE CONSTRAINT FOR (c:Customer) REQUIRE c.joined IS :: DATE",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.sku IS NODE KEY",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (p:Product) REQUIRE p.price IS :: FLOAT",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.number IS NODE KEY",
+    "CREATE CONSTRAINT FOR (o:Order) REQUIRE o.placed_at IS :: LOCAL DATETIME",
+    "CREATE REL TABLE PLACED(FROM Customer TO Order)",
+    "CREATE REL TABLE CONTAINS(FROM Order TO Product)"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 8,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": false
+   },
+   "refused": {
+    "statement": "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER",
+    "message": "not supported yet (schema.graph.table): the relationship type CONTAINS has no property quantity of the type INT64: nothing is changed. Add it with ALTER TABLE CONTAINS ADD quantity INT64",
+    "class": "property not declared, ALTER TABLE named",
+    "followed": true
+   }
+  },
+  {
+   "round": 1,
+   "script": [
+    "ALTER TABLE CONTAINS ADD quantity INT64",
+    "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER"
+   ],
+   "accepted": [
+    "ALTER TABLE CONTAINS ADD quantity INT64",
+    "CREATE CONSTRAINT FOR ()-[r:CONTAINS]-() REQUIRE r.quantity IS :: INTEGER"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 9,
+    "props": 9,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 1
+}

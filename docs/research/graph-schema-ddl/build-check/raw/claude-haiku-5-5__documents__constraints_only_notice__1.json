@@ -1,0 +1,52 @@
+{
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "form": "constraints_only_notice",
+ "sample": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "script": [
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS :: STRING",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: LOCAL DATETIME",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS NODE KEY",
+    "CREATE REL TABLE WROTE(FROM Author TO Document)",
+    "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)",
+    "CREATE CONSTRAINT FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER"
+   ],
+   "accepted": [
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS :: STRING",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.title IS :: STRING",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.created_at IS :: LOCAL DATETIME",
+    "CREATE CONSTRAINT FOR (d:Document) REQUIRE d.uuid IS NODE KEY",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS :: INTEGER",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.name IS :: STRING",
+    "CREATE CONSTRAINT FOR (a:Author) REQUIRE a.id IS NODE KEY",
+    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS :: STRING",
+    "CREATE CONSTRAINT FOR (t:Tag) REQUIRE t.label IS NODE KEY",
+    "CREATE REL TABLE WROTE(FROM Author TO Document)",
+    "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)",
+    "CREATE CONSTRAINT FOR ()-[r:TAGGED]-() REQUIRE r.weight IS :: INTEGER"
+   ],
+   "notices": [],
+   "score": {
+    "typed": 7,
+    "props": 7,
+    "keyed": 3,
+    "labels": 3,
+    "ends": 2,
+    "rels": 2,
+    "indexed": 2,
+    "full": true
+   }
+  }
+ ],
+ "full": true,
+ "full_round": 0
+}

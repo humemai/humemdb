@@ -7,7 +7,6 @@ HumemDB connection, up to 3 repair rounds. Each refusal is fed back as HumemDB w
 Every call is logged in ledger.jsonl before the next one; the run stops at the cap.
 """
 import json
-import os
 import pathlib
 import re
 import sys
@@ -30,7 +29,14 @@ PRICE = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00)}
 CAP = 3.0
 USE = ["people", "documents", "memories", "shop", "projects"]
 lock = threading.Lock()
-client = anthropic.Anthropic()
+_client = None
+
+
+def client_():
+    global _client
+    if _client is None:
+        _client = anthropic.Anthropic()
+    return _client
 
 
 def docs_section() -> str:
@@ -70,6 +76,9 @@ FORMS = {
     ),
 }
 
+# the same prompt, run again after #520: a script that ran with notices is answered with them
+FORMS["constraints_only_notice"] = FORMS["constraints_only"]
+
 
 def first_prompt(task: str, form: str) -> str:
     return (
@@ -89,15 +98,15 @@ def statements(reply: str) -> list[str]:
 
 
 def run_script(conn, script: list[str]):
-    """Run statement by statement; stop at the first refusal. Returns (accepted, refused)."""
-    accepted = []
+    """Run statement by statement; stop at the first refusal. Returns (accepted, refused, notices)."""
+    accepted, notices = [], []
     for s in script:
         try:
-            conn.cypher(s)
+            notices += conn.cypher(s).notices
         except Exception as e:  # noqa: BLE001 - the text is what the agent sees
-            return accepted, (s, str(e))
+            return accepted, (s, str(e)), notices
         accepted.append(s)
-    return accepted, None
+    return accepted, None, notices
 
 
 CLASSES = [
@@ -121,9 +130,10 @@ def classify(msg: str) -> str:
     return "other"
 
 
-def followed(cls: str, refused_stmt: str, msg: str, next_script: list[str]) -> bool:
-    """Whether the answer after a refusal holds the statement that the refusal named."""
-    joined = "\n".join(next_script)
+def followed(cls: str, refused_stmt: str, msg: str, next_accepted: list[str]) -> bool:
+    """Whether the answer after a refusal holds the statement that the refusal named. Only the
+    statements that HumemDB accepted count: prose or a statement that failed is not followed."""
+    joined = "\n".join(next_accepted)
     if cls.startswith("relationship constraint"):
         t = re.search(r"relationship type (\w+) has no declaration", msg)
         return bool(t and re.search(rf"CREATE REL TABLE\s+{t.group(1)}\b", joined, re.I))
@@ -132,7 +142,7 @@ def followed(cls: str, refused_stmt: str, msg: str, next_script: list[str]) -> b
         return bool(t and re.search(rf"CREATE NODE TABLE\s+{t.group(1)}\b", joined, re.I))
     if cls.startswith("property not declared"):
         return bool(re.search(r"ALTER TABLE", joined, re.I))
-    return bool(next_script) and next_script != [refused_stmt]
+    return bool(next_accepted) and next_accepted != [refused_stmt]
 
 
 def inspect(conn, task: str) -> dict:
@@ -142,8 +152,12 @@ def inspect(conn, task: str) -> dict:
     graph = conn.property_graph()
 
     def column_type(table: str, column: str) -> str:
-        m = re.search(rf"CAST\({re.escape(column)} AS ([A-Z ]+)\) AS {re.escape(column)}", graph, re.I)
-        if m and table.lower() in graph.lower():
+        # the column is written bare or quoted ("x", `x`) by the property graph
+        q = rf"""["`]?{re.escape(column)}["`]?"""
+        # only the entry of this table: another table's cast must not type this column
+        entry = next((e for e in re.split(r"\n {4}(?=\S)", graph) if re.match(rf"""["`]?{re.escape(table)}["`]?\b""", e, re.I)), "")
+        m = re.search(rf"CAST\({q} AS ([A-Z ]+)\) AS {q}", entry, re.I)
+        if m:
             return m.group(1).upper()
         for r in conn.execute(f"SELECT name, type FROM pragma_table_info('{table}')"):
             if r[0].lower() == column.lower():
@@ -213,7 +227,7 @@ def call(model: str, messages: list[dict], tag: str) -> str:
     with lock:
         if spent() >= CAP:
             raise SystemExit("cap reached")
-    r = client.messages.create(model=model, max_tokens=4000, system=SYSTEM, messages=messages)
+    r = client_().messages.create(model=model, max_tokens=4000, system=SYSTEM, messages=messages)
     u = r.usage
     pin, pout = PRICE[model]
     usd = (u.input_tokens * pin + u.output_tokens * pout) / 1e6
@@ -221,6 +235,29 @@ def call(model: str, messages: list[dict], tag: str) -> str:
         with LEDGER.open("a") as f:
             f.write(json.dumps({"call": tag, "model": model, "in": u.input_tokens, "out": u.output_tokens, "usd": round(usd, 6)}) + "\n")
     return "".join(b.text for b in r.content if b.type == "text")
+
+
+def mark_followed(rounds: list[dict]) -> None:
+    """A refusal is followed when the next round accepted what it named."""
+    for k, rec in enumerate(rounds[:-1]):
+        ref = rec.get("refused")
+        if ref:
+            ref["followed"] = followed(ref["class"], ref["statement"], ref["message"], rounds[k + 1]["accepted"])
+
+
+def rescore(path: pathlib.Path) -> None:
+    """Replay the accepted statements of a record in order into a fresh database and score again
+    (no model call). The recorded notices, refusals and replies stay as the agent saw them."""
+    rec = json.loads(path.read_text())
+    conn = humemdb.connect(":memory:")
+    for rd in rec["rounds"]:
+        for s in rd["accepted"]:
+            conn.cypher(s)
+        rd["score"] = inspect(conn, rec["task"])
+    mark_followed(rec["rounds"])
+    rec["full"] = rec["rounds"][-1]["score"]["full"]
+    rec["full_round"] = next((r["round"] for r in rec["rounds"] if r["score"]["full"]), None)
+    path.write_text(json.dumps(rec, indent=1))
 
 
 def sample(job):
@@ -234,35 +271,48 @@ def sample(job):
     for r in range(4):  # the first answer and up to 3 repairs
         reply = call(model, messages, f"{model}/{task}/{form}/{i}/r{r}")
         script = statements(reply)
-        accepted, refused = run_script(conn, script)
+        accepted, refused, notices = run_script(conn, script)
         accepted_all += accepted
         score = inspect(conn, task)
-        rec = {"round": r, "script": script, "accepted": accepted, "score": score}
+        rec = {"round": r, "script": script, "accepted": accepted, "notices": notices, "score": score}
         if refused:
             stmt, msg = refused
             rec["refused"] = {"statement": stmt, "message": msg, "class": classify(msg)}
         rounds.append(rec)
-        if not refused:
+        if not refused and not (notices and r < 3):
             break
+        if not refused:
+            # a notice is the signal of a script that ran: the agent sees it and may send more
+            messages += [
+                {"role": "assistant", "content": reply},
+                {
+                    "role": "user",
+                    "content": "HumemDB accepted every statement and gave these notices:\n" + "\n".join(notices)
+                    + "\n\nSend the statements that are still to run, in one code block, each ending with a semicolon, "
+                    "or an empty code block if nothing is left.",
+                },
+            ]
+            continue
         messages += [
             {"role": "assistant", "content": reply},
             {
                 "role": "user",
                 "content": "HumemDB accepted these statements:\n" + "\n".join(accepted or ["(none)"])
+                + ("\n\nIt gave these notices for them:\n" + "\n".join(notices) if notices else "")
                 + f"\n\nIt refused this one and ran no later one:\n{stmt}\n\nIts answer:\n{msg}\n\n"
                 "Send the statements that are still to run, in one code block, each ending with a semicolon.",
             },
         ]
-    # a refusal is followed when the next answer holds what it named
-    for k, rec in enumerate(rounds[:-1]):
-        ref = rec.get("refused")
-        if ref:
-            ref["followed"] = followed(ref["class"], ref["statement"], ref["message"], rounds[k + 1]["script"])
+    mark_followed(rounds)
     final = rounds[-1]["score"]
     path.write_text(json.dumps({"model": model, "task": task, "form": form, "sample": i, "rounds": rounds, "full": final["full"], "full_round": next((r["round"] for r in rounds if r["score"]["full"]), None)}, indent=1))
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "rescore":
+        for p in sorted(RAW.glob("*.json")):
+            rescore(p)
+        sys.exit(0)
     models = sys.argv[1].split(",")
     n = int(sys.argv[2])
     forms = sys.argv[3].split(",") if len(sys.argv) > 3 else ["page"]

@@ -87,6 +87,21 @@ impl Traversal {
     }
 }
 
+/// A name as the Cypher parser reads it: a plain identifier as it is, any other in backticks with
+/// embedded backticks doubled.
+pub(crate) fn ident(s: &str) -> String {
+    let plain = s
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain {
+        s.to_owned()
+    } else {
+        format!("`{}`", s.replace('`', "``"))
+    }
+}
+
 /// A referenced key of a node table that no unique index or primary key covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnkeyedKey {
@@ -100,18 +115,6 @@ impl UnkeyedKey {
     /// The Cypher statement that makes the key unique, with every name written as the parser
     /// reads it (a name that is not a plain identifier goes in backticks).
     pub fn constraint(&self) -> String {
-        let ident = |s: &str| {
-            let plain = s
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if plain {
-                s.to_owned()
-            } else {
-                format!("`{}`", s.replace('`', "``"))
-            }
-        };
         let on: Vec<String> = self
             .properties
             .iter()

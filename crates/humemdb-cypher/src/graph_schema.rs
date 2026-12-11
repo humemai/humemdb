@@ -28,7 +28,7 @@ use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
 use crate::syntax::{self, Span};
-use crate::traversal::Traversal;
+use crate::traversal::{Traversal, ident};
 use crate::{Access, Error, Program, Step};
 
 /// The kind of the rows of `humemdb_objects` that hold a declared table.
@@ -1952,6 +1952,9 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
             .map(|x| x.column.clone())
     };
     let mut real: Vec<String> = Vec::new();
+    // the properties this constraint makes as columns with no type (a key or a uniqueness
+    // constraint says none)
+    let mut untyped: Vec<&String> = Vec::new();
     for p in &props {
         if let Some(column) = mapped(p) {
             let Some(c) = m.col(&column) else {
@@ -2005,7 +2008,10 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
                     default: None,
                     not_null: false,
                 }),
-                None => m.add_untyped(p),
+                None => {
+                    m.add_untyped(p);
+                    untyped.push(p);
+                }
             }
         }
         real.push(m.col(p).map_or(p.clone(), |c| c.name.clone()));
@@ -2040,6 +2046,20 @@ fn node_constraint(q: &str, s: &Schema, w: &World, label: &str) -> Result<Progra
     }
     let table = m.name.clone();
     let mut steps = finish(q, w, m)?;
+    for p in untyped {
+        let (p, label) = (ident(p), ident(label));
+        steps.push(Step::Notice {
+            sql: format!(
+                "SELECT {}",
+                lit(&format!(
+                    "the property {p} of {label} has no type: the constraint made its column \
+                     without one, so nothing checks its values; give it one with CREATE \
+                     CONSTRAINT FOR (n:{label}) REQUIRE n.{p} IS :: <TYPE> (INTEGER, FLOAT, \
+                     STRING, BOOLEAN, DATE, LOCAL DATETIME, or ZONED DATETIME)"
+                ))
+            ),
+        });
+    }
     if let Some(cols) = unique {
         steps.extend(schema::unique_steps(
             s.name.as_ref().map(|n| n.text.as_str()),

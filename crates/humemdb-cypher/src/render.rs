@@ -432,9 +432,7 @@ impl Renderer {
     fn query_vector(&self, query: &SExpr) -> String {
         let q = self.expr(query);
         let blob = functions::VECTOR_BLOB;
-        format!(
-            "CASE WHEN typeof({q}) = 'blob' THEN {blob}({q}, NULL) ELSE vec1_from_json({q}) END"
-        )
+        format!("{blob}({q}, NULL)")
     }
 
     /// One search as a `SELECT` of `key` and `score`. A full-text search on a `trigram` table

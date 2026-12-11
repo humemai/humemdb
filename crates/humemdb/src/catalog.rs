@@ -175,7 +175,7 @@ fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
 /// The collation a table declares a column with. SQLite gives none for a column of a view (nor
 /// for a table or column that is not there, which the statement itself then reports).
 fn collation(db: &Connection, table: &str, column: &str) -> Option<String> {
-    let (_, collation, ..) = db.column_metadata(None, table, column).ok()?;
+    let (_, collation, ..) = db.column_metadata(Some("main"), table, column).ok()?;
     collation.map(|c| c.to_string_lossy().into_owned())
 }
 

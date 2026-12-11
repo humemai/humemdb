@@ -988,6 +988,9 @@ fn a_declared_table_that_is_gone_can_be_dropped_to_forget_it() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("DROP TABLE"), "{e}");
+    // the repair plan is explained too, though the mapping cannot be read
+    let plan = db.explain("DROP TABLE main.a", &[]).unwrap();
+    assert!(!plan.steps.is_empty(), "{plan:?}");
     db.execute("DROP TABLE main.a", &[]).unwrap();
     db.cypher("CREATE NODE TABLE a(id INT64, PRIMARY KEY (id))", &[])
         .unwrap();

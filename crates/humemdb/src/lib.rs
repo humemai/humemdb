@@ -2640,7 +2640,12 @@ impl Connection {
         let program = self.compile(sh, query, &types, version, false)?;
         // the warning of the mapping just read is part of what the statement would say; the one
         // that waits for a statement to carry it stays
-        let traversal = lock(&sh.traversal).told.clone();
+        // optional: a mapping that cannot be read (a declared table that is gone, which compile
+        // recovers from for a DROP TABLE) gives no notice, and explain goes on
+        let traversal = catalog::mapping(&self.conn, sh.declared.as_ref())
+            .ok()
+            .and_then(|m| catalog::traversal_notice(&self.conn, &m, sh.declared.as_ref()).ok())
+            .flatten();
         let names = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             for b in binds {
@@ -2802,9 +2807,12 @@ impl Connection {
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)
             } else {
-                let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
-                self.note_traversal(sh, &m);
-                Ok(m)
+                // not the snapshot a later statement reads: it may be rolled back, so it neither
+                // tells nor clears the notice of the one that is held
+                Ok(Arc::new(catalog::mapping(
+                    &self.conn,
+                    sh.declared.as_ref(),
+                )?))
             }
         };
         let route = humemdb_cypher::graph_schema::route(query);

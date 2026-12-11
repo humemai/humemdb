@@ -2640,13 +2640,12 @@ impl Connection {
         let program = self.compile(sh, query, &types, version, false)?;
         // the warning of the mapping just read is part of what the statement would say; the one
         // that waits for a statement to carry it stays
-        let traversal = catalog::traversal_notice(
-            &self.conn,
-            &catalog::mapping(&self.conn, sh.declared.as_ref())?,
-            sh.declared.as_ref(),
-        )
-        .ok()
-        .flatten();
+        // optional: a mapping that cannot be read (a declared table that is gone, which compile
+        // recovers from for a DROP TABLE) gives no notice, and explain goes on
+        let traversal = catalog::mapping(&self.conn, sh.declared.as_ref())
+            .ok()
+            .and_then(|m| catalog::traversal_notice(&self.conn, &m, sh.declared.as_ref()).ok())
+            .flatten();
         let names = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
             for b in binds {

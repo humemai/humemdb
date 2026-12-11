@@ -47,6 +47,17 @@ fn refuse(query: &str, feature: &'static str, span: Span, fix: &'static str) -> 
     }
 }
 
+/// Whether the value `v` is a vector of an index with `dimensions` (`None`: any): a blob of that
+/// many 32-bit floats. Backfill and the maintenance triggers put only such a row in the `vec1`
+/// table, and a filtered scan reads only such a row.
+pub(crate) fn vector_valid(v: &str, dimensions: Option<i64>) -> String {
+    // vec1 itself refuses a value that is not finite, on insert
+    let blob = dimensions.map_or(format!("length({v}) % 4 = 0 AND length({v}) > 0"), |d| {
+        format!("length({v}) = {}", d * 4)
+    });
+    format!("CASE WHEN typeof({v}) = 'blob' THEN {blob} ELSE 0 END")
+}
+
 /// The tables the command covers, each with the columns of its keys in the order written.
 fn targets(s: &Schema, mapping: &Mapping) -> (usize, Vec<(String, Vec<String>)>) {
     let mut candidates: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
@@ -665,18 +676,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     let list = cols.join(", ");
     // the vector of a row is valid when it is a JSON array of the declared length
     // a blob of that many 32-bit floats
-    let blob_valid = |v: &str| {
-        // vec1 itself refuses a value that is not finite, on insert
-        dimensions.map_or(format!("length({v}) % 4 = 0 AND length({v}) > 0"), |d| {
-            format!("length({v}) = {}", d * 4)
-        })
-    };
-    let valid = |v: &str| {
-        format!(
-            "CASE WHEN typeof({v}) = 'blob' THEN {} ELSE 0 END",
-            blob_valid(v)
-        )
-    };
+    let valid = |v: &str| vector_valid(v, dimensions);
     // `vec1` is given the blob as it is
     let packed = |v: &str| v.to_owned();
     // a value that is not a blob of the index's vectors is refused

@@ -583,6 +583,7 @@ impl Renderer {
         // the score is read from the node row, which holds the same blob as the `vec1` table:
         // reading the vector from `vec1` by rowid walks its chunk index, linear in the table (#525)
         let (v, vector) = (quote("v"), format!("{f}.{}", quote(&sel.column)));
+        let eligible = crate::schema::vector_valid(&vector, sel.dimensions);
         let score = match similarity {
             Similarity::Cosine => {
                 format!("1.0 - vec1_cos_distance({vector}, {qv}) / 2.0")
@@ -600,10 +601,10 @@ impl Renderer {
             }
         };
         match sel.method {
-            // the rows the filter selects that hold a vector (as the `vec1` table does), scored
-            // from their own row
+            // the rows the filter selects that the `vec1` table holds (a vector of the index's
+            // dimensions, as backfill takes them), scored from their own row
             SearchMethod::Scan => format!(
-                "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {vector} IS NOT NULL ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
+                "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
             ),
             // every row of the `vec1` table, nearest first, scored from the node row, and the
             // first `k` rows that pass

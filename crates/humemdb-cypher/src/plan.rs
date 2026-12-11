@@ -156,6 +156,8 @@ pub struct Selection {
     pub alias: String,
     pub key: String,
     pub column: String,
+    /// The declared dimensions of the index: which values of `column` the `vec1` table holds.
+    pub dimensions: Option<i64>,
     pub filter: SExpr,
     pub method: SearchMethod,
     /// The filter is only the endpoint check of an edge table (no filter of the caller). The
@@ -1615,11 +1617,24 @@ impl Planner<'_> {
                 "the mapping of a vector index names the column of its table that holds the vector (`node_column`)",
             ));
         };
+        let index = &self.m.search[s.index];
+        // a pre-blob index holds JSON text in the node column, which the score cannot read
+        if let Some(fix) = self.m.legacy_vector_index(&index.table, &column) {
+            return Err(syntax::refuse_with(
+                self.text,
+                "search.vector.legacy_index",
+                Span::default(),
+                fix,
+            )
+            .into());
+        }
+        let dimensions = self.m.vector_dimensions(&index.table, &column).flatten();
         Ok(Selection {
             node: table,
             alias,
             key,
             column,
+            dimensions,
             filter,
             method: self.search_method,
             endpoints_only,

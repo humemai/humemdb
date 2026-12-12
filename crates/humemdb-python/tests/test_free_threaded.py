@@ -46,9 +46,7 @@ def test_four_reader_threads_each_with_a_connection_read_the_right_rows(path):
     assert not errors and not any(t.is_alive() for t in threads)
 
 
-@pytest.mark.skipif(
-    not sysconfig.get_config_var("Py_GIL_DISABLED"), reason="needs a free-threaded CPython build"
-)
+@pytest.mark.skipif(not sysconfig.get_config_var("Py_GIL_DISABLED"), reason="needs a free-threaded CPython build")
 def test_importing_the_module_leaves_the_gil_off():
     assert humemdb.__file__
     assert sys._is_gil_enabled() is False

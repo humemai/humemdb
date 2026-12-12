@@ -101,9 +101,19 @@ def parse_feature(path: Path):
             i += 1
             continue
         if t.startswith("Scenario Outline:") or t.startswith("Scenario:"):
-            cur = {"name": t.split(":", 1)[1].strip(), "outline": t.startswith("Scenario Outline"),
-                   "setup": [], "query": [], "control": [], "examples": [], "error": None,
-                   "result": False, "side_effects": False, "graph": None, "any_graph": False}
+            cur = {
+                "name": t.split(":", 1)[1].strip(),
+                "outline": t.startswith("Scenario Outline"),
+                "setup": [],
+                "query": [],
+                "control": [],
+                "examples": [],
+                "error": None,
+                "result": False,
+                "side_effects": False,
+                "graph": None,
+                "any_graph": False,
+            }
             scenarios.append(cur)
         elif cur is not None:
             low = t.lower()
@@ -114,7 +124,7 @@ def parse_feature(path: Path):
                 q, i = block(i + 1)
                 (cur["control"] if "control" in low else cur["query"]).append(q)
             elif low.startswith("given the ") and low.endswith(" graph"):
-                cur["graph"] = t[len("given the "):-len(" graph")]
+                cur["graph"] = t[len("given the ") : -len(" graph")]
             elif low == "given any graph":
                 cur["any_graph"] = True
             elif "should be raised" in low:
@@ -143,10 +153,12 @@ def expand(sc):
         return [sc]
     out = []
     for row in sc["examples"]:
+
         def sub(text):
             for k, v in row.items():
                 text = text.replace(f"<{k}>", v)
             return text
+
         c = dict(sc)
         c["setup"] = [sub(q) for q in sc["setup"]]
         c["query"] = [sub(q) for q in sc["query"]]
@@ -179,8 +191,14 @@ def literal_type(v: str) -> str:
 def setup_shape(setups, by_label_set=False):
     """What a table per label would need, from the CREATE statements of the setup. With by_label_set,
     property types are compared per table of one label set, the mapping of humemdb#102."""
-    res = {"multi_label": False, "unlabeled": False, "conflict": False, "list_or_map": False,
-           "has_setup": bool(setups), "unwind_or_computed": False}
+    res = {
+        "multi_label": False,
+        "unlabeled": False,
+        "conflict": False,
+        "list_or_map": False,
+        "has_setup": bool(setups),
+        "unwind_or_computed": False,
+    }
     types = defaultdict(set)
     for q in setups:
         raw = q
@@ -269,9 +287,15 @@ def main():
     out["feature_tags_in_query"] = dict(ftags.most_common())
     out["setup_shape_counts"] = dict(shape)
     strat = {
-        "A generate one table per label (setup has no multi-label node, no type conflict, no list/map property, no computed setup)": sum(s["gen_tables_ok"] for s in all_sc),
-        "A strict (also no unlabeled node and no multi-label pattern in the query)": sum(s["gen_tables_strict_ok"] for s in all_sc),
-        "B single dynamic label column plus JSON properties (no multi-label node or pattern)": sum(s["dyn_ok"] for s in all_sc),
+        "A generate one table per label (setup has no multi-label node, no type conflict, no list/map property, no computed setup)": sum(
+            s["gen_tables_ok"] for s in all_sc
+        ),
+        "A strict (also no unlabeled node and no multi-label pattern in the query)": sum(
+            s["gen_tables_strict_ok"] for s in all_sc
+        ),
+        "B single dynamic label column plus JSON properties (no multi-label node or pattern)": sum(
+            s["dyn_ok"] for s in all_sc
+        ),
         "C read query only (any setup loaded outside the library)": sum(not s["is_write"] for s in all_sc),
         "A strict and read query": sum(s["gen_tables_strict_ok"] and not s["is_write"] for s in all_sc),
         "A strict and write query": sum(s["gen_tables_strict_ok"] and s["is_write"] for s in all_sc),
@@ -279,15 +303,28 @@ def main():
     out["strategies"] = strat
 
     # first subset: features that stay out of version 0
-    v0_out = {"CALL", "shortestPath", "list comprehension", "pattern comprehension", "quantifier", "reduce",
-              "exists subquery", "temporal", "regex", "multi-label pattern", "var-length unbounded", "UNION"}
+    v0_out = {
+        "CALL",
+        "shortestPath",
+        "list comprehension",
+        "pattern comprehension",
+        "quantifier",
+        "reduce",
+        "exists subquery",
+        "temporal",
+        "regex",
+        "multi-label pattern",
+        "var-length unbounded",
+        "UNION",
+    }
     read_in = [s for s in all_sc if not s["is_write"] and not (s["tags"] & v0_out) and s["gen_tables_strict_ok"]]
-    out["v0_read_candidate"] = {"scenarios": len(read_in),
-                                "expect_error": sum(s["is_error"] for s in read_in),
-                                "by_group": dict(sorted(Counter(s["group"] for s in read_in).items()))}
+    out["v0_read_candidate"] = {
+        "scenarios": len(read_in),
+        "expect_error": sum(s["is_error"] for s in read_in),
+        "by_group": dict(sorted(Counter(s["group"] for s in read_in).items())),
+    }
     write_in = [s for s in all_sc if s["is_write"] and not (s["tags"] & v0_out) and s["gen_tables_strict_ok"]]
-    out["v0_write_candidate"] = {"scenarios": len(write_in),
-                                 "expect_error": sum(s["is_error"] for s in write_in)}
+    out["v0_write_candidate"] = {"scenarios": len(write_in), "expect_error": sum(s["is_error"] for s in write_in)}
     excl = Counter()
     for s in all_sc:
         for t in s["tags"] & v0_out:
@@ -297,25 +334,52 @@ def main():
     # SNB interactive v1 Cypher
     snb_dir = snb / "cypher" / "queries"
     snb_tags = {}
-    for f in sorted(snb_dir.glob("interactive-*.cypher"),
-                    key=lambda p: (p.stem.rsplit("-", 1)[0], int(p.stem.rsplit("-", 1)[1]))):
+    for f in sorted(
+        snb_dir.glob("interactive-*.cypher"), key=lambda p: (p.stem.rsplit("-", 1)[0], int(p.stem.rsplit("-", 1)[1]))
+    ):
         text = f.read_text()
         snb_tags[f.stem] = sorted(tags(text))
         extra = []
         s = strip_literals(text)
-        for name, rx in (("FOREACH", r"\bFOREACH\b"), ("gds/apoc procedure", r"\b(gds|apoc)\."),
-                         ("duration arithmetic", r"\bduration\b"), ("datetime()", r"\bdatetime\s*\("),
-                         ("CALL subquery", r"\bCALL\s*\{"), ("reduce", r"\breduce\s*\("),
-                         ("WHERE NOT pattern", r"\bNOT\s*\(+\s*\w*\)?\s*<?-"),
-                         ("labels(x) or label test", r"\bWHERE\b[^\n]*\b\w+:\w+")):
+        for name, rx in (
+            ("FOREACH", r"\bFOREACH\b"),
+            ("gds/apoc procedure", r"\b(gds|apoc)\."),
+            ("duration arithmetic", r"\bduration\b"),
+            ("datetime()", r"\bdatetime\s*\("),
+            ("CALL subquery", r"\bCALL\s*\{"),
+            ("reduce", r"\breduce\s*\("),
+            ("WHERE NOT pattern", r"\bNOT\s*\(+\s*\w*\)?\s*<?-"),
+            ("labels(x) or label test", r"\bWHERE\b[^\n]*\b\w+:\w+"),
+        ):
             if re.search(rx, s, re.I):
                 extra.append(name)
         snb_tags[f.stem] += extra
     out["snb"] = snb_tags
     funcs = Counter()
     for f in snb_dir.glob("interactive-*.cypher"):
-        funcs.update(x.lower() for x in re.findall(r"\b([A-Za-z_][\w.]*)\s*\(", strip_literals(f.read_text()))
-                     if x.upper() not in ("MATCH", "WHERE", "AND", "OR", "NOT", "RETURN", "WITH", "IN", "CREATE", "MERGE", "SET", "CASE", "WHEN", "THEN", "ELSE", "DELETE"))
+        funcs.update(
+            x.lower()
+            for x in re.findall(r"\b([A-Za-z_][\w.]*)\s*\(", strip_literals(f.read_text()))
+            if x.upper()
+            not in (
+                "MATCH",
+                "WHERE",
+                "AND",
+                "OR",
+                "NOT",
+                "RETURN",
+                "WITH",
+                "IN",
+                "CREATE",
+                "MERGE",
+                "SET",
+                "CASE",
+                "WHEN",
+                "THEN",
+                "ELSE",
+                "DELETE",
+            )
+        )
     out["snb_functions"] = dict(funcs.most_common())
     text = json.dumps(out, indent=1)
     if "--json" in sys.argv:
@@ -325,9 +389,16 @@ def main():
         dump = []
         for s in all_sc:
             for q in s["query"]:
-                dump.append({"source": "tck", "id": f'{s["file"]}::{s["name"]}', "q": q,
-                             "error": s["error"] or "", "group": s["group"],
-                             "v0": (not (s["tags"] & v0_out)) and s["gen_tables_strict_ok"]})
+                dump.append(
+                    {
+                        "source": "tck",
+                        "id": f"{s['file']}::{s['name']}",
+                        "q": q,
+                        "error": s["error"] or "",
+                        "group": s["group"],
+                        "v0": (not (s["tags"] & v0_out)) and s["gen_tables_strict_ok"],
+                    }
+                )
         for f in sorted(snb_dir.glob("interactive-*.cypher")):
             dump.append({"source": "snb", "id": f.stem, "q": f.read_text(), "error": "", "group": "snb", "v0": False})
         Path(sys.argv[sys.argv.index("--queries") + 1]).write_text("\n".join(json.dumps(d) for d in dump))

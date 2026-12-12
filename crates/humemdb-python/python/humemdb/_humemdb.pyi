@@ -39,16 +39,7 @@ SqlValue: TypeAlias = None | int | float | str | bytes
 # "_type" first and then its properties that are not null in the order of the mapping; a node
 # inside a list or a map has its keys in alphabetical order.
 CypherValue: TypeAlias = (
-    None
-    | bool
-    | int
-    | float
-    | str
-    | bytes
-    | datetime.date
-    | datetime.datetime
-    | list[Any]
-    | dict[str, Any]
+    None | bool | int | float | str | bytes | datetime.date | datetime.datetime | list[Any] | dict[str, Any]
 )
 
 apilevel: Final[str]

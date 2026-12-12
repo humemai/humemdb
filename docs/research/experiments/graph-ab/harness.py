@@ -99,7 +99,9 @@ def run_arm(name, factory, meta, variants=None):
             if variant:
                 v_case = dict(case, **variant.get("case", {}))
                 v_case["adapted_run"] = True
-                got = run_case(factory, v_case, variant.get("graph", graph), variant.get("statements", case["statements"]))
+                got = run_case(
+                    factory, v_case, variant.get("graph", graph), variant.get("statements", case["statements"])
+                )
                 got["note"] = variant["note"]
                 got["statements"] = variant.get("statements", case["statements"])
                 got["start_graph"] = variant.get("graph")

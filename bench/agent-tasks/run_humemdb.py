@@ -42,44 +42,61 @@ def load_inputs():
 def declared_graph(spec):
     """The schema as the `CREATE PROPERTY GRAPH` statement that HumemDB takes: its node and
     relationship tables, with the column types that SQL does not say (datetimes and lists)."""
+
     def quote(name):
         return '"' + name.replace('"', '""') + '"'
 
     def properties(columns):
         if not columns:
             return "NO PROPERTIES"
-        items = [f"CAST({quote(c)} AS {CAST_TYPES[t]}) AS {quote(c)}" if t in CAST_TYPES else quote(c)
-                 for c, t in columns.items()]
+        items = [
+            f"CAST({quote(c)} AS {CAST_TYPES[t]}) AS {quote(c)}" if t in CAST_TYPES else quote(c)
+            for c, t in columns.items()
+        ]
         return "PROPERTIES (" + ", ".join(items) + ")"
 
     def end(label, column):
         return f"KEY ({quote(column)}) REFERENCES {quote(spec['nodes'][label]['table'])} (id)"
 
-    nodes = [f"{quote(n['table'])} KEY (id) LABEL {quote(label)} {properties(n['columns'])}"
-             for label, n in spec["nodes"].items()]
+    nodes = [
+        f"{quote(n['table'])} KEY (id) LABEL {quote(label)} {properties(n['columns'])}"
+        for label, n in spec["nodes"].items()
+    ]
     # a relationship table is keyed by its unique key, the same as its PRIMARY KEY
-    edges = [f"{quote(r['table'])} KEY ({', '.join(quote(c) for c in common.relationship_key(r))}) "
-             f"SOURCE {end(r['from'], 'src')} DESTINATION {end(r['to'], 'dst')} "
-             f"LABEL {quote(kind)} {properties(r['columns'])}"
-             for kind, r in spec["relationships"].items()]
-    return ("CREATE PROPERTY GRAPH g VERTEX TABLES (" + ", ".join(nodes) + ") EDGE TABLES ("
-            + ", ".join(edges) + ")")
+    edges = [
+        f"{quote(r['table'])} KEY ({', '.join(quote(c) for c in common.relationship_key(r))}) "
+        f"SOURCE {end(r['from'], 'src')} DESTINATION {end(r['to'], 'dst')} "
+        f"LABEL {quote(kind)} {properties(r['columns'])}"
+        for kind, r in spec["relationships"].items()
+    ]
+    return "CREATE PROPERTY GRAPH g VERTEX TABLES (" + ", ".join(nodes) + ") EDGE TABLES (" + ", ".join(edges) + ")"
 
 
 def create_tables(conn, spec, fixture):
     for n in spec["nodes"].values():
-        columns = ", ".join(f"`{c}` {COLUMN_TYPES[t]}" + (" PRIMARY KEY" if c == "id" else "")
-                            for c, t in n["columns"].items())
+        columns = ", ".join(
+            f"`{c}` {COLUMN_TYPES[t]}" + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items()
+        )
         conn.execute(f"CREATE TABLE `{n['table']}` ({columns})")
     for r in spec["relationships"].values():
-        columns = ", ".join(["`src` TEXT", "`dst` TEXT",
-                             *(f"`{c}` {COLUMN_TYPES[t]}" for c, t in r["columns"].items()),
-                             "PRIMARY KEY (" + ", ".join(f"`{c}`" for c in common.relationship_key(r)) + ")"])
+        columns = ", ".join(
+            [
+                "`src` TEXT",
+                "`dst` TEXT",
+                *(f"`{c}` {COLUMN_TYPES[t]}" for c, t in r["columns"].items()),
+                "PRIMARY KEY (" + ", ".join(f"`{c}`" for c in common.relationship_key(r)) + ")",
+            ]
+        )
         conn.execute(f"CREATE TABLE `{r['table']}` ({columns})")
     vectors = vector_columns(spec)
     for table, columns in common.tables(spec).items():
-        rows = [[struct.pack(f"={len(row[c])}f", *row[c]) if (table, c) in vectors and row[c] is not None else row[c]
-                 for c in columns] for row in fixture[table]]
+        rows = [
+            [
+                struct.pack(f"={len(row[c])}f", *row[c]) if (table, c) in vectors and row[c] is not None else row[c]
+                for c in columns
+            ]
+            for row in fixture[table]
+        ]
         names = ", ".join(f"`{c}`" for c in columns)
         conn.executemany(f"INSERT INTO `{table}` ({names}) VALUES ({', '.join('?' * len(columns))})", rows)
 
@@ -109,11 +126,14 @@ def create_indexes(conn, spec):
     gaps = []
     for i in spec["indexes"]:
         if i["kind"] == "fulltext":
-            command = (f"CREATE FULLTEXT INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) "
-                       f"ON EACH [n.{i['property']}]")
+            command = (
+                f"CREATE FULLTEXT INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) ON EACH [n.{i['property']}]"
+            )
         else:
-            command = (f"CREATE VECTOR INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) ON n.{i['property']} "
-                       "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}")
+            command = (
+                f"CREATE VECTOR INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) ON n.{i['property']} "
+                "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}"
+            )
         try:
             conn.cypher(command)
         except humemdb.NotSupportedError as error:
@@ -153,8 +173,10 @@ def plain(value):
 
 def is_refusal(error):
     """Whether the package raised this for the statements, as opposed to a fault of this script."""
-    return isinstance(error, (humemdb.Error, humemdb.Warning, TypeError, ValueError, OverflowError)) \
+    return (
+        isinstance(error, (humemdb.Error, humemdb.Warning, TypeError, ValueError, OverflowError))
         or type(error).__name__ == "PanicException"
+    )
 
 
 def state(conn, spec):
@@ -168,8 +190,9 @@ def state(conn, spec):
         except humemdb.Error as error:  # the reply dropped or renamed it
             out[table] = [{"_unreadable": str(error)}]
             continue
-        out[table] = [{c: vector(v) if (table, c) in vectors else plain(v) for c, v in zip(columns, row)}
-                      for row in rows]
+        out[table] = [
+            {c: vector(v) if (table, c) in vectors else plain(v) for c, v in zip(columns, row)} for row in rows
+        ]
     return out
 
 
@@ -223,9 +246,13 @@ def child():
 def run_apart(task_id, reply):
     """Runs the child, so that a reply that hangs or crashes the engine costs only itself."""
     try:
-        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--child"],
-                              input=json.dumps({"task_id": task_id, "reply": reply}),
-                              capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        done = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--child"],
+            input=json.dumps({"task_id": task_id, "reply": reply}),
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+        )
     except subprocess.TimeoutExpired:
         return {"status": "error", "error_type": "Timeout", "error": f"no result after {TIMEOUT_SECONDS} s"}
     if done.returncode < 0:
@@ -261,8 +288,15 @@ def main():
         reply = score.parse_response(row["response"])
         if reply:
             got = run_apart(row["task_id"], reply)
-            results.append({"task_id": row["task_id"], "run": row["run"], "humemdb_version": version,
-                            "setup_gaps": gaps[tasks[row["task_id"]]["schema"]], **got})
+            results.append(
+                {
+                    "task_id": row["task_id"],
+                    "run": row["run"],
+                    "humemdb_version": version,
+                    "setup_gaps": gaps[tasks[row["task_id"]]["schema"]],
+                    **got,
+                }
+            )
     Path(args.out).write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
     print(f"{len(results)} results from HumemDB {version} written to {args.out}")
 

@@ -79,10 +79,7 @@ def test_a_writer_waits_for_a_block_without_holding_the_interpreter(path):
 
 def test_in_transaction_does_not_hold_the_interpreter_while_a_statement_runs(path):
     conn = humemdb.connect(path)
-    slow = (
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 8000000) "
-        "SELECT count(*) FROM c"
-    )
+    slow = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 8000000) SELECT count(*) FROM c"
     took = []
 
     def statement():
@@ -242,4 +239,3 @@ def test_collecting_a_connection_does_not_hold_the_interpreter(path, block):
     if took < 0.2:
         pytest.skip(f"the drop took {took:.3f} s, too short to tell")
     assert max(gaps) < took / 2, f"the interpreter stood still for {max(gaps):.2f} s of a {took:.2f} s drop"
-

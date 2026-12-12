@@ -133,35 +133,67 @@ def score(statements, humemdb, neo4j):
             else:
                 v = verdict(task, answers[tid], expected[tid], reply, h, n)
             verdicts[tid] = v
-            keys = {"op": task["op"], "ability": answers[tid]["ability"], "search": answers[tid]["search"],
-                    "schema": task["schema"], "language": reply["language"] if reply else "none"}
+            keys = {
+                "op": task["op"],
+                "ability": answers[tid]["ability"],
+                "search": answers[tid]["search"],
+                "schema": task["schema"],
+                "language": reply["language"] if reply else "none",
+            }
             for dimension, key in keys.items():
                 groups[f"{dimension}={key}"].update(total=1, passed=v == "pass")
         passed = sum(v == "pass" for v in verdicts.values())
-        runs[str(run)] = {"passed": passed, "total": len(tasks), "share": passed / len(tasks),
-                          "counts": dict(collections.Counter(verdicts.values())),
-                          "groups": {k: dict(c) for k, c in sorted(groups.items())}, "verdicts": verdicts}
+        runs[str(run)] = {
+            "passed": passed,
+            "total": len(tasks),
+            "share": passed / len(tasks),
+            "counts": dict(collections.Counter(verdicts.values())),
+            "groups": {k: dict(c) for k, c in sorted(groups.items())},
+            "verdicts": verdicts,
+        }
     models = sorted({s["model"] for s in statements.values()})
-    divergences = [{"task_id": t, "run": int(r)} for r, d in runs.items() for t, v in d["verdicts"].items() if v == "divergence"]
-    complete = models == [common.GATE_MODEL] and sorted(map(int, runs)) == list(common.GATE_RUNS) \
+    divergences = [
+        {"task_id": t, "run": int(r)} for r, d in runs.items() for t, v in d["verdicts"].items() if v == "divergence"
+    ]
+    complete = (
+        models == [common.GATE_MODEL]
+        and sorted(map(int, runs)) == list(common.GATE_RUNS)
         and not any("missing" in d["counts"] for d in runs.values())
+    )
     median = statistics.median(d["share"] for d in runs.values()) if runs else None
     gaps = sorted({g for row in humemdb.values() for g in row.get("setup_gaps", [])})
-    return {"set_digest": common.digest(), "models": models, "gate_run": complete, "median_share": median,
-            "humemdb_versions": sorted({row["humemdb_version"] for row in humemdb.values() if "humemdb_version" in row}),
-            "setup_gaps": gaps,
-            "task_gate": ("met" if median >= common.BAR else "not met") if complete else "not evaluated",
-            "divergences": divergences, "runs": runs}
+    return {
+        "set_digest": common.digest(),
+        "models": models,
+        "gate_run": complete,
+        "median_share": median,
+        "humemdb_versions": sorted({row["humemdb_version"] for row in humemdb.values() if "humemdb_version" in row}),
+        "setup_gaps": gaps,
+        "task_gate": ("met" if median >= common.BAR else "not met") if complete else "not evaluated",
+        "divergences": divergences,
+        "runs": runs,
+    }
 
 
 def markdown(result):
-    lines = ["# Agent memory tasks", "", f"Set digest `{result['set_digest']}`. Models: {', '.join(result['models'])}.",
-             f"Task gate ({common.BAR:.0%}, median of {len(common.GATE_RUNS)} runs): {result['task_gate']}. "
-             f"Divergences from Neo4j: {len(result['divergences'])}.", "", "| run | passed | share | verdicts |", "|---|---|---|---|"]
+    lines = [
+        "# Agent memory tasks",
+        "",
+        f"Set digest `{result['set_digest']}`. Models: {', '.join(result['models'])}.",
+        f"Task gate ({common.BAR:.0%}, median of {len(common.GATE_RUNS)} runs): {result['task_gate']}. "
+        f"Divergences from Neo4j: {len(result['divergences'])}.",
+        "",
+        "| run | passed | share | verdicts |",
+        "|---|---|---|---|",
+    ]
     for run, d in result["runs"].items():
         counts = ", ".join(f"{k} {v}" for k, v in sorted(d["counts"].items()))
         lines.append(f"| {run} | {d['passed']} of {d['total']} | {d['share']:.0%} | {counts} |")
-    lines += ["", "| group | " + " | ".join(f"run {r}" for r in result["runs"]) + " |", "|---|" + "---|" * len(result["runs"])]
+    lines += [
+        "",
+        "| group | " + " | ".join(f"run {r}" for r in result["runs"]) + " |",
+        "|---|" + "---|" * len(result["runs"]),
+    ]
     for group in sorted({g for d in result["runs"].values() for g in d["groups"]}):
         cells = []
         for d in result["runs"].values():
@@ -169,8 +201,12 @@ def markdown(result):
             cells.append(f"{c['passed']} of {c['total']}" if c else "-")
         lines.append(f"| {group} | " + " | ".join(cells) + " |")
     if result["setup_gaps"]:
-        lines += ["", "What HumemDB could not set up (the statements ran without it):", "",
-                  *(f"- {gap}" for gap in result["setup_gaps"])]
+        lines += [
+            "",
+            "What HumemDB could not set up (the statements ran without it):",
+            "",
+            *(f"- {gap}" for gap in result["setup_gaps"]),
+        ]
     return "\n".join(lines) + "\n"
 
 

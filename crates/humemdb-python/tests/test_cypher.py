@@ -58,8 +58,7 @@ def test_single(people):
 
 def test_values_come_from_the_compiled_program(people):
     record = people.cypher(
-        "MATCH (p:person) WHERE p.id = 1 "
-        "RETURN p.active AS active, [p.age, 1] AS l, {name: p.name} AS m, p AS node"
+        "MATCH (p:person) WHERE p.id = 1 RETURN p.active AS active, [p.age, 1] AS l, {name: p.name} AS m, p AS node"
     ).single()
     assert record["active"] is True
     assert record["l"] == [36, 1]
@@ -122,9 +121,7 @@ def run_the_named_sql(conn, query, parameters=None):
 def test_dates_are_stdlib_dates(events):
     day = datetime.date(2026, 1, 1)
     at = datetime.datetime(2026, 1, 1, 9, 30, tzinfo=datetime.timezone.utc)
-    r = events.cypher(
-        "MATCH (e:Event) WHERE e.day = $day RETURN e.day AS day, e.at AS at", day=day
-    ).single()
+    r = events.cypher("MATCH (e:Event) WHERE e.day = $day RETURN e.day AS day, e.at AS at", day=day).single()
     assert (r["day"], r["at"]) == (day, at)
     assert type(r["day"]) is datetime.date and type(r["at"]) is datetime.datetime
     # inside a map the {"$date": ...} tags are unwrapped
@@ -141,9 +138,9 @@ def test_dates_and_datetimes_are_temporal_parameters(events):
     names = "MATCH (e:Event) WHERE e.{} {} $t RETURN e.name AS n ORDER BY n"
     day = datetime.date(2026, 1, 1)
     assert events.cypher(names.format("day", ">"), t=day).data() == [{"n": "review"}]
-    assert events.cypher(
-        "MATCH (e:Event) WHERE e.day IN $days RETURN e.name AS n", days=[day]
-    ).data() == [{"n": "launch"}]
+    assert events.cypher("MATCH (e:Event) WHERE e.day IN $days RETURN e.name AS n", days=[day]).data() == [
+        {"n": "launch"}
+    ]
     at = datetime.datetime(2026, 1, 15, tzinfo=datetime.timezone.utc)
     assert events.cypher(names.format("at", "<"), t=at).data() == [{"n": "launch"}]
     # a string stays a string: equal to no date, and not ordered against one
@@ -211,8 +208,10 @@ def graph():
 @pytest.mark.parametrize(
     "query, rows",
     [
-        ("MATCH (a:Person)-[k:KNOWS]->(b) RETURN a.name, k.since, b.name",
-         [["Ada", 2020, "Bob"], ["Bob", 2024, "Cyn"], ["Cyn", 2025, "Cyn"]]),
+        (
+            "MATCH (a:Person)-[k:KNOWS]->(b) RETURN a.name, k.since, b.name",
+            [["Ada", 2020, "Bob"], ["Bob", 2024, "Cyn"], ["Cyn", 2025, "Cyn"]],
+        ),
         ("MATCH (:Person {name: 'Bob'})<-[:KNOWS]-(a) RETURN a.name", [["Ada"]]),
         # undirected: both directions, and the relationship from Cyn to Cyn once
         ("MATCH (:Person {name: 'Cyn'})-[k:KNOWS]-(x) RETURN x.name, k.since", [["Bob", 2024], ["Cyn", 2025]]),
@@ -220,11 +219,19 @@ def graph():
         ("MATCH (p:Person)-[:LIVES_IN]->(c:City) RETURN p.name, c.name", [["Ada", "Delft"], ["Bob", "Leiden"]]),
         ("MATCH (:City {name: 'Leiden'})<-[:LIVES_IN]-(p) RETURN p.name", [["Bob"]]),
         ("MATCH (p)-[:VISITED]->(c:City) RETURN p.name, c.id", [["Ada", "c2"]]),
-        ("MATCH (a:Person)-[:KNOWS]->(b)-[:LIVES_IN]->(c) WHERE a.name = 'Ada' RETURN b.name, c.name",
-         [["Bob", "Leiden"]]),
-        ("MATCH (p:Person) OPTIONAL MATCH (p)-[r]->(c:City) RETURN p.name, type(r), c.name",
-         [["Ada", "LIVES_IN", "Delft"], ["Ada", "VISITED", "Leiden"], ["Bob", "LIVES_IN", "Leiden"],
-          ["Cyn", None, None]]),
+        (
+            "MATCH (a:Person)-[:KNOWS]->(b)-[:LIVES_IN]->(c) WHERE a.name = 'Ada' RETURN b.name, c.name",
+            [["Bob", "Leiden"]],
+        ),
+        (
+            "MATCH (p:Person) OPTIONAL MATCH (p)-[r]->(c:City) RETURN p.name, type(r), c.name",
+            [
+                ["Ada", "LIVES_IN", "Delft"],
+                ["Ada", "VISITED", "Leiden"],
+                ["Bob", "LIVES_IN", "Leiden"],
+                ["Cyn", None, None],
+            ],
+        ),
     ],
 )
 def test_property_graph_relationships_match(graph, query, rows):
@@ -293,7 +300,10 @@ def test_a_property_graph_in_a_script_and_in_a_block():
             "SOURCE KEY (src, dst) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id))",
             "KEY columns for 1 REFERENCES",
         ),
-        ("CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (CAST(name AS money) AS name))", "not a property type"),
+        (
+            "CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (CAST(name AS money) AS name))",
+            "not a property type",
+        ),
         (
             "CREATE PROPERTY GRAPH g VERTEX TABLES (person) EDGE TABLES (knows KEY (src, dst) "
             "SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id) "
@@ -373,9 +383,7 @@ def test_datetime_parameters_compare_as_cypher_does(events):
     assert found("<", plus_one) == ["launch"] and found(">=", plus_one) == ["review"]
     assert found(">", minus_five) == ["launch", "review"] and found("<=", minus_five) == []
     # a parameter comes back with its offset, also from a list
-    back = events.cypher(
-        "UNWIND $ts AS t RETURN t ORDER BY t", ts=[plus_one, at, minus_five]
-    ).data()
+    back = events.cypher("UNWIND $ts AS t RETURN t ORDER BY t", ts=[plus_one, at, minus_five]).data()
     offsets = [t.utcoffset() for t in (minus_five, at, plus_one)]
     assert [r["t"].utcoffset() for r in back] == offsets
     one = events.cypher("RETURN $t AS t, {k: $t} AS m, [$t] AS l", t=plus_one).single()
@@ -395,13 +403,10 @@ def test_a_localdatetime_property_takes_naive_datetimes():
     conn.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (n LABEL N PROPERTIES (CAST(at AS TIMESTAMP) AS at))")
     conn.execute("INSERT INTO n VALUES (1, '2026-01-01 09:30:00'), (2, '2026-01-01T10:00:00.500')")
     at = datetime.datetime(2026, 1, 1, 9, 30)
-    result, ran = run_the_named_sql(
-        conn, "MATCH (n:N) WHERE n.at <= $t RETURN n.at AS at, {at: n.at} AS m", {"t": at}
-    )
+    result, ran = run_the_named_sql(conn, "MATCH (n:N) WHERE n.at <= $t RETURN n.at AS at, {at: n.at} AS m", {"t": at})
     assert result.data() == [{"at": at, "m": {"at": at}}]
     assert [sql.split()[0] for sql in ran] == ["CREATE", "UPDATE"]
     conn.close()
-
 
 
 def test_a_write_has_counters_and_a_read_has_none(people):
@@ -414,8 +419,7 @@ def test_a_write_has_counters_and_a_read_has_none(people):
     assert (counters.nodes_deleted, counters.relationships_created) == (0, 0)
     assert counters.relationships_deleted == 0 and counters.contains_updates
     assert repr(counters) == (
-        "Counters(nodes_created=1, nodes_deleted=0, relationships_created=0, "
-        "relationships_deleted=0, properties_set=2)"
+        "Counters(nodes_created=1, nodes_deleted=0, relationships_created=0, relationships_deleted=0, properties_set=2)"
     )
     changed = people.cypher("MATCH (p:person {name: 'Cy'}) SET p.age = 30")
     assert changed.counters.properties_set == 1 and changed.counters != counters
@@ -486,10 +490,7 @@ def test_relationships_of_a_property_graph_are_written(knowledge):
     )
     assert back.data() == [{"a": "Ada", "since": 2020, "b": "Grace", "town": "Delft"}]
     # a relationship that is there is matched by MERGE, one that is not is created
-    merge = (
-        "MATCH (a:Person {name: $a}), (b:Person {name: $b}) MERGE (a)-[k:KNOWS]->(b) "
-        "ON CREATE SET k.since = 2021"
-    )
+    merge = "MATCH (a:Person {name: $a}), (b:Person {name: $b}) MERGE (a)-[k:KNOWS]->(b) ON CREATE SET k.since = 2021"
     assert knowledge.cypher(merge, a="Ada", b="Grace").counters.relationships_created == 0
     again = knowledge.cypher(merge, a="Grace", b="Ada")
     assert again.counters.relationships_created == 1
@@ -502,9 +503,7 @@ def test_relationships_of_a_property_graph_are_written(knowledge):
 
 
 def test_datetime_and_timestamp_are_written_as_values(knowledge):
-    result = knowledge.cypher(
-        "MATCH (p:Person) SET p.met = datetime() RETURN p.met AS met, p.id AS id ORDER BY id"
-    )
+    result = knowledge.cypher("MATCH (p:Person) SET p.met = datetime() RETURN p.met AS met, p.id AS id ORDER BY id")
     first, second = result.data()
     assert first["met"] == second["met"]
     assert first["met"].tzinfo is not None
@@ -577,7 +576,11 @@ def test_data_is_the_same_before_and_after_the_records_are_read(people):
     assert warm.data() == cold == people.cypher(query).data()
     assert cold[0] == {
         "node": {"_labels": ["person"], "id": 1, "name": "Ada", "age": 36, "active": 1},
-        "name": "Ada", "next": 37, "pair": [36, 2], "x": 1.5, "nothing": None,
+        "name": "Ada",
+        "next": 37,
+        "pair": [36, 2],
+        "x": 1.5,
+        "nothing": None,
     }
     # a call that finds no record makes dicts of its own, and the records stay what they were
     result = people.cypher(query)
@@ -627,9 +630,7 @@ def test_building_the_records_does_not_run_the_garbage_collector_and_leaves_it_a
     run for every 700 containers; on 3.14 it makes one walk of all of them. The tuples hold
     no cycle, and the walks were an eighth of the instructions of the read.
     """
-    people.executemany(
-        "INSERT INTO person VALUES (?, ?, ?, ?)", ((i, f"p{i}", i % 90, 1) for i in range(3, 30003))
-    )
+    people.executemany("INSERT INTO person VALUES (?, ?, ?, ?)", ((i, f"p{i}", i % 90, 1) for i in range(3, 30003)))
 
     def collections():
         return sum(s["collections"] for s in gc.get_stats())
@@ -678,9 +679,7 @@ def test_a_cached_read_sees_a_schema_change_made_by_another_process(tmp_path):
     path = tmp_path / "cached.db"
     c = humemdb.connect(str(path))
     try:
-        c.executescript(
-            "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO person VALUES (1, 'Ada');"
-        )
+        c.executescript("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO person VALUES (1, 'Ada');")
         query = "MATCH (p:person) WHERE p.id = $id RETURN p.age AS age"
         for _ in range(4):
             assert c.cypher(query, id=1).single()["age"] is None

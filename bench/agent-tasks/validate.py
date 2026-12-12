@@ -22,7 +22,15 @@ import score
 
 EXPECTED_MIX = {
     "op": {"read": 65, "write": 35},
-    "ability": {"extraction": 19, "multi-session": 16, "temporal": 17, "update": 21, "abstention": 4, "add": 12, "delete": 11},
+    "ability": {
+        "extraction": 19,
+        "multi-session": 16,
+        "temporal": 17,
+        "update": 21,
+        "abstention": 4,
+        "add": 12,
+        "delete": 11,
+    },
     "search": {"none": 72, "text": 14, "vector": 11, "text+vector": 3},
     "schema": {"knowledge": 25, "facts": 25, "chat": 25, "store": 25},
 }
@@ -41,14 +49,24 @@ def vector_columns(spec):
 def sqlite_db(spec, fixture):
     db = sqlite3.connect(":memory:")
     # the two functions of HumemDB's bundled vec1 that the reference SQL calls (docs/cypher.md), for SQLite
-    db.create_function("vec1_from_json", 1, lambda text: None if text is None else json.dumps(json.loads(text)), deterministic=True)
+    db.create_function(
+        "vec1_from_json", 1, lambda text: None if text is None else json.dumps(json.loads(text)), deterministic=True
+    )
     db.create_function("vec1_cos_distance", 2, lambda a, b: 1 - cosine(a, b), deterministic=True)
     for n in spec["nodes"].values():
-        cols = ", ".join(f'"{c}" {SQL_AFFINITY[t]}' + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items())
+        cols = ", ".join(
+            f'"{c}" {SQL_AFFINITY[t]}' + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items()
+        )
         db.execute(f'CREATE TABLE "{n["table"]}" ({cols})')
     for r in spec["relationships"].values():
-        cols = ", ".join(["src TEXT NOT NULL", "dst TEXT NOT NULL", *(f'"{c}" {SQL_AFFINITY[t]}' for c, t in r["columns"].items()),
-                          "PRIMARY KEY (" + ", ".join(f'"{c}"' for c in common.relationship_key(r)) + ")"])
+        cols = ", ".join(
+            [
+                "src TEXT NOT NULL",
+                "dst TEXT NOT NULL",
+                *(f'"{c}" {SQL_AFFINITY[t]}' for c, t in r["columns"].items()),
+                "PRIMARY KEY (" + ", ".join(f'"{c}"' for c in common.relationship_key(r)) + ")",
+            ]
+        )
         db.execute(f'CREATE TABLE "{r["table"]}" ({cols})')
     for table, columns in common.tables(spec).items():
         for row in fixture[table]:
@@ -63,7 +81,10 @@ def sqlite_state(spec, db):
     vectors = vector_columns(spec)
     for table, columns in common.tables(spec).items():
         rows = db.execute(f'SELECT {",".join(columns)} FROM "{table}"').fetchall()
-        state[table] = [{c: json.loads(v) if (table, c) in vectors and v is not None else v for c, v in zip(columns, r)} for r in rows]
+        state[table] = [
+            {c: json.loads(v) if (table, c) in vectors and v is not None else v for c, v in zip(columns, r)}
+            for r in rows
+        ]
     return state
 
 
@@ -141,8 +162,12 @@ def check_task(schema, fixtures, task, answer, expected):
 def mix(tasks, answers):
     got = {d: collections.Counter() for d in EXPECTED_MIX}
     for tid, task in tasks.items():
-        for dimension, value in (("op", task["op"]), ("ability", answers[tid]["ability"]),
-                                 ("search", answers[tid]["search"]), ("schema", task["schema"])):
+        for dimension, value in (
+            ("op", task["op"]),
+            ("ability", answers[tid]["ability"]),
+            ("search", answers[tid]["search"]),
+            ("schema", task["schema"]),
+        ):
             got[dimension][value] += 1
     return {d: dict(c) for d, c in got.items()}
 
@@ -161,24 +186,42 @@ def check_scorer(tasks, answers, expected):
         error = {"status": "error", "error": "x"}
         cypher, sql = ({"language": lang, "statements": []} for lang in ("cypher", "sql"))
         for reply, h, n, want in (
-            (cypher, good, good, "pass"), (sql, good, None, "pass"), (None, None, None, "invalid_reply"),
-            (cypher, error, good, "refused"), (cypher, bad, good, "divergence"), (cypher, good, bad, "divergence"),
-            (cypher, good, error, "neo4j_error"), (cypher, bad, bad, "wrong"), (sql, bad, None, "wrong"),
+            (cypher, good, good, "pass"),
+            (sql, good, None, "pass"),
+            (None, None, None, "invalid_reply"),
+            (cypher, error, good, "refused"),
+            (cypher, bad, good, "divergence"),
+            (cypher, good, bad, "divergence"),
+            (cypher, good, error, "neo4j_error"),
+            (cypher, bad, bad, "wrong"),
+            (sql, bad, None, "wrong"),
         ):
             got = score.verdict(task, answer, expected[tid], reply, h, n)
             assert got == want, f"{tid}: verdict {got}, expected {want}"
     fenced = '```json\n{"language": "SQL", "statements": [{"text": "SELECT 1"}]}\n```'
     assert score.parse_response(fenced) == {"language": "sql", "statements": [{"text": "SELECT 1", "params": []}]}
-    for language, params, accepted in (("sql", [1], True), ("sql", {"a": 1}, False), ("cypher", {"a": 1}, True),
-                                       ("cypher", [1], False)):
+    for language, params, accepted in (
+        ("sql", [1], True),
+        ("sql", {"a": 1}, False),
+        ("cypher", {"a": 1}, True),
+        ("cypher", [1], False),
+    ):
         text = json.dumps({"language": language, "statements": [{"text": "x", "params": params}]})
         assert (score.parse_response(text) is not None) == accepted, text
     assert score.parse_response("SELECT 1") is None
     # prose around the object is a reply only where the run allows it (README, "Replies")
     prose = 'I use SQL.\n\n```json\n{"language": "sql", "statements": [{"text": "SELECT 1"}]}\n```\nDone.'
     assert score.parse_response(prose, prose_allowed=False) is None
-    assert score.parse_response(prose, prose_allowed=True) == {"language": "sql", "statements": [{"text": "SELECT 1", "params": []}]}
-    assert score.parse_response("a {b} then {\"language\": \"cypher\", \"statements\": [{\"text\": \"RETURN 1\"}]}", prose_allowed=True)["language"] == "cypher"
+    assert score.parse_response(prose, prose_allowed=True) == {
+        "language": "sql",
+        "statements": [{"text": "SELECT 1", "params": []}],
+    }
+    assert (
+        score.parse_response(
+            'a {b} then {"language": "cypher", "statements": [{"text": "RETURN 1"}]}', prose_allowed=True
+        )["language"]
+        == "cypher"
+    )
     assert score.parse_response("no object here", prose_allowed=True) is None
     hashes = {p["task_id"]: p["prompt_sha256"] for p in score.prompt.prompts()}
     reply = json.dumps({"language": "sql", "statements": [{"text": "x"}]})
@@ -208,8 +251,11 @@ def check_results(language, path, tasks, answers, expected):
     """What run_humemdb.py must record when the reference statements are the replies."""
     results = score.index(path, "results")
     assert results.keys() == {(t, r) for t in tasks for r in common.GATE_RUNS}, "a reply has no result"
-    correct = {(tid, run) for (tid, run), got in results.items()
-               if got["status"] == "ok" and score.same_result(tasks[tid], answers[tid], got, expected[tid])}
+    correct = {
+        (tid, run)
+        for (tid, run), got in results.items()
+        if got["status"] == "ok" and score.same_result(tasks[tid], answers[tid], got, expected[tid])
+    }
     # one right Cypher write shows that writes are built: until then each must be refused
     writes_built = any(tasks[tid]["op"] == "write" for tid, _ in correct)
     failures = []
@@ -243,15 +289,24 @@ def reference_statements(tasks, answers, language="cypher"):
     for run in common.GATE_RUNS:
         for tid in tasks:
             reply = {"language": language, "statements": [{"text": q} for q in answers[tid][language]]}
-            yield {"task_id": tid, "run": run, "model": "reference", "prompt_sha256": hashes[tid], "response": json.dumps(reply)}
+            yield {
+                "task_id": tid,
+                "run": run,
+                "model": "reference",
+                "prompt_sha256": hashes[tid],
+                "response": json.dumps(reply),
+            }
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--reference-statements", help="also write the reference statements as a statements file")
     ap.add_argument("--reference-language", choices=("cypher", "sql"), default="cypher")
-    ap.add_argument("--check-results", metavar="RESULTS",
-                    help="only check what run_humemdb.py recorded for the reference statements")
+    ap.add_argument(
+        "--check-results",
+        metavar="RESULTS",
+        help="only check what run_humemdb.py recorded for the reference statements",
+    )
     args = ap.parse_args()
     schema, fixtures, tasks, answers = common.load_set()
     if args.check_results:

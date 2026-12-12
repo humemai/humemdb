@@ -73,8 +73,13 @@ Reply with ONE JSON object and nothing else:
 
 
 def render_brief(spec, name):
-    return (BRIEF.format(n_read=ASK["read"], n_write=ASK["write"]) + "\n\nSchema:\n\n" + prompt.render_schema(spec)
-            + "\n" + prompt.CONVENTIONS)
+    return (
+        BRIEF.format(n_read=ASK["read"], n_write=ASK["write"])
+        + "\n\nSchema:\n\n"
+        + prompt.render_schema(spec)
+        + "\n"
+        + prompt.CONVENTIONS
+    )
 
 
 def parse_json(text):
@@ -100,18 +105,35 @@ def generate(args):
         if spent >= args.max_cost:
             print(f"{name}: not asked, the cost limit was reached", file=sys.stderr)
             continue
-        with client.messages.stream(model=MODEL, max_tokens=64000,
-                                    messages=[{"role": "user", "content": render_brief(spec, name)}]) as stream:
+        with client.messages.stream(
+            model=MODEL, max_tokens=64000, messages=[{"role": "user", "content": render_brief(spec, name)}]
+        ) as stream:
             message = stream.get_final_message()
         text = "".join(b.text for b in message.content if b.type == "text")
         u = message.usage
         cost = (u.input_tokens * PRICE_IN + u.output_tokens * PRICE_OUT) / 1e6
         spent += cost
-        target.write_text(json.dumps({"model": MODEL, "schema": name, "input_tokens": u.input_tokens,
-                                      "output_tokens": u.output_tokens, "stop_reason": message.stop_reason,
-                                      "cost_usd": round(cost, 4), "reply": text}, ensure_ascii=False, indent=1) + "\n",
-                          encoding="utf-8")
-        print(f"{name}: {u.input_tokens} in, {u.output_tokens} out, {cost:.3f} USD, {message.stop_reason}", file=sys.stderr)
+        target.write_text(
+            json.dumps(
+                {
+                    "model": MODEL,
+                    "schema": name,
+                    "input_tokens": u.input_tokens,
+                    "output_tokens": u.output_tokens,
+                    "stop_reason": message.stop_reason,
+                    "cost_usd": round(cost, 4),
+                    "reply": text,
+                },
+                ensure_ascii=False,
+                indent=1,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(
+            f"{name}: {u.input_tokens} in, {u.output_tokens} out, {cost:.3f} USD, {message.stop_reason}",
+            file=sys.stderr,
+        )
     print(f"generated; cost {spent:.3f} USD", file=sys.stderr)
 
 
@@ -199,10 +221,18 @@ def assemble(_args):
             answers.append(answer)
         counts[name]["kept"] = len(keep)
     (OUT / "tasks.jsonl").write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in tasks), encoding="utf-8")
-    (OUT / "answers.jsonl").write_text("".join(json.dumps(a, ensure_ascii=False) + "\n" for a in answers), encoding="utf-8")
+    (OUT / "answers.jsonl").write_text(
+        "".join(json.dumps(a, ensure_ascii=False) + "\n" for a in answers), encoding="utf-8"
+    )
     (OUT / "fixtures.json").write_text(json.dumps(fixtures, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    lines = ["# What the assembly dropped", "", f"Kept {len(tasks)} tasks. By schema: {json.dumps(counts)}", "",
-             "| schema | task | reason |", "|---|---|---|"]
+    lines = [
+        "# What the assembly dropped",
+        "",
+        f"Kept {len(tasks)} tasks. By schema: {json.dumps(counts)}",
+        "",
+        "| schema | task | reason |",
+        "|---|---|---|",
+    ]
     lines += [f"| {s} | {t} | {str(r).replace('|', '/')[:200]} |" for s, t, r in dropped]
     (OUT / "dropped.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"kept {len(tasks)}; dropped {len(dropped)}; {json.dumps(counts)}", file=sys.stderr)
@@ -212,7 +242,12 @@ def build_task(raw, name, letter, spec, fixture):
     """One task and its answer from the model's object, checked on SQLite. Raises when it is broken."""
     task = {"id": raw["id"], "schema": name, "op": raw["op"], "task": raw["task"].strip()}
     assert task["op"] in ("read", "write")
-    answer = {"id": raw["id"], "ability": raw["ability"], "search": raw["search"], "source": "held-out, written by claude-sonnet-5-5"}
+    answer = {
+        "id": raw["id"],
+        "ability": raw["ability"],
+        "search": raw["search"],
+        "source": "held-out, written by claude-sonnet-5-5",
+    }
     if task["op"] == "read":
         answer.update({"columns": raw["columns"], "ordered": bool(raw["ordered"]), "rows": raw["rows"]})
     else:
@@ -225,11 +260,13 @@ def build_task(raw, name, letter, spec, fixture):
     assert answer["sql"] and answer["cypher"], "reference statements are missing"
     schema_all = {name: spec}
     fixtures_all = {name: fixture}
-    expected = ({"rows": answer["rows"]} if task["op"] == "read"
-                else {"state": common.apply_delta(spec, fixture, answer["delta"])})
+    expected = (
+        {"rows": answer["rows"]}
+        if task["op"] == "read"
+        else {"state": common.apply_delta(spec, fixture, answer["delta"])}
+    )
     validate.check_task(schema_all, fixtures_all, task, answer, expected)
     return task, answer
-
 
 
 def main():

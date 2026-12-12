@@ -17,9 +17,7 @@ KEYS = {"integer": ("INTEGER PRIMARY KEY", 1, 2), "text": ("TEXT PRIMARY KEY", "
 
 
 def words(conn, word):
-    found = conn.cypher(
-        "CALL db.index.fulltext.queryNodes('ft', $w) YIELD node RETURN node.id AS id", w=word
-    )
+    found = conn.cypher("CALL db.index.fulltext.queryNodes('ft', $w) YIELD node RETURN node.id AS id", w=word)
     return [r["id"] for r in found]
 
 
@@ -80,7 +78,9 @@ def test_recursive_triggers_are_on_and_a_text_key_has_a_key_table(docs):
     assert tables == (2 if isinstance(first, str) else 0)
     conn.cypher("DROP INDEX ft")
     conn.cypher("DROP INDEX ve")
-    assert conn.execute("SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb\\_%' ESCAPE '\\'").fetchone()[0] == 1
+    assert (
+        conn.execute("SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb\\_%' ESCAPE '\\'").fetchone()[0] == 1
+    )
 
 
 def test_a_composite_key_is_refused_with_the_reason(mem):

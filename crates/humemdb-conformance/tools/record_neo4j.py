@@ -66,6 +66,7 @@ ELEMENT_ID = re.compile(r"^\d+:[0-9a-f-]{36}:\d+$")
 
 # -- values --------------------------------------------------------------------------------------
 
+
 def temporal_tag(v):
     name = type(v).__name__
     if name == "DateTime":
@@ -82,7 +83,9 @@ def enc(v, ids):
     if isinstance(v, Relationship):
         return {"$relationship": {"type": v.type, "properties": {k: enc(x, ids) for k, x in sorted(v.items())}}}
     if isinstance(v, GPath):
-        return {"$path": {"nodes": [enc(n, ids) for n in v.nodes], "relationships": [enc(r, ids) for r in v.relationships]}}
+        return {
+            "$path": {"nodes": [enc(n, ids) for n in v.nodes], "relationships": [enc(r, ids) for r in v.relationships]}
+        }
     if isinstance(v, Point):
         return {"$point": {"srid": v.srid, "coordinates": list(v)}}
     if isinstance(v, (list, tuple)):
@@ -234,8 +237,15 @@ def expected(answer, ids, ordered, statement="", int_ids=None, label_sets=frozen
         code = answer["code"]
         return {"ok": False, "code": code, "class": code.rsplit(".", 1)[-1], "message": answer["message"]}
     numbered = id_columns(statement, answer["keys"])
-    rows = [[{"$id": (int_ids or {}).get(r[k], "unknown")} if k in numbered and isinstance(r[k], int)
-             else sort_label_lists(enc(r[k], ids), label_sets) for k in answer["keys"]] for r in answer["records"]]
+    rows = [
+        [
+            {"$id": (int_ids or {}).get(r[k], "unknown")}
+            if k in numbered and isinstance(r[k], int)
+            else sort_label_lists(enc(r[k], ids), label_sets)
+            for k in answer["keys"]
+        ]
+        for r in answer["records"]
+    ]
     if not ordered:
         rows.sort(key=lambda r: json.dumps(r, sort_keys=True, ensure_ascii=False))
     return {"ok": True, "columns": answer["keys"], "rows": rows}
@@ -243,14 +253,18 @@ def expected(answer, ids, ordered, statement="", int_ids=None, label_sets=frozen
 
 def export(driver):
     with driver.session() as s:
-        nodes = s.run("MATCH (n) RETURN elementId(n) AS e, id(n) AS i, labels(n) AS l, properties(n) AS p "
-                      "ORDER BY id(n)").data()
-        rels = s.run("MATCH (a)-[r]->(b) RETURN elementId(r) AS e, type(r) AS t, elementId(a) AS a, "
-                     "elementId(b) AS b, properties(r) AS p ORDER BY id(r)").data()
+        nodes = s.run(
+            "MATCH (n) RETURN elementId(n) AS e, id(n) AS i, labels(n) AS l, properties(n) AS p ORDER BY id(n)"
+        ).data()
+        rels = s.run(
+            "MATCH (a)-[r]->(b) RETURN elementId(r) AS e, type(r) AS t, elementId(a) AS a, "
+            "elementId(b) AS b, properties(r) AS p ORDER BY id(r)"
+        ).data()
     return nodes, rels
 
 
 # -- tables from a graph (agent corpus) ------------------------------------------------------------
+
 
 def columns_of(items):
     cols = {}
@@ -302,8 +316,11 @@ def tables_from_graph(nodes, rels):
                 name += "_"
             used.add(name)
             props = columns_of(items)
-            cols = ["_key INTEGER PRIMARY KEY", f"_from INTEGER NOT NULL REFERENCES {q(src)}(_key)",
-                    f"_to INTEGER NOT NULL REFERENCES {q(dst)}(_key)"]
+            cols = [
+                "_key INTEGER PRIMARY KEY",
+                f"_from INTEGER NOT NULL REFERENCES {q(src)}(_key)",
+                f"_to INTEGER NOT NULL REFERENCES {q(dst)}(_key)",
+            ]
             cols += [f"{q(p['column'])} {SQL_TYPE.get(p['type'], 'TEXT')}" for p in props]
             ddl.append(f"CREATE TABLE {q(name)} ({', '.join(cols)});")
             ddl.append(f"CREATE INDEX {q(name + '_from')} ON {q(name)}(_from);")
@@ -314,10 +331,17 @@ def tables_from_graph(nodes, rels):
                 values = [str(key), str(table_of[r["a"]][1]), str(table_of[r["b"]][1])]
                 values += [sql_literal(r["p"].get(p["name"])) for p in props]
                 data.append(f"INSERT INTO {q(name)} ({', '.join(q(c) for c in names)}) VALUES ({', '.join(values)});")
-            mapping["relationships"].append({
-                "type": rtype, "kind": "junction", "table": name, "key": ["_key"],
-                "from": {"table": src, "columns": ["_from"]}, "to": {"table": dst, "columns": ["_to"]},
-                "properties": props})
+            mapping["relationships"].append(
+                {
+                    "type": rtype,
+                    "kind": "junction",
+                    "table": name,
+                    "key": ["_key"],
+                    "from": {"table": src, "columns": ["_from"]},
+                    "to": {"table": dst, "columns": ["_to"]},
+                    "properties": props,
+                }
+            )
     mapping["needs"] = needs_of(mapping)
     return ddl, data, mapping, ids
 
@@ -347,37 +371,66 @@ def needs_of(mapping):
 
 # -- the application's tables of the A/B -----------------------------------------------------------
 
+
 def mem_mapping(con):
     import design_a
 
     base = design_a.BASE_MAPPING
-    info = {t: [(r[1], r[2].upper(), r[5]) for r in con.execute(f"PRAGMA table_info({q(t)})")]
-            for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")}
+    info = {
+        t: [(r[1], r[2].upper(), r[5]) for r in con.execute(f"PRAGMA table_info({q(t)})")]
+        for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    }
     sqltype = {"INTEGER": "integer", "TEXT": "string", "REAL": "float"}
 
     def props(table, hide=(), bools=(), skip=()):
-        return [{"name": c, "column": c, "type": "boolean" if c in bools else sqltype.get(t, "string")}
-                for c, t, _ in info[table] if c not in hide and c not in skip]
+        return [
+            {"name": c, "column": c, "type": "boolean" if c in bools else sqltype.get(t, "string")}
+            for c, t, _ in info[table]
+            if c not in hide and c not in skip
+        ]
 
     def key(table):
         return [c for c, _, pk in sorted(info[table], key=lambda x: x[2]) if pk]
 
     table = {label: n["table"] for label, n in base["nodes"].items()}
-    m = {"nodes": [{"table": n["table"], "labels": [label], "key": key(n["table"]),
-                    "properties": props(n["table"], n["hide"], n["bools"])} for label, n in base["nodes"].items()],
-         "relationships": [], "needs": []}
+    m = {
+        "nodes": [
+            {
+                "table": n["table"],
+                "labels": [label],
+                "key": key(n["table"]),
+                "properties": props(n["table"], n["hide"], n["bools"]),
+            }
+            for label, n in base["nodes"].items()
+        ],
+        "relationships": [],
+        "needs": [],
+    }
     for f in base["fk"]:
         t = table[f["source"]]
-        m["relationships"].append({"type": f["type"], "kind": "foreign_key", "table": t, "key": key(t),
-                                   "from": {"table": t, "columns": key(t)},
-                                   "to": {"table": table[f["destination"]], "columns": [f["column"]]},
-                                   "properties": []})
+        m["relationships"].append(
+            {
+                "type": f["type"],
+                "kind": "foreign_key",
+                "table": t,
+                "key": key(t),
+                "from": {"table": t, "columns": key(t)},
+                "to": {"table": table[f["destination"]], "columns": [f["column"]]},
+                "properties": [],
+            }
+        )
     for j in base["junction"]:
-        m["relationships"].append({
-            "type": j["type"], "kind": "junction", "table": j["table"], "key": key(j["table"]),
-            "from": {"table": table[j["source"]], "columns": [j["source_column"]]},
-            "to": {"table": table[j["destination"]], "columns": [j["destination_column"]]},
-            "properties": props(j["table"], bools=j["bools"], skip=(j["source_column"], j["destination_column"]))})
+        m["relationships"].append(
+            {
+                "type": j["type"],
+                "kind": "junction",
+                "table": j["table"],
+                "key": key(j["table"]),
+                "from": {"table": table[j["source"]], "columns": [j["source_column"]]},
+                "to": {"table": table[j["destination"]], "columns": [j["destination_column"]]},
+                "properties": props(j["table"], bools=j["bools"], skip=(j["source_column"], j["destination_column"])),
+            }
+        )
     return m
 
 
@@ -386,37 +439,80 @@ def int_props(table, *names):
 
 
 AB_MAPPINGS = {
-    "toy": {"nodes": [
-        {"table": "city", "labels": ["City"], "key": ["id"],
-         "properties": int_props("city", "id") + [{"name": "name", "column": "name", "type": "string"}]},
-        {"table": "person", "labels": ["Person"], "key": ["id"],
-         "properties": int_props("person", "id") + [{"name": "name", "column": "name", "type": "string"}]
-         + int_props("person", "age")}],
+    "toy": {
+        "nodes": [
+            {
+                "table": "city",
+                "labels": ["City"],
+                "key": ["id"],
+                "properties": int_props("city", "id") + [{"name": "name", "column": "name", "type": "string"}],
+            },
+            {
+                "table": "person",
+                "labels": ["Person"],
+                "key": ["id"],
+                "properties": int_props("person", "id")
+                + [{"name": "name", "column": "name", "type": "string"}]
+                + int_props("person", "age"),
+            },
+        ],
         "relationships": [
-        {"type": "KNOWS", "kind": "junction", "table": "knows", "key": ["id"],
-         "from": {"table": "person", "columns": ["a"]}, "to": {"table": "person", "columns": ["b"]},
-         "properties": int_props("knows", "id", "since")},
-        {"type": "LIVES_IN", "kind": "foreign_key", "table": "person", "key": ["id"],
-         "from": {"table": "person", "columns": ["id"]}, "to": {"table": "city", "columns": ["city_id"]},
-         "properties": []}], "needs": []},
-    "chain": {"nodes": [{"table": "step", "labels": ["Step"], "key": ["i"], "properties": int_props("step", "i")}],
-              "relationships": [{"type": "NEXT", "kind": "junction", "table": "next", "key": [],
-                                 "from": {"table": "step", "columns": ["a"]}, "to": {"table": "step", "columns": ["b"]},
-                                 "properties": []}], "needs": []},
+            {
+                "type": "KNOWS",
+                "kind": "junction",
+                "table": "knows",
+                "key": ["id"],
+                "from": {"table": "person", "columns": ["a"]},
+                "to": {"table": "person", "columns": ["b"]},
+                "properties": int_props("knows", "id", "since"),
+            },
+            {
+                "type": "LIVES_IN",
+                "kind": "foreign_key",
+                "table": "person",
+                "key": ["id"],
+                "from": {"table": "person", "columns": ["id"]},
+                "to": {"table": "city", "columns": ["city_id"]},
+                "properties": [],
+            },
+        ],
+        "needs": [],
+    },
+    "chain": {
+        "nodes": [{"table": "step", "labels": ["Step"], "key": ["i"], "properties": int_props("step", "i")}],
+        "relationships": [
+            {
+                "type": "NEXT",
+                "kind": "junction",
+                "table": "next",
+                "key": [],
+                "from": {"table": "step", "columns": ["a"]},
+                "to": {"table": "step", "columns": ["b"]},
+                "properties": [],
+            }
+        ],
+        "needs": [],
+    },
     "empty": {"nodes": [], "relationships": [], "needs": []},
 }
 
 
 def dump(con):
-    ddl = [sql + ";" for (sql,) in con.execute(
-        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
-        "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, rowid")]
+    ddl = [
+        sql + ";"
+        for (sql,) in con.execute(
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, rowid"
+        )
+    ]
     data = []
     for (t,) in list(con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid")):
         cols = [r[1] for r in con.execute(f"PRAGMA table_info({q(t)})")]
         for row in con.execute(f"SELECT * FROM {q(t)} ORDER BY rowid"):
-            data.append(f"INSERT INTO {q(t)} ({', '.join(q(c) for c in cols)}) VALUES "
-                        f"({', '.join(sql_literal(v) for v in row)});")
+            data.append(
+                f"INSERT INTO {q(t)} ({', '.join(q(c) for c in cols)}) VALUES "
+                f"({', '.join(sql_literal(v) for v in row)});"
+            )
     return ddl, data
 
 
@@ -431,6 +527,7 @@ def ab_tables(start, graph):
 
 
 # -- suites ---------------------------------------------------------------------------------------
+
 
 def write_fixture(folder, ddl, data, mapping):
     folder.mkdir(parents=True, exist_ok=True)
@@ -482,13 +579,24 @@ def agent_corpus(driver, out):
                     plain.sort(key=lambda r: json.dumps(r, sort_keys=True))
                 same_as_stored += stored[row["id"]]["ok"] and plain[:50] == stored[row["id"]]["rows"]
             group = row["repo"] if row["kind"] == "framework" else row["kind"]
-            cases.append({"id": row["id"], "suite": "agent-corpus", "group": group, "fixture": name,
-                          "statement": row["statement"], "params": {k: enc(v, ids) for k, v in params.items()},
-                          "ordered": ordered,
-                          "expected": expected(answer, ids, ordered, row["statement"], int_ids, label_sets),
-                          "source": {k: row.get(k) for k in ("repo", "tag", "commit", "file", "line") if row.get(k)}})
-        print(f"agent-corpus {name}: {len(v0[name])} cases, {len(nodes)} nodes, {len(rels)} relationships, "
-              f"needs {mapping['needs']}", flush=True)
+            cases.append(
+                {
+                    "id": row["id"],
+                    "suite": "agent-corpus",
+                    "group": group,
+                    "fixture": name,
+                    "statement": row["statement"],
+                    "params": {k: enc(v, ids) for k, v in params.items()},
+                    "ordered": ordered,
+                    "expected": expected(answer, ids, ordered, row["statement"], int_ids, label_sets),
+                    "source": {k: row.get(k) for k in ("repo", "tag", "commit", "file", "line") if row.get(k)},
+                }
+            )
+        print(
+            f"agent-corpus {name}: {len(v0[name])} cases, {len(nodes)} nodes, {len(rels)} relationships, "
+            f"needs {mapping['needs']}",
+            flush=True,
+        )
     print(f"agent-corpus: {same_as_stored} of {len(cases)} answers equal results/neo4j.jsonl of the corpus run")
     return cases
 
@@ -496,11 +604,26 @@ def agent_corpus(driver, out):
 def graph_ab(driver, out):
     data = json.loads((AB / "results" / "raw" / "cases.json").read_text())
     graphs = data["graphs"]
-    reads = [c for c in data["cases"] if c["group"] in ("awkward", "own") and len(c["statements"]) == 1
-             and not WRITE.search(re.sub(r"'(?:\\.|[^'\\])*'", "''", c["statements"][0]))]
+    reads = [
+        c
+        for c in data["cases"]
+        if c["group"] in ("awkward", "own")
+        and len(c["statements"]) == 1
+        and not WRITE.search(re.sub(r"'(?:\\.|[^'\\])*'", "''", c["statements"][0]))
+    ]
     hand = [json.loads(x) for x in HAND_WRITTEN.read_text().splitlines() if x.strip()] if HAND_WRITTEN.exists() else []
-    reads += [{"id": h["id"], "group": h["id"].split(".", 1)[0], "start": h["fixture"], "statements": [h["statement"]],
-               "params": h.get("params", {}), "ordered": h.get("ordered", False), "title": h["title"]} for h in hand]
+    reads += [
+        {
+            "id": h["id"],
+            "group": h["id"].split(".", 1)[0],
+            "start": h["fixture"],
+            "statements": [h["statement"]],
+            "params": h.get("params", {}),
+            "ordered": h.get("ordered", False),
+            "title": h["title"],
+        }
+        for h in hand
+    ]
     cases = []
     for start in sorted({c["start"] for c in reads}):
         ddl, rows, mapping = ab_tables(start, graphs[start])
@@ -516,10 +639,19 @@ def graph_ab(driver, out):
         answer = run_statement(driver, c["statements"][0], c["params"])
         label_sets = {frozenset(n["l"]) for n in nodes if n["l"]}
         group = "own" if c["group"] == "own" else c["id"].split(".", 1)[0]
-        cases.append({"id": c["id"], "suite": "graph-ab", "group": group, "fixture": c["start"],
-                      "statement": c["statements"][0], "params": c["params"], "ordered": c["ordered"],
-                      "expected": expected(answer, ids, c["ordered"], c["statements"][0], {}, label_sets),
-                      "source": {"title": c["title"], "graph_nodes": len(nodes), "graph_relationships": len(rels)}})
+        cases.append(
+            {
+                "id": c["id"],
+                "suite": "graph-ab",
+                "group": group,
+                "fixture": c["start"],
+                "statement": c["statements"][0],
+                "params": c["params"],
+                "ordered": c["ordered"],
+                "expected": expected(answer, ids, c["ordered"], c["statements"][0], {}, label_sets),
+                "source": {"title": c["title"], "graph_nodes": len(nodes), "graph_relationships": len(rels)},
+            }
+        )
     print(f"graph-ab: {len(cases)} read cases ({len(hand)} hand-written) over {sorted({c['start'] for c in reads})}")
     return cases
 
@@ -527,35 +659,73 @@ def graph_ab(driver, out):
 MEMORY_KIND = "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"
 MEMORY_ID = "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"
 MEMORY_TEXT = "CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text, m.kind]"
-MEMORY_EMBEDDING = ("CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding "
-                    "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}")
+MEMORY_EMBEDDING = (
+    "CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (m:Memory) ON m.embedding "
+    "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}"
+)
 
 SCHEMA_CASES = [  # (id, fixture, setup, statement), on top of the corpus's own schema statements
-    ("schema.index_twice", "agent", ["CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"],
-     "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"),
-    ("schema.index_composite_unnamed", "agent", [],
-     "CREATE INDEX IF NOT EXISTS FOR (m:Memory) ON (m.kind, m.importance)"),
-    ("schema.index_relationship", "agent", [],
-     "CREATE INDEX knows_since IF NOT EXISTS FOR ()-[k:KNOWS]-() ON (k.since)"),
-    ("schema.index_without_if_not_exists", "agent", [],
-     "CREATE INDEX memory_text FOR (m:Memory) ON (m.text)"),
-    ("schema.index_unmapped_property", "agent", [],
-     "CREATE INDEX memory_nothing IF NOT EXISTS FOR (m:Memory) ON (m.nothing)"),
-    ("schema.constraint_duplicates", "agent", [],
-     "CREATE CONSTRAINT memory_kind IF NOT EXISTS FOR (m:Memory) REQUIRE m.kind IS UNIQUE"),
-    ("schema.constraint_nulls", "agent", [],
-     "CREATE CONSTRAINT person_role IF NOT EXISTS FOR (p:Person) REQUIRE p.role IS UNIQUE"),
-    ("schema.constraint_composite", "agent", [],
-     "CREATE CONSTRAINT memory_kind_importance IF NOT EXISTS FOR (m:Memory) REQUIRE (m.kind, m.importance) IS UNIQUE"),
-    ("schema.constraint_twice", "agent",
-     ["CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"],
-     "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"),
-    ("schema.constraint_then_index", "agent",
-     ["CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"],
-     "CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)"),
-    ("schema.index_then_constraint", "agent",
-     ["CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)"],
-     "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"),
+    (
+        "schema.index_twice",
+        "agent",
+        ["CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)"],
+        "CREATE INDEX memory_kind IF NOT EXISTS FOR (m:Memory) ON (m.kind)",
+    ),
+    (
+        "schema.index_composite_unnamed",
+        "agent",
+        [],
+        "CREATE INDEX IF NOT EXISTS FOR (m:Memory) ON (m.kind, m.importance)",
+    ),
+    (
+        "schema.index_relationship",
+        "agent",
+        [],
+        "CREATE INDEX knows_since IF NOT EXISTS FOR ()-[k:KNOWS]-() ON (k.since)",
+    ),
+    ("schema.index_without_if_not_exists", "agent", [], "CREATE INDEX memory_text FOR (m:Memory) ON (m.text)"),
+    (
+        "schema.index_unmapped_property",
+        "agent",
+        [],
+        "CREATE INDEX memory_nothing IF NOT EXISTS FOR (m:Memory) ON (m.nothing)",
+    ),
+    (
+        "schema.constraint_duplicates",
+        "agent",
+        [],
+        "CREATE CONSTRAINT memory_kind IF NOT EXISTS FOR (m:Memory) REQUIRE m.kind IS UNIQUE",
+    ),
+    (
+        "schema.constraint_nulls",
+        "agent",
+        [],
+        "CREATE CONSTRAINT person_role IF NOT EXISTS FOR (p:Person) REQUIRE p.role IS UNIQUE",
+    ),
+    (
+        "schema.constraint_composite",
+        "agent",
+        [],
+        "CREATE CONSTRAINT memory_kind_importance IF NOT EXISTS FOR (m:Memory) REQUIRE (m.kind, m.importance) IS UNIQUE",
+    ),
+    (
+        "schema.constraint_twice",
+        "agent",
+        ["CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"],
+        "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE",
+    ),
+    (
+        "schema.constraint_then_index",
+        "agent",
+        ["CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE"],
+        "CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)",
+    ),
+    (
+        "schema.index_then_constraint",
+        "agent",
+        ["CREATE INDEX memory_id_index IF NOT EXISTS FOR (m:Memory) ON (m.id)"],
+        "CREATE CONSTRAINT memory_id IF NOT EXISTS FOR (m:Memory) REQUIRE m.id IS UNIQUE",
+    ),
     ("schema.drop_if_exists", "agent", [], "DROP INDEX memory_kind IF EXISTS"),
     # DROP on what the schema commands created (#112), and the full-text and vector forms (#119)
     ("schema.drop_index", "agent", [MEMORY_KIND], "DROP INDEX memory_kind"),
@@ -569,9 +739,13 @@ SCHEMA_CASES = [  # (id, fixture, setup, statement), on top of the corpus's own 
     ("schema.drop_then_create", "agent", [MEMORY_KIND, "DROP INDEX memory_kind"], MEMORY_KIND),
     ("schema.fulltext", "agent", [], MEMORY_TEXT),
     ("schema.fulltext_twice", "agent", [MEMORY_TEXT], MEMORY_TEXT),
-    ("schema.fulltext_cjk", "agent", [],
-     "CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text] "
-     "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}"),
+    (
+        "schema.fulltext_cjk",
+        "agent",
+        [],
+        "CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:Memory) ON EACH [m.text] "
+        "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
+    ),
     ("schema.drop_fulltext", "agent", [MEMORY_TEXT], "DROP INDEX memory_text"),
     ("schema.drop_constraint_of_fulltext", "agent", [MEMORY_TEXT], "DROP CONSTRAINT memory_text"),
     ("schema.vector", "agent", [], MEMORY_EMBEDDING),
@@ -631,10 +805,21 @@ def schema_suite(driver, out):
         label_sets = {frozenset(n["l"]) for n in nodes if n["l"]}
         for cid, group, setup, statement, source in todo[name]:
             answer, notes = run_schema(driver, setup, statement)
-            cases.append({"id": cid, "suite": "schema", "group": group, "fixture": name, "statement": statement,
-                          "setup": setup, "params": {}, "ordered": False,
-                          "expected": expected(answer, {}, False, statement, {}, label_sets),
-                          "notifications": notes, "source": source})
+            cases.append(
+                {
+                    "id": cid,
+                    "suite": "schema",
+                    "group": group,
+                    "fixture": name,
+                    "statement": statement,
+                    "setup": setup,
+                    "params": {},
+                    "ordered": False,
+                    "expected": expected(answer, {}, False, statement, {}, label_sets),
+                    "notifications": notes,
+                    "source": source,
+                }
+            )
     (out / "schema").mkdir(parents=True, exist_ok=True)
     print(f"schema: {len(cases)} cases over {sorted(todo)}")
     return cases
@@ -656,24 +841,35 @@ def main():
             time.sleep(2)
     with driver.session() as s:
         comps = s.run("CALL dbms.components() YIELD name, versions, edition RETURN name, versions, edition").data()
-    suites = {"agent-corpus": agent_corpus(driver, out), "graph-ab": graph_ab(driver, out),
-              "schema": schema_suite(driver, out),
-              "writes": record_writes.writes_suite(sys.modules[__name__], driver, out)}
+    suites = {
+        "agent-corpus": agent_corpus(driver, out),
+        "graph-ab": graph_ab(driver, out),
+        "schema": schema_suite(driver, out),
+        "writes": record_writes.writes_suite(sys.modules[__name__], driver, out),
+    }
     driver.close()
     differ = 0
     for suite, cases in suites.items():
         text = "".join(json.dumps(c, ensure_ascii=False, sort_keys=True) + "\n" for c in cases)
         (out / suite / "cases.jsonl").write_text(text)
         if check:
-            committed = {c["id"]: c for c in map(json.loads, (CRATE / "fixtures" / suite / "cases.jsonl").read_text().splitlines())}
+            committed = {
+                c["id"]: c
+                for c in map(json.loads, (CRATE / "fixtures" / suite / "cases.jsonl").read_text().splitlines())
+            }
             for c in cases:
                 if committed.get(c["id"], {}).get("expected") != c["expected"]:
                     differ += 1
                     print(f"differs: {suite} {c['id']}")
                     print("recorded: " + json.dumps(c["expected"], ensure_ascii=False, sort_keys=True))
     if not check:
-        meta = {"image": image, "server": comps, "python_driver": neo4j.__version__,
-                "recorded": dt.date.today().isoformat(), "how": "tools/record.sh"}
+        meta = {
+            "image": image,
+            "server": comps,
+            "python_driver": neo4j.__version__,
+            "recorded": dt.date.today().isoformat(),
+            "how": "tools/record.sh",
+        }
         (out / "neo4j.json").write_text(json.dumps(meta, indent=1) + "\n")
     print(f"{'checked' if check else 'wrote'} {sum(map(len, suites.values()))} cases in {out}; {differ} differ")
     sys.exit(1 if differ else 0)

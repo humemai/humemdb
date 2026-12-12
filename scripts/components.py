@@ -68,8 +68,9 @@ PLANNED = {
 
 
 def cargo_metadata():
-    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"],
-                         cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--locked"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
     return json.loads(out)
 
 
@@ -98,7 +99,7 @@ def sqlite_amalgamation(pkg):
     build = open(os.path.join(base, "build.rs"), encoding="utf-8").read()
     # the flag chain that starts at SQLITE_CORE is the one every bundled build gets
     start = build.index('.flag("-DSQLITE_CORE")')
-    chain = build[start:build.index(";", start)]
+    chain = build[start : build.index(";", start)]
     flags = re.findall(r'\.flag\("-D(SQLITE_[A-Z0-9_]+(?:=[^"]*)?)"\)', chain)
     return version, flags
 
@@ -114,8 +115,11 @@ VEC1_PIN = os.path.join(ROOT, "crates", "humemdb", "vec1", "PIN")
 
 def vec1_pin():
     """The fields of crates/humemdb/vec1/PIN, and the SQLite release it names, dotted."""
-    pin = dict(line.split("=", 1) for line in open(VEC1_PIN, encoding="utf-8").read().splitlines()
-               if line and not line.startswith("#"))
+    pin = dict(
+        line.split("=", 1)
+        for line in open(VEC1_PIN, encoding="utf-8").read().splitlines()
+        if line and not line.startswith("#")
+    )
     n = int(pin["version"])
     return pin, f"{n // 1000000}.{n // 10000 % 100}.{n // 100 % 100}"
 
@@ -157,8 +161,7 @@ def main():
                 continue
             seen.add(item)
             pid, kind, target = item
-            labels.setdefault(pid, set()).add(
-                ", ".join(x for x in (kind if kind != "normal" else "", target) if x))
+            labels.setdefault(pid, set()).add(", ".join(x for x in (kind if kind != "normal" else "", target) if x))
             for d in nodes[pid]["deps"]:
                 e = edge(d, kind)
                 if e:
@@ -174,9 +177,17 @@ def main():
         for d in m["dependencies"]:
             if d.get("path"):
                 continue
-            reqs.setdefault(d["name"], []).append((
-                m["name"], rel(m["manifest_path"]), d["req"], d["kind"] or "normal",
-                d["features"], d["uses_default_features"], comment_above(m["manifest_path"], d["name"])))
+            reqs.setdefault(d["name"], []).append(
+                (
+                    m["name"],
+                    rel(m["manifest_path"]),
+                    d["req"],
+                    d["kind"] or "normal",
+                    d["features"],
+                    d["uses_default_features"],
+                    comment_above(m["manifest_path"], d["name"]),
+                )
+            )
 
     loose = []  # component requirements that are not exact
 
@@ -185,7 +196,11 @@ def main():
         for member, manifest, req, kind, features, default, rule in reqs.get(name, []):
             if not req.startswith("="):
                 loose.append(f"{name} {req} in {manifest}")
-            how = "exact requirement" if req.startswith("=") else "requirement allows newer compatible releases; Cargo.lock holds the version"
+            how = (
+                "exact requirement"
+                if req.startswith("=")
+                else "requirement allows newer compatible releases; Cargo.lock holds the version"
+            )
             extra = []
             if features:
                 extra.append("features " + ", ".join(f"`{f}`" for f in features))
@@ -213,24 +228,46 @@ def main():
     flags = []
     if sq:
         version, flags = sqlite_amalgamation(sq)
-        rows.append(["SQLite", version, "public domain",
-                     f"the amalgamation inside `libsqlite3-sys` {sq['version']}, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's exact pin; compile options below"])
+        rows.append(
+            [
+                "SQLite",
+                version,
+                "public domain",
+                f"the amalgamation inside `libsqlite3-sys` {sq['version']}, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's exact pin; compile options below",
+            ]
+        )
         built = vec1_sqlite()
         if built != version:
-            sys.exit(f"{rel(VEC1)} builds vec1 from SQLite {built}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
-                     "set version, year, and both hashes in that script to the bundled release in the same change")
+            sys.exit(
+                f"{rel(VEC1)} builds vec1 from SQLite {built}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
+                "set version, year, and both hashes in that script to the bundled release in the same change"
+            )
         bundled = vec1_pin()[1]
         if bundled != version:
-            sys.exit(f"{rel(VEC1_PIN)} names SQLite {bundled}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
-                     "move crates/humemdb/vec1/vec1.c and its PIN to the bundled release in the same change")
+            sys.exit(
+                f"{rel(VEC1_PIN)} names SQLite {bundled}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
+                "move crates/humemdb/vec1/vec1.c and its PIN to the bundled release in the same change"
+            )
     pin, release = vec1_pin()
-    rows.append(["`vec1`", f"bundled, from SQLite {release}", "public domain",
-                 f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_sha256'][:12]}`, both in `{rel(VEC1_PIN)}`). "
-                 "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. "
-                 f"The tests of `humemdb-conformance` load the extension that `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release; this page fails to generate when either release differs from the bundled SQLite"])
-    rows.append(["`cksumvfs`", f"bundled, from SQLite {release}", "public domain",
-                 f"`crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite {release} source release (the same archive, file SHA-256 `{pin['cksumvfs_sha256'][:12]}`, in `{rel(VEC1_PIN)}`). "
-                 "`crates/humemdb/build.rs` checks the file's SHA-256, compiles it into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `vec1/update.sh` fetches it again"])
+    rows.append(
+        [
+            "`vec1`",
+            f"bundled, from SQLite {release}",
+            "public domain",
+            f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_sha256'][:12]}`, both in `{rel(VEC1_PIN)}`). "
+            "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. "
+            f"The tests of `humemdb-conformance` load the extension that `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release; this page fails to generate when either release differs from the bundled SQLite",
+        ]
+    )
+    rows.append(
+        [
+            "`cksumvfs`",
+            f"bundled, from SQLite {release}",
+            "public domain",
+            f"`crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite {release} source release (the same archive, file SHA-256 `{pin['cksumvfs_sha256'][:12]}`, in `{rel(VEC1_PIN)}`). "
+            "`crates/humemdb/build.rs` checks the file's SHA-256, compiles it into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `vec1/update.sh` fetches it again",
+        ]
+    )
     for name, (what, when, issue) in PLANNED.items():
         p = one(name)
         if p:
@@ -242,8 +279,14 @@ def main():
     channel, floor = toolchain["channel"], workspace["package"]["rust-version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", channel):
         loose.append(f"Rust toolchain channel {channel} in rust-toolchain.toml")
-    rows.append(["Rust toolchain", channel, "",
-                 f"`rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` {floor} in the workspace `Cargo.toml` is the floor for a build with another compiler"])
+    rows.append(
+        [
+            "Rust toolchain",
+            channel,
+            "",
+            f"`rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` {floor} in the workspace `Cargo.toml` is the floor for a build with another compiler",
+        ]
+    )
     if loose:
         sys.exit("not pinned exactly: " + "; ".join(loose))
 
@@ -264,20 +307,37 @@ def main():
     ]
     lines += ["| " + " | ".join(r) + " |" for r in rows]
     if flags:
-        lines += ["", "## SQLite compile options", "",
-                  f"Set by the build script of `libsqlite3-sys` {sq['version']} for every bundled build (more can be added through the `LIBSQLITE3_FLAGS` environment variable at build time; none is set here):", ""]
+        lines += [
+            "",
+            "## SQLite compile options",
+            "",
+            f"Set by the build script of `libsqlite3-sys` {sq['version']} for every bundled build (more can be added through the `LIBSQLITE3_FLAGS` environment variable at build time; none is set here):",
+            "",
+        ]
         lines += [f"- `{f}`" for f in flags]
-    lines += ["", "## Every package in Cargo.lock", "",
-              "Workspace members: " + ", ".join(f"`{m['name']}` {m['version']}" for m in members) + ". The other packages, each pinned by its version and checksum in Cargo.lock:", "",
-              "| package | version | licence | checksum | used by |", "|---|---|---|---|---|"]
+    lines += [
+        "",
+        "## Every package in Cargo.lock",
+        "",
+        "Workspace members: "
+        + ", ".join(f"`{m['name']}` {m['version']}" for m in members)
+        + ". The other packages, each pinned by its version and checksum in Cargo.lock:",
+        "",
+        "| package | version | licence | checksum | used by |",
+        "|---|---|---|---|---|",
+    ]
     for p in sorted((p for i, p in pkgs.items() if i not in member_ids), key=lambda p: (p["name"], p["version"])):
-        lines.append(f"| `{p['name']}` | {p['version']} | {p.get('license') or ''} | `{checksum.get((p['name'], p['version']), '')[:12]}` | {', '.join(sorted(used.get(p['id'], [])))} |")
+        lines.append(
+            f"| `{p['name']}` | {p['version']} | {p.get('license') or ''} | `{checksum.get((p['name'], p['version']), '')[:12]}` | {', '.join(sorted(used.get(p['id'], [])))} |"
+        )
     text = "\n".join(lines) + "\n"
 
     if check:
         old = open(PAGE, encoding="utf-8").read() if os.path.exists(PAGE) else ""
         if old != text:
-            sys.stdout.writelines(difflib.unified_diff(old.splitlines(True), text.splitlines(True), "docs/components.md", "generated"))
+            sys.stdout.writelines(
+                difflib.unified_diff(old.splitlines(True), text.splitlines(True), "docs/components.md", "generated")
+            )
             sys.exit("docs/components.md is out of date: run uv run --no-project python scripts/components.py")
         print("docs/components.md matches Cargo.lock and cargo metadata")
     else:

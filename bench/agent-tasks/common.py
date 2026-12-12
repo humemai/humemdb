@@ -12,8 +12,18 @@ HERE = Path(__file__).resolve().parent
 # The set of tasks: this folder, or the subfolder that AGENT_TASKS_SET names (heldout), which then holds
 # its own tasks.jsonl, answers.jsonl, and fixtures.json; the schema, the pin, and the code are shared.
 SET = HERE / os.environ.get("AGENT_TASKS_SET", "")
-FROZEN_FILES = ("schema.json", "fixtures.json", "tasks.jsonl", "answers.jsonl", "docs_pin.json", "prompt.py",
-                "common.py", "score.py", "run_humemdb.py", "run_neo4j.py")
+FROZEN_FILES = (
+    "schema.json",
+    "fixtures.json",
+    "tasks.jsonl",
+    "answers.jsonl",
+    "docs_pin.json",
+    "prompt.py",
+    "common.py",
+    "score.py",
+    "run_humemdb.py",
+    "run_neo4j.py",
+)
 GATE_MODEL = "claude-sonnet-5-5"
 GATE_RUNS = (1, 2, 3)
 BAR = 0.80

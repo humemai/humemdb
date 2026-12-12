@@ -42,8 +42,10 @@ def tally(path, language):
     ok = right = 0
     causes = collections.Counter()
     for tid, rows in by_task.items():
-        outcomes = {(r["status"], r["status"] == "ok" and score.same_result(tasks[tid], answers[tid], r, expected[tid]))
-                    for r in rows}
+        outcomes = {
+            (r["status"], r["status"] == "ok" and score.same_result(tasks[tid], answers[tid], r, expected[tid]))
+            for r in rows
+        }
         assert len(outcomes) == 1, f"{tid}: the runs of one task differ"
         status, is_right = outcomes.pop()
         ok += status == "ok"

@@ -96,8 +96,7 @@ def main(wanted: str) -> None:
                         if previous[0] == wanted:
                             if previous[1] != source:
                                 failures.append(
-                                    f"{page.name}:{line}: the page shows\n{source}"
-                                    f"but the code printed\n{previous[1]}"
+                                    f"{page.name}:{line}: the page shows\n{source}but the code printed\n{previous[1]}"
                                 )
                             checked += 1
                         previous = None

@@ -21,9 +21,36 @@ import time
 
 M = (1 << 64) - 1
 LABELS = ["person", "session", "message", "fact", "tool"]
-Q = {"point": 0, "label_count": 1, "filter_idx": 2, "filter_noidx": 3, "hop1": 5, "hop2": 6, "anyhop": 7, "path13": 8, "shortest": 11}
-K = {"point": 300, "label_count": 20, "filter_idx": 300, "filter_noidx": 10, "hop1": 300, "hop2": 300, "anyhop": 300, "path13": 30, "shortest": 30}
-EDGES = [("sent", "person", "message"), ("in_session", "message", "session"), ("mentions", "message", "fact"), ("uses", "session", "tool"), ("knows", "person", "person"), ("supersedes", "fact", "fact")]
+Q = {
+    "point": 0,
+    "label_count": 1,
+    "filter_idx": 2,
+    "filter_noidx": 3,
+    "hop1": 5,
+    "hop2": 6,
+    "anyhop": 7,
+    "path13": 8,
+    "shortest": 11,
+}
+K = {
+    "point": 300,
+    "label_count": 20,
+    "filter_idx": 300,
+    "filter_noidx": 10,
+    "hop1": 300,
+    "hop2": 300,
+    "anyhop": 300,
+    "path13": 30,
+    "shortest": 30,
+}
+EDGES = [
+    ("sent", "person", "message"),
+    ("in_session", "message", "session"),
+    ("mentions", "message", "fact"),
+    ("uses", "session", "tool"),
+    ("knows", "person", "person"),
+    ("supersedes", "fact", "fact"),
+]
 
 
 def mix(x, salt):
@@ -78,7 +105,9 @@ def main(argv):
         db = lb.Database(os.path.join(tmp, "db"))
         con = lb.Connection(db)
         for t in LABELS:
-            con.execute(f"CREATE NODE TABLE {t}(id INT64, name STRING, alias STRING, kind STRING, ts INT64, conf DOUBLE, tags STRING, PRIMARY KEY(id))")
+            con.execute(
+                f"CREATE NODE TABLE {t}(id INT64, name STRING, alias STRING, kind STRING, ts INT64, conf DOUBLE, tags STRING, PRIMARY KEY(id))"
+            )
             path = os.path.join(tmp, f"{t}.csv")
             with open(path, "w", newline="") as f:
                 w = csv.writer(f)
@@ -109,7 +138,10 @@ def main(argv):
         con.execute(f"ATTACH '{src}' AS s (TYPE sqlite, READ_ONLY)")
         for t in LABELS + [e for e, _, _ in EDGES]:
             con.execute(f"CREATE TABLE {t} AS SELECT * FROM s.{t}")
-        ev = ", ".join(f"{e} SOURCE KEY (src) REFERENCES {a} (id) DESTINATION KEY (dst) REFERENCES {b} (id) LABEL {e}" for e, a, b in EDGES)
+        ev = ", ".join(
+            f"{e} SOURCE KEY (src) REFERENCES {a} (id) DESTINATION KEY (dst) REFERENCES {b} (id) LABEL {e}"
+            for e, a, b in EDGES
+        )
         con.execute(f"CREATE PROPERTY GRAPH g VERTEX TABLES ({', '.join(LABELS)}) EDGE TABLES ({ev})")
 
         def run(q, p):
@@ -149,8 +181,15 @@ def main(argv):
                     total = (total + row_hash(r)) & M
             ts = sorted(times)
             p50, p99 = ts[len(ts) // 2], ts[min(len(ts) - 1, max(0, -(-len(ts) * 99 // 100) - 1))]
-            f.write("{" + head + f',"query":"{q}","k":{len(times)},"checksum":{total},"vm_steps":-1,"fullscan_steps":-1,"p50_ns":{p50},"p99_ns":{p99},"ns":{json.dumps(times)}' + "}\n")
-        f.write("{" + head + f',"query":"_end","peak_rss_kib":{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}' + "}\n")
+            f.write(
+                "{"
+                + head
+                + f',"query":"{q}","k":{len(times)},"checksum":{total},"vm_steps":-1,"fullscan_steps":-1,"p50_ns":{p50},"p99_ns":{p99},"ns":{json.dumps(times)}'
+                + "}\n"
+            )
+        f.write(
+            "{" + head + f',"query":"_end","peak_rss_kib":{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}' + "}\n"
+        )
 
 
 CYPHER = {

@@ -1,0 +1,50 @@
+# House code style, run by the pre-commit job of .github/workflows/ci.yml and locally with
+#   uvx pre-commit==4.7.0 run --all-files
+# Rust is not here: cargo fmt --check and clippy -D warnings run in the check job of ci.yml.
+#
+# Left out of every hook, because the bytes are the data and a fixer would change them:
+#   - docs/research: dated experiments, kits and results that notes cite by line and hash. Only the
+#     scripts that maintained code imports or CI runs are in ruff's scope (the exclude of the ruff hooks).
+#   - crates/humemdb/vec1 and cksumvfs: vendored C that build.rs checks by SHA-256.
+#   - recorded fixtures and golden files (.sql, .tsv, .jsonl, .csv, .cypher), prose (.md), lock files.
+exclude: '^crates/humemdb/(vec1|cksumvfs)/|\.(md|sql|tsv|jsonl|csv|cypher|lock|svg)$'
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: '^docs/research/'
+      - id: end-of-file-fixer
+        exclude: '^docs/research/'
+      - id: check-yaml
+        exclude: '^docs/research/'
+      - id: check-toml
+        exclude: '^docs/research/'
+      - id: check-json
+        exclude: '^docs/research/'
+      - id: check-added-large-files
+        exclude: '^docs/research/'
+      - id: detect-private-key
+        exclude: '^docs/research/'
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4 # frozen: v0.17.7
+    hooks:
+      # the research scripts that maintained code imports (tck_scope, record_neo4j) or CI runs
+      # (ci.yml, components.yml, mixed-edge.yml) are linted and formatted exclude does
+      # not apply to them because it is replaced here
+      - id: ruff-check
+        exclude: '^docs/research/(?!experiments/(cypher/(tck_census|render_rest)|agent-cypher/run_neo4j|graph-ab/harness|overhead/report|mixed-edge/run)\.py$)'
+      - id: ruff-format
+        exclude: '^docs/research/(?!experiments/(cypher/(tck_census|render_rest)|agent-cypher/run_neo4j|graph-ab/harness|overhead/report|mixed-edge/run)\.py$)'
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: 745eface02aef23e168a8afb6b5737818efbea95 # frozen: v0.11.0.1
+    hooks:
+      # warnings and errors; the info notes (SC1091 for a sourced kit.env, SC2012) are not a gate
+      - id: shellcheck
+        args: [--severity=warning]
+        exclude: '^docs/research/'
+  - repo: https://github.com/Mateusz-Grzelinski/actionlint-py
+    rev: 357f7eec6dec49bf7693dc0dbec30212226d5492 # frozen: v1.7.12.25
+    hooks:
+      - id: actionlint
+        exclude: '^docs/research/'

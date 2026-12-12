@@ -148,8 +148,13 @@ def main():
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
     lite, hdb = setup()
     check(lite, hdb)
-    out = {"python": platform.python_version(), "humemdb_sqlite": humemdb.sqlite_version,
-           "sqlite3_sqlite": sqlite3.sqlite_version, "rows": N, "reps": REPS}
+    out = {
+        "python": platform.python_version(),
+        "humemdb_sqlite": humemdb.sqlite_version,
+        "sqlite3_sqlite": sqlite3.sqlite_version,
+        "rows": N,
+        "reps": REPS,
+    }
     if which in ("steps", "all"):
         steps(lite, hdb, out)
     if which in ("targets", "all"):

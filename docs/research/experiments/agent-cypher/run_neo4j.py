@@ -36,7 +36,19 @@ def default_param(name):
         return ["n1", "n2"]
     if "embedding" in n or "vector" in n:
         return [0.1, 0.2, 0.3, 0.4]
-    if n in ("limit", "k", "top_k", "batch_size", "message_limit", "max_results", "depth", "max_hops", "total", "head", "tail"):
+    if n in (
+        "limit",
+        "k",
+        "top_k",
+        "batch_size",
+        "message_limit",
+        "max_results",
+        "depth",
+        "max_hops",
+        "total",
+        "head",
+        "tail",
+    ):
         return 5
     if n in ("offset", "skip"):
         return 0
@@ -133,7 +145,7 @@ def resolve(driver, value):
 
 
 def ordered(stmt):
-    tail = stmt[stmt.upper().rfind("RETURN"):] if "RETURN" in stmt.upper() else ""
+    tail = stmt[stmt.upper().rfind("RETURN") :] if "RETURN" in stmt.upper() else ""
     return bool(re.search(r"\bORDER\s+BY\b", tail, re.I))
 
 
@@ -165,8 +177,15 @@ def run_one(driver, row, cfg_params):
             rows.sort(key=lambda r: json.dumps(r, sort_keys=True))
         counters = {k: v for k, v in vars(summary.counters).items() if v and not k.startswith("_")}
         codes = sorted({getattr(n, "code", None) or n.get("code", "") for n in (summary.notifications or [])})
-        out.update(ok=True, columns=list(recs[0].keys()) if recs else list(res.keys()), row_count=len(rows),
-                   rows=rows[:MAX_ROWS], ordered=ordered(row["statement"]), counters=counters, notifications=codes)
+        out.update(
+            ok=True,
+            columns=list(recs[0].keys()) if recs else list(res.keys()),
+            row_count=len(rows),
+            rows=rows[:MAX_ROWS],
+            ordered=ordered(row["statement"]),
+            counters=counters,
+            notifications=codes,
+        )
     except neo4j.exceptions.Neo4jError as e:
         out.update(ok=False, error_code=e.code, error=(e.message or "")[:400])
     except (neo4j.exceptions.DriverError, ValueError, TypeError) as e:
@@ -212,7 +231,9 @@ def main():
     with open(HERE / "results" / "neo4j.jsonl", "w") as f:
         for r in results:
             f.write(json.dumps(r, sort_keys=True) + "\n")
-    (HERE / "results" / "neo4j-version.json").write_text(json.dumps({"server": comps, "python_driver": neo4j.__version__}, indent=2) + "\n")
+    (HERE / "results" / "neo4j-version.json").write_text(
+        json.dumps({"server": comps, "python_driver": neo4j.__version__}, indent=2) + "\n"
+    )
     print("components:", comps)
 
 

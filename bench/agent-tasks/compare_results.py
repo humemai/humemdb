@@ -34,16 +34,23 @@ def main(before_path, after_path):
     for case in before:
         if before[case][0] != after[case][0]:
             kind = answers[case[0]]["search"]
-            changed[f"{tasks[case[0]]['op']}, search {kind}: {'wrong or refused to right' if after[case][0] else 'right to wrong or refused'}"] += 1
-    print(json.dumps({
-        "cases": len(before),
-        "right_before": sum(v[0] for v in before.values()),
-        "right_after": sum(v[0] for v in after.values()),
-        "tasks_changed_to_right": len({c[0] for c in before if not before[c][0] and after[c][0]}),
-        "cases_with_set_up_gaps_before": sum(bool(v[1].get("setup_gaps")) for v in before.values()),
-        "cases_with_set_up_gaps_after": sum(bool(v[1].get("setup_gaps")) for v in after.values()),
-        "changed": dict(sorted(changed.items())),
-    }, indent=1))
+            changed[
+                f"{tasks[case[0]]['op']}, search {kind}: {'wrong or refused to right' if after[case][0] else 'right to wrong or refused'}"
+            ] += 1
+    print(
+        json.dumps(
+            {
+                "cases": len(before),
+                "right_before": sum(v[0] for v in before.values()),
+                "right_after": sum(v[0] for v in after.values()),
+                "tasks_changed_to_right": len({c[0] for c in before if not before[c][0] and after[c][0]}),
+                "cases_with_set_up_gaps_before": sum(bool(v[1].get("setup_gaps")) for v in before.values()),
+                "cases_with_set_up_gaps_after": sum(bool(v[1].get("setup_gaps")) for v in after.values()),
+                "changed": dict(sorted(changed.items())),
+            },
+            indent=1,
+        )
+    )
 
 
 if __name__ == "__main__":

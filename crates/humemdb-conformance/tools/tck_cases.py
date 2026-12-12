@@ -34,9 +34,11 @@ import record_neo4j as rec  # noqa: E402
 import tck_scope  # noqa: E402
 
 census = tck_scope.census
-NOT_REPRESENTABLE_NEEDS = {"a property with several types": "a property with two types on one label set in the setup",
-                           "a list property": "a list or map property in the setup",
-                           "a map property": "a list or map property in the setup"}
+NOT_REPRESENTABLE_NEEDS = {
+    "a property with several types": "a property with two types on one label set in the setup",
+    "a list property": "a list or map property in the setup",
+    "a map property": "a list or map property in the setup",
+}
 
 
 # -- the steps the census parser does not read ------------------------------------------------------
@@ -97,8 +99,14 @@ def extras(path):
             while lines[i].strip() != '"""':
                 i += 1
         elif t.startswith("Scenario Outline:") or t.startswith("Scenario:"):
-            cur = {"name": t.split(":", 1)[1].strip(), "params": [], "result": None, "ordered": False,
-                   "lists_unordered": False, "control": False}
+            cur = {
+                "name": t.split(":", 1)[1].strip(),
+                "params": [],
+                "result": None,
+                "ordered": False,
+                "lists_unordered": False,
+                "control": False,
+            }
             out.append(cur)
         elif cur is not None:
             if low == "and parameters are:":
@@ -121,6 +129,7 @@ def extras(path):
 
 # -- TCK values to tagged JSON ----------------------------------------------------------------------
 
+
 class Values:
     """The value syntax of the TCK's result and parameter tables."""
 
@@ -133,7 +142,7 @@ class Values:
 
     def peek(self, k=1):
         self.ws()
-        return self.s[self.i:self.i + k]
+        return self.s[self.i : self.i + k]
 
     def eat(self, tok):
         self.ws()
@@ -150,7 +159,7 @@ class Values:
         self.ws()
         if self.s[self.i] == "`":
             j = self.s.index("`", self.i + 1)
-            n, self.i = self.s[self.i + 1:j], j + 1
+            n, self.i = self.s[self.i + 1 : j], j + 1
             return n
         m = re.compile(r"[A-Za-z_][\w]*").match(self.s, self.i)
         if not m:
@@ -168,7 +177,7 @@ class Values:
             if c == "\\":
                 nxt = self.s[self.i + 1]
                 if nxt == "u":
-                    out.append(chr(int(self.s[self.i + 2:self.i + 6], 16)))
+                    out.append(chr(int(self.s[self.i + 2 : self.i + 6], 16)))
                     self.i += 6
                     continue
                 out.append(esc.get(nxt, "\\" + nxt))
@@ -257,8 +266,10 @@ class Values:
                     self.eat(",")
             self.eat("]")
             return out
-        m = re.compile(r"-?(?:\d+\.\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+)|-?\d+|true|false|null"
-                       r"|NaN|-?Inf(?:inity)?").match(self.s, self.i)
+        m = re.compile(
+            r"-?(?:\d+\.\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+)|-?\d+|true|false|null"
+            r"|NaN|-?Inf(?:inity)?"
+        ).match(self.s, self.i)
         if not m:
             raise ValueError(f"no value at {self.i} in {self.s!r}")
         self.i = m.end()
@@ -285,6 +296,7 @@ def parse_value(text):
 
 # -- graphs ---------------------------------------------------------------------------------------
 
+
 def build(driver, setups):
     """Each setup block is one statement, run in its own transaction on an empty database. The TCK
     is older than Cypher 25 (which refuses, for example, a CREATE that reads a node it creates), so
@@ -301,11 +313,14 @@ def build(driver, setups):
 
 def main():
     tck, uri, password = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-    head = tck_scope.subprocess.run(["git", "-C", str(tck), "rev-parse", "HEAD"], capture_output=True, text=True,
-                                    check=True).stdout.strip()
+    head = tck_scope.subprocess.run(
+        ["git", "-C", str(tck), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     if head != tck_scope.TCK_COMMIT:
         sys.exit(f"the checkout is at {head}, expected {tck_scope.TCK_COMMIT}")
-    scope = {json.loads(line)["id"]: json.loads(line) for line in (CRATE / "tck" / "scope.jsonl").read_text().splitlines()}
+    scope = {
+        json.loads(line)["id"]: json.loads(line) for line in (CRATE / "tck" / "scope.jsonl").read_text().splitlines()
+    }
     graphs = {g.stem: g.read_text() for g in (tck / "tck" / "graphs").rglob("*.cypher")}
     root = tck / "tck" / "features"
     driver = rec.GraphDatabase.driver(uri, auth=("neo4j", password))
@@ -341,12 +356,17 @@ def main():
                         dropped.append(f"{sid}\t{by_setup[key][2][0]}")
                         continue
                     ddl, data, mapping, _ = built
-                    body = {"schema": "\n".join(ddl) + "\n" if ddl else "", "data": "\n".join(data) + "\n" if data else "",
-                            "mapping": mapping}
+                    body = {
+                        "schema": "\n".join(ddl) + "\n" if ddl else "",
+                        "data": "\n".join(data) + "\n" if data else "",
+                        "mapping": mapping,
+                    }
                     name = "g" + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:10]
                     unlabeled = any(not n["labels"] for n in mapping["nodes"])
-                    why = sorted({NOT_REPRESENTABLE_NEEDS[x] for x in mapping["needs"] if x in NOT_REPRESENTABLE_NEEDS}
-                                 | ({"a node without a label in the setup"} if unlabeled else set()))
+                    why = sorted(
+                        {NOT_REPRESENTABLE_NEEDS[x] for x in mapping["needs"] if x in NOT_REPRESENTABLE_NEEDS}
+                        | ({"a node without a label in the setup"} if unlabeled else set())
+                    )
                     by_setup[key] = (name, body, why)
                 name, body, why = by_setup[key]
                 if why:
@@ -357,26 +377,54 @@ def main():
                 if e["error"]:
                     m = re.search(r"an? (\w+) should be raised at ([a-z ]+?)(?::\s*(\S+))?\s*$", e["error"])
                     assert m, (sid, e["error"])
-                    expected = {"ok": False, "code": f"Neo.ClientError.Statement.{m.group(1)}", "class": m.group(1),
-                                "message": f"{m.group(2)}: {m.group(3) or ''}".strip()}
+                    expected = {
+                        "ok": False,
+                        "code": f"Neo.ClientError.Statement.{m.group(1)}",
+                        "class": m.group(1),
+                        "message": f"{m.group(2)}: {m.group(3) or ''}".strip(),
+                    }
                 else:
                     res = ex["result"]
                     assert res is not None, sid
                     header = [sub(h) for h in res["header"]] if res["header"] is not None else None
-                    expected = {"ok": True, "columns": header,
-                                "rows": [[parse_value(sub(c)) for c in r] for r in res["rows"]]}
+                    expected = {
+                        "ok": True,
+                        "columns": header,
+                        "rows": [[parse_value(sub(c)) for c in r] for r in res["rows"]],
+                    }
                 queries = list(e["control"] or e["query"])
-                cases.append({"id": sid, "suite": "tck", "group": group, "fixture": name,
-                              "statement": "\n".join(queries), "params": params, "ordered": ex["ordered"],
-                              "lists_unordered": ex["lists_unordered"], "expected": expected})
+                cases.append(
+                    {
+                        "id": sid,
+                        "suite": "tck",
+                        "group": group,
+                        "fixture": name,
+                        "statement": "\n".join(queries),
+                        "params": params,
+                        "ordered": ex["ordered"],
+                        "lists_unordered": ex["lists_unordered"],
+                        "expected": expected,
+                    }
+                )
     driver.close()
     out = CRATE / "tck"
-    (out / "fixtures.jsonl").write_text("".join(json.dumps({"name": k, **fixtures[k]}, ensure_ascii=False, sort_keys=True) + "\n"
-                                                for k in sorted(fixtures)))
+    (out / "fixtures.jsonl").write_text(
+        "".join(
+            json.dumps({"name": k, **fixtures[k]}, ensure_ascii=False, sort_keys=True) + "\n" for k in sorted(fixtures)
+        )
+    )
     (out / "cases.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False, sort_keys=True) + "\n" for c in cases))
     (out / "exported-not-representable.txt").write_text("".join(d + "\n" for d in dropped))
-    print(json.dumps({"cases": len(cases), "fixtures": len(fixtures), "graphs_built": len(by_setup),
-                      "exported_not_representable": len(dropped)}))
+    print(
+        json.dumps(
+            {
+                "cases": len(cases),
+                "fixtures": len(fixtures),
+                "graphs_built": len(by_setup),
+                "exported_not_representable": len(dropped),
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

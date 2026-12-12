@@ -1,6 +1,6 @@
 """HumemDB from Python: SQL, a transaction block, and Cypher over the same tables.
 
-    uv run python examples/quickstart.py
+uv run python examples/quickstart.py
 """
 
 import humemdb
@@ -24,9 +24,7 @@ conn.executemany("INSERT INTO person(name) VALUES (?)", [("Ada",), ("Grace",)])
 with conn.transaction():
     conn.execute("INSERT INTO knows VALUES (?, ?)", (1, 2))
     # Cypher reads the tables as a graph and sees the block's own writes
-    pair = conn.cypher(
-        "MATCH (a:person)-[:knows]->(b:person) RETURN a.name AS a, b.name AS b"
-    ).single()
+    pair = conn.cypher("MATCH (a:person)-[:knows]->(b:person) RETURN a.name AS a, b.name AS b").single()
     print(pair["a"], "knows", pair["b"])
 
 for record in conn.cypher("MATCH (p:person) RETURN p.name AS name ORDER BY name"):

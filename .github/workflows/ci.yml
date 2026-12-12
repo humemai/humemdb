@@ -84,6 +84,19 @@ jobs:
       - name: humemdb-cypher packages on its own
         run: cargo package -p humemdb-cypher
 
+  # The house code style (#545): ruff check and format and shellcheck for Python and shell,
+  # actionlint for the workflows, file hygiene. Rust is the check job above. The hooks install in
+  # well under a minute.
+  pre-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: uv
+        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+      - name: pre-commit run --all-files
+        run: '"$RUNNER_TEMP/uv/uvx" pre-commit==4.7.0 run --all-files --show-diff-on-failure'
+
   # The Python binding (#19): the abi3 wheel that maturin builds on Linux x86-64, tested on the
   # lowest Python (3.11) and the newest, and its Arrow stream read by pyarrow and polars. The other
   # platforms are in wheels.yml; nothing is published.

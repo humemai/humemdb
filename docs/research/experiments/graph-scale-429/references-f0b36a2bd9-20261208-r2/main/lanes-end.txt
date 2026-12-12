@@ -1,0 +1,13 @@
+lane check end at 2026-12-08T23:16:00Z, lane compare1, unit humem-job-compare1-hdb429-references-f0b36a2bd9-20261208-r2_40main-3344a606.service
+heartbeat age 24 s, stale False; profile in force True
+lane solo (solo, drive): held
+lane compare1 (compare, drive): running (this job)
+lane compare2 (compare, drive): running
+lane compare3 (compare, drive): running
+lane compare4 (compare, drive): running
+lane bulk (bulk, drive): held
+drive job hdb429-references-f0b36a2bd9-20261208-r2@main unit humem-job-compare1-hdb429-references-f0b36a2bd9-20261208-r2_40main-3344a606.service (this job)
+active unit humem-job-compare2-vector-wheels-laptop-20261208-main24b8p_40big-n1-a9ead5e9.service
+active unit humem-job-compare3-export-import-growth-laptop-20261209-main24b8p_40native-main-33470ba7.service
+active unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-b6256e0d.service
+busy: lane compare2 running; lane compare3 running; lane compare4 running; unit humem-job-compare2-vector-wheels-laptop-20261208-main24b8p_40big-n1-a9ead5e9.service; unit humem-job-compare3-export-import-growth-laptop-20261209-main24b8p_40native-main-33470ba7.service; unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-b6256e0d.service

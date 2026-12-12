@@ -1,0 +1,13 @@
+lane check start at 2026-12-08T11:04:32Z, lane compare2, unit humem-job-compare2-hdb429-typecount-f0b36a2bd9-20261208_40main-a4fd9c8b.service
+heartbeat age 10 s, stale False; profile in force True
+lane solo (solo, drive): held
+lane compare1 (compare, drive): running
+lane compare2 (compare, drive): running (this job)
+lane compare3 (compare, drive): free
+lane compare4 (compare, drive): running
+lane bulk (bulk, drive): running
+drive job bindings-ab-laptop-20261208-main24b8@main-n1 unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service
+active unit humem-job-bulk-tiervec71-rust-pilot-laptop-20261208_40main-bd30b10e.service
+active unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service
+active unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-da89076e.service
+busy: lane compare1 running; lane compare4 running; lane bulk running; drive job humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service; unit humem-job-bulk-tiervec71-rust-pilot-laptop-20261208_40main-bd30b10e.service; unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service; unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-da89076e.service

@@ -1,0 +1,34 @@
+humemdb#429 graph storage designs at scale, label main, humemdb f0b36a2bd9a3b9d52434234da1709b58cb08027f, lane compare2 cpus 6-7
+
+# graph-scale report (humemdb#429)
+
+V5 answers: all designs agree on every read query
+
+
+## V4 A/A: main against aa, ratio of the median p50 (cells with a p50 of at least 100 us)
+
+0 cells compared; noisy (outside 0.90 to 1.10): none
+
+
+## Type count: p50 / p99 in microseconds and VM steps per query, over a fixed number of nodes
+
+| types | design | objects | first query (us) | RSS KB | hop1 | hop2 | untyped, label known | untyped, every type | delete one node |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 | a | 35 | 774.5 | 2168 | 20.7 / 34.5, 22 st | 29.5 / 50.2, 56 st | 7.4 / 18.3, 38 st | 7.7 / 17.2, 74 st | 99k / 99k, 327 st |
+| 10 | b-json | 7 | 711.4 | 2176 | 41.6 / 66.8, 39 st | 60.1 / 86.1, 89 st | 4.5 / 12.3, 29 st | 4.1 / 11.0, 29 st | 41k / 41k, 210 st |
+| 10 | c | 47 | 819.8 | 2200 | 35.0 / 57.9, 33 st | 46.7 / 69.8, 70 st | 41.7 / 54.9, 46 st | 7.9 / 18.2, 74 st | 44k / 44k, 341 st |
+| 10 | c2 | 21 | 728.8 | 2176 | 39.0 / 66.2, 34 st | 55.2 / 74.6, 73 st | 21.8 / 32.6, 33 st | 4.2 / 10.3, 29 st | 39k / 39k, 172 st |
+| 100 | a | 350 | 1521.6 | 2264 | 16.0 / 26.9, 16 st | 26.5 / 45.5, 27 st | 6.6 / 9.4, 38 st | 99.9 / 108.6, 514 st | 109k / 109k, 327 st |
+| 100 | b-json | 7 | 717.0 | 2180 | 31.7 / 54.5, 26 st | 50.5 / 76.7, 38 st | 3.7 / 4.3, 29 st | 3.6 / 4.2, 19 st | 37k / 37k, 210 st |
+| 100 | c | 452 | 1928.7 | 2448 | 27.9 / 53.3, 25 st | 40.3 / 59.9, 35 st | 37.8 / 45.5, 46 st | 95.6 / 102.0, 514 st | 45k / 45k, 2051 st |
+| 100 | c2 | 156 | 1003.7 | 2236 | 30.1 / 57.4, 26 st | 46.1 / 81.7, 37 st | 19.9 / 26.6, 33 st | 3.6 / 4.5, 19 st | 37k / 37k, 172 st |
+| 1000 | a | 3500 | 11k | 3924 | 15.8 / 22.9, 16 st | 26.3 / 33.1, 27 st | 6.0 / 6.6, 38 st | 4230.9 / 4549.2, 5022 st | 111k / 111k, 327 st |
+| 1000 | b-json | 7 | 718.7 | 2180 | 31.2 / 48.4, 26 st | 48.6 / 82.3, 38 st | 3.5 / 4.2, 29 st | 3.5 / 4.2, 19 st | 42k / 42k, 210 st |
+| 1000 | c | 4502 | 15k | 4844 | 27.8 / 37.9, 25 st | 40.3 / 48.8, 35 st | 38.5 / 45.8, 46 st | 4361.1 / 4707.2, 5022 st | 78k / 78k, 19151 st |
+| 1000 | c2 | 1506 | 4237.1 | 2796 | 30.5 / 51.6, 26 st | 46.1 / 58.7, 37 st | 20.4 / 26.5, 33 st | 3.6 / 4.0, 19 st | 41k / 41k, 172 st |
+
+## Validity
+
+V2 throttle counters: did not grow (1 cpus read)
+dry run: False
+V3 lane check: busy: lane compare1 running; lane compare4 running; lane bulk running; drive job humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service; unit humem-job-bulk-tiervec71-rust-pilot-laptop-20261208_40main-bd30b10e.service; unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service; unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-da89076e.service

@@ -1,0 +1,59 @@
+{
+ "cpus_allowed": "4-5",
+ "cpuset": "4-5",
+ "foreign_cpu_max": 0.023,
+ "foreign_trees": 0,
+ "freq_khz_end": {
+  "4": 1600261,
+  "5": 1598853
+ },
+ "freq_khz_start": {
+  "4": 400000,
+  "5": 400000
+ },
+ "gate_max_c": 70.0,
+ "gate_ok": true,
+ "gate_temp_c": 50.0,
+ "gate_wait_s": 0.0,
+ "governor": "powersave",
+ "governor_ok": true,
+ "halted_by": null,
+ "host_co_runners": [
+  {
+   "host_lane": "compare2",
+   "job": "vector-wheels-laptop-20261208-main24b8p@big-n1",
+   "locks": [],
+   "overlap_s": 3136.147
+  },
+  {
+   "host_lane": "compare3",
+   "job": "export-import-growth-laptop-20261209-main24b8p@native-main",
+   "locks": [],
+   "overlap_s": 3136.147
+  },
+  {
+   "host_lane": "compare4",
+   "job": "hdb160-fvt-f0b36a2bd9-20261208@main",
+   "locks": [],
+   "overlap_s": 3136.147
+  }
+ ],
+ "host_lane": "compare1",
+ "host_lane_class": "compare",
+ "host_lane_mode": "beside",
+ "humemops_worker_cpu_pct": 1.673,
+ "idle": "",
+ "latency_ok": null,
+ "latency_us_max": null,
+ "layout_sha": "5c74a5b4062b77a11d829eb57640c6f04ffd7a183ba9f98dd2f139fbb29d6623",
+ "locks": [],
+ "mem_avail_gb_start": 15.24,
+ "no_turbo": 1,
+ "pkg_c_end": 53.0,
+ "pkg_c_start": 50.0,
+ "qualification": "laptop-2026-11-23-3d20e361a6b8",
+ "sampled_s": 3140.004,
+ "throttle_max_ms": 31400,
+ "throttle_ms": 0,
+ "turbo_ok": true
+}

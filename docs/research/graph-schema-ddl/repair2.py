@@ -20,6 +20,7 @@ Exact refusal texts (the only texts the agent sees besides the accepted list):
 import json, os, re, sys, pathlib, collections, threading
 from concurrent.futures import ThreadPoolExecutor
 from score import stmts, classify, ID, LB_TYPES
+from tasks import TASKS
 from repair import CON, TYPEMAP, SYS_A, PRICE, full
 HERE = pathlib.Path(__file__).parent
 RAW = HERE / "raw_loop"; LEDGER = HERE / "ledger.jsonl"
@@ -40,6 +41,14 @@ class DB:
     def rel_def(self, T):
         r = self.rels[T]; parts = [f"FROM {a} TO {b}" for a, b in r["pairs"]] + [f"{c} {t}" for c, t in r["cols"].items()]
         return f"CREATE REL TABLE {T}({', '.join(parts)});"
+    def conflict(self, L, tbl, p, ty, s1):
+        old = tbl["cols"].get(p)
+        same = {"INTEGER": "INT64", "INT": "INT64", "FLOAT": "DOUBLE", "BOOLEAN": "BOOL"}
+        if old and same.get(old, old) != same.get(ty, ty):
+            return f"Refused: `{s1}`. The property `{p}` of `{L}` is already typed {old}, and nothing was changed. The type of a declared property does not change by a constraint."
+    def key_groups(self, L):
+        n = self.nodes[L]
+        return ([frozenset(n["pk"])] if n["pk"] else []) + list(n.get("uniq", []))
     def declared(self):
         return [self.node_def(L) for L in self.nodes] + [self.rel_def(T) for T in self.rels]
     def canonical(self):
@@ -56,6 +65,7 @@ class DB:
         m = re.fullmatch(rf"CREATE NODE TABLE (?:IF NOT EXISTS )?({ID})\s*\((.*)\)", s1, re.I)
         if m:
             L = m.group(1)
+            if L in self.nodes and re.search(r"IF NOT EXISTS", s1, re.I): return True, f"Accepted: `{s1}`. `{L}` is already declared; nothing changed."
             if L in self.nodes: return False, f"Refused: `{s1}`. The label `{L}` is already declared as `{self.node_def(L)}` To add a property run `ALTER TABLE {L} ADD <property> <type>;`."
             cols = collections.OrderedDict(); pk = set()
             for part in split_top(m.group(2)):
@@ -71,6 +81,7 @@ class DB:
         m = re.fullmatch(rf"CREATE REL TABLE (?:IF NOT EXISTS )?({ID})\s*\((.*)\)", s1, re.I)
         if m:
             T = m.group(1)
+            if T in self.rels and re.search(r"IF NOT EXISTS", s1, re.I): return True, f"Accepted: `{s1}`. `{T}` is already declared; nothing changed."
             if T in self.rels: return False, f"Refused: `{s1}`. The relationship type `{T}` is already declared as `{self.rel_def(T)}` To add a property run `ALTER TABLE {T} ADD <property> <type>;`."
             pairs = []; cols = collections.OrderedDict()
             for part in split_top(m.group(2)):
@@ -107,7 +118,10 @@ class DB:
                     prop = f", {p} {TYPEMAP[tm.group(2).upper()]}" if tm else f", {p} <type>"
                     return False, (f"Refused: `{s1}`. The relationship type `{L}` has no declaration. Declare it with the node tables at its two ends: `CREATE REL TABLE {L}(FROM <source label> TO <target label>{prop});` "
                                    "I cannot tell from this statement alone: the two node labels and the relationship's other properties.")
-                if tm: self.rels[L]["cols"][p] = TYPEMAP[tm.group(2).upper()]
+                if tm:
+                    bad = self.conflict(L, self.rels[L], p, TYPEMAP[tm.group(2).upper()], s1)
+                    if bad: return False, bad
+                    self.rels[L]["cols"][p] = TYPEMAP[tm.group(2).upper()]
                 return True, f"Accepted: `{s1}`."
             if L not in self.nodes:
                 if self.v == "A":
@@ -115,11 +129,19 @@ class DB:
                     unk = ([f"the type of `{p}`"] if not tm else []) + ([] if km else ["the key column"]) + ["the label's other properties"]
                     return False, (f"Refused: `{s1}`. The label `{L}` has no declaration, so a constraint on it has nothing to attach to. Declare the label first: "
                                    f"`CREATE NODE TABLE {L}({cols}PRIMARY KEY ({p if km else '<key column>'}));` I cannot tell from this statement alone: {', '.join(unk)}. Then run the constraint again if you still want it.")
-                self.nodes[L] = {"cols": collections.OrderedDict(), "pk": set()}
-            n = self.nodes[L]
+            n = self.nodes.get(L) or {"cols": collections.OrderedDict(), "pk": set()}
+            if tm:
+                bad = self.conflict(L, n, p, TYPEMAP[tm.group(2).upper()], s1)
+                if bad: return False, bad
+            self.nodes[L] = n
+            n.setdefault("uniq", [])
             if tm: n["cols"][p] = TYPEMAP[tm.group(2).upper()]
             else: n["cols"].setdefault(p, None)
-            if km and not n["pk"]: n["pk"].add(p)
+            if km:
+                group = frozenset(re.findall(rf"{var}\.({ID})", km.group(1)))
+                for g in re.findall(rf"{var}\.({ID})", km.group(1)): n["cols"].setdefault(g, None)
+                if not n["pk"]: n["pk"] |= group
+                elif group != n["pk"] and group not in n["uniq"]: n["uniq"].append(group)
             return True, f"Accepted: `{s1}`." + (f" `{L}` is now `{self.node_def(L)}`" if self.v == "B" else "")
         return False, f"Refused: `{s1}` is not a statement HumemDB knows."
 def execute(db, text):
@@ -137,7 +159,10 @@ def feedback(db, acc, ref):
             "Output the statements still to run (the full remaining setup), in one code block, each ending with a semicolon.")
 def isfull(task, db):
     ss = db.canonical()
-    return full(task, ss, False)["full"] if ss else False
+    if not ss: return False
+    r = full(task, ss, False); spec = TASKS[task]["nodes"]
+    keyed = all(L in db.nodes and frozenset(d["key"]) in db.key_groups(L) for L, d in spec.items())
+    return bool(r["wf"] and r["typed"] == 1 and r["endpoints"] and keyed)
 def converse(client, d, v, spent_fn, lock):
     db = DB(v); msgs = [{"role": "user", "content": d["prompt"]}, {"role": "assistant", "content": d["text"]}]
     acc, ref, _ = execute(db, d["text"]); rounds = []; refusals = 0

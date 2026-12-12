@@ -60,11 +60,11 @@ Quality of the unprompted statements, by the same scorer:
 Scorer rules (statements are the code block split on `;`, comments and backticks removed):
 
 - well-formed: every statement matches the form's grammar (regexes in `score.py`), no statement of another form, at least one node declaration and at least one relationship declaration (for constraints: at least one node-label constraint and one relationship-type constraint).
-- typed: share of the task's properties (node and relationship) declared with a type of the form's type list; a column with a type outside the list does not count. The family (`DATE` against `INT64`) is not checked. The prompt says "a date joined" without naming the property, so `joined` and `date_joined` are both accepted.
+- typed: share of the task's properties (node and relationship) declared with a type of the form's type list; a column with a type outside the list does not count, and neither does one whose type is not in the family of the task's data (a text name typed `INT64`; a date may be a temporal type or an integer epoch). I added the family check on 2026-12-12 (#515) and rescored: no figure below moved. The prompt says "a date joined" without naming the property, so `joined` and `date_joined` are both accepted.
 - keyed: every node label of the task has its task key declared (`PRIMARY KEY`, `NODE KEY` or `UNIQUE`, `IS KEY`), not just any key.
 - endpoints: every relationship type declared with the right source and target labels, both declared as nodes (a graph-type alias may be used before its node element is read). Neo4j constraints have no endpoint syntax, so that cell is "not expressible" by construction.
 - Choice: the earliest DDL keyword in the reply (`CREATE NODE|REL TABLE`, `GRAPH TYPE`, `CREATE CONSTRAINT`, and so on). No sample chose a form with no DDL, so the "no DDL, just CREATE" path of the open graph never came up here: the prompt asks for a declaration.
-- Not scored: cardinality (a Person `LIVES_IN` one City), `NOT NULL`, the property types beyond their name in the form's list. "Full" below means "passes these structural checks", not "is the right schema".
+- Not scored: cardinality (a Person `LIVES_IN` one City), `NOT NULL`, the type's size or precision within a family. "Full" below means "passes these structural checks", not "is the right schema".
 
 How to read it, observed against inferred:
 

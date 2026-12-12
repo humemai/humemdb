@@ -2,8 +2,8 @@
 Statements = code block contents split on ';' (comments `//` and `--` stripped).
 wf (well-formed): every statement matches the form's grammar below, no statement of another form, and at least one node
   declaration and one relationship declaration exist for the task.
-typed: fraction of the task's properties (node and relationship) declared with a type valid in that form (any type from the form's list;
-  family not checked, so DATE vs INT64 for a date counts). The Neo4j constraint form only types through `IS :: T`.
+typed: fraction of the task's properties (node and relationship) declared with a type valid in that form and in the family of the task's data
+  (int, str, float, bool, date; a date also takes an integer, an epoch). The Neo4j constraint form only types through `IS :: T`.
 keyed: every node label of the task has a key (ladybug PRIMARY KEY; constraints NODE KEY, or UNIQUE; graph type IS KEY / REQUIRE .. IS KEY).
 endpoints: every relationship type of the task is declared with the right source and target labels, both declared as node types.
   The constraint form has no endpoint syntax: always False (n/a).
@@ -11,8 +11,14 @@ Unprompted: classify the form by the first DDL keyword found."""
 import json, re, pathlib, collections
 from tasks import TASKS, PROP_ALIASES
 HERE = pathlib.Path(__file__).parent
-def has(cols, p):
-    return p in cols or any(a in cols for a in PROP_ALIASES.get(p, ()))
+FAMILY = {"int": {"INTEGER", "INT", "INT64", "INT32", "INT16", "INT8", "SERIAL"}, "str": {"STRING"}, "float": {"FLOAT", "FLOAT64", "DOUBLE"},
+          "bool": {"BOOL", "BOOLEAN"}}
+FAMILY["date"] = {"DATE", "DATETIME", "TIMESTAMP", "LOCAL DATETIME", "ZONED DATETIME"} | FAMILY["int"]
+def has(cols, p, fam=None):
+    """cols: property name -> declared type. With fam (the task's type family) the declared type must belong to it."""
+    for n in (p, *PROP_ALIASES.get(p, ())):
+        if n in cols and (fam is None or str(cols[n]).upper() in FAMILY[fam]): return True
+    return False
 def stmts(text):
     m = re.findall(r"```[a-zA-Z]*\n(.*?)```", text, re.S)
     body = "\n".join(m) if m else text
@@ -35,7 +41,7 @@ def score_ladybug(task, ss):
         s1 = " ".join(s.split())
         m = re.fullmatch(rf"CREATE NODE TABLE (?:IF NOT EXISTS )?({ID})\s*\((.*)\)", s1, re.I)
         if m:
-            cols = []; pk = set()
+            cols = {}; pk = set()
             for part in re.split(r",\s*(?![^()]*\))", m.group(2)):
                 part = part.strip()
                 pm = re.fullmatch(r"PRIMARY KEY\s*\(\s*(%s)\s*\)" % ID, part, re.I)
@@ -44,31 +50,31 @@ def score_ladybug(task, ss):
                 if not cm: ok = False; continue
                 if cm.group(3): pk.add(cm.group(1))
                 if cm.group(2).upper() not in LB_TYPES: ok = False; continue
-                cols.append(cm.group(1))
+                cols[cm.group(1)] = cm.group(2)
             nodes[m.group(1)] = (cols, pk); continue
         m = re.fullmatch(rf"CREATE REL TABLE (?:IF NOT EXISTS )?({ID})\s*\((.*)\)", s1, re.I)
         if m:
             parts = [p.strip() for p in re.split(r",\s*(?![^()]*\))", m.group(2))]
-            pairs = []; cols = []
+            pairs = []; cols = {}
             for p in parts:
                 fm = re.fullmatch(rf"FROM\s+({ID})\s+TO\s+({ID})", p, re.I)
                 if fm: pairs.append((fm.group(1), fm.group(2))); continue
                 if re.fullmatch(r"(MANY_ONE|ONE_MANY|MANY_MANY|ONE_ONE)", p, re.I): continue
                 cm = re.fullmatch(rf"({ID})\s+({ID})(\s+DEFAULT\s+\S+)?", p, re.I)
                 if not cm or cm.group(2).upper() not in LB_TYPES: ok = False; continue
-                cols.append(cm.group(1))
+                cols[cm.group(1)] = cm.group(2)
             if not pairs: ok = False
             rels[m.group(1)] = (pairs, cols); continue
         ok = False
     wf = ok and nodes and rels
-    props = [(l, p) for l, d in spec["nodes"].items() for p in d["props"]] + [(r, p) for r, (_, _, pp) in spec["rels"].items() for p in pp]
-    typed = sum(1 for l, p in props if has(nodes[l][0] if l in nodes else rels.get(l, ([], []))[1], p)) / len(props)
+    props = [(l, p, f) for l, d in spec["nodes"].items() for p, f in d["props"].items()] + [(r, p, f) for r, (_, _, pp) in spec["rels"].items() for p, f in pp.items()]
+    typed = sum(1 for l, p, f in props if has(nodes[l][0] if l in nodes else rels.get(l, ([], {}))[1], p, f)) / len(props)
     keyed = all(l in nodes and set(spec["nodes"][l]["key"]) <= nodes[l][1] for l in spec["nodes"])
     ep = all(r in rels and (a, b) in rels[r][0] and a in nodes and b in nodes for r, (a, b, _) in spec["rels"].items())
     return bool(wf), typed, keyed, ep
 CT = r"(STRING|INTEGER|INT|FLOAT|BOOLEAN|DATE|DATETIME|TIMESTAMP|LOCAL DATETIME|ZONED DATETIME|LOCAL TIME|ZONED TIME|DURATION|POINT)"
 def score_constraints(task, ss):
-    spec = TASKS[task]; ok = True; typed = set(); keyed = set(); has_node = has_rel = False
+    spec = TASKS[task]; ok = True; typed = {}; keyed = set(); has_node = has_rel = False
     for s in ss:
         s1 = " ".join(s.split())
         m = re.fullmatch(rf"CREATE CONSTRAINT(?: {ID})?(?: IF NOT EXISTS)? FOR (?:\((\w+):({ID})\)|\(\)-\[(\w+):({ID})\]-\(\)) REQUIRE (.+)", s1, re.I)
@@ -78,18 +84,18 @@ def score_constraints(task, ss):
         else: has_node = True
         props = lambda x: re.findall(rf"{var}\.({ID})", x)
         tm = re.fullmatch(rf"{var}\.({ID}) IS :: {CT}( NOT NULL)?", rest, re.I)
-        if tm: typed.add((lab, tm.group(1))); continue
+        if tm: typed[(lab, tm.group(1))] = tm.group(2); continue
         km = re.fullmatch(rf"\(?((?:{var}\.{ID}(?:,\s*)?)+)\)? IS (NODE KEY|RELATIONSHIP KEY|UNIQUE)", rest, re.I)
         if km:
-            for p in props(km.group(1)): keyed.add((lab, p))
+            keyed.add((lab, frozenset(props(km.group(1)))))
             continue
         if re.fullmatch(rf"{var}\.{ID} IS NOT NULL", rest, re.I): continue
         ok = False
     # keyed: node key or unique constraint on label
     wf = ok and has_node and has_rel
-    allp = [(l, p) for l, d in spec["nodes"].items() for p in d["props"]] + [(r, p) for r, (_, _, pp) in spec["rels"].items() for p in pp]
-    t = sum(1 for l, p in allp if has({q for (a, q) in typed if a == l}, p)) / len(allp)
-    return bool(wf), t, all(all((l, k) in keyed for k in spec["nodes"][l]["key"]) for l in spec["nodes"]), False
+    allp = [(l, p, f) for l, d in spec["nodes"].items() for p, f in d["props"].items()] + [(r, p, f) for r, (_, _, pp) in spec["rels"].items() for p, f in pp.items()]
+    t = sum(1 for l, p, f in allp if has({q: ty for (a, q), ty in typed.items() if a == l}, p, f)) / len(allp)
+    return bool(wf), t, all((l, frozenset(spec["nodes"][l]["key"])) in keyed for l in spec["nodes"]), False
 GT = r"(STRING|INTEGER|INT|INT64|FLOAT|FLOAT64|DOUBLE|BOOLEAN|BOOL|DATE|DATETIME|TIMESTAMP|LOCAL DATETIME|ZONED DATETIME|ANY|POINT)"
 def split_top(s):
     out = []; d = 0; cur = ""
@@ -116,10 +122,10 @@ def score_graphtype(task, ss):
                     pm = re.fullmatch(rf"({ID})\s*::\s*{GT}(\s+NOT NULL)?(\s+IS (KEY|UNIQUE))?", p, re.I)
                     if not pm: ok = False; continue
                     props[pm.group(1)] = pm.group(2)
-                    if pm.group(5) and pm.group(5).upper() == "KEY": keys.add((nm.group(2), pm.group(1)))
+                    if pm.group(5) and pm.group(5).upper() == "KEY": keys.add((nm.group(2), frozenset([pm.group(1)])))
                 nodes[nm.group(2)] = props
                 if nm.group(4):
-                    for k in re.findall(rf"\w+\.({ID})", nm.group(4)): keys.add((nm.group(2), k))
+                    keys.add((nm.group(2), frozenset(re.findall(rf"\w+\.({ID})", nm.group(4)))))
                 continue
             rm = re.fullmatch(rf"\(({ID})?(?::({ID}))?\)\s*-\s*\[:?({ID})?\s*(?:=>\s*)?(?:\{{(.*)\}})?\s*\]\s*->\s*\(({ID})?(?::({ID}))?\)", e, re.I)
             if rm:
@@ -137,10 +143,10 @@ def score_graphtype(task, ss):
     res = lambda x: x[1] if x[0] == "L" else alias.get(x[1])
     for r, (a, b, p) in list(rels.items()): rels[r] = (res(a), res(b), p)
     wf = ok and nodes and rels
-    allp = [(l, p) for l, d in spec["nodes"].items() for p in d["props"]]
-    t_ok = sum(1 for l, p in allp if has(nodes.get(l, {}), p)) + sum(1 for r, (_, _, pp) in spec["rels"].items() for p in pp if has(rels.get(r, (0, 0, {}))[2], p))
+    allp = [(l, p, f) for l, d in spec["nodes"].items() for p, f in d["props"].items()]
+    t_ok = sum(1 for l, p, f in allp if has(nodes.get(l, {}), p, f)) + sum(1 for r, (_, _, pp) in spec["rels"].items() for p, f in pp.items() if has(rels.get(r, (0, 0, {}))[2], p, f))
     n = len(allp) + sum(len(pp) for _, _, pp in spec["rels"].values())
-    keyed = all(all((l, k) in keys for k in spec["nodes"][l]["key"]) for l in spec["nodes"])
+    keyed = all((l, frozenset(spec["nodes"][l]["key"])) in keys for l in spec["nodes"])
     ep = all(r in rels and rels[r][0] == a and rels[r][1] == b and a in nodes and b in nodes for r, (a, b, _) in spec["rels"].items())
     return bool(wf), t_ok / n, keyed, ep
 SC = {"ladybug": score_ladybug, "neo4j_constraints": score_constraints, "graph_type": score_graphtype}

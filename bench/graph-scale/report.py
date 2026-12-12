@@ -19,7 +19,7 @@ import json
 import random
 import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 READS = ["point", "label_count", "filter_idx", "filter_noidx", "filter_jx", "hop1", "hop1_all", "hop2", "anyhop", "path13", "shortest"]
 WRITES = ["insert", "update"]
@@ -41,6 +41,29 @@ def us(x):
     return f"{x / 1000:.1f}" if x < 1e7 else f"{x / 1e6:.0f}k"
 
 
+def wrong_cells(cell):
+    """V5: the cells whose answer differs from the answer of the other designs and arms.
+
+    For every read query and node count, the answer checksums of the main repetitions of each (design, arm) are
+    compared inside a family (the b-sup designs of one share superseded; every other design is one family). The
+    answer of a family is the one a strict majority of its (design, arm) pairs gives; a pair with another answer,
+    or a pair whose repetitions disagree among themselves, is wrong, and when no answer has a strict majority every
+    pair of the family is wrong. Returns {(nodes, design, arm, query)}."""
+    wrong = set()
+    for q in READS:
+        for nodes in sorted({k[1] for k in cell}):
+            fams = defaultdict(dict)
+            for k, v in cell.items():
+                if k[0] == "main" and k[1] == nodes and k[4] == q and "checksum" in v:
+                    fams[family(k[2])][(k[2], k[3])] = tuple(sorted(set(v["checksum"])))
+            for fam in fams.values():
+                top, n = Counter(fam.values()).most_common(1)[0]
+                for dk, sm in fam.items():
+                    if len(sm) != 1 or sm != top or n * 2 <= len(fam):
+                        wrong.add((nodes, dk[0], dk[1], q))
+    return wrong
+
+
 def main(argv):
     path = argv[1]
     opt = {argv[i]: argv[i + 1] for i in range(2, len(argv) - 1, 2)}
@@ -56,25 +79,7 @@ def main(argv):
     out = []
     out.append("# graph-scale report (humemdb#429)\n")
     # V5
-    wrong = set()
-    for q in READS:
-        for nodes in sorted({k[1] for k in cell}):
-            sums = {}
-            for k, v in cell.items():
-                if k[0] == "main" and k[1] == nodes and k[4] == q and "checksum" in v:
-                    sums[(k[2], k[3])] = tuple(sorted(set(v["checksum"])))
-            # the answers of b-sup designs depend on the share superseded, not on the index: compared within a share
-            fams = defaultdict(dict)
-            for dk, sm in sums.items():
-                fams[family(dk[0])][dk] = sm
-            sums = None
-            if not sums:
-                continue
-            for fam in fams.values():
-                common = max(set(fam.values()), key=list(fam.values()).count)
-                for dk, sm in fam.items():
-                    if sm != common:
-                        wrong.add((nodes, dk[0], dk[1], q))
+    wrong = wrong_cells(cell)
     out.append(f"V5 answers: {'all designs agree on every read query' if not wrong else 'WRONG: ' + str(sorted(wrong))}\n")
     for arm in ("sql", "sqla", "hdb", "ladybug", "duckpgq"):
         for nodes in sorted({k[1] for k in cell}):

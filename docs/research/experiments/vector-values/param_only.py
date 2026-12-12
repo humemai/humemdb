@@ -2,11 +2,13 @@
 same call with no parameter, best of 3 calls of 10,000 each. The binding converts every keyword argument to an
 engine value before the call (`borrowed_parameters` in crates/humemdb-python/src/lib.rs), so the difference to the
 baseline is that conversion (list: one Python float to one value each; bytes: one copy) plus the drop of the value.
-It still includes the call and the fetch, which the baseline pays too, so it is a difference of totals, not a
-timer on the conversion alone. Only the engine's own use of the value is left out.
+It still includes the call and the fetch, which the baseline pays too, and the engine still receives `$v` and
+handles it as a parameter even though the statement never reads it, so the difference is the binding's conversion
+plus the engine's handling of an unused parameter, a difference of totals, not a timer on the conversion alone.
+The conversion alone (`value` in crates/humemdb-python/src/lib.rs) is not exposed to Python and is not timed here.
 
-Run (from a fresh checkout with uv; for a branch, build its wheel as in measure.py and pass it to --with):
-  uv run --no-project --with humemdb==0.2.0 --with numpy python -I param_only.py
+Run from the repository root with uv (for a branch, build its wheel as in measure.py and pass it to --with):
+  uv run --no-project --with humemdb==0.2.0 --with numpy python -I docs/research/experiments/vector-values/param_only.py
 """
 import time, numpy as np, humemdb
 

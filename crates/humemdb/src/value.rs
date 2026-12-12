@@ -245,6 +245,11 @@ pub(crate) fn json_text(v: &Value) -> String {
 /// when declared, every one a finite 32-bit float), so that anything `humemdb_vector_blob`
 /// refuses is sent as text and refused with its own message (#490).
 pub(crate) fn vector_blob(v: &Value, dimensions: Option<i64>) -> Option<Vec<u8>> {
+    // a float32 buffer is already the blob: `humemdb_vector_blob` checks its length and values
+    // and names the fix, so it is never sent as the JSON list of its bytes (`vector($v, n, FLOAT32)`, #488)
+    if let Value::Blob(b) = v {
+        return Some(b.clone());
+    }
     let Value::List(items) = v else { return None };
     if items.is_empty() || dimensions.is_some_and(|d| d != items.len() as i64) {
         return None;
@@ -784,8 +789,9 @@ mod tests {
         assert_eq!(vector_blob(&l(&[l(&[r(1.0)])]), None), None, "nested");
         assert_eq!(
             vector_blob(&Value::Blob(vec![0; 4]), None),
-            None,
-            "not a list"
+            Some(vec![0; 4]),
+            "a buffer is already the blob; humemdb_vector_blob checks it (#488)"
         );
+        assert_eq!(vector_blob(&Value::Text("[1]".into()), None), None, "text");
     }
 }

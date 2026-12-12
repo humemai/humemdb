@@ -3203,6 +3203,23 @@ impl Planner<'_> {
                 };
                 SExpr::Call(f, vec![self.list(&args[0])?, self.list(&args[1])?])
             }
+            Func::Vector => {
+                let dimension = match &args[1] {
+                    Expr::Int(d) => *d,
+                    _ => unreachable!("the resolver keeps an integer literal"),
+                };
+                let value = match &args[0] {
+                    // a list parameter that is packed whole may be sent as the blob (#490)
+                    Expr::Param(n, _) => {
+                        let at = self.binds.len();
+                        let e = self.bind(n, true);
+                        self.binds[at].vector = Some(Some(dimension));
+                        e
+                    }
+                    other => self.list(other)?,
+                };
+                SExpr::Call(SqlFn::VectorBlob, vec![value, SExpr::Int(dimension)])
+            }
             Func::DateOf => SExpr::Call(
                 SqlFn::Substr,
                 vec![self.value(&args[0])?, SExpr::Int(1), SExpr::Int(10)],

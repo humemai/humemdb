@@ -123,6 +123,8 @@ print(near.data())
 [{'text': 'tea'}]
 ```
 
+A vector can also be written as Neo4j's constructor, `embedding: vector($v, 2, FLOAT32)`, with a list or a NumPy float32 array as `$v` ([how](cypher.md#writing-a-vector-vectorvalue-dimension-float32); in the release after 0.2.0).
+
 [Search](cypher.md#keyword-and-vector-search) has the keyword form, the limits of the filter, and the two plans that HumemDB picks between.
 
 ## SQL again

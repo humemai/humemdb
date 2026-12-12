@@ -502,6 +502,33 @@ print(near.data())
 [{'title': 'green pear'}, {'title': 'red apple'}]
 ```
 
+### Writing a vector: `vector(value, dimension, FLOAT32)`
+
+A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes. `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
+
+```python
+import struct
+
+vec = humemdb.connect(":memory:")
+vec.executescript("CREATE TABLE note(id INTEGER PRIMARY KEY, embedding BLOB);")
+vec.cypher(
+    "CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding "
+    "OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}"
+)
+create = "CREATE (:note {id: $id, embedding: vector($v, 3, FLOAT32)})"
+vec.cypher(create, id=1, v=[0.1, 0.9, 0.0])  # a list of numbers
+vec.cypher(create, id=2, v=struct.pack("3f", 0.9, 0.1, 0.0))  # a float32 buffer: bytes, or a NumPy array
+vec.cypher(create, id=3, v=None)  # null stays null
+print(vec.execute("SELECT id, length(embedding) FROM note ORDER BY id").fetchall())
+vec.close()
+```
+
+```text
+[(1, 12), (2, 12), (3, None)]
+```
+
+The dimension is an integer literal and must be the one of the vector index and the length of the value; a value of another length is refused with the number it declares and the length it got. `FLOAT32` is the only coordinate type, because a vector is stored as 32-bit floats: `FLOAT`, `INTEGER`, and the others are refused and name `FLOAT32`. The call is for the value of a property in `CREATE`, `MERGE`, and `SET`; reading still gives a list of numbers, `vector_dimension_count(n.embedding)` gives its size, and a `VECTOR<FLOAT32>(n)` column type is not built (the index declares the dimensions).
+
 ### A filter inside a vector search
 
 A search that filters after it ranks loses most of its hits when the filter is selective: `db.index.vector.queryNodes` returns the `k` nearest rows of the whole table, and a `WHERE` after `YIELD` then drops those of other owners. Neo4j's `SEARCH` subclause (Cypher 25) puts the filter inside the search, so the `k` hits are the nearest of the rows that pass it:

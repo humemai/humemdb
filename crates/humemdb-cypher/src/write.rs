@@ -1234,6 +1234,7 @@ impl<'a> Typer<'a> {
             }
             Func::ToFloat => takes(&numbers).then_some(Certain::Is(Type::Float)),
             Func::Floor | Func::Round => takes(&numbers).then_some(Certain::Is(Type::Float)),
+            Func::Vector => is(Type::Bytes),
             Func::VectorCosine | Func::VectorEuclidean | Func::DateOf | Func::DaysBetween => None,
             Func::Abs => self.certain(args.first()?).filter(number),
             Func::Size => match self.certain(args.first()?)? {

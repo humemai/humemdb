@@ -3147,6 +3147,9 @@ fn bind_values(
             let v = v.as_deref().unwrap_or(&Value::Null);
             if let Some(blob) = b.vector.and_then(|d| value::vector_blob(v, d)) {
                 rusqlite::types::Value::Blob(blob)
+            } else if b.vector.is_some() && *v == Value::Null {
+                // a null vector stays SQL NULL, not the text 'null'
+                rusqlite::types::Value::Null
             } else if b.json {
                 rusqlite::types::Value::Text(value::json_text(v))
             } else {
@@ -3169,6 +3172,10 @@ fn bind_refs<'g>(
             .unwrap_or(std::borrow::Cow::Borrowed(&Value::Null));
         if let Some(blob) = b.vector.and_then(|d| value::vector_blob(&v, d)) {
             return ToSqlOutput::Owned(S::Blob(blob));
+        }
+        if b.vector.is_some() && *v == Value::Null {
+            // a null vector stays SQL NULL, not the text 'null'
+            return ToSqlOutput::Borrowed(ValueRef::Null);
         }
         match v {
             std::borrow::Cow::Borrowed(v) if !b.json => match v {

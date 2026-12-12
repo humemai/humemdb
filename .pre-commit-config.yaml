@@ -46,5 +46,8 @@ repos:
   - repo: https://github.com/Mateusz-Grzelinski/actionlint-py
     rev: 357f7eec6dec49bf7693dc0dbec30212226d5492 # frozen: v1.7.12.25
     hooks:
+      # -shellcheck= turns off the shellcheck pass over inline run blocks: its notes (SC2012, SC2129,
+      # SC2016) are style and info, and the .sh files are gated by the shellcheck hook above
       - id: actionlint
+        args: [-shellcheck=]
         exclude: '^docs/research/'

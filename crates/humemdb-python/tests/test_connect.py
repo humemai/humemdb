@@ -288,7 +288,6 @@ def test_the_version_is_the_one_of_pyproject_and_a_name_the_release_job_takes():
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+|\.post[1-9][0-9]*)?", version)
 
 
-
 def test_a_file_is_relaxed_unless_it_is_asked_to_be_strict(path):
     # SQLite's numbers: 1 is NORMAL, 2 is FULL
     relaxed = humemdb.connect(path)

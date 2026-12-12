@@ -2,8 +2,6 @@
 text (#331): every type, empty strings, NULLs, blobs, and many rows whose texts must not run into
 each other. `fetchmany` and `fetchone` read the same rows from where the last call stopped."""
 
-import humemdb
-
 
 def test_every_type_round_trips(mem):
     mem.execute("CREATE TABLE m (id INTEGER PRIMARY KEY, a INTEGER, b REAL, s TEXT, x BLOB)")

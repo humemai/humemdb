@@ -16,7 +16,9 @@ if len(args) != 1:
     print(__doc__)
     sys.exit(2)
 r = json.load(open(args[0]))
-print(f"humemdb sqlite {r['humemdb_sqlite']}, Python {r['python']}, GIL enabled {r['gil_enabled']}, {r['reps']} repetitions per shape\n")
+print(
+    f"humemdb sqlite {r['humemdb_sqlite']}, Python {r['python']}, GIL enabled {r['gil_enabled']}, {r['reps']} repetitions per shape\n"
+)
 print("| shape | figures | p50 ms | p99 ms | max ms | verdict |\n|---|---:|---:|---:|---:|---|")
 bad = False
 for name, v in r["results"].items():
@@ -28,6 +30,9 @@ for name, v in r["results"].items():
         verdict = "holds"
     else:
         verdict, bad = "does not hold", True
-    f = lambda x: "N/A" if x is None else f"{x:.2f}"
+
+    def f(x):
+        return "N/A" if x is None else f"{x:.2f}"
+
     print(f"| {name} | {v['n']} | {f(v['p50_ms'])} | {f(v['p99_ms'])} | {f(v['max_ms'])} | {verdict} |")
 sys.exit(1 if bad else 0)

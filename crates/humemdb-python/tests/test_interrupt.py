@@ -9,8 +9,6 @@ import time
 
 import pytest
 
-import humemdb
-
 FOREVER = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"
 
 

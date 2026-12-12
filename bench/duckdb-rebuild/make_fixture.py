@@ -8,16 +8,26 @@ primary keys; the indexes of the notes), with SQLite itself (the stdlib sqlite3)
 come from DuckDB's tpch extension (dbgen), which needs the network once. Prints the row counts and
 a content checksum per table, so a rerun can be compared with the first.
 """
+
 import os
 import sqlite3
 import sys
 
 import duckdb
 
-KEYS = {"orders": "o_orderkey", "customer": "c_custkey", "supplier": "s_suppkey", "nation": "n_nationkey",
-        "region": "r_regionkey", "part": "p_partkey", "memories": "id"}
-INDEXES = {"memories": ["CREATE INDEX memories_session ON memories(session_id, ts)"],
-           "lineitem": ["CREATE INDEX lineitem_order ON lineitem(l_orderkey)"]}
+KEYS = {
+    "orders": "o_orderkey",
+    "customer": "c_custkey",
+    "supplier": "s_suppkey",
+    "nation": "n_nationkey",
+    "region": "r_regionkey",
+    "part": "p_partkey",
+    "memories": "id",
+}
+INDEXES = {
+    "memories": ["CREATE INDEX memories_session ON memories(session_id, ts)"],
+    "lineitem": ["CREATE INDEX lineitem_order ON lineitem(l_orderkey)"],
+}
 TPCH = ["region", "nation", "supplier", "customer", "part", "partsupp", "orders", "lineitem"]
 
 
@@ -75,7 +85,8 @@ def main(out, rows, sf):
         f"""CREATE TABLE memories AS SELECT i::BIGINT AS id, (i % 20)::BIGINT AS agent_id,
            (hash(i) % 20000)::BIGINT AS session_id, (1700000000 + i)::BIGINT AS ts,
            ['fact','event','task','note'][1 + (i % 4)::INT] AS kind, (i % 100)::DOUBLE / 100 AS importance,
-           repeat(md5(i::VARCHAR), 6) AS body FROM range({int(rows)}) r(i)""")
+           repeat(md5(i::VARCHAR), 6) AS body FROM range({int(rows)}) r(i)"""
+    )
     p = os.path.join(out, f"memories-{rows}.db")
     s = fresh(p)
     copy(d, s, "memories")

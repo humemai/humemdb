@@ -17,7 +17,12 @@ args = [a for a in sys.argv[1:] if a != "--check"]
 repo = Path(args[0])
 here = Path(__file__).resolve().parent
 res = here / "results"
-load = lambda n: json.loads((res / n).read_text())
+
+
+def load(n):
+    return json.loads((res / n).read_text())
+
+
 docs = repo / "docs/research"
 
 
@@ -30,14 +35,18 @@ def table(head, rows):
 def page(name, template, values):
     for k, v in values.items():
         template = template.replace("«" + k + "»", str(v))
-    assert "«" not in template, (name, template[template.index("«"):][:60])
+    assert "«" not in template, (name, template[template.index("«") :][:60])
     if not CHECK:
         (docs / name).write_text(template, encoding="utf-8")
         return
     have = (docs / name).read_text(encoding="utf-8")
     if have != template:
         drift.append(name)
-        sys.stdout.writelines(difflib.unified_diff(have.splitlines(True), template.splitlines(True), f"docs/research/{name}", "render_rest.py output"))
+        sys.stdout.writelines(
+            difflib.unified_diff(
+                have.splitlines(True), template.splitlines(True), f"docs/research/{name}", "render_rest.py output"
+            )
+        )
 
 
 drift = []
@@ -50,7 +59,20 @@ safety = load("safety.json")["checks"]
 census = load("census.json")
 OK = ("match", "both error", "both error, graph unchanged")
 ENG = ("sqlite", "duckdb", "postgres")
-probe = {n: load(n + ".json") for n in ("sqlite-3.54.1.0", "duckdb-2.0.1", "postgres-19", "sqlite-3.38.5.post1", "sqlite-3.44.2.0", "duckdb-1.1.3", "duckdb-1.4.5", "postgres-14", "postgres-18")}
+probe = {
+    n: load(n + ".json")
+    for n in (
+        "sqlite-3.54.1.0",
+        "duckdb-2.0.1",
+        "postgres-19",
+        "sqlite-3.38.5.post1",
+        "sqlite-3.44.2.0",
+        "duckdb-1.1.3",
+        "duckdb-1.4.5",
+        "postgres-14",
+        "postgres-18",
+    )
+}
 
 
 def score(part, e):
@@ -75,9 +97,33 @@ N_READ, N_WRITE = len(diff["reads"]), len(diff["writes"])
 # ------------------------------------------------------------------ mapping
 inf_rows = []
 for name, r in infer.items():
-    inf_rows.append((name, r["tables"], len(r["vertex"]), len(r["edge_table"]), r["fk_edges"], len(r["ambiguous"]), len(r["no_key"]),
-                     f"{r['missed']} of {r['reference_edges']}", f"{r['suggestions_recovering_missed']} right, {r['suggestions_not_in_reference']} other"))
-INF = table(["schema and source", "tables", "vertex tables", "edge tables", "foreign key edges", "ambiguous", "no key", "relationships missed", "name guesses"], inf_rows)
+    inf_rows.append(
+        (
+            name,
+            r["tables"],
+            len(r["vertex"]),
+            len(r["edge_table"]),
+            r["fk_edges"],
+            len(r["ambiguous"]),
+            len(r["no_key"]),
+            f"{r['missed']} of {r['reference_edges']}",
+            f"{r['suggestions_recovering_missed']} right, {r['suggestions_not_in_reference']} other",
+        )
+    )
+INF = table(
+    [
+        "schema and source",
+        "tables",
+        "vertex tables",
+        "edge tables",
+        "foreign key edges",
+        "ambiguous",
+        "no key",
+        "relationships missed",
+        "name guesses",
+    ],
+    inf_rows,
+)
 amb = "; ".join(f"{n}: {', '.join(r['ambiguous'])}" for n, r in infer.items() if r["ambiguous"])
 fk0 = infer["tpch/duckdb-dbgen"]
 att = infer["chinook/duckdb-attached-sqlite"]
@@ -228,9 +274,23 @@ Routing of Cypher statements:
 2. Junction tables: infer them as relationships (recommended, with the guessed direction reported), or require a declaration?
 3. Storing the mapping inside the SQLite file in one table (recommended), or in a file beside it?
 """
-page("cypher-mapping.md", MAPPING, {"INF": INF, "fk0_tables": fk0["tables"], "fk0_nokey": len(fk0["no_key"]), "att_ref": att["reference_edges"],
-     "tot_guess": tot_guess, "tot_other": tot_other, "nofk_right": nofk["suggestions_recovering_missed"], "nofk_ref": nofk["reference_edges"],
-     "pag_missed": pag["missed"], "amb": amb, "pg_syntax": pg_syntax.split(": ", 1)[1]})
+page(
+    "cypher-mapping.md",
+    MAPPING,
+    {
+        "INF": INF,
+        "fk0_tables": fk0["tables"],
+        "fk0_nokey": len(fk0["no_key"]),
+        "att_ref": att["reference_edges"],
+        "tot_guess": tot_guess,
+        "tot_other": tot_other,
+        "nofk_right": nofk["suggestions_recovering_missed"],
+        "nofk_ref": nofk["reference_edges"],
+        "pag_missed": pag["missed"],
+        "amb": amb,
+        "pg_syntax": pg_syntax.split(": ", 1)[1],
+    },
+)
 assert att["declared_fks"] == 0
 
 # ------------------------------------------------------------------ semantics and writes
@@ -245,11 +305,16 @@ IDIOM = {
     "opt.whole_pattern": "`LEFT JOIN (inner join of the whole optional pattern)`",
     "opt.where_inside": "the predicate goes into `ON`",
     "opt.count": "`count(key)` for `count(r)`",
-    "null.neq": "plain `<>`", "null.in_list": "plain `IN`",
-    "order.asc": "always write `NULLS LAST`", "order.desc": "always write `NULLS FIRST`",
-    "agg.collect_nulls": "`FILTER (WHERE x IS NOT NULL)`", "agg.collect_empty": "`coalesce(list, empty)` (DuckDB, PostgreSQL)",
-    "agg.sum_empty": "`coalesce(sum(x), 0)`", "agg.group_by_node": "group by the node key, not the printed columns",
-    "agg.distinct": "`count(DISTINCT key)`", "num.int_div": "`//` on DuckDB, `/` elsewhere",
+    "null.neq": "plain `<>`",
+    "null.in_list": "plain `IN`",
+    "order.asc": "always write `NULLS LAST`",
+    "order.desc": "always write `NULLS FIRST`",
+    "agg.collect_nulls": "`FILTER (WHERE x IS NOT NULL)`",
+    "agg.collect_empty": "`coalesce(list, empty)` (DuckDB, PostgreSQL)",
+    "agg.sum_empty": "`coalesce(sum(x), 0)`",
+    "agg.group_by_node": "group by the node key, not the printed columns",
+    "agg.distinct": "`count(DISTINCT key)`",
+    "num.int_div": "`//` on DuckDB, `/` elsewhere",
     "num.div_zero": "native error on PostgreSQL, `//` on DuckDB; SQLite needs a registered function that raises",
     "num.mod_power": "`power()` as a float; cast float literals to double",
     "num.round": "`floor(x + 0.5)` on a double (PostgreSQL rounds a double half to even)",
@@ -258,23 +323,37 @@ IDIOM = {
     "str.starts_with": "`substr` comparison or `starts_with`, never `LIKE`",
     "str.contains_wildcard": "`instr` or `strpos`, never `LIKE`",
     "str.upper": "database function; SQLite needs a Unicode function registered (see below)",
-    "str.substring": "add 1 to the start", "str.concat_number": "`||` with an explicit cast",
-    "list.unwind": "`json_each` / `unnest`", "list.unwind_null": "the same", "list.in_param": "one list parameter: `json_each($x)`, `list_contains($x, v)`, `v = ANY($x)`",
-    "list.index": "shift the index; negative indexes per dialect", "var.trail": "recursive CTE that carries the used relationship keys",
-    "var.zero_length": "the start node as its own branch", "path.exists": "`NOT EXISTS`",
+    "str.substring": "add 1 to the start",
+    "str.concat_number": "`||` with an explicit cast",
+    "list.unwind": "`json_each` / `unnest`",
+    "list.unwind_null": "the same",
+    "list.in_param": "one list parameter: `json_each($x)`, `list_contains($x, v)`, `v = ANY($x)`",
+    "list.index": "shift the index; negative indexes per dialect",
+    "var.trail": "recursive CTE that carries the used relationship keys",
+    "var.zero_length": "the start node as its own branch",
+    "path.exists": "`NOT EXISTS`",
     "with.limit": "`WITH` is a sub-query",
 }
 rule_rows = []
 for r in diff["reads"]:
     nd = [e for e in ENG if r["engine"][e].get("naive") not in OK + (None,)]
     bad = [e for e in ENG if r["engine"][e]["sql"] not in OK]
-    rule_rows.append((r["rule"], IDIOM[r["id"]], ", ".join(nd) or ("none" if "naive" in r["engine"]["sqlite"] else ""), ", ".join(bad)))
+    rule_rows.append(
+        (
+            r["rule"],
+            IDIOM[r["id"]],
+            ", ".join(nd) or ("none" if "naive" in r["engine"]["sqlite"] else ""),
+            ", ".join(bad),
+        )
+    )
 RULES = table(["Cypher rule", "SQL", "simple translation differs on", "proposed SQL still differs on"], rule_rows)
 wr_rows = []
 for r in diff["writes"]:
     nd = [e for e in ENG if r["engine"][e].get("naive") not in OK + (None,)]
     bad = [e for e in ENG if r["engine"][e]["sql"] not in OK]
-    wr_rows.append((f"`{r['cypher']}`", r["rule"], "all three agree" if not bad else "differs: " + ", ".join(bad), ", ".join(nd)))
+    wr_rows.append(
+        (f"`{r['cypher']}`", r["rule"], "all three agree" if not bad else "differs: " + ", ".join(bad), ", ".join(nd))
+    )
 WRITES = table(["statement run", "rule", "proposed SQL", "simple translation differs on"], wr_rows)
 r_ok = {e: score("reads", e) for e in ENG}
 w_ok = {e: score("writes", e) for e in ENG}
@@ -349,22 +428,60 @@ Facts behind the choices:
 2. `MERGE`: only for one node covered by a unique constraint (recommended), or also relationships between bound nodes, which is safe on SQLite because it has one writer?
 3. Division by zero and overflow on SQLite: raise as Cypher does through registered functions (recommended), or accept SQLite's results?
 """
-page("cypher-semantics-and-writes.md", SEM, {"n_read": N_READ, "n_write": N_WRITE, "SCORES": SCORES, "RULES": RULES, "WRITES": WRITES})
+page(
+    "cypher-semantics-and-writes.md",
+    SEM,
+    {"n_read": N_READ, "n_write": N_WRITE, "SCORES": SCORES, "RULES": RULES, "WRITES": WRITES},
+)
 
 # ------------------------------------------------------------------ dialects and paths
-FEATS = [("rec.basic", "recursive CTE"), ("rec.cycle_clause", "`CYCLE` clause"), ("rec.using_key", "`USING KEY`"), ("rec.queue_order", "`ORDER BY` inside recursion"),
-         ("rec.agg_in_step", "aggregate inside recursion"), ("rec.two_refs", "two references to the recursive table"), ("w.returning_update", "`UPDATE ... RETURNING`"),
-         ("w.writable_cte", "`INSERT` inside a CTE"), ("w.upsert_update", "`ON CONFLICT DO UPDATE`"), ("w.upsert_partial_unique", "partial unique index upsert"),
-         ("w.merge_stmt", "SQL `MERGE`"), ("w.savepoint", "savepoints"), ("w.auto_id_plain", "integer key fills itself"), ("w.auto_id_identity", "identity column"),
-         ("w.fk_default_enforced", "foreign keys enforced by default (an orphan insert)"), ("w.fk_cascade", "`ON DELETE CASCADE`"), ("w.fk_delete_same_txn", "delete referencing rows then target, one transaction"),
-         ("v.int_div", "`7/2`"), ("v.div_zero_int", "`1/0`"), ("v.round_neg_half", "`round(-2.5)` on a double"), ("v.int_overflow_add", "int64 overflow"),
-         ("v.upper_nonascii", "`upper('é')`"), ("v.like_case", "`'Alice' LIKE 'a%'`"), ("v.cast_bad_int", "`CAST('abc' AS INTEGER)`"), ("v.col_int_vs_text", "integer column = `'abc'`"),
-         ("o.null_order_asc", "nulls in ascending order"), ("o.null_order_desc", "nulls in descending order"), ("a.agg_list_order", "`ORDER BY` in a list aggregate"),
-         ("a.agg_list_empty", "list aggregate of nothing"), ("a.is_distinct", "`IS NOT DISTINCT FROM`"), ("j.lateral", "`LATERAL`"), ("j.values_alias", "`VALUES ... AS t(a,b)`"),
-         ("j.right_join", "`RIGHT JOIN`"), ("j.nested_optional", "left join of a joined group"), ("l.json_obj_types", "JSON of boolean, float, int64"), ("l.json_get", "`->>` on an integer"),
-         ("l.jsonb", "binary JSON"), ("l.mixed_list", "mixed-type list"), ("p.named_dollar", "`$name` parameter"), ("i.unknown_dq", "unknown name in double quotes"),
-         ("i.unknown_backtick", "unknown name in backticks"), ("i.case_fold_quoted", "quoted names ignore case"), ("i.long_identifier", "two long names equal in 63 bytes"),
-         ("r.query_only", "write refused in read-only mode"), ("g.create_property_graph", "`CREATE PROPERTY GRAPH`")]
+FEATS = [
+    ("rec.basic", "recursive CTE"),
+    ("rec.cycle_clause", "`CYCLE` clause"),
+    ("rec.using_key", "`USING KEY`"),
+    ("rec.queue_order", "`ORDER BY` inside recursion"),
+    ("rec.agg_in_step", "aggregate inside recursion"),
+    ("rec.two_refs", "two references to the recursive table"),
+    ("w.returning_update", "`UPDATE ... RETURNING`"),
+    ("w.writable_cte", "`INSERT` inside a CTE"),
+    ("w.upsert_update", "`ON CONFLICT DO UPDATE`"),
+    ("w.upsert_partial_unique", "partial unique index upsert"),
+    ("w.merge_stmt", "SQL `MERGE`"),
+    ("w.savepoint", "savepoints"),
+    ("w.auto_id_plain", "integer key fills itself"),
+    ("w.auto_id_identity", "identity column"),
+    ("w.fk_default_enforced", "foreign keys enforced by default (an orphan insert)"),
+    ("w.fk_cascade", "`ON DELETE CASCADE`"),
+    ("w.fk_delete_same_txn", "delete referencing rows then target, one transaction"),
+    ("v.int_div", "`7/2`"),
+    ("v.div_zero_int", "`1/0`"),
+    ("v.round_neg_half", "`round(-2.5)` on a double"),
+    ("v.int_overflow_add", "int64 overflow"),
+    ("v.upper_nonascii", "`upper('é')`"),
+    ("v.like_case", "`'Alice' LIKE 'a%'`"),
+    ("v.cast_bad_int", "`CAST('abc' AS INTEGER)`"),
+    ("v.col_int_vs_text", "integer column = `'abc'`"),
+    ("o.null_order_asc", "nulls in ascending order"),
+    ("o.null_order_desc", "nulls in descending order"),
+    ("a.agg_list_order", "`ORDER BY` in a list aggregate"),
+    ("a.agg_list_empty", "list aggregate of nothing"),
+    ("a.is_distinct", "`IS NOT DISTINCT FROM`"),
+    ("j.lateral", "`LATERAL`"),
+    ("j.values_alias", "`VALUES ... AS t(a,b)`"),
+    ("j.right_join", "`RIGHT JOIN`"),
+    ("j.nested_optional", "left join of a joined group"),
+    ("l.json_obj_types", "JSON of boolean, float, int64"),
+    ("l.json_get", "`->>` on an integer"),
+    ("l.jsonb", "binary JSON"),
+    ("l.mixed_list", "mixed-type list"),
+    ("p.named_dollar", "`$name` parameter"),
+    ("i.unknown_dq", "unknown name in double quotes"),
+    ("i.unknown_backtick", "unknown name in backticks"),
+    ("i.case_fold_quoted", "quoted names ignore case"),
+    ("i.long_identifier", "two long names equal in 63 bytes"),
+    ("r.query_only", "write refused in read-only mode"),
+    ("g.create_property_graph", "`CREATE PROPERTY GRAPH`"),
+]
 
 
 def cell(e):
@@ -383,14 +500,35 @@ def kind(e):
 
 
 cur = ("sqlite-3.54.1.0", "duckdb-2.0.1", "postgres-19")
-old = {"sqlite-3.38.5.post1": 0, "sqlite-3.44.2.0": 0, "duckdb-1.1.3": 1, "duckdb-1.4.5": 1, "postgres-14": 2, "postgres-18": 2}
+old = {
+    "sqlite-3.38.5.post1": 0,
+    "sqlite-3.44.2.0": 0,
+    "duckdb-1.1.3": 1,
+    "duckdb-1.4.5": 1,
+    "postgres-14": 2,
+    "postgres-18": 2,
+}
 feat_rows = []
 for pid, label in FEATS:
     c = [probe[n]["probes"][pid] for n in cur]
     changed = [probe[n]["version"] for n, i in old.items() if kind(probe[n]["probes"][pid]) != kind(c[i])]
-    names = [("SQLite " if n.startswith("sqlite") else "DuckDB " if n.startswith("duckdb") else "PostgreSQL ") + probe[n]["version"] for n, i in old.items() if kind(probe[n]["probes"][pid]) != kind(c[i])]
+    names = [
+        ("SQLite " if n.startswith("sqlite") else "DuckDB " if n.startswith("duckdb") else "PostgreSQL ")
+        + probe[n]["version"]
+        for n, i in old.items()
+        if kind(probe[n]["probes"][pid]) != kind(c[i])
+    ]
     feat_rows.append((label, *[cell(x) for x in c], ", ".join(names)))
-FEAT = table(["feature or expression", "SQLite 3.54.1", "DuckDB 2.0.1", "PostgreSQL 19", "older versions that behave differently"], feat_rows)
+FEAT = table(
+    [
+        "feature or expression",
+        "SQLite 3.54.1",
+        "DuckDB 2.0.1",
+        "PostgreSQL 19",
+        "older versions that behave differently",
+    ],
+    feat_rows,
+)
 N_PROBES = len(probe[cur[0]]["probes"])
 
 
@@ -404,7 +542,10 @@ def ms(r, both=False):
         return ""
     if "error" in r:
         return "timeout" if r["error"] == "timeout" else "error"
-    f = lambda x: f"{x:.2f}" if x < 10 else f"{x:.0f}"
+
+    def f(x):
+        return f"{x:.2f}" if x < 10 else f"{x:.0f}"
+
     return f"{f(r['median_ms'])} ({f(r['max_ms'])})" if both else f(r["median_ms"])
 
 
@@ -413,14 +554,32 @@ for n in (1000, 10000, 100000):
     for k in (2, 3, 4, 5, 6):
         count = p_get(n, "sqlite", "trails", k)
         c = sorted(count["results"])[len(count["results"]) // 2] if count and "results" in count else ""
-        var_rows.append((f"{n:,}", f"1..{k}", f"{c:,}" if c != "" else "", *[" / ".join(ms(p_get(n, e, f, k)) for f in ("trails", "unroll", "reach")) for e in ENG]))
-VAR = table(["persons", "hops", "paths (median start)", "SQLite: trails / unroll / reach", "DuckDB", "PostgreSQL"], var_rows)
+        var_rows.append(
+            (
+                f"{n:,}",
+                f"1..{k}",
+                f"{c:,}" if c != "" else "",
+                *[" / ".join(ms(p_get(n, e, f, k)) for f in ("trails", "unroll", "reach")) for e in ENG],
+            )
+        )
+VAR = table(
+    ["persons", "hops", "paths (median start)", "SQLite: trails / unroll / reach", "DuckDB", "PostgreSQL"], var_rows
+)
 sp_rows = []
 for n in (1000, 10000, 100000):
-    for form, label in (("sp_cte", "recursive CTE with `LIMIT 1`"), ("sp_key", "DuckDB `USING KEY`"), ("sp_loop", "host loop, one side"), ("sp_bidi", "host loop, both sides")):
+    for form, label in (
+        ("sp_cte", "recursive CTE with `LIMIT 1`"),
+        ("sp_key", "DuckDB `USING KEY`"),
+        ("sp_loop", "host loop, one side"),
+        ("sp_bidi", "host loop, both sides"),
+    ):
         sp_rows.append((f"{n:,}", label, *[ms(p_get(n, e, form, 15), True) for e in ENG]))
 SP = table(["persons", "form", "SQLite", "DuckDB", "PostgreSQL"], sp_rows)
-b = lambda e, f, k: ms(p_get(100000, e, f, k))
+
+
+def b(e, f, k):
+    return ms(p_get(100000, e, f, k))
+
 
 DIA = """# SQLite, DuckDB, and PostgreSQL for a Cypher translator, and the cost of paths
 
@@ -509,21 +668,49 @@ assert plain > 100
 for e in ENG:
     for k in range(1, 7):
         assert p_get(100000, e, "unroll", k)["median_ms"] <= p_get(100000, e, "trails", k)["median_ms"], (e, k)
-page("cypher-dialects-and-paths.md", DIA, {"n_probes": N_PROBES, "FEAT": FEAT, "VAR": VAR, "SP": SP, "s6": b("sqlite", "trails", 6), "d6": b("duckdb", "trails", 6),
-     "p6": b("postgres", "trails", 6), "su6": b("sqlite", "unroll", 6), "plain": f"{plain:.0f}", "sb": b("sqlite", "sp_bidi", 15), "pb": b("postgres", "sp_bidi", 15)})
+page(
+    "cypher-dialects-and-paths.md",
+    DIA,
+    {
+        "n_probes": N_PROBES,
+        "FEAT": FEAT,
+        "VAR": VAR,
+        "SP": SP,
+        "s6": b("sqlite", "trails", 6),
+        "d6": b("duckdb", "trails", 6),
+        "p6": b("postgres", "trails", 6),
+        "su6": b("sqlite", "unroll", 6),
+        "plain": f"{plain:.0f}",
+        "sb": b("sqlite", "sp_bidi", 15),
+        "pb": b("postgres", "sp_bidi", 15),
+    },
+)
 
 # ------------------------------------------------------------------ values and safety
 chk_rows = []
-for k, label in (("upsert_same_key_twice.sqlite", "SQLite: one upsert meets a key twice, rows after"), ("upsert_same_key_twice.duckdb", "DuckDB: the same"), ("upsert_same_key_twice.postgres", "PostgreSQL: the same"),
-                 ("multi_statement.sqlite.apsw_execute", "SQLite driver, `SELECT 1; DROP TABLE victim`"), ("multi_statement.duckdb.execute", "DuckDB driver"), ("multi_statement.postgres.no_params", "PostgreSQL driver, no parameters"),
-                 ("multi_statement.postgres.with_params", "PostgreSQL driver, with a parameter"), ("sqlite.dqs_dml_off_unknown_name", "SQLite with the double-quote fallback off, unknown name"),
-                 ("sqlite.is_readonly[SELECT * FROM t]", "SQLite says read-only: `SELECT`"), ("sqlite.is_readonly[INSERT INTO t(k) VALUES (9) RETURNING k]", "SQLite says read-only: `INSERT ... RETURNING`"),
-                 ("sqlite.is_readonly[PRAGMA journal_mode=DELETE]", "SQLite says read-only: a writing `PRAGMA`"), ("sqlite.authorizer_read_only", "SQLite authorizer allowing reads only"),
-                 ("params.sqlite.max_variables", "SQLite parameter limit")):
+for k, label in (
+    ("upsert_same_key_twice.sqlite", "SQLite: one upsert meets a key twice, rows after"),
+    ("upsert_same_key_twice.duckdb", "DuckDB: the same"),
+    ("upsert_same_key_twice.postgres", "PostgreSQL: the same"),
+    ("multi_statement.sqlite.apsw_execute", "SQLite driver, `SELECT 1; DROP TABLE victim`"),
+    ("multi_statement.duckdb.execute", "DuckDB driver"),
+    ("multi_statement.postgres.no_params", "PostgreSQL driver, no parameters"),
+    ("multi_statement.postgres.with_params", "PostgreSQL driver, with a parameter"),
+    ("sqlite.dqs_dml_off_unknown_name", "SQLite with the double-quote fallback off, unknown name"),
+    ("sqlite.is_readonly[SELECT * FROM t]", "SQLite says read-only: `SELECT`"),
+    ("sqlite.is_readonly[INSERT INTO t(k) VALUES (9) RETURNING k]", "SQLite says read-only: `INSERT ... RETURNING`"),
+    ("sqlite.is_readonly[PRAGMA journal_mode=DELETE]", "SQLite says read-only: a writing `PRAGMA`"),
+    ("sqlite.authorizer_read_only", "SQLite authorizer allowing reads only"),
+    ("params.sqlite.max_variables", "SQLite parameter limit"),
+):
     v = safety[k]
     chk_rows.append((label, "`" + (v.get("result") or v.get("error")).replace("`", "'")[:110] + "`"))
 CHK = table(["check", "observed"], chk_rows)
-val_rows = [(k, "`" + (v.get("result") or v.get("error")).replace("`", "'")[:150] + "`") for k, v in safety.items() if k.startswith("values.")]
+val_rows = [
+    (k, "`" + (v.get("result") or v.get("error")).replace("`", "'")[:150] + "`")
+    for k, v in safety.items()
+    if k.startswith("values.")
+]
 VAL = table(["check", "observed"], val_rows)
 
 VS = """# Result values, explain, and safety
@@ -627,10 +814,20 @@ kinds = census["kinds"]
 total = census["scenarios"]
 shape = census["setup_shape_counts"]
 S = list(strat.values())
-st_rows = [("A: the harness creates one table per label from each scenario's setup", S[0], "the product's mapping model before #102; no multi-label node, no property with two types, no list property in setup"),
-           ("A, also without unlabeled nodes", S[1], "if there is no catch-all table for them"),
-           ("B: one dynamic label column and a JSON property column", S[2], "tests a mapping users do not have; hides type and key behavior"),
-           ("C: read queries only, data loaded outside the library", S[3], "says nothing about writes")]
+st_rows = [
+    (
+        "A: the harness creates one table per label from each scenario's setup",
+        S[0],
+        "the product's mapping model before #102; no multi-label node, no property with two types, no list property in setup",
+    ),
+    ("A, also without unlabeled nodes", S[1], "if there is no catch-all table for them"),
+    (
+        "B: one dynamic label column and a JSON property column",
+        S[2],
+        "tests a mapping users do not have; hides type and key behavior",
+    ),
+    ("C: read queries only, data loaded outside the library", S[3], "says nothing about writes"),
+]
 STRAT = table(["strategy", "scenarios it can represent", "what the number means"], st_rows)
 temporal = census["by_group"]["expressions/temporal"]
 quant = census["by_group"]["expressions/quantifier"]
@@ -695,9 +892,27 @@ Graphiti verifies translated queries for a subset of Cypher. I recommend not try
 1. Count conformance as above: four outcomes per group, SQLite, no percentage (recommended)?
 2. Run Neo4j nightly in CI as the reference (recommended), or only by hand before releases?
 """
-page("cypher-conformance-and-testing.md", CT, {"total": f"{total}", "setup": kinds["with setup"], "nosetup": total - kinds["with setup"], "errors": kinds["error expected"],
-     "writes": kinds["write query"], "unlabeled": shape["unlabeled"], "multi": shape["multi_label"], "STRAT": STRAT, "tq": temporal + quant,
-     "mg_n": len(mg), "mg_art_n": len(mg_art), "mg_real_n": len(mg_real), "n_read": N_READ, "n_write": N_WRITE, "SCORES": SCORES})
+page(
+    "cypher-conformance-and-testing.md",
+    CT,
+    {
+        "total": f"{total}",
+        "setup": kinds["with setup"],
+        "nosetup": total - kinds["with setup"],
+        "errors": kinds["error expected"],
+        "writes": kinds["write query"],
+        "unlabeled": shape["unlabeled"],
+        "multi": shape["multi_label"],
+        "STRAT": STRAT,
+        "tq": temporal + quant,
+        "mg_n": len(mg),
+        "mg_art_n": len(mg_art),
+        "mg_real_n": len(mg_real),
+        "n_read": N_READ,
+        "n_write": N_WRITE,
+        "SCORES": SCORES,
+    },
+)
 assert mg_real == ["list.unwind_null"], mg_real
 
 # ------------------------------------------------------------------ issue comments
@@ -710,7 +925,12 @@ arch = (docs / "cypher-architecture.md").read_text()
 summ = load("parse-summary.json")["decypher"]
 nrows = len(list(csv.reader((docs / "cypher-support-matrix.csv").open()))) - 1
 U = "https://github.com/humemai/humemdb/blob/main/docs/research/"
-link = lambda f: f"[`{f}`]({U}{f})"
+
+
+def link(f):
+    return f"[`{f}`]({U}{f})"
+
+
 comments = {
     39: f"I wrote up a proposal in {link('cypher-subset.md')} with a matrix of {nrows} rows in {link('cypher-support-matrix.csv')}. Proposed version 0 expresses {v0} of {nsnb} LDBC SNB interactive reads; adding unbounded paths, `shortestPath`, and a `Message` label alias would give {v01}.\n\n**To decide:** keep version 0 as listed, or move those three into it? I recommend keeping it and doing them next. The CI check of the matrix waits for parser code (#46).",
     40: f"Proposal in {link('cypher-architecture.md')}. `decypher` accepts {summ['valid_ok']} of {summ['valid_total']} valid TCK queries and {summ['snb_ok']} of {summ['snb_total']} SNB queries, with 13 crates pulled in. It panics on a 5,000-term `OR` chain, so we need our own input limit first. Output of `compile` is a program of steps, not one SQL string.\n\n**To decide:** accept `decypher` (pinned, `rust-version` raised to 1.94, `open-cypher` as fallback) and the API sketch? I recommend yes.",
@@ -720,7 +940,7 @@ comments = {
     15: f"Contract and routing table in {link('cypher-mapping.md')}: `humemdb` reads the SQLite catalog and runs the program, `humemdb-cypher` infers, validates, and compiles without I/O, and in version 0 every Cypher statement runs on SQLite.\n\n**To decide:** store the mapping in one metadata table inside the SQLite file (recommended), or beside it? DuckDB routing waits for #11.",
     35: f"Table of write forms, SQL, and refusals in {link('cypher-semantics-and-writes.md')}. {w_ok['sqlite'][0]} of {w_ok['sqlite'][1]} write statements gave the same graph as Neo4j on each of the three databases (hand-written SQL). DuckDB fails to delete relationship rows and then the node in one transaction when foreign keys exist.\n\n**To decide:** writes on SQLite only, and `MERGE` only for a node covered by a unique constraint? I recommend both for version 0.",
     36: f"Rules, SQL per database, and refusals are in {link('cypher-semantics-and-writes.md')}. Against Neo4j the proposed SQL agreed on {r_ok['sqlite'][0]} of {r_ok['sqlite'][1]} rules on SQLite, {r_ok['duckdb'][0]} on DuckDB, and {r_ok['postgres'][0]} on PostgreSQL; the simple translation differed on {r_ok['sqlite'][2]}, {r_ok['duckdb'][2]}, and {r_ok['postgres'][2]} of the cases that have one. The SQLite exception is division by zero, discussed in #35.",
-    37: f"Measured curves and proposed limits are in {link('cypher-dialects-and-paths.md')}. At 100,000 persons and 6 hops, trails take {b('sqlite','trails',6)} ms on SQLite, {b('duckdb','trails',6)} on DuckDB, and {b('postgres','trails',6)} on PostgreSQL (laptop with other load, orders of magnitude only). For shortest paths a two-sided host search stays flat.\n\n**To decide:** default cap 6 for bounded paths, and unbounded paths later with a cap that raises an error? I recommend both.",
+    37: f"Measured curves and proposed limits are in {link('cypher-dialects-and-paths.md')}. At 100,000 persons and 6 hops, trails take {b('sqlite', 'trails', 6)} ms on SQLite, {b('duckdb', 'trails', 6)} on DuckDB, and {b('postgres', 'trails', 6)} on PostgreSQL (laptop with other load, orders of magnitude only). For shortest paths a two-sided host search stays flat.\n\n**To decide:** default cap 6 for bounded paths, and unbounded paths later with a cap that raises an error? I recommend both.",
     41: f"Feature table over {N_PROBES} probes and nine database versions, floors, and branch points are in {link('cypher-dialects-and-paths.md')}.",
     42: f"Value type and decoding rules are in {link('cypher-values-and-safety.md')}. The main rule: types come from the compiled plan, never from the database.\n\n**To decide:** the public value type, with an opaque `id()`? I recommend yes.",
     44: f"Explain design, safety rules, and the refusal list are in {link('cypher-values-and-safety.md')}. The Python drivers I tested run a hidden second statement through their plain execute call, and SQLite turns an unknown double-quoted name into a string.\n\n**To decide:** `explain` as an API call (not a query prefix), and read-only mode per connection first? I recommend both.",
@@ -729,7 +949,9 @@ comments = {
 }
 if CHECK:
     if drift:
-        sys.exit(f"{', '.join(drift)} differ from the templates in render_rest.py: move the edit into the template, then run it without --check")
+        sys.exit(
+            f"{', '.join(drift)} differ from the templates in render_rest.py: move the edit into the template, then run it without --check"
+        )
     print("pages match the templates")
     sys.exit(0)
 if len(args) > 1:

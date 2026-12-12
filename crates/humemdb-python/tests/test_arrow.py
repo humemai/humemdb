@@ -175,8 +175,7 @@ def test_polars_reads_a_result():
     pl = pytest.importorskip("polars")
     conn = humemdb.connect(":memory:")
     conn.executescript(
-        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT);"
-        "INSERT INTO t(a, b) VALUES (1, 'x'), (2, 'y');"
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT);INSERT INTO t(a, b) VALUES (1, 'x'), (2, 'y');"
     )
     frame = pl.DataFrame(conn.execute("SELECT a, b FROM t ORDER BY a"))
     assert frame.to_dicts() == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]

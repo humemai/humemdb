@@ -75,8 +75,12 @@ def graph_of(base, driver):
     with driver.session() as s:
         # the records as they are, not .data(), which converts values
         nodes = [dict(r) for r in s.run("MATCH (n) RETURN elementId(n) AS e, labels(n) AS l, properties(n) AS p")]
-        rels = [dict(r) for r in s.run("MATCH (a)-[r]->(b) RETURN type(r) AS t, elementId(a) AS a, "
-                                       "elementId(b) AS b, properties(r) AS p")]
+        rels = [
+            dict(r)
+            for r in s.run(
+                "MATCH (a)-[r]->(b) RETURN type(r) AS t, elementId(a) AS a, elementId(b) AS b, properties(r) AS p"
+            )
+        ]
     text = {n["e"]: dumps({"labels": sorted(n["l"]), "properties": base.enc(n["p"], {})}) for n in nodes}
     links = {e: [] for e in text}
     for r in rels:
@@ -85,8 +89,9 @@ def graph_of(base, driver):
         links[r["b"]].append(dumps(["in", edge, text[r["a"]]]))
     order = sorted(text, key=lambda e: (text[e], sorted(links[e])))
     index = {e: i for i, e in enumerate(order)}
-    out = [{"type": r["t"], "properties": base.enc(r["p"], {}), "start": index[r["a"]], "end": index[r["b"]]}
-           for r in rels]
+    out = [
+        {"type": r["t"], "properties": base.enc(r["p"], {}), "start": index[r["a"]], "end": index[r["b"]]} for r in rels
+    ]
     return {"nodes": [json.loads(text[e]) for e in order], "relationships": sorted(out, key=dumps)}
 
 
@@ -121,8 +126,9 @@ def run_step(base, tx, step, params, ids, int_ids, label_sets):
         summary = res.consume()
     except ERRORS as e:
         return caught(base, e)
-    answer = base.expected({"ok": True, "keys": keys, "records": recs}, ids, step["ordered"], step["statement"],
-                           int_ids, label_sets)
+    answer = base.expected(
+        {"ok": True, "keys": keys, "records": recs}, ids, step["ordered"], step["statement"], int_ids, label_sets
+    )
     answer["counters"] = {k: getattr(summary.counters, k) for k in COUNTERS}
     return answer
 
@@ -166,10 +172,18 @@ def corpus_cases(base):
         if not any(f.startswith("write.") for f in c["features"]):
             continue
         group = row["repo"] if row["kind"] == "framework" else row["kind"]
-        out.append({"id": row["id"], "group": group, "fixture": row["fixture"], "corpus": True,
-                    "statement": row["statement"], "given": row.get("params") or {},
-                    "cfg": cfg.get(first_repo[row["fixture"]], {}).get("params", {}),
-                    "source": {k: row.get(k) for k in ("repo", "tag", "commit", "file", "line") if row.get(k)}})
+        out.append(
+            {
+                "id": row["id"],
+                "group": group,
+                "fixture": row["fixture"],
+                "corpus": True,
+                "statement": row["statement"],
+                "given": row.get("params") or {},
+                "cfg": cfg.get(first_repo[row["fixture"]], {}).get("params", {}),
+                "source": {k: row.get(k) for k in ("repo", "tag", "commit", "file", "line") if row.get(k)},
+            }
+        )
     return out
 
 
@@ -231,8 +245,9 @@ def writes_suite(base, driver, out):
         before = fixtures.graphs[name]
         known = set(re.findall(r'"((?:[^"\\]|\\.)*)"', dumps([before, encoded])))
         start = time.time()
-        answers, commit = run_case(base, driver, steps, block, all_params, fixtures.ids, fixtures.int_ids,
-                                   fixtures.label_sets)
+        answers, commit = run_case(
+            base, driver, steps, block, all_params, fixtures.ids, fixtures.int_ids, fixtures.label_sets
+        )
         after = graph_of(base, driver)
         end = time.time()
         changed = after != before
@@ -246,16 +261,30 @@ def writes_suite(base, driver, out):
                 a["rows"] = [[sorted_lists(x) for x in row] for row in a["rows"]]
             if a["ok"] and not step["ordered"]:
                 a["rows"].sort(key=dumps)
-        expected = {"answers": answers, "commit": commit,
-                    "graph": stable(after, start, end, known) if changed else None}
-        cases.append({"id": c["id"], "suite": "writes", "group": c["group"], "fixture": name, "block": block,
-                      "unordered_lists": unordered,
-                      "statements": [dict(s, params=p) for s, p in zip(steps, encoded)],
-                      "expected": expected, "source": c["source"]})
+        expected = {
+            "answers": answers,
+            "commit": commit,
+            "graph": stable(after, start, end, known) if changed else None,
+        }
+        cases.append(
+            {
+                "id": c["id"],
+                "suite": "writes",
+                "group": c["group"],
+                "fixture": name,
+                "block": block,
+                "unordered_lists": unordered,
+                "statements": [dict(s, params=p) for s, p in zip(steps, encoded)],
+                "expected": expected,
+                "source": c["source"],
+            }
+        )
     graphs = {k: fixtures.graphs[k] for k in sorted(fixtures.graphs)}
     (out / "writes" / "graphs.json").write_text(json.dumps(graphs, ensure_ascii=False, sort_keys=True, indent=1) + "\n")
     failed = sum(any(not a["ok"] for a in c["expected"]["answers"]) or bool(c["expected"]["commit"]) for c in cases)
     changed = sum(c["expected"]["graph"] is not None for c in cases)
-    print(f"writes: {len(cases)} cases ({corpus} of the corpus, {len(hand)} hand-written) over {sorted(graphs)}; "
-          f"{failed} with an error, {changed} change the graph")
+    print(
+        f"writes: {len(cases)} cases ({corpus} of the corpus, {len(hand)} hand-written) over {sorted(graphs)}; "
+        f"{failed} with an error, {changed} change the graph"
+    )
     return cases

@@ -21,7 +21,19 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 
-READS = ["point", "label_count", "filter_idx", "filter_noidx", "filter_jx", "hop1", "hop1_all", "hop2", "anyhop", "path13", "shortest"]
+READS = [
+    "point",
+    "label_count",
+    "filter_idx",
+    "filter_noidx",
+    "filter_jx",
+    "hop1",
+    "hop1_all",
+    "hop2",
+    "anyhop",
+    "path13",
+    "shortest",
+]
 WRITES = ["insert", "update"]
 
 
@@ -73,21 +85,41 @@ def main(argv):
     for r in rows:
         group = r["rep"].split("-")[0]
         key = (group, r["nodes"], r["design"], r["arm"], r["query"])
-        for f in ("p50_ns", "p99_ns", "vm_steps", "fullscan_steps", "checksum", "first_query_ns", "file_bytes", "schema_objects", "peak_rss_kib", "file_bytes_after", "unsupported"):
+        for f in (
+            "p50_ns",
+            "p99_ns",
+            "vm_steps",
+            "fullscan_steps",
+            "checksum",
+            "first_query_ns",
+            "file_bytes",
+            "schema_objects",
+            "peak_rss_kib",
+            "file_bytes_after",
+            "unsupported",
+        ):
             if f in r:
                 cell[key][f].append(r[f])
     out = []
     out.append("# graph-scale report (humemdb#429)\n")
     # V5
     wrong = wrong_cells(cell)
-    out.append(f"V5 answers: {'all designs agree on every read query' if not wrong else 'WRONG: ' + str(sorted(wrong))}\n")
+    out.append(
+        f"V5 answers: {'all designs agree on every read query' if not wrong else 'WRONG: ' + str(sorted(wrong))}\n"
+    )
     for arm in ("sql", "sqla", "hdb", "ladybug", "duckpgq"):
         for nodes in sorted({k[1] for k in cell}):
-            qs = [q for q in READS + WRITES if any(k[0] == "main" and k[1] == nodes and k[3] == arm and k[4] == q for k in cell)]
+            qs = [
+                q
+                for q in READS + WRITES
+                if any(k[0] == "main" and k[1] == nodes and k[3] == arm and k[4] == q for k in cell)
+            ]
             if not qs:
                 continue
             designs = sorted({k[2] for k in cell if k[1] == nodes and k[3] == arm and k[0] == "main"})
-            out.append(f"\n## {arm} arm, {nodes} nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps\n")
+            out.append(
+                f"\n## {arm} arm, {nodes} nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps\n"
+            )
             out.append("| query | " + " | ".join(designs) + " |")
             out.append("|---|" + "---|" * len(designs))
             for q in qs:
@@ -104,9 +136,13 @@ def main(argv):
                         m50, lo, hi = boot(v["p50_ns"], rng)
                         m99 = statistics.median(v["p99_ns"])
                         steps = statistics.median(v["vm_steps"])
-                        cs.append(f"{us(m50)} [{us(lo)}-{us(hi)}] / {us(m99)}" + (f", {int(steps)} st" if steps >= 0 else ""))
+                        cs.append(
+                            f"{us(m50)} [{us(lo)}-{us(hi)}] / {us(m99)}" + (f", {int(steps)} st" if steps >= 0 else "")
+                        )
                 out.append(f"| {q} | " + " | ".join(cs) + " |")
-            out.append("\n| design | first query after open (us) | file MB | schema objects | peak RSS MB |\n|---|---|---|---|---|")
+            out.append(
+                "\n| design | first query after open (us) | file MB | schema objects | peak RSS MB |\n|---|---|---|---|---|"
+            )
             for d in designs:
                 v = cell.get(("main", nodes, d, arm, "_meta"), {})
                 e = cell.get(("main", nodes, d, arm, "_end"), {})
@@ -143,7 +179,9 @@ def main(argv):
                 g[key][r["query"] + "_p99"].append(r["p99_ns"])
                 g[key][r["query"] + "_vm"].append(r["vm_steps"])
         out.append("\n## Type count: p50 / p99 in microseconds and VM steps per query, over a fixed number of nodes\n")
-        out.append("| types | design | objects | first query (us) | RSS KB | hop1 | hop2 | untyped, label known | untyped, every type | delete one node |")
+        out.append(
+            "| types | design | objects | first query (us) | RSS KB | hop1 | hop2 | untyped, label known | untyped, every type | delete one node |"
+        )
         out.append("|---|---|---|---|---|---|---|---|---|---|")
         for (t, d), v in sorted(g.items()):
             md = statistics.median
@@ -153,19 +191,25 @@ def main(argv):
                     return "n/a"
                 return f"{us(md(v[name + '_p50']))} / {us(md(v[name + '_p99']))}, {int(md(v[name + '_vm']))} st"
 
-            out.append(f"| {t} | {d} | {int(md(v['schema_objects']))} | {us(md(v['first_query_ns']))} | {int(md(v['rss_open_to_first_kib']))} | {q('hop1')} | {q('hop2')} | {q('any_label')} | {q('any_all')} | {q('delete')} |")
+            out.append(
+                f"| {t} | {d} | {int(md(v['schema_objects']))} | {us(md(v['first_query_ns']))} | {int(md(v['rss_open_to_first_kib']))} | {q('hop1')} | {q('hop2')} | {q('any_label')} | {q('any_all')} | {q('delete')} |"
+            )
     # V1 to V3
     out.append("\n## Validity\n")
     if "--env" in opt:
         env = open(opt["--env"]).read()
-        start = {l.split(" ", 2)[1:3][0] + l.split()[3]: l for l in env.splitlines() if l.startswith("throttle start")}
-        end = {l.split(" ", 2)[1:3][0] + l.split()[3]: l for l in env.splitlines() if l.startswith("throttle end")}
+        start = {
+            ln.split(" ", 2)[1:3][0] + ln.split()[3]: ln for ln in env.splitlines() if ln.startswith("throttle start")
+        }
+        end = {ln.split(" ", 2)[1:3][0] + ln.split()[3]: ln for ln in env.splitlines() if ln.startswith("throttle end")}
         grew = [k for k in start if k in end and start[k].split(" ", 2)[2] != end[k].split(" ", 2)[2]]
-        out.append(f"V2 throttle counters: {'grew on ' + str(grew) if grew else 'did not grow'} ({len(start)} cpus read)")
+        out.append(
+            f"V2 throttle counters: {'grew on ' + str(grew) if grew else 'did not grow'} ({len(start)} cpus read)"
+        )
         dry = "dry 1" in env
         out.append(f"dry run: {dry}" + (" (measures nothing)" if dry else ""))
     if "--lanes" in opt:
-        busy = [l for l in open(opt["--lanes"]).read().splitlines() if l.startswith("busy:")]
+        busy = [ln for ln in open(opt["--lanes"]).read().splitlines() if ln.startswith("busy:")]
         out.append(f"V3 lane check: {busy[-1] if busy else 'unreadable'}")
     print("\n".join(out))
 

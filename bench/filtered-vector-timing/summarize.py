@@ -25,9 +25,7 @@ def main(path: str, rules: bool) -> int:
     if set(by_plan) != {"scan", "index"} or any(len(v) != 2 for v in by_plan.values()):
         print("INVALID: the rounds are not scan, index, index, scan")
         return 1
-    pooled = {
-        p: [(a + b) / 2 for a, b in zip(*v)] for p, v in by_plan.items()
-    }
+    pooled = {p: [(a + b) / 2 for a, b in zip(*v)] for p, v in by_plan.items()}
     print(f"{d['rows']} rows, {d['queries']} queries, timed={d['timed']}\n")
     print("| share | rows passing | scan us | index us | scan/index |")
     print("|---:|---:|---:|---:|---:|")

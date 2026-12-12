@@ -60,15 +60,15 @@ END;
 
 READ_OUT = {
     "R": "SELECT o.id FROM graph_node p JOIN graph_rel r ON r.src = p.id AND r.type = 'KNOWS' "
-         "JOIN graph_node o ON o.id = r.dst WHERE p.source = 'person' AND p.key = ?",
+    "JOIN graph_node o ON o.id = r.dst WHERE p.source = 'person' AND p.key = ?",
     "P": "SELECT r.dst_key FROM graph_rel r WHERE r.src_source = 'person' AND r.src_key = ? AND r.type = 'KNOWS' "
-         "AND r.dst_source = 'open'",
+    "AND r.dst_source = 'open'",
 }
 READ_BACK = {
     "R": "SELECT p.key FROM graph_node o JOIN graph_rel r ON r.dst = o.id AND r.type = 'KNOWS' "
-         "JOIN graph_node p ON p.id = r.src WHERE o.id = ? AND p.source = 'person'",
+    "JOIN graph_node p ON p.id = r.src WHERE o.id = ? AND p.source = 'person'",
     "P": "SELECT r.src_key FROM graph_rel r WHERE r.dst_source = 'open' AND r.dst_key = ? AND r.type = 'KNOWS' "
-         "AND r.src_source = 'person'",
+    "AND r.src_source = 'person'",
 }
 
 
@@ -98,7 +98,7 @@ def build(path, way, persons, edges, seed):
         con.executemany("INSERT INTO graph_node(source, key) VALUES ('open', NULL)", ((),) * opens)
         pid = {r[1]: r[0] for r in con.execute("SELECT id, key FROM graph_node WHERE source = 'person'")}
         oids = [r[0] for r in con.execute("SELECT id FROM graph_node WHERE source = 'open'")]
-        rows = ((  "KNOWS", pid[f"p{rng.randrange(persons)}"], oids[rng.randrange(opens)]) for _ in range(edges))
+        rows = (("KNOWS", pid[f"p{rng.randrange(persons)}"], oids[rng.randrange(opens)]) for _ in range(edges))
         con.executemany("INSERT INTO graph_rel(type, src, dst) VALUES (?, ?, ?)", rows)
     elif way == "P":
         con.executemany("INSERT INTO graph_node(id) VALUES (?)", ((i,) for i in range(opens)))
@@ -124,17 +124,21 @@ def edges_of(con, way, code):
 def violations(con, way):
     """Edges that point at a missing row or at the wrong node, after a write."""
     if way == "R":
-        q = ("SELECT count(*) FROM graph_rel r WHERE NOT EXISTS (SELECT 1 FROM graph_node n WHERE n.id = r.src) "
-             "OR NOT EXISTS (SELECT 1 FROM graph_node n WHERE n.id = r.dst)")
+        q = (
+            "SELECT count(*) FROM graph_rel r WHERE NOT EXISTS (SELECT 1 FROM graph_node n WHERE n.id = r.src) "
+            "OR NOT EXISTS (SELECT 1 FROM graph_node n WHERE n.id = r.dst)"
+        )
         orphan = con.execute(q).fetchone()[0]
         wrong = con.execute(
             "SELECT count(*) FROM graph_node n WHERE n.source = 'person' "
             "AND NOT EXISTS (SELECT 1 FROM person p WHERE p.code = n.key)"
         ).fetchone()[0]
         return orphan + wrong
-    q = ("SELECT count(*) FROM graph_rel r WHERE (r.src_source = 'person' AND NOT EXISTS "
-         "(SELECT 1 FROM person p WHERE p.code = r.src_key)) OR (r.dst_source = 'person' AND NOT EXISTS "
-         "(SELECT 1 FROM person p WHERE p.code = r.dst_key))")
+    q = (
+        "SELECT count(*) FROM graph_rel r WHERE (r.src_source = 'person' AND NOT EXISTS "
+        "(SELECT 1 FROM person p WHERE p.code = r.src_key)) OR (r.dst_source = 'person' AND NOT EXISTS "
+        "(SELECT 1 FROM person p WHERE p.code = r.dst_key))"
+    )
     return con.execute(q).fetchone()[0]
 
 
@@ -175,15 +179,19 @@ def measure(path, way, persons, ops, seed):
     codes = [f"p{i}" for i in rng.sample(range(persons), ops)]
     if way != "N":
         res["read_out_us"] = timed(lambda c: con.execute(READ_OUT[way], (c,)).fetchall(), codes)
-        res["read_back_us"] = timed(lambda o: con.execute(READ_BACK[way], (o,)).fetchall(),
-                                    [rng.randrange(persons) + (persons + 1 if way == "R" else 0) for _ in range(ops)])
+        res["read_back_us"] = timed(
+            lambda o: con.execute(READ_BACK[way], (o,)).fetchall(),
+            [rng.randrange(persons) + (persons + 1 if way == "R" else 0) for _ in range(ops)],
+        )
     # writes by plain SQL on the mapped table (linked rows for update and delete)
-    res["write_insert_us"] = timed(lambda i: con.execute("INSERT INTO person(code, name) VALUES (?, 'w')", (f"w{i}",)),
-                                   range(ops))
+    res["write_insert_us"] = timed(
+        lambda i: con.execute("INSERT INTO person(code, name) VALUES (?, 'w')", (f"w{i}",)), range(ops)
+    )
     upd = codes[: ops // 2]
-    res["write_key_change_us"] = timed(lambda c: con.execute("UPDATE person SET code = ? WHERE code = ?", (c + "k", c)),
-                                       upd)
-    dele = codes[ops // 2:]
+    res["write_key_change_us"] = timed(
+        lambda c: con.execute("UPDATE person SET code = ? WHERE code = ?", (c + "k", c)), upd
+    )
+    dele = codes[ops // 2 :]
     res["write_delete_us"] = timed(lambda c: con.execute("DELETE FROM person WHERE code = ?", (c,)), dele)
     con.close()
     return res
@@ -246,8 +254,10 @@ def table(report):
     """Markdown table of medians (microseconds per statement) with the min to max of the runs."""
     s = report["summary"]
     keys = ["read_out_us", "read_back_us", "write_insert_us", "write_key_change_us", "write_delete_us"]
-    lines = ["| statement (median of runs, min to max, us) | none (N) | none again (N2, A/A) | registry (R) | pair (P) |",
-             "|---|---|---|---|---|"]
+    lines = [
+        "| statement (median of runs, min to max, us) | none (N) | none again (N2, A/A) | registry (R) | pair (P) |",
+        "|---|---|---|---|---|",
+    ]
     for k in keys:
         cells = []
         for w in ["N", "N2", "R", "P"]:

@@ -45,8 +45,10 @@ def create_indexes(session, schema):
             if i["kind"] == "fulltext":
                 q = f"CREATE FULLTEXT INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) ON EACH [n.{i['property']}]"
             else:
-                q = (f"CREATE VECTOR INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) ON (n.{i['property']}) "
-                     "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}")
+                q = (
+                    f"CREATE VECTOR INDEX {i['name']} IF NOT EXISTS FOR (n:{i['label']}) ON (n.{i['property']}) "
+                    "OPTIONS {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}"
+                )
             session.run(q).consume()
 
 
@@ -63,13 +65,19 @@ def reset(session, schema, name, fixtures):
     spec, data = schema[name], fixtures[name]
     for label, n in spec["nodes"].items():
         sets = "".join(f", n.{c} = datetime(row.{c})" for c, t in n["columns"].items() if t == "datetime")
-        rows = [{k: [float(x) for x in v] if isinstance(v, list) else v for k, v in row.items()} for row in data[n["table"]]]
+        rows = [
+            {k: [float(x) for x in v] if isinstance(v, list) else v for k, v in row.items()} for row in data[n["table"]]
+        ]
         session.run(f"UNWIND $rows AS row CREATE (n:{label}) SET n = row{sets}", rows=rows).consume()
     for kind, r in spec["relationships"].items():
-        sets = "".join(f", e.{c} = " + (f"datetime(row.{c})" if t == "datetime" else f"row.{c}") for c, t in r["columns"].items())
+        sets = "".join(
+            f", e.{c} = " + (f"datetime(row.{c})" if t == "datetime" else f"row.{c}") for c, t in r["columns"].items()
+        )
         session.run(
             f"UNWIND $rows AS row MATCH (a:{r['from']} {{id: row.src}}), (b:{r['to']} {{id: row.dst}}) "
-            f"CREATE (a)-[e:{kind}]->(b)" + (" SET " + sets[2:] if sets else ""), rows=data[r["table"]]).consume()
+            f"CREATE (a)-[e:{kind}]->(b)" + (" SET " + sets[2:] if sets else ""),
+            rows=data[r["table"]],
+        ).consume()
     session.run("CALL db.awaitIndexes(60)").consume()
 
 
@@ -81,7 +89,9 @@ def state(session, spec):
         nodes += len(found)
         out[n["table"]] = [{**dict.fromkeys(n["columns"]), **p} for p in found]
     for kind, r in spec["relationships"].items():
-        found = session.run(f"MATCH (a:{r['from']})-[e:{kind}]->(b:{r['to']}) RETURN a.id, b.id, properties(e)").values()
+        found = session.run(
+            f"MATCH (a:{r['from']})-[e:{kind}]->(b:{r['to']}) RETURN a.id, b.id, properties(e)"
+        ).values()
         relationships += len(found)
         out[r["table"]] = [{**dict.fromkeys(r["columns"]), **plain(p), "src": a, "dst": b} for a, b, p in found]
     extra_nodes = session.run("MATCH (n) RETURN count(n)").single()[0] - nodes
@@ -119,12 +129,17 @@ def main():
         ap.error("--statements needs --out")
     schema, fixtures, tasks, answers = common.load_set()
     _, _, expected = score.expected_results()
-    with neo4j.GraphDatabase.driver(args.uri, auth=("neo4j", os.environ["NEO4J_PASSWORD"]),
-                                    notifications_min_severity="OFF") as driver, \
-            driver.session() as session:
+    with (
+        neo4j.GraphDatabase.driver(
+            args.uri, auth=("neo4j", os.environ["NEO4J_PASSWORD"]), notifications_min_severity="OFF"
+        ) as driver,
+        driver.session() as session,
+    ):
         if not args.wipe and session.run("MATCH (n) RETURN count(n)").single()[0]:
             sys.exit("the database is not empty: this script deletes everything in it (--wipe to allow)")
-        version = session.run("CALL dbms.components() YIELD name, versions WHERE name = 'Neo4j Kernel' RETURN versions[0]").single()[0]
+        version = session.run(
+            "CALL dbms.components() YIELD name, versions WHERE name = 'Neo4j Kernel' RETURN versions[0]"
+        ).single()[0]
         if args.references:
             failures = []
             for tid, task in tasks.items():

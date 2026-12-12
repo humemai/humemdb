@@ -43,8 +43,11 @@ def main():
     p.add_argument("--usage", required=True)
     p.add_argument("--max-cost", type=float, required=True, help="stop asking above this many USD")
     p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--cache", action="store_true",
-                   help="send the prompt as two blocks of the same text and cache the first, the 29,000 tokens of documentation that every prompt shares: the model reads the same text, and the input costs less")
+    p.add_argument(
+        "--cache",
+        action="store_true",
+        help="send the prompt as two blocks of the same text and cache the first, the 29,000 tokens of documentation that every prompt shares: the model reads the same text, and the input costs less",
+    )
     p.add_argument("--tasks", help="comma-separated task ids (default: all of the prompts file)")
     args = p.parse_args()
 
@@ -65,17 +68,26 @@ def main():
         with lock:
             if spent[0] >= args.max_cost:
                 return row["task_id"], "not asked: the cost limit was reached"
-        params = {"model": args.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": row["prompt"]}]}
+        params = {
+            "model": args.model,
+            "max_tokens": MAX_TOKENS,
+            "messages": [{"role": "user", "content": row["prompt"]}],
+        }
         if args.effort:
             params["output_config"] = {"effort": args.effort}
         if args.cache:
             # the same text in two blocks, cut after the documentation that every prompt shares,
             # with the cache breakpoint on the first block
             end = row["prompt"].index(DOCS_END) + len(DOCS_END)
-            params["messages"] = [{"role": "user", "content": [
-                {"type": "text", "text": row["prompt"][:end], "cache_control": {"type": "ephemeral"}},
-                {"type": "text", "text": row["prompt"][end:]},
-            ]}]
+            params["messages"] = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": row["prompt"][:end], "cache_control": {"type": "ephemeral"}},
+                        {"type": "text", "text": row["prompt"][end:]},
+                    ],
+                }
+            ]
         try:
             message = client.messages.create(**params)
         except anthropic.APIError as error:
@@ -84,15 +96,40 @@ def main():
         u = message.usage
         written = getattr(u, "cache_creation_input_tokens", 0) or 0
         read = getattr(u, "cache_read_input_tokens", 0) or 0
-        cost = (u.input_tokens * price_in + u.output_tokens * price_out + written * price_write + read * price_read) / 1e6
+        cost = (
+            u.input_tokens * price_in + u.output_tokens * price_out + written * price_write + read * price_read
+        ) / 1e6
         with lock:
             spent[0] += cost
-            out_file.write(json.dumps({"task_id": row["task_id"], "run": args.run, "model": args.model,
-                                       "prompt_sha256": row["prompt_sha256"], "response": text}, ensure_ascii=False) + "\n")
-            usage_file.write(json.dumps({"task_id": row["task_id"], "run": args.run, "model": args.model,
-                                         "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
-                                         "cache_write_tokens": written, "cache_read_tokens": read,
-                                         "stop_reason": message.stop_reason, "cost_usd": round(cost, 6)}) + "\n")
+            out_file.write(
+                json.dumps(
+                    {
+                        "task_id": row["task_id"],
+                        "run": args.run,
+                        "model": args.model,
+                        "prompt_sha256": row["prompt_sha256"],
+                        "response": text,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            usage_file.write(
+                json.dumps(
+                    {
+                        "task_id": row["task_id"],
+                        "run": args.run,
+                        "model": args.model,
+                        "input_tokens": u.input_tokens,
+                        "output_tokens": u.output_tokens,
+                        "cache_write_tokens": written,
+                        "cache_read_tokens": read,
+                        "stop_reason": message.stop_reason,
+                        "cost_usd": round(cost, 6),
+                    }
+                )
+                + "\n"
+            )
             out_file.flush()
             usage_file.flush()
         return row["task_id"], None
@@ -101,7 +138,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         # with the cache on, the first task goes alone so that the others find the prefix written
         first = [ask(rows[0])] if args.cache and rows else []
-        for task_id, problem in first + list(pool.map(ask, rows[len(first):])):
+        for task_id, problem in first + list(pool.map(ask, rows[len(first) :])):
             if problem:
                 problems.append((task_id, problem))
     print(f"asked {len(rows) - len(problems)} of {len(rows)} tasks; cost {spent[0]:.4f} USD", file=sys.stderr)

@@ -55,8 +55,10 @@ def git_show(commit, path):
     """The text of one file at a commit."""
     done = subprocess.run(["git", "-C", str(HERE), "show", f"{commit}:{path}"], capture_output=True)
     if done.returncode:
-        sys.exit(f"cannot read {path} at {commit}. Fetch it first: git fetch --depth=1 origin {commit}\n"
-                 + done.stderr.decode(errors="replace"))
+        sys.exit(
+            f"cannot read {path} at {commit}. Fetch it first: git fetch --depth=1 origin {commit}\n"
+            + done.stderr.decode(errors="replace")
+        )
     return done.stdout.decode("utf-8")
 
 
@@ -69,13 +71,23 @@ def documentation():
 
 
 def render_schema(spec):
-    out = [f"Schema: {spec['about']}", "", "SQL tables (relationship tables hold the id of the source node in src and of the target node in dst):"]
+    out = [
+        f"Schema: {spec['about']}",
+        "",
+        "SQL tables (relationship tables hold the id of the source node in src and of the target node in dst):",
+    ]
     for n in spec["nodes"].values():
         cols = ", ".join(f"{c} {SQL_TYPES[t]}" + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items())
         out.append(f"- {n['table']}({cols})")
     for r in spec["relationships"].values():
-        cols = ", ".join(["src TEXT", "dst TEXT", *(f"{c} {SQL_TYPES[t]}" for c, t in r["columns"].items()),
-                          f"PRIMARY KEY ({', '.join(common.relationship_key(r))})"])
+        cols = ", ".join(
+            [
+                "src TEXT",
+                "dst TEXT",
+                *(f"{c} {SQL_TYPES[t]}" for c, t in r["columns"].items()),
+                f"PRIMARY KEY ({', '.join(common.relationship_key(r))})",
+            ]
+        )
         out.append(f"- {r['table']}({cols})")
     out += ["", "Property graph over the same rows:"]
     for label, n in spec["nodes"].items():
@@ -92,8 +104,17 @@ def render_schema(spec):
 
 
 def render(schema, task):
-    return "\n".join([intro(), documentation(), render_schema(schema[task["schema"]]), CONVENTIONS,
-                      f"Task: {task['task']}", "", ANSWER_FORMAT])
+    return "\n".join(
+        [
+            intro(),
+            documentation(),
+            render_schema(schema[task["schema"]]),
+            CONVENTIONS,
+            f"Task: {task['task']}",
+            "",
+            ANSWER_FORMAT,
+        ]
+    )
 
 
 def prompts():

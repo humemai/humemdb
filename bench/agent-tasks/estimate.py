@@ -35,11 +35,19 @@ def main():
     rest = sum(len(r["prompt"]) for r in rows) / chars_per_token - docs * len(rows)
     n = len(rows)
     cost = (docs * price_write + docs * (n - 1) * price_read + rest * price_in + out_per_reply * n * price_out) / 1e6
-    print(json.dumps({
-        "prompts": n, "chars_per_token": round(chars_per_token, 3), "docs_tokens": round(docs),
-        "other_input_tokens": round(rest), "output_tokens_per_reply": round(out_per_reply),
-        "estimate_usd": round(cost, 3), "limit_usd": round(cost * 1.25, 3),
-    }))
+    print(
+        json.dumps(
+            {
+                "prompts": n,
+                "chars_per_token": round(chars_per_token, 3),
+                "docs_tokens": round(docs),
+                "other_input_tokens": round(rest),
+                "output_tokens_per_reply": round(out_per_reply),
+                "estimate_usd": round(cost, 3),
+                "limit_usd": round(cost * 1.25, 3),
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

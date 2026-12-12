@@ -1,0 +1,12 @@
+commit f0b36a2bd9a3b9d52434234da1709b58cb08027f
+source $HOME/build-scratch/hdb429-kit2/pinned
+built on laptop, Linux 7.0.0-44-generic x86_64, cores 0-3 under a 6 GB cap, nice 10
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+sha256 681cd03aa68a4e44aa45c26b037d8dddce37467280f91950dd7b0026f5b0c09c

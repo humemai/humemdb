@@ -1,0 +1,6 @@
+Binary of this kit (sha256 in config.env and build-info.txt)
+Built commit: f0b36a2bd9a3b9d52434234da1709b58cb08027f (humemai/humemdb main after PR #445, bench/graph-scale), by pin.sh on the laptop
+(cores 0-3 under a 6 GB cap, nice 10, Rust 1.100.1 from rust-toolchain.toml), ahead of the run, not during it. The five kits of this question list share one binary.
+Fixtures: not in this repository (several GB). make_fixtures.sh builds them with the pinned binary; they are deterministic, fixtures.sha256 lists them, run_ab.sh checks every one before a run. Masters are read-only; every repetition runs on a copy.
+Needed at run time: the checkout G_TREE (report.py and references.py are read from it; run_ab.sh checks it is clean at the pinned commit), G_DATA, G_WORK (about 1.5 GB free).
+r2: rerun of hdb429-props-f0b36a2bd9-20261208. Cause: the hdb429 kits shared G_WORK/run.db and ran on several lanes at once, so another kit's rm and cp replaced the file under this run (rc 4, errors such as no such table). Changes: G_WORK is private to this kit (work-props), and run_ab.sh refuses to start when G_WORK holds another running kit's lock.

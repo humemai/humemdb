@@ -1,0 +1,58 @@
+humemdb#429 graph storage designs at scale, label main, humemdb f0b36a2bd9a3b9d52434234da1709b58cb08027f, lane compare1 cpus 4-5
+
+# graph-scale report (humemdb#429)
+
+V5 answers: all designs agree on every read query
+
+
+## sql arm, 100000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | b-sup-0-full | b-sup-0-partial | b-sup-50-full | b-sup-50-partial | b-sup-90-full | b-sup-90-partial |
+|---|---|---|---|---|---|---|
+| hop1 | 105.5 [104.8-109.3] / 211.6, 167 st | 94.5 [90.4-95.9] / 184.2, 149 st | 90.2 [88.6-92.4] / 154.0, 101 st | 76.8 [75.9-79.1] / 133.0, 65 st | 67.7 [66.2-68.1] / 119.2, 68 st | 53.3 [52.7-53.6] / 94.7, 23 st |
+| hop1_all | 91.2 [90.2-98.7] / 100.4, 87 st | 20k [20k-21k] / 21k, 500044 st | 96.9 [93.5-100.6] / 102.6, 87 st | 21k [21k-22k] / 22k, 500044 st | 109.1 [102.4-110.3] / 138.7, 87 st | 21k [21k-21k] / 21k, 500044 st |
+| hop2 | 123.4 [122.1-125.3] / 210.3, 468 st | 99.3 [99.2-100.1] / 167.0, 404 st | 93.4 [91.9-94.4] / 148.2, 274 st | 72.5 [71.2-73.1] / 119.2, 192 st | 66.5 [65.9-67.2] / 104.9, 127 st | 52.7 [52.5-52.7] / 79.0, 41 st |
+| anyhop | 37.8 [37.7-38.7] / 49.3, 112 st | 25.9 [25.8-26.0] / 32.3, 88 st | 37.3 [36.8-37.6] / 47.6, 97 st | 23.7 [23.7-24.0] / 30.7, 58 st | 36.6 [36.3-36.9] / 49.0, 79 st | 21.9 [21.6-21.9] / 28.3, 22 st |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+| b-sup-0-full | 238k | 42.6 (after writes 49.5) | 7 | 43 |
+| b-sup-0-partial | 236k | 42.6 (after writes 49.5) | 7 | 43 |
+| b-sup-50-full | 241k | 43.2 (after writes 50.1) | 7 | 43 |
+| b-sup-50-partial | 131k | 43.2 (after writes 43.2) | 7 | 38 |
+| b-sup-90-full | 245k | 43.7 (after writes 50.7) | 7 | 44 |
+| b-sup-90-partial | 85k | 43.7 (after writes 43.7) | 7 | 35 |
+
+## sql arm, 1000000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | b-sup-0-full | b-sup-0-partial | b-sup-50-full | b-sup-50-partial | b-sup-90-full | b-sup-90-partial |
+|---|---|---|---|---|---|---|
+| hop1 | 137.1 [135.0-138.2] / 212.8, 167 st | 112.2 [109.6-114.4] / 172.2, 149 st | 108.6 [105.1-110.0] / 180.8, 123 st | 82.7 [78.6-83.3] / 137.1, 93 st | 81.3 [80.6-81.4] / 122.9, 68 st | 53.8 [53.6-54.4] / 84.4, 23 st |
+| hop1_all | 102.7 [96.9-103.8] / 132.8, 61 st | 220k [215k-223k] / 231k, 5000034 st | 106.1 [101.7-112.4] / 135.6, 61 st | 219k [214k-222k] / 224k, 5000034 st | 104.5 [103.2-115.3] / 138.8, 61 st | 217k [210k-218k] / 219k, 5000034 st |
+| hop2 | 175.0 [171.0-179.2] / 286.7, 216 st | 124.0 [123.2-126.0] / 188.1, 188 st | 119.5 [119.0-123.8] / 207.4, 128 st | 80.5 [79.9-82.1] / 128.4, 89 st | 83.1 [82.4-85.6] / 131.0, 73 st | 54.1 [53.8-54.4] / 76.5, 34 st |
+| anyhop | 54.5 [52.2-56.0] / 75.3, 176 st | 26.9 [26.5-27.1] / 35.0, 136 st | 53.2 [52.6-54.2] / 73.4, 152 st | 25.4 [24.8-25.8] / 33.4, 88 st | 52.1 [50.5-55.9] / 74.8, 122 st | 23.3 [22.9-23.5] / 29.6, 28 st |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+| b-sup-0-full | 2233k | 434.4 (after writes 506.1) | 7 | 252 |
+| b-sup-0-partial | 2228k | 434.4 (after writes 506.1) | 7 | 252 |
+| b-sup-50-full | 2274k | 440.7 (after writes 512.4) | 7 | 252 |
+| b-sup-50-partial | 1350k | 440.7 (after writes 476.5) | 7 | 195 |
+| b-sup-90-full | 2261k | 445.8 (after writes 517.5) | 7 | 252 |
+| b-sup-90-partial | 680k | 445.8 (after writes 453.0) | 7 | 149 |
+
+## V4 A/A: main against aa, ratio of the median p50 (cells with a p50 of at least 100 us)
+
+5 cells compared; noisy (outside 0.90 to 1.10): none
+
+
+## Type count: p50 / p99 in microseconds and VM steps per query, over a fixed number of nodes
+
+| types | design | objects | first query (us) | RSS KB | hop1 | hop2 | untyped, label known | untyped, every type | delete one node |
+|---|---|---|---|---|---|---|---|---|---|
+
+## Validity
+
+V2 throttle counters: did not grow (1 cpus read)
+dry run: False
+V3 lane check: busy: lane compare2 running; lane compare3 running; lane compare4 running; unit humem-job-compare2-vector-wheels-laptop-20261208-main24b8p_40big-n1-a9ead5e9.service; unit humem-job-compare3-export-import-growth-laptop-20261209-main24b8p_40native-main-33470ba7.service; unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-b6256e0d.service

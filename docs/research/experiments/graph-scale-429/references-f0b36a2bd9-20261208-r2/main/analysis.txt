@@ -1,0 +1,170 @@
+humemdb#429 graph storage designs at scale, label main, humemdb f0b36a2bd9a3b9d52434234da1709b58cb08027f, lane compare1 cpus 4-5
+
+# graph-scale report (humemdb#429)
+
+V5 answers: all designs agree on every read query
+
+
+## sql arm, 100000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 7.4 [7.2-7.5] / 12.8, 11 st |
+| label_count | 8.9 [8.8-9.0] / 10.5, 9 st |
+| filter_idx | 9.5 [9.2-9.9] / 19.0, 15 st |
+| filter_noidx | 3629.4 [3416.6-3868.4] / 4268.0, 150009 st |
+| hop1 | 26.3 [26.0-26.5] / 40.1, 64 st |
+| hop2 | 41.1 [40.7-41.2] / 94.2, 237 st |
+| anyhop | 7.8 [7.8-7.9] / 16.3, 74 st |
+| path13 | 754.0 [751.0-787.3] / 814.0, 15768 st |
+| shortest | 682.7 [679.5-688.2] / 729.2, 14181 st |
+| insert | 8747.7 [8526.6-17k] / 20k, 66 st |
+| update | 8501.5 [8418.2-17k] / 19k, 21 st |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+| a | 777.0 | 25.7 (after writes 25.7) | 28 | 13 |
+
+## sql arm, 1000000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 8.1 [8.0-8.9] / 18.8, 11 st |
+| label_count | 66.9 [66.7-67.8] / 145.6, 9 st |
+| filter_idx | 13.8 [13.5-14.4] / 35.0, 15 st |
+| filter_noidx | 39k [39k-41k] / 47k, 1500009 st |
+| hop1 | 38.4 [38.1-39.6] / 62.6, 64 st |
+| hop2 | 86.8 [86.0-94.1] / 201.1, 111 st |
+| anyhop | 15.6 [15.4-16.0] / 23.3, 114 st |
+| path13 | 1023.1 [1015.6-1032.8] / 1288.2, 16593 st |
+| shortest | 771.1 [759.7-777.7] / 904.2, 14889 st |
+| insert | 8439.3 [8399.0-16k] / 26k, 66 st |
+| update | 8130.9 [7988.8-15k] / 16k, 21 st |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+| a | 795.1 | 269.7 (after writes 270.1) | 28 | 68 |
+
+## hdb arm, 100000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 8.7 [8.6-8.9] / 14.1 |
+| label_count | 1176.0 [1146.3-1196.4] / 1244.8 |
+| filter_idx | 10.9 [10.7-11.0] / 18.9 |
+| filter_noidx | 3685.0 [3531.3-3817.8] / 4187.9 |
+| hop1 | 35.6 [34.8-36.0] / 50.0 |
+| hop2 | 52.5 [52.0-52.9] / 101.8 |
+| anyhop | 11.3 [11.2-11.4] / 23.7 |
+| path13 | 462.7 [455.6-491.1] / 679.3 |
+| shortest | unsupported |
+| insert | 1027.6 [1025.0-1033.5] / 1148.1 |
+| update | 549.5 [543.6-550.7] / 631.7 |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+| a | 3798.3 | 25.7 (after writes 25.7) | 28 | 17 |
+
+## hdb arm, 1000000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 9.4 [9.2-9.7] / 15.8 |
+| label_count | 12k [12k-13k] / 12k |
+| filter_idx | 15.0 [14.4-15.0] / 30.7 |
+| filter_noidx | 47k [47k-49k] / 55k |
+| hop1 | 44.9 [44.1-45.3] / 65.0 |
+| hop2 | 75.0 [74.8-77.2] / 118.9 |
+| anyhop | 14.1 [13.8-14.9] / 20.1 |
+| path13 | 558.0 [553.5-576.7] / 828.3 |
+| shortest | unsupported |
+| insert | 1067.8 [1061.8-1073.7] / 9930.9 |
+| update | 534.1 [532.6-538.0] / 614.2 |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+| a | 3836.9 | 269.7 (after writes 270.1) | 28 | 43 |
+
+## ladybug arm, 100000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 74.2 [73.9-74.4] / 131.9 |
+| label_count | 238.8 [159.3-275.9] / 493.8 |
+| filter_idx | 4605.0 [4562.6-4643.0] / 5141.5 |
+| filter_noidx | 4499.9 [4412.6-4534.2] / 5378.9 |
+| hop1 | 110.7 [110.1-112.1] / 173.9 |
+| hop2 | 799.6 [785.5-834.2] / 1902.3 |
+| anyhop | 485.0 [471.1-497.6] / 895.8 |
+| path13 | 1956.0 [1939.7-2027.9] / 2537.6 |
+| shortest | 386.1 [377.2-390.9] / 2790.7 |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+
+## ladybug arm, 1000000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 98.0 [97.0-99.5] / 225.2 |
+| label_count | 681.8 [597.3-726.5] / 1138.4 |
+| filter_idx | 35k [35k-35k] / 37k |
+| filter_noidx | 29k [29k-30k] / 32k |
+| hop1 | 192.3 [191.9-198.7] / 316.5 |
+| hop2 | 962.9 [935.4-970.3] / 2023.2 |
+| anyhop | 1000.7 [987.4-1016.5] / 1570.6 |
+| path13 | 2145.4 [2058.0-2208.0] / 4996.3 |
+| shortest | 426.7 [412.2-430.4] / 2456.0 |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+
+## duckpgq arm, 100000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 539.9 [537.2-543.5] / 813.0 |
+| label_count | 412.9 [404.5-414.7] / 559.6 |
+| filter_idx | 901.3 [896.1-905.9] / 1066.0 |
+| filter_noidx | 660.9 [632.0-688.9] / 800.2 |
+| hop1 | 2711.0 [2694.9-2744.2] / 3447.3 |
+| hop2 | 5627.0 [5598.0-5814.3] / 9546.8 |
+| anyhop | 924.6 [908.6-929.2] / 1173.1 |
+| path13 | 33k [31k-33k] / 39k |
+| shortest | 135k [133k-136k] / 148k |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+
+## duckpgq arm, 1000000 nodes: p50 / p99 in microseconds (median over repetitions, 95% interval of the p50), VM steps
+
+| query | a |
+|---|---|
+| point | 593.7 [591.0-596.6] / 831.6 |
+| label_count | 560.8 [549.8-571.5] / 1836.7 |
+| filter_idx | 3160.5 [3148.4-3178.0] / 5629.7 |
+| filter_noidx | 1755.8 [1730.4-1800.2] / 2306.1 |
+| hop1 | 5253.9 [5202.8-5281.8] / 9587.2 |
+| hop2 | 11k [11k-11k] / 17k |
+| anyhop | 1674.1 [1650.2-1690.9] / 5215.8 |
+| path13 | 1678k [1660k-1695k] / 1718k |
+| shortest | 1363k [1357k-1381k] / 1429k |
+
+| design | first query after open (us) | file MB | schema objects | peak RSS MB |
+|---|---|---|---|---|
+
+## V4 A/A: main against aa, ratio of the median p50 (cells with a p50 of at least 100 us)
+
+0 cells compared; noisy (outside 0.90 to 1.10): none
+
+
+## Type count: p50 / p99 in microseconds and VM steps per query, over a fixed number of nodes
+
+| types | design | objects | first query (us) | RSS KB | hop1 | hop2 | untyped, label known | untyped, every type | delete one node |
+|---|---|---|---|---|---|---|---|---|---|
+
+## Validity
+
+V2 throttle counters: did not grow (1 cpus read)
+dry run: False
+V3 lane check: busy: none

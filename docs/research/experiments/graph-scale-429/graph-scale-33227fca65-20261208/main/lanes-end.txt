@@ -1,0 +1,13 @@
+lane check end at 2026-12-08T09:45:20Z, lane compare2, unit humem-job-compare2-hdb429-graph-scale-33227fca65-20261208_40main-65f1849c.service
+heartbeat age 47 s, stale False; profile in force True
+lane solo (solo, drive): held
+lane compare1 (compare, drive): running
+lane compare2 (compare, drive): running (this job)
+lane compare3 (compare, drive): running
+lane compare4 (compare, drive): running
+lane bulk (bulk, drive): free
+drive job bindings-ab-laptop-20261208-main24b8@main-n1 unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service
+active unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service
+active unit humem-job-compare3-hdb429-adjacency-f0b36a2bd9-20261208_40main-7d92bd03.service
+active unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-da89076e.service
+busy: lane compare1 running; lane compare3 running; lane compare4 running; drive job humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service; unit humem-job-compare1-bindings-ab-laptop-20261208-main24b8_40main-n1-8729bb22.service; unit humem-job-compare3-hdb429-adjacency-f0b36a2bd9-20261208_40main-7d92bd03.service; unit humem-job-compare4-hdb160-fvt-f0b36a2bd9-20261208_40main-da89076e.service

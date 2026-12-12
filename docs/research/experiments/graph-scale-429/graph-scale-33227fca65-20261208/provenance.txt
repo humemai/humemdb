@@ -1,0 +1,6 @@
+Binary of this kit (sha256 in config.env and build-info.txt)
+Built commit: 33227fca65a33a195c011243ccad5b3812db12ce (humemai/humemdb main after PR #435, the harness bench/graph-scale), by pin.sh on the laptop
+(cores 0-3 under a 6 GB cap, nice 10, Rust 1.100.1 from rust-toolchain.toml), ahead of the run, not during it.
+Fixtures: not in this repository (3.5 GB). make_fixtures.sh builds them with the pinned binary; they are deterministic (a rebuild of c2-100000 was
+compared byte for byte), fixtures.sha256 lists them, run_ab.sh checks every one before a run. Masters are read-only; every repetition runs on a copy.
+Needed at run time: the checkout G_TREE (report.py is read from it; run_ab.sh checks it is clean at the pinned commit), G_DATA, G_WORK (about 1.5 GB free).

@@ -24,6 +24,7 @@ repos:
         exclude: '^docs/research/'
       - id: check-added-large-files
         exclude: '^docs/research/'
+        args: [--enforce-all]
       - id: detect-private-key
         exclude: '^docs/research/'
   - repo: https://github.com/astral-sh/ruff-pre-commit

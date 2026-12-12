@@ -48,6 +48,8 @@ jobs:
           uvx pyflakes==3.4.0 report.py references.py
           python3 -c "compile(open('references.py').read(), 'references.py', 'exec')"
           python3 -c "compile(open('report.py').read(), 'report.py', 'exec')"
+          uvx pyflakes==3.4.0 test_report.py
+          uv run --no-project --with pytest==9.2.0 python -m pytest -q test_report.py
       - name: Smoke
         run: bench/graph-scale/smoke.sh "$RUNNER_TEMP/graph-scale"
       - name: References, LadybugDB and DuckDB with DuckPGQ (pinned), on the smallest fixture

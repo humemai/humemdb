@@ -877,3 +877,28 @@ fn vector_dimension_count_is_the_size_of_the_vector_that_was_read() {
         .to_values();
     assert_eq!(n[0][0], Value::from(3));
 }
+
+#[test]
+fn vector_constructor_of_a_null_parameter_is_null() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 't', embedding: vector($v, 3, FLOAT32)})",
+        &[("v", Value::Null)],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:doc {id: 2, title: 't', embedding: vector($v, 3, FLOAT32)})",
+        &[("v", list(&[1.0, 2.0, 3.0]))],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (d:doc {id: 2}) SET d.embedding = vector($v, 3, FLOAT32)",
+        &[("v", Value::Null)],
+    )
+    .unwrap();
+    let rows = db
+        .query("SELECT count(*) FROM doc WHERE embedding IS NULL", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(rows[0][0], Value::from(2));
+}

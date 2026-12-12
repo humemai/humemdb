@@ -76,3 +76,11 @@ tasks.TASKS["_d"] = {"text": "", "nodes": {"P": {"props": {"id": "int", "at": "d
 assert score_ladybug("_d", ["CREATE NODE TABLE P(id INT64, at TIMESTAMP, w INT64, PRIMARY KEY (id))", "CREATE REL TABLE R(FROM P TO P)"])[1] == 2 / 3
 assert score_ladybug("_d", ["CREATE NODE TABLE P(id INT64, at INT64, w DOUBLE, PRIMARY KEY (id))", "CREATE REL TABLE R(FROM P TO P)"])[1] == 1.0
 print("typed ok")
+
+# equivalent spellings are not a conflict; an integer of any size is a date epoch
+db, o = run("CREATE NODE TABLE P(id INTEGER, PRIMARY KEY (id))", "CREATE CONSTRAINT FOR (n:P) REQUIRE n.id IS :: INTEGER")
+assert o[1][0] is True
+db, o = run(NODE, "CREATE REL TABLE R(FROM P TO P, w BOOLEAN)", "CREATE CONSTRAINT FOR ()-[r:R]-() REQUIRE r.w IS :: BOOLEAN")
+assert o[2][0] is True
+assert score_ladybug("_d", ["CREATE NODE TABLE P(id INT64, at INT16, w DOUBLE, PRIMARY KEY (id))", "CREATE REL TABLE R(FROM P TO P)"])[1] == 1.0
+print("spellings ok")

@@ -43,7 +43,8 @@ class DB:
         return f"CREATE REL TABLE {T}({', '.join(parts)});"
     def conflict(self, L, tbl, p, ty, s1):
         old = tbl["cols"].get(p)
-        if old and old != ty:
+        same = {"INTEGER": "INT64", "INT": "INT64", "FLOAT": "DOUBLE", "BOOLEAN": "BOOL"}
+        if old and same.get(old, old) != same.get(ty, ty):
             return f"Refused: `{s1}`. The property `{p}` of `{L}` is already typed {old}, and nothing was changed. The type of a declared property does not change by a constraint."
     def key_groups(self, L):
         n = self.nodes[L]

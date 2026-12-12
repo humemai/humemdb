@@ -12,7 +12,8 @@ import json, re, pathlib, collections
 from tasks import TASKS, PROP_ALIASES
 HERE = pathlib.Path(__file__).parent
 FAMILY = {"int": {"INTEGER", "INT", "INT64", "INT32", "INT16", "INT8", "SERIAL"}, "str": {"STRING"}, "float": {"FLOAT", "FLOAT64", "DOUBLE"},
-          "bool": {"BOOL", "BOOLEAN"}, "date": {"DATE", "DATETIME", "TIMESTAMP", "LOCAL DATETIME", "ZONED DATETIME", "INTEGER", "INT", "INT64", "INT32"}}
+          "bool": {"BOOL", "BOOLEAN"}}
+FAMILY["date"] = {"DATE", "DATETIME", "TIMESTAMP", "LOCAL DATETIME", "ZONED DATETIME"} | FAMILY["int"]
 def has(cols, p, fam=None):
     """cols: property name -> declared type. With fam (the task's type family) the declared type must belong to it."""
     for n in (p, *PROP_ALIASES.get(p, ())):

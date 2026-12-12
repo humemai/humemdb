@@ -774,3 +774,106 @@ fn a_list_parameter_that_is_not_a_vector_is_refused_as_its_json_text_is() {
         assert!(a.len() > 20, "{v:?} was not refused: {a}");
     }
 }
+
+fn err(db: &Database, q: &str, v: Value) -> String {
+    db.cypher(q, &[("v", v)]).unwrap_err().to_string()
+}
+
+#[test]
+fn vector_constructor_takes_a_list_or_a_float32_buffer_and_stores_the_blob() {
+    let db = db();
+    for (id, v) in [
+        (1, list(&[1.0, 0.0, 0.0])),
+        (2, floats(&[0.0, 1.0, 0.0])),
+        (3, list(&[0.0, 0.0, 1.0])),
+    ] {
+        db.cypher(
+            &format!("CREATE (:doc {{id: {id}, title: 't', embedding: vector($v, 3, FLOAT32)}})"),
+            &[("v", v)],
+        )
+        .unwrap();
+    }
+    // a lower-case coordinate type, a literal list, and a SET
+    db.cypher(
+        "CREATE (:doc {id: 4, title: 't', embedding: vector([0.5, 0.5, 0.0], 3, float32)})",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (d:doc {id: 3}) SET d.embedding = vector($v, 3, FLOAT32)",
+        &[("v", list(&[0.0, 0.5, 1.0]))],
+    )
+    .unwrap();
+    let kinds = db
+        .query(
+            "SELECT typeof(embedding), length(embedding) FROM doc ORDER BY id",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert!(
+        kinds
+            .iter()
+            .all(|k| k == &vec![Value::from("blob"), Value::from(12)])
+    );
+    assert_eq!(
+        ids(&db, &[1.0, 0.0, 0.0]),
+        vec![Value::from(1), Value::from(4), Value::from(2)]
+    );
+}
+
+#[test]
+fn vector_constructor_refuses_a_wrong_dimension_and_other_coordinates_with_the_fix() {
+    let db = db();
+    let create = |dim: &str, coord: &str| {
+        format!("CREATE (:doc {{id: 1, title: 't', embedding: vector($v, {dim}, {coord})}})")
+    };
+    // the dimension of the call and of the list differ
+    let e = err(&db, &create("3", "FLOAT32"), list(&[1.0, 2.0]));
+    assert!(
+        e.contains("declares 3") && e.contains("pass a list of 3 numbers"),
+        "{e}"
+    );
+    // the call and the index differ
+    let e = err(&db, &create("2", "FLOAT32"), list(&[1.0, 2.0]));
+    assert!(e.contains("3"), "{e}");
+    // a buffer of the wrong length
+    let e = err(&db, &create("3", "FLOAT32"), floats(&[1.0, 2.0]));
+    assert!(e.contains("12 bytes"), "{e}");
+    for coord in ["FLOAT", "INTEGER", "FLOAT64", "INTEGER8"] {
+        let e = err(&db, &create("3", coord), list(&[1.0, 2.0, 3.0]));
+        assert!(e.contains("FLOAT32"), "{coord}: {e}");
+    }
+    // a dimension that is not a literal
+    let e = db
+        .cypher(
+            "CREATE (:doc {id: 1, title: 't', embedding: vector($v, $n, FLOAT32)})",
+            &[("v", list(&[1.0, 2.0, 3.0])), ("n", Value::from(3))],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("integer literal"), "{e}");
+    let count = db
+        .query("SELECT count(*) FROM doc", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(count[0][0], Value::from(0));
+}
+
+#[test]
+fn vector_dimension_count_is_the_size_of_the_vector_that_was_read() {
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 't', embedding: vector($v, 3, FLOAT32)})",
+        &[("v", list(&[1.0, 2.0, 3.0]))],
+    )
+    .unwrap();
+    let n = db
+        .cypher(
+            "MATCH (d:doc {id: 1}) RETURN vector_dimension_count(d.embedding) AS n",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(n[0][0], Value::from(3));
+}

@@ -388,6 +388,8 @@ pub enum Func {
     Abs,
     VectorCosine,
     VectorEuclidean,
+    /// `vector(value, dimension, FLOAT32)`: the float32 blob that a vector property holds (#488).
+    Vector,
     /// The date of a date, datetime, or local datetime: the first ten characters of its text.
     DateOf,
     /// `duration.inDays(a, b).days` of two dates: the whole days from `a` to `b`.
@@ -682,6 +684,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
             Func::Floor | Func::Round | Func::VectorCosine | Func::VectorEuclidean => Type::Float,
+            Func::Vector => Type::Bytes,
             Func::DateOf => Type::Date,
             Func::DaysBetween => Type::Integer,
             Func::Substring | Func::Replace => Type::String,
@@ -3631,6 +3634,64 @@ impl Resolver<'_> {
                 Func::VectorEuclidean
             };
             return Ok(Expr::Call(f, args));
+        }
+        if lower == "vector" && !distinct {
+            self.arity(name, args, 3, span)?;
+            let coordinate = match &args[2].kind {
+                // decypher reads the type name of `vector(.., .., FLOAT32)` as a string
+                ast::ExprKind::Variable(v) | ast::ExprKind::String(v) => {
+                    Some(v.to_ascii_uppercase())
+                }
+                _ => None,
+            };
+            if coordinate.as_deref() != Some("FLOAT32") {
+                return Err(self.refuse(
+                    "read.functions.vector_constructor",
+                    args[2].span,
+                    "write the coordinate type as FLOAT32, the only one built: a vector is stored as 32-bit floats, as in vector($v, 1536, FLOAT32)",
+                ));
+            }
+            let Expr::Int(dimension) = self.expr(&args[1], false)? else {
+                return Err(self.refuse(
+                    "read.functions.vector_constructor",
+                    args[1].span,
+                    "write the dimension as an integer literal, as in vector($v, 1536, FLOAT32)",
+                ));
+            };
+            if dimension < 1 {
+                return Err(self.refuse(
+                    "read.functions.vector_constructor",
+                    args[1].span,
+                    "write a dimension of 1 or more, as in vector($v, 1536, FLOAT32)",
+                ));
+            }
+            let value = self.expr(&args[0], false)?;
+            let t = type_of(self.m, &self.vars, &value);
+            if !matches!(
+                t,
+                Type::List(_) | Type::Json | Type::Bytes | Type::Null | Type::Any
+            ) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Type mismatch: vector() takes a list of numbers or a float32 buffer, not a {t:?}"),
+                    span,
+                ));
+            }
+            return Ok(Expr::Call(Func::Vector, vec![value, Expr::Int(dimension)]));
+        }
+        if lower == "vector_dimension_count" && !distinct {
+            self.arity(name, args, 1, span)?;
+            // a vector reads as a list of numbers, so its dimension is its size
+            let value = self.expr(&args[0], false)?;
+            let t = type_of(self.m, &self.vars, &value);
+            if !matches!(t, Type::List(_) | Type::Json | Type::Null | Type::Any) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Type mismatch: vector_dimension_count() takes a vector, not a {t:?}"),
+                    span,
+                ));
+            }
+            return Ok(Expr::Call(Func::Size, vec![value]));
         }
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));

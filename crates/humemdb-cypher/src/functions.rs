@@ -452,7 +452,7 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
     })?;
     if let Some(d) = d.filter(|d| *d != x.len() as i64) {
         return Err(refuse(format!(
-            "the vector has {} elements and its index declares {d}",
+            "the vector has {} elements and its index declares {d} (or vector(.., {d}, FLOAT32) does): pass a list of {d} numbers",
             x.len()
         )));
     }

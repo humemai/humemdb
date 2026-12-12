@@ -1,6 +1,8 @@
 //! Sizing of `db.index.vector.queryRelationships` (k = 10, no WHERE, no orphans) on an edge table
-//! of N rows, dimension 128. Run: `HUMEMDB_EST_ROWS=10000 cargo test --release -p humemdb --test
-//! edge_search_timing -- --ignored --nocapture`. HUMEMDB_EST_UPTO sets `search_scan_up_to`.
+//! of N rows, dimension 128. Run each test alone (a name filter, and `--test-threads=1`, so the two
+//! setups and timed loops never overlap):
+//! `HUMEMDB_EST_ROWS=10000 cargo test --release -p humemdb --test edge_search_timing -- --ignored
+//! --nocapture --test-threads=1 query_relationships_k10`. HUMEMDB_EST_UPTO sets `search_scan_up_to`.
 use humemdb::{Database, Options, Value};
 use std::time::Instant;
 
@@ -113,7 +115,10 @@ fn query_relationships_k10() {
 /// Cost of the endpoint check when the referenced key column of the vertex table has no index.
 /// HUMEMDB_EST_VERTICES sets the vertex count (default 100000), HUMEMDB_EST_ROWS the edge count
 /// (default 10000), HUMEMDB_EST_KEY_INDEX=1 puts a unique index on the key column,
-/// HUMEMDB_EST_DIR sets the folder of the database file (default: the temp dir).
+/// HUMEMDB_EST_DIR sets the folder of the database file (default: the temp dir). The endpoint keys
+/// of the edges are drawn across the whole vertex range, so an unindexed lookup scans as far as the
+/// vertex count says. Run it alone: `... --ignored --nocapture --test-threads=1
+/// query_relationships_key_index`.
 #[test]
 #[ignore = "sizing, not a check"]
 fn query_relationships_key_index() {
@@ -139,12 +144,24 @@ fn query_relationships_key_index() {
     }
     db.transaction(|tx| {
         for i in 0..v {
-            tx.execute("INSERT INTO entity VALUES (?1, ?1 + 1000000)", &[(i as i64 + 1).into()])?;
+            tx.execute(
+                "INSERT INTO entity VALUES (?1, ?1 + 1000000)",
+                &[(i as i64 + 1).into()],
+            )?;
         }
         for i in 0..n {
             tx.execute(
-                "INSERT INTO fact VALUES (?1, 1000001 + ?1 % ?2, 1000001 + (?1 * 7) % ?2, vec1_from_json(?3))",
-                &[(i as i64 + 1).into(), (v as i64).into(), json(&rng.vec()).into()],
+                "INSERT INTO fact VALUES (?1, 1000001 + ?2, 1000001 + ?3, vec1_from_json(?4))",
+                &[
+                    (i as i64 + 1).into(),
+                    (((rng.next() + 0.5) * v as f64) as i64)
+                        .min(v as i64 - 1)
+                        .into(),
+                    (((rng.next() + 0.5) * v as f64) as i64)
+                        .min(v as i64 - 1)
+                        .into(),
+                    json(&rng.vec()).into(),
+                ],
             )?;
         }
         Ok(())

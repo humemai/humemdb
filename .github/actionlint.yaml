@@ -1,0 +1,4 @@
+# ubuntu-26.04 (GA, what ubuntu-latest points to) is not in actionlint 1.7.12, the latest release; declare it so the runner label check accepts it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

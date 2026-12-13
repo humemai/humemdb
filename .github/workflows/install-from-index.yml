@@ -49,9 +49,9 @@ jobs:
       max-parallel: 6
       matrix:
         include:
-          - {name: manylinux-x86_64, os: ubuntu-24.04, alpine: false}
+          - {name: manylinux-x86_64, os: ubuntu-26.04, alpine: false}
           - {name: manylinux-aarch64, os: ubuntu-24.04-arm, alpine: false}
-          - {name: musllinux-x86_64, os: ubuntu-24.04, alpine: true}
+          - {name: musllinux-x86_64, os: ubuntu-26.04, alpine: true}
           - {name: macos-arm64, os: macos-15, alpine: false}
           - {name: macos-x86_64, os: macos-15-intel, alpine: false}
           - {name: windows-x86_64, os: windows-2025, alpine: false}

@@ -272,9 +272,16 @@ Table:
 `embedding` is a vector of {DIM} 32-bit floats, stored as a BLOB (vec1_from_json('[...]') makes one). `created` holds an ISO date such as '2026-03-14'. The table has {N_ROWS} rows. owner is one of ada, bob, cy, di; kind is one of fact, event, preference."""
 
 FORM_SENTENCE = {
-    "A": "Write the statement in the pgvector form: the `<=>`, `<->` family of operators, and pgvector's index syntax.",
-    "B": "Write the statement in this form: a distance function in ORDER BY, `ORDER BY vector_distance(embedding, vector, metric) LIMIT k`, and a `CREATE VECTOR INDEX` statement for the index.",
-    "C": "Write the statement in vec1's form: a table-valued function named after the index that returns the k nearest rows, joined to the table, and, for the index, vec1's own setup.",
+    "search": {
+        "A": "Write the statement in the pgvector form: the `<=>`, `<->` family of operators.",
+        "B": "Write the statement in this form: a distance function in ORDER BY, `ORDER BY vector_distance(embedding, vector, metric) LIMIT k`.",
+        "C": "Write the statement in vec1's form: a table-valued function named after the index that returns the k nearest rows, joined to the table.",
+    },
+    "index": {
+        "A": "Write the statement in the pgvector form: pgvector's index syntax.",
+        "B": "Write the statement in this form: a `CREATE VECTOR INDEX` statement.",
+        "C": "Write the statement in vec1's form: vec1's own setup of the index.",
+    },
 }
 
 DOC_TEXT = {
@@ -306,7 +313,7 @@ def search_prompt(form, docs, task):
     parts = [
         "You write database statements for one task.",
         SCHEMA_A if form == "A" else SCHEMA_SQLITE,
-        FORM_SENTENCE[form],
+        FORM_SENTENCE["search"][form],
     ]
     if docs == "docs":
         parts.append(DOC_TEXT[form])
@@ -330,7 +337,7 @@ def index_prompt(form, docs, task):
     parts = [
         "You write database statements for one task.",
         SCHEMA_A if form == "A" else SCHEMA_SQLITE,
-        FORM_SENTENCE[form],
+        FORM_SENTENCE["index"][form],
     ]
     if docs == "docs":
         parts.append(DOC_TEXT[form])

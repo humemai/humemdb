@@ -193,6 +193,10 @@ def score_search(form, task, stmts, pg):
     elif form == "B":
         db = sqlite_b()
         for s in stmts:
+            # the index of the task exists: an idempotent CREATE VECTOR INDEX of it is a no-op, as in the other forms
+            m = B_INDEX.match(s["text"])
+            if m and m.group("ine") and m.group("name") == "memory_embedding" and m.group("metric").lower() == "cosine":
+                continue
             cur = db.execute(s["text"], params)
             rows = cur.fetchall() if cur.description else rows
     else:

@@ -915,7 +915,7 @@ fn a_vector_column_is_typed_and_still_reads_as_a_list() {
     // a property, a variable that holds it, and a null one: typed, and the values are lists
     let rows = db
         .cypher(
-            "MATCH (d:doc) WITH d.embedding AS w, d.id AS id RETURN w, id, d.title AS title",
+            "MATCH (d:doc) WITH d.embedding AS w, d.id AS id, d.title AS title RETURN w, id, title",
             &[],
         )
         .unwrap();

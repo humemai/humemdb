@@ -346,11 +346,15 @@ fn a_fit_taken_in_a_rolled_back_transaction_is_not_kept_for_the_restored_state()
     // the large index is dropped in a transaction, a small one is searched (the fit records the
     // small set), and the transaction is rolled back, which restores the large index
     let rolled: humemdb::Result<()> = db.transaction(|tx| {
-        tx.execute_batch("DROP TABLE humemdb_vec_ve_idx")?;
-        tx.cypher(&search("sm"), &[("v", q.clone())])?;
+        // a failure here fails the test, so only the deliberate error below rolls back
+        tx.execute_batch("DROP TABLE humemdb_vec_ve_idx").unwrap();
+        tx.cypher(&search("sm"), &[("v", q.clone())]).unwrap();
         Err(humemdb::Error::Misuse("roll back".into()))
     });
-    assert!(rolled.is_err());
+    assert!(
+        matches!(&rolled, Err(humemdb::Error::Misuse(m)) if m == "roll back"),
+        "{rolled:?}"
+    );
     // an unrelated drop brings the schema version back to the recorded one
     db.transaction(|tx| {
         tx.execute_batch("DROP TABLE e")?;

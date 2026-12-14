@@ -64,10 +64,10 @@ The concurrency lines are throughput of threads in one Python process (the sqlit
 
 | finding | measured | issue |
 |---|---|---|
-| A Cypher write costs 5 to 50 times the same write in SQL: CREATE 41 µs against 9 µs, MATCH+SET 90 µs against 12 µs, MERGE 126 µs against 10 µs, DELETE 368 µs against 8 µs; `UNWIND` of 10k rows 137 ms against 7.5 ms. A DELETE compiles to 16 SQL steps, a SET to 10 | table above | ISSUES |
-| A Cypher write pays for every table in the file: SET takes 330 µs with 100 other tables and 3 ms with 1,000, CREATE 9.6 ms with 1,000 | table above, `schema_scan.py` | ISSUES |
-| Vector search over a table larger than the 32 MiB page cache is 2.1 times slower than with the cache raised, and 11.6 times slower than a NumPy matrix product (12.2 ms) | `results/audit-20261215/vector_cache.txt` | ISSUES |
-| `executemany` of 100k rows takes 1.4 to 1.7 times the sqlite3 time | table above | ISSUES |
+| A Cypher write costs 5 to 50 times the same write in SQL: CREATE 41 µs against 9 µs, MATCH+SET 90 µs against 12 µs, MERGE 126 µs against 10 µs, DELETE 368 µs against 8 µs; `UNWIND` of 10k rows 137 ms against 7.5 ms. A DELETE compiles to 16 SQL steps, a SET to 10 | table above | #575 |
+| A Cypher write pays for every table in the file: SET takes 330 µs with 100 other tables and 3 ms with 1,000, CREATE 9.6 ms with 1,000 | table above, `schema_scan.py` | #577 |
+| Vector search over a table larger than the 32 MiB page cache is 2.1 times slower than with the cache raised, and 11.6 times slower than a NumPy matrix product (12.2 ms) | `results/audit-20261215/vector_cache.txt` | #578 |
+| `executemany` of 100k rows takes 1.4 to 1.7 times the sqlite3 time | table above | #579 |
 
 Not issues: compile of a new Cypher text takes 113 µs (rule R1 of #96 allows 1 ms); a `MERGE` or `SET` on a text key does not grow with the table (22 times at 1k rows, 13 times at 100k rows); reopening a file costs 0.3 ms more than sqlite3's (about 0.7 ms in all); two-hop traversal is 1.7 times the hand-written SQL at 32 µs (#115 and #96 carry the plan differences).
 

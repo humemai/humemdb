@@ -17,6 +17,11 @@ humemdb-cypher = { path = "../humemdb-cypher" }
 rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype", "column_metadata", "functions", "hooks"] }
 serde = "1.0.229"
 serde_json = "1.0.157"
+# Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes
+# measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the
+# default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does
+# not allow) to fetch a prebuilt library, and an embedded copy needs no network.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"], optional = true }
 
 # The target condition under which rusqlite uses libsqlite3-sys (wasm32-unknown-unknown uses
 # sqlite-wasm-rs instead). A direct dependency, so that build.rs gets the bundled header
@@ -27,6 +32,10 @@ serde_json = "1.0.157"
 libsqlite3-sys = "=0.40.0"
 
 [features]
+# The analytical copy (#22): a DuckDB file next to the SQLite file, fed by a change log that triggers
+# keep, and `Database::analytical`. Off by default: `bundled` compiles DuckDB, which adds minutes to a
+# build and about 52 MiB to the binary (docs/research/duckdb-integration.md, #22).
+analytics = ["dep:duckdb"]
 # Named points inside the crate where a test makes the process abort or a call fail (#158,
 # src/failpoints.rs). Off by default: the library that is published has none of it.
 failpoints = []
@@ -34,6 +43,11 @@ failpoints = []
 [build-dependencies]
 # Compiles vec1/vec1.c, as libsqlite3-sys compiles the amalgamation.
 cc = "1.12.0"
+
+# A smoke of the analytical copy against DuckDB alone (#22), run in CI; needs the feature.
+[[example]]
+name = "analytics_smoke"
+required-features = ["analytics"]
 
 [dev-dependencies]
 humemdb-conformance = { path = "../humemdb-conformance" }

@@ -1,0 +1,52 @@
+name: analytics
+
+# The analytical copy of #22 (`humemdb` with the cargo feature `analytics`): the DuckDB sidecar file, its
+# change log, and `analytical_internal`. The feature compiles DuckDB in (minutes), so it has a job of its
+# own and the other jobs of ci.yml build without it. This job lints the feature, runs the correctness
+# tests (random writes against SQLite, rebuild, crash, failed catch-up), and the smoke that prints how
+# the entry point compares with DuckDB alone. The smoke is a dev build on a shared runner: it checks the path, it is not a figure.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/analytics.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/analytics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: analytics-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  analytics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: Lint with the feature
+        run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
+      - name: Tests
+        run: |
+          cargo test -p humemdb --features analytics --locked --test analytics
+      - name: Smoke, the entry point against DuckDB alone
+        run: |
+          cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt
+          { echo '```text'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

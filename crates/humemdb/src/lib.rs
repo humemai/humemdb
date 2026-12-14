@@ -50,6 +50,8 @@
 //! # Ok::<(), humemdb::Error>(())
 //! ```
 
+#[cfg(feature = "analytics")]
+mod analytics;
 mod cache;
 mod catalog;
 mod error;
@@ -319,6 +321,9 @@ struct Shared {
     blocks: AtomicU64,
     /// The writer's `foreign_keys` setting, which every connection takes before it runs (#176).
     foreign_keys: AtomicBool,
+    /// The analytical copy this process has open (#22).
+    #[cfg(feature = "analytics")]
+    analytics: analytics::State,
     /// A database in memory lives while a connection to it is open: this one.
     _keep: Option<Mutex<rusqlite::Connection>>,
 }
@@ -517,6 +522,8 @@ impl Database {
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
                 foreign_keys: AtomicBool::new(true),
+                #[cfg(feature = "analytics")]
+                analytics: analytics::State::default(),
                 _keep: keep.map(Mutex::new),
             }),
         }
@@ -682,6 +689,17 @@ impl Database {
         tx.conn().begin()?;
         *lock(&self.shared.holder) = Some(hold);
         Ok(tx)
+    }
+
+    /// The analytical copy's entry point (#22, feature `analytics`), for the tests and the smoke
+    /// of the crate only: not part of the API. It runs one DuckDB query, in DuckDB's dialect, over
+    /// the copy after bringing it up to date with every committed transaction. Users do not call
+    /// it: they write SQLite's dialect, and a later slice routes a query to the copy after
+    /// translating it so that it keeps SQLite's meaning (#11, #49).
+    #[cfg(feature = "analytics")]
+    #[doc(hidden)]
+    pub fn analytical_internal(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.analytical(sql, params)
     }
 
     /// The counts of the program cache, shared by every clone of the handle.

@@ -1,0 +1,32 @@
+cypher_match_point                    100000 hdb 0.000004  base 0.000004  x0.94  Cypher MATCH by key, single(); baseline hand SQL on sqlite3
+cypher_match_all_data                 100000 hdb 0.057937  base 0.062453  x0.93  MATCH ... RETURN 4 properties, .data() (list of dicts) vs fetchall
+cypher_return_nodes                   100000 hdb 0.110564  base 0.058046  x1.90  RETURN m (whole nodes as dicts) vs fetchall
+cypher_create_node_autocommit           1000 hdb 0.000039  base 0.000008  x5.12  Cypher CREATE of one node per commit vs INSERT
+cypher_merge_existing_autocommit        1000 hdb 0.000116  base 0.000009  x12.53  MERGE of an existing node + SET vs upsert
+cypher_traverse_1hop                    1000 hdb 0.000005  base 0.000005  x0.91  one hop from one node, all neighbours
+cypher_traverse_2hop_count              1000 hdb 0.000028  base 0.000011  x2.61  friends of friends, count distinct
+cypher_traverse_var_1_3                 1000 hdb 0.000146  base 0.000119  x1.23  variable length 1..3 vs recursive CTE
+cypher_traverse_1hop                  100000 hdb 0.000005  base 0.000008  x0.67  one hop from one node, all neighbours
+cypher_traverse_2hop_count            100000 hdb 0.000032  base 0.000018  x1.76  friends of friends, count distinct
+cypher_traverse_var_1_3               100000 hdb 0.000165  base 0.000166  x0.99  variable length 1..3 vs recursive CTE
+cypher_create_node_in_txn               1000 hdb 0.000025  base 0.000001  x20.82  Cypher CREATE of one node, 1000 inside one transaction (no commit per call) vs INSERT
+cypher_match_set_autocommit           100000 hdb 0.000086  base 0.000009  x9.45  MATCH by key + SET one property per commit vs UPDATE
+cypher_delete_node_autocommit         100000 hdb 0.000366  base 0.000007  x50.49  MATCH by key + DELETE per commit vs DELETE
+cypher_novel_text_each_call           100000 hdb 0.000112  base 0.000008  x13.51  a new query text every call (literal inlined): compile + run vs prepare + run
+cypher_unwind_create_10k               10000 hdb 0.133601  base 0.006525  x20.47  UNWIND $rows CREATE (10k nodes, one statement) vs executemany; list-of-dicts build included
+cypher_merge_text_key                   1000 hdb 0.000122  base 0.000009  x14.31  MERGE of an existing node with a TEXT primary key vs upsert, table of N rows
+cypher_set_text_key                     1000 hdb 0.000079  base 0.000004  x19.29  MATCH + SET with a TEXT primary key vs UPDATE, table of N rows
+cypher_merge_text_key                 100000 hdb 0.000129  base 0.000011  x11.88  MERGE of an existing node with a TEXT primary key vs upsert, table of N rows
+cypher_set_text_key                   100000 hdb 0.000088  base 0.000007  x12.36  MATCH + SET with a TEXT primary key vs UPDATE, table of N rows
+cypher_set_schema_tables                  10 hdb 0.000113  base 0.000008  x13.99  MATCH + SET on one table while the file has N other tables (each with a foreign key to it)
+cypher_create_schema_tables               10 hdb 0.000046  base 0.000008  x5.98  CREATE of one node per commit while the file has N other tables
+cypher_set_schema_tables                 100 hdb 0.000307  base 0.000008  x37.27  MATCH + SET on one table while the file has N other tables (each with a foreign key to it)
+cypher_create_schema_tables              100 hdb 0.000094  base 0.000008  x11.97  CREATE of one node per commit while the file has N other tables
+cypher_set_schema_tables                1000 hdb 0.002929  base 0.000007  x391.03  MATCH + SET on one table while the file has N other tables (each with a foreign key to it)
+cypher_create_schema_tables             1000 hdb 0.009457  base 0.000007  x1323.05  CREATE of one node per commit while the file has N other tables
+fts_build_index                         1000 hdb 0.007082  base 0.005945  x1.19  create the full-text index on N filled rows (40 words each)
+fts_query_top10                         1000 hdb 0.000046  base 0.000047  x0.97  top 10 for one word; baseline FTS5 MATCH ... ORDER BY rank LIMIT 10
+fts_insert_autocommit_indexed           1000 hdb 0.000076  base 0.000063  x1.21  INSERT of one 40-word row per commit with the index kept
+fts_build_index                       100000 hdb 0.545694  base 0.565642  x0.96  create the full-text index on N filled rows (40 words each)
+fts_query_top10                       100000 hdb 0.001699  base 0.002255  x0.75  top 10 for one word; baseline FTS5 MATCH ... ORDER BY rank LIMIT 10
+fts_insert_autocommit_indexed         100000 hdb 0.000079  base 0.000064  x1.24  INSERT of one 40-word row per commit with the index kept

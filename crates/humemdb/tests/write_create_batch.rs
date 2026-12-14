@@ -117,6 +117,64 @@ fn a_table_that_skips_a_row_is_refused() {
     assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
 }
 
+/// Rows of `{id, a}`: with the key written from the held row, the statement takes the batched
+/// insert, so the two failure cases above are checked on that path too.
+fn keyed(values: &[(i64, i64)]) -> Value {
+    Value::List(
+        values
+            .iter()
+            .map(|(id, a)| {
+                Value::Map(
+                    [("id", *id), ("a", *a)]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_owned(), Value::from(v)))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_failing_row_in_a_batched_insert_stops_the_statement_and_nothing_is_written() {
+    let db = db();
+    let given = keyed(&[(1, 1), (2, 2), (3, 2), (4, 3)]);
+    match db.cypher(
+        "UNWIND $a AS x CREATE (:u {id: x.id, a: x.a})",
+        &[("a", given)],
+    ) {
+        Err(Error::Statement { code, message }) => {
+            assert!(code.ends_with("ConstraintValidationFailed"), "{code}");
+            assert!(message.contains("CREATE"), "{message}");
+        }
+        other => panic!("expected a constraint error, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM u", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
+#[test]
+fn a_table_that_skips_a_row_in_a_batched_insert_is_refused() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TRIGGER skip BEFORE INSERT ON n WHEN new.a = 2 BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    match db.cypher(
+        "UNWIND $a AS x CREATE (:n {id: x.id, a: x.a})",
+        &[("a", given)],
+    ) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node");
+            assert!(fix.contains("did not keep the row"), "{fix}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
 #[test]
 fn more_rows_than_one_statement_keeps_come_back_in_order() {
     let db = db();

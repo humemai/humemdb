@@ -103,8 +103,8 @@ struct InsertSql {
     present: String,
     /// The insert where every column has a value, and whether it names the rows.
     whole: (String, bool),
-    /// [`Insert::keep`].
-    keep: String,
+    /// [`Insert::keep_written`] where every column has a value.
+    whole_keep: Option<String>,
 }
 
 /// The properties of a new row that the mapping does not list: one JSON object, one key each.
@@ -560,32 +560,33 @@ fn insert_rows<H: Host>(
             own = node.insert(present, true);
             (&own.0, own.1)
         };
-        if !named {
-            // `DEFAULT VALUES` inserts one row at a time
+        let own_keep;
+        let keep = if all {
+            sql.whole_keep.as_ref()
+        } else {
+            own_keep = node.keep_written(present);
+            own_keep.as_ref()
+        };
+        let Some(keep) = keep.filter(|_| named) else {
+            // Row by row where the keys cannot be told apart by what the statement wrote: a
+            // key that the table makes (a generated one) belongs to the held row only by the
+            // order of the insert, and `RETURNING` does not promise an order. `DEFAULT VALUES`
+            // inserts one row at a time.
             for row in lo..=hi {
-                let inserted = host
-                    .rows(&node.insert(present, false).0, &[])
-                    .map_err(failed)?;
-                let changed = host.changes();
-                let key = node.inserted::<H>(&inserted, changed, 1)?.flatten();
-                let mut binds = vec![H::integer(row)];
-                binds.extend(key.cloned());
-                host.rows(&sql.keep, &binds).map_err(Stopped::Failed)?;
-                node.count(present, done);
+                insert_row(host, node, &[H::integer(row)], done)?;
             }
             first = end;
             continue;
-        }
+        };
         let inserted = host
             .rows(insert, &[H::integer(lo), H::integer(hi)])
             .map_err(failed)?;
         let changed = host.changes();
-        let keys = node.inserted::<H>(&inserted, changed, rows)?;
-        for (row, key) in (lo..=hi).zip(keys) {
-            let mut binds = vec![H::integer(row)];
-            binds.extend(key.iter().cloned());
-            host.rows(&sql.keep, &binds).map_err(Stopped::Failed)?;
-        }
+        let _ = node.inserted::<H>(&inserted, changed, rows)?;
+        // every key column was written from the held row, so the new row's key is that value
+        // (the read-back check refuses a row that holds anything else): no association by order
+        host.rows(keep, &[H::integer(lo), H::integer(hi)])
+            .map_err(Stopped::Failed)?;
         for _ in 0..rows {
             node.count(present, done);
         }
@@ -599,7 +600,30 @@ impl Insert {
         self.sql.get_or_init(|| InsertSql {
             present: self.present_all(),
             whole: self.insert(&vec![true; self.columns.len()], true),
-            keep: self.keep(),
+            whole_keep: self.keep_written(&vec![true; self.columns.len()]),
+        })
+    }
+
+    /// For the held rows `?1` to `?2`: keeps the key of the new rows as the values that were
+    /// written for the key columns; `None` where some key column is not written from the held
+    /// row (it is generated), when the key is not known before the insert.
+    fn keep_written(&self, present: &[bool]) -> Option<String> {
+        let set: Option<Vec<String>> = self
+            .key
+            .iter()
+            .map(|(column, held)| {
+                self.columns
+                    .iter()
+                    .zip(present)
+                    .find(|(w, p)| **p && w.column == *column)
+                    .map(|(w, _)| format!("{} = {}", quote(held), quote(&w.held)))
+            })
+            .collect();
+        set.map(|set| {
+            format!(
+                "UPDATE {HELD_SQL} SET {} WHERE rowid BETWEEN ?1 AND ?2",
+                set.join(", ")
+            )
         })
     }
 

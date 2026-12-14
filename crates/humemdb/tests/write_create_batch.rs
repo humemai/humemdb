@@ -136,3 +136,48 @@ fn more_rows_than_one_statement_keeps_come_back_in_order() {
         );
     }
 }
+
+#[test]
+fn keys_that_the_statement_writes_stay_with_their_own_rows() {
+    let db = db();
+    // ids out of order, with a value that tells each row: a key given to the wrong held row
+    // would come back beside the wrong property
+    let ids = [907_i64, 3, 55_000, 12, 8, 1_000_001, 400];
+    let given = Value::List(
+        ids.iter()
+            .map(|id| {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("id".to_owned(), Value::from(*id));
+                m.insert("s".to_owned(), Value::from(format!("row{id}")));
+                Value::Map(m)
+            })
+            .collect(),
+    );
+    let out = db
+        .cypher(
+            "UNWIND $rows AS r CREATE (m:n {id: r.id, s: r.s}) RETURN m.id AS id, m.s AS s",
+            &[("rows", given)],
+        )
+        .unwrap();
+    let rows = out.to_values();
+    assert_eq!(rows.len(), ids.len());
+    for (r, id) in rows.iter().zip(ids) {
+        assert_eq!(r, &vec![Value::from(id), Value::from(format!("row{id}"))]);
+    }
+}
+
+#[test]
+fn generated_keys_stay_with_their_own_rows() {
+    let db = db();
+    let given = Value::List((0..50).map(|i| Value::from(format!("v{i}"))).collect());
+    let out = db
+        .cypher(
+            "UNWIND $v AS x CREATE (m:n {s: x}) RETURN m.id AS id, m.s AS s",
+            &[("v", given)],
+        )
+        .unwrap();
+    for (i, r) in out.to_values().iter().enumerate() {
+        let v = Value::from(format!("v{i}"));
+        assert_eq!(r, &vec![Value::from(i as i64 + 1), v]);
+    }
+}

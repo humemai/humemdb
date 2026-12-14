@@ -40,7 +40,7 @@ if [ -f "$HERE/fixtures.sha256" ]; then
     done
     (cd "$G_DATA" && sha256sum --quiet -c "$HERE/fixtures.sha256") && echo "fixtures match fixtures.sha256"
 else
-    (cd "$G_DATA" && printf '%s\n' "${names[@]}" | sort -u | while read -r name; do sha256sum "$name.db"; done) >"$tmp/manifest"
-    mv "$tmp/manifest" "$HERE/fixtures.sha256"
+    (cd "$G_DATA" && printf '%s\n' "${names[@]}" | sort -u | while read -r name; do sha256sum "$name.db"; done) >"$HERE/fixtures.sha256.new"
+    mv "$HERE/fixtures.sha256.new" "$HERE/fixtures.sha256" # staged next to its destination: the rename is atomic even when G_DATA is on another filesystem
     echo "wrote fixtures.sha256"
 fi

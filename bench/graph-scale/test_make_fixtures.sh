@@ -4,7 +4,7 @@
 # Usage: bash test_make_fixtures.sh (needs flock; works in a temp folder, removed on exit)
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)/kit/make_fixtures.sh"
-T="$(mktemp -d "${TMPDIR:-$HOME/build-scratch}/mkfix-test.XXXXXX")"
+T="$(mktemp -d "${TMPDIR:-/tmp}/mkfix-test.XXXXXX")"
 trap 'chmod -R u+w "$T"; rm -rf "$T"' EXIT
 kit="$T/kit"; mkdir -p "$kit" "$T/target/release"
 cp "$SRC" "$kit/make_fixtures.sh"

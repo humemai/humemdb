@@ -1049,6 +1049,11 @@ fn a_declared_table_that_is_gone_can_be_dropped_to_forget_it() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("DROP TABLE"), "{e}");
+    // a text that only mentions the vector function needs no mapping: it runs as written (PR #568)
+    for text in ["SELECT 'vector_distance'", "SELECT 'ordinary'"] {
+        let r = db.query(text, &[]).unwrap().to_values();
+        assert_eq!(r.len(), 1, "{text}");
+    }
     // the repair plan is explained too, though the mapping cannot be read
     let plan = db.explain("DROP TABLE main.a", &[]).unwrap();
     assert!(!plan.steps.is_empty(), "{plan:?}");

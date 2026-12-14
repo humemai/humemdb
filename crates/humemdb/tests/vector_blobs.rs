@@ -902,3 +902,49 @@ fn vector_constructor_of_a_null_parameter_is_null() {
         .to_values();
     assert_eq!(rows[0][0], Value::from(2));
 }
+
+#[test]
+fn a_vector_column_is_typed_and_still_reads_as_a_list() {
+    use humemdb::Type;
+    let db = db();
+    db.cypher(
+        "CREATE (:doc {id: 1, title: 'a', embedding: vector($v, 3, FLOAT32)})",
+        &[("v", list(&[0.25, 0.5, 1.0]))],
+    )
+    .unwrap();
+    // a property, a variable that holds it, and a null one: typed, and the values are lists
+    let rows = db
+        .cypher(
+            "MATCH (d:doc) WITH d.embedding AS w, d.id AS id, d.title AS title RETURN w, id, title",
+            &[],
+        )
+        .unwrap();
+    let property = db
+        .cypher("MATCH (d:doc) RETURN d.embedding AS e, d.title AS t", &[])
+        .unwrap();
+    assert_eq!(property.types(), [Type::Vector, Type::String]);
+    assert_eq!(
+        property.to_values()[0],
+        vec![list(&[0.25, 0.5, 1.0]), Value::from("a")]
+    );
+    assert_eq!(rows.types()[0], Type::Vector);
+    assert_eq!(rows.to_values()[0][0], list(&[0.25, 0.5, 1.0]));
+    db.cypher(
+        "CREATE (:doc {id: 2, title: 'b', embedding: vector($v, 3, FLOAT32)})",
+        &[("v", Value::Null)],
+    )
+    .unwrap();
+    let nulls = db
+        .cypher("MATCH (d:doc {id: 2}) RETURN d.embedding AS e", &[])
+        .unwrap();
+    assert_eq!(nulls.types(), [Type::Vector]);
+    assert_eq!(nulls.to_values()[0][0], Value::Null);
+    // a vector inside an expression is not a vector column
+    let size = db
+        .cypher(
+            "MATCH (d:doc {id: 1}) RETURN vector_dimension_count(d.embedding) AS n",
+            &[],
+        )
+        .unwrap();
+    assert_ne!(size.types(), [Type::Vector]);
+}

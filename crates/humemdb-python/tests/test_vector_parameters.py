@@ -201,3 +201,55 @@ def test_the_errors_of_a_buffer_name_what_is_wrong(docs):
         docs.execute("INSERT INTO doc VALUES (1, ?)", (strided,))
     with pytest.raises(humemdb.ProgrammingError, match="format 'd'.*astype"):
         docs.execute("INSERT INTO doc VALUES (1, ?)", (array.array("d", [1, 2, 3]),))
+
+
+def test_vector_reads_as_a_list_by_default(docs):
+    docs.cypher("CREATE (n:doc {id: 1, embedding: vector($v, 3, FLOAT32)})", v=[0.25, 0.5, 1.0])
+    value = docs.cypher("MATCH (n:doc {id: 1}) RETURN n.embedding AS e").single()["e"]
+    assert value == [0.25, 0.5, 1.0]
+    assert type(value) is list
+
+
+def test_vectors_numpy_round_trip_is_float32_exact(docs, np):
+    sent = np.array([0.1, 0.9, -3.5], dtype=np.float32)
+    docs.cypher("CREATE (n:doc {id: 1, embedding: vector($v, 3, FLOAT32)})", v=sent)
+    back = docs.cypher("MATCH (n:doc {id: 1}) RETURN n.embedding AS e", vectors="numpy").single()["e"]
+    assert isinstance(back, np.ndarray)
+    assert back.dtype == np.float32
+    assert back.tobytes() == sent.tobytes()
+    # the stored blob and the array hold the same bytes
+    assert stored(docs) == sent.tobytes()
+
+
+def test_vectors_numpy_through_a_variable_and_data(docs, np):
+    docs.cypher("CREATE (n:doc {id: 1, embedding: vector($v, 3, FLOAT32)})", v=[1.0, 2.0, 3.0])
+    query = "MATCH (n:doc {id: 1}) WITH n.embedding AS e RETURN e, 1 AS one"
+    row = docs.cypher(query, vectors="numpy").data()[0]
+    assert isinstance(row["e"], np.ndarray) and row["e"].dtype == np.float32
+    assert row["one"] == 1
+
+
+def test_vectors_numpy_null_stays_none(docs, np):
+    docs.cypher("CREATE (n:doc {id: 1, embedding: vector($v, 3, FLOAT32)})", v=None)
+    value = docs.cypher("MATCH (n:doc {id: 1}) RETURN n.embedding AS e", vectors="numpy").single()["e"]
+    assert value is None
+
+
+def test_vectors_numpy_leaves_other_columns_alone(docs, np):
+    docs.cypher("CREATE (n:doc {id: 7, embedding: [1.0, 2.0, 3.0]})")
+    row = docs.cypher("MATCH (n:doc) RETURN n.id AS id, [1, 2] AS xs", vectors="numpy").single()
+    assert row["id"] == 7 and row["xs"] == [1, 2]
+
+
+def test_vectors_numpy_without_numpy_names_the_fix(docs, monkeypatch):
+    # a None entry in sys.modules makes `import numpy` raise ImportError
+    monkeypatch.setitem(__import__("sys").modules, "numpy", None)
+    with pytest.raises(humemdb.ProgrammingError, match="uv add numpy"):
+        docs.cypher("MATCH (n:doc) RETURN n.embedding AS e", vectors="numpy")
+    # the default needs no NumPy
+    assert docs.cypher("MATCH (n:doc) RETURN n.embedding AS e").data() == []
+
+
+def test_vectors_refuses_another_value(docs):
+    with pytest.raises(humemdb.ProgrammingError, match="vectors"):
+        docs.cypher("MATCH (n:doc) RETURN n.embedding AS e", vectors="array")

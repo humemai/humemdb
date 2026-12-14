@@ -42,6 +42,10 @@ pub enum Type {
     Map,
     Node,
     Relationship,
+    /// A result column that is a vector property (`RETURN d.embedding`), read as the list of its
+    /// numbers, as a [`Type::Json`] column is; only a result column has this type, so that a
+    /// binding can hand the column over as a typed vector (#539).
+    Vector,
     /// Not known before the query runs (a parameter, a column without a declared type).
     Any,
 }
@@ -68,7 +72,7 @@ impl Type {
     pub fn is_json(&self) -> bool {
         matches!(
             self,
-            Type::Json | Type::List(_) | Type::Map | Type::Node | Type::Relationship
+            Type::Json | Type::List(_) | Type::Map | Type::Node | Type::Relationship | Type::Vector
         )
     }
 
@@ -457,7 +461,19 @@ impl Bound {
             Some(Clause::Project(p)) => p
                 .items
                 .iter()
-                .map(|i| (i.name.clone(), self.type_of(m, &i.expr)))
+                .map(|i| {
+                    let vector = match &i.expr {
+                        Expr::Prop(v, name) => self.holds_vector(m, *v, name),
+                        Expr::Var(v) => self.vars[*v].vector,
+                        _ => false,
+                    };
+                    let ty = if vector {
+                        Type::Vector
+                    } else {
+                        self.type_of(m, &i.expr)
+                    };
+                    (i.name.clone(), ty)
+                })
                 .collect(),
             _ => Vec::new(),
         }

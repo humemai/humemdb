@@ -114,8 +114,12 @@ class Connection:
         self,
         query: str,
         parameters: Mapping[str, Param] | None = None,
+        *,
+        vectors: Literal["list", "numpy"] = "list",
         **kwparameters: Param,
-    ) -> Result: ...
+    ) -> Result:
+        """`vectors="numpy"` returns a vector property as a float32 `numpy.ndarray` (a null stays
+        None); NumPy must be installed (`uv add numpy`). The default is a list of floats."""
     def explain(
         self,
         query: str,

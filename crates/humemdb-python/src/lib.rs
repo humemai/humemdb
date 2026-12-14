@@ -1075,22 +1075,41 @@ impl Connection {
         Ok(false)
     }
 
-    /// Run one Cypher statement with parameters by name; its records.
-    #[pyo3(signature = (query, parameters=None, **kwparameters))]
+    /// Run one Cypher statement with parameters by name; its records. `vectors="numpy"` reads a
+    /// vector property as a float32 NumPy array, `"list"` (the default) as a list of floats.
+    #[pyo3(signature = (query, parameters=None, *, vectors="list", **kwparameters))]
     fn cypher(
         &self,
         py: Python<'_>,
         query: &str,
         parameters: Option<&Bound<'_, PyDict>>,
+        vectors: &str,
         kwparameters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<CypherResult> {
+        // checked before the statement runs, so that a write is never done and then refused
+        let numpy = match vectors {
+            "list" => false,
+            "numpy" => {
+                PyModule::import(py, "numpy").map_err(|_| {
+                    ProgrammingError::new_err(
+                        "vectors=\"numpy\" needs NumPy, which is not installed: run `uv add numpy`, or read the vectors as lists with vectors=\"list\"",
+                    )
+                })?;
+                true
+            }
+            other => {
+                return Err(ProgrammingError::new_err(format!(
+                    "vectors is \"list\" or \"numpy\", not {other:?}: write vectors=\"numpy\" for float32 arrays, or leave it out for lists"
+                )));
+            }
+        };
         let mut pairs = named_parameters(parameters, kwparameters)?;
         let params = borrowed_parameters(&mut pairs)?;
         let rows = self.run(py, |t| match t {
             Target::Db(db) => db.cypher(query, &params),
             Target::Tx(tx) => tx.cypher(query, &params),
         })?;
-        Ok(CypherResult::from_rows(rows))
+        Ok(CypherResult::from_rows(rows, numpy))
     }
 
     /// Whether the file keeps and verifies a checksum on each page (a file that HumemDB creates
@@ -1624,13 +1643,16 @@ impl From<humemdb::Counters> for PyCounters {
 #[pyclass(frozen, module = "humemdb", name = "Result")]
 struct CypherResult {
     rows: Rows,
+    /// Whether a vector column is handed over as a float32 NumPy array (`vectors="numpy"`).
+    numpy: bool,
     records: PyOnceLock<Vec<Py<Record>>>,
 }
 
 impl CypherResult {
-    fn from_rows(rows: Rows) -> CypherResult {
+    fn from_rows(rows: Rows, numpy: bool) -> CypherResult {
         CypherResult {
             rows,
+            numpy,
             records: PyOnceLock::new(),
         }
     }
@@ -1646,6 +1668,28 @@ impl CypherResult {
             Some(t) => (hint(t), Hint::Text),
             None => (Hint::Text, Hint::Text),
         }
+    }
+
+    /// Cell `i` of a row as a Python object: a vector column is a float32 NumPy array under
+    /// `vectors="numpy"` (null stays `None`), anything else as [`to_py_cell`] makes it (#539).
+    fn cell<'py>(
+        &self,
+        py: Python<'py>,
+        i: usize,
+        v: CellRef<'_>,
+        keys: &mut Keys,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (h, each) = self.hint_at(i);
+        let out = to_py_cell(py, v, h, each, keys)?;
+        let vector = matches!(self.rows.types().get(i), Some(Type::Vector));
+        if self.numpy && vector && out.is_instance_of::<PyList>() {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("dtype", "float32")?;
+            return PyModule::import(py, "numpy")?
+                .getattr("array")?
+                .call((out,), Some(&kwargs));
+        }
+        Ok(out)
     }
 
     /// The Python strings of the column names, made once for a call of `data()`: the records
@@ -1668,10 +1712,7 @@ impl CypherResult {
             .row(at)
             .iter()
             .enumerate()
-            .map(|(i, v)| {
-                let (h, each) = self.hint_at(i);
-                to_py_cell(py, v, h, each, strings)
-            })
+            .map(|(i, v)| self.cell(py, i, v, strings))
             .collect::<PyResult<Vec<_>>>()?;
         Py::new(
             py,
@@ -1742,11 +1783,7 @@ impl CypherResult {
         for row in self.rows.iter() {
             let dict = PyDict::new(py);
             for (i, v) in row.iter().enumerate() {
-                let (h, each) = self.hint_at(i);
-                dict.set_item(
-                    key_objects[i].bind(py),
-                    to_py_cell(py, v, h, each, &mut strings)?,
-                )?;
+                dict.set_item(key_objects[i].bind(py), self.cell(py, i, v, &mut strings)?)?;
             }
             out.append(dict)?;
         }

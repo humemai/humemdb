@@ -891,6 +891,21 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         dimensions,
         tokenizer: fulltext.then_some(tokenizer),
     };
+    // SQLite names compare without regard to ASCII case, so `i` and `I` would share one search
+    // table: the second command would rebuild the first index's table under its own metric
+    if let Some(other) = mapping
+        .search
+        .iter()
+        .find(|o| o.search_table != search_table && o.search_table.eq_ignore_ascii_case(&search_table))
+    {
+        let fix = format!(
+            "an index named {} already exists, and SQLite compares names without regard to \
+             case, so {name} would share its tables: drop {0} first, or choose a name that \
+             differs by more than case",
+            other.name
+        );
+        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+    }
     let mut steps = vec![extension_check(&index)];
     if !fulltext {
         if let Some(fix) = mapping.legacy_vector_index(n.table, &columns[0]) {

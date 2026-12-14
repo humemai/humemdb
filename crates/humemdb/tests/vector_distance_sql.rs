@@ -417,3 +417,40 @@ fn the_index_statement_is_idempotent_and_its_errors_name_the_fix() {
         })
         .unwrap();
 }
+
+/// SQLite names compare without regard to ASCII case: `i` and `I` would share one backing table,
+/// and the second declaration used to rebuild it under its own metric (PR #568 review).
+#[test]
+fn index_names_that_differ_only_in_case_are_refused() {
+    for if_not_exists in ["", "IF NOT EXISTS "] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        db.execute(
+            "CREATE VECTOR INDEX i ON note(v) WITH (metric = 'cosine', dimensions = 2)",
+            &[],
+        )
+        .unwrap();
+        let e = db
+            .execute(
+                &format!(
+                    "CREATE VECTOR INDEX {if_not_exists}I ON note(v) WITH (metric = 'l2', dimensions = 2)"
+                ),
+                &[],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("named i already exists"), "{e}");
+        db.execute(
+            "INSERT INTO note VALUES (1, vec1_from_json('[10, 0]')), (2, vec1_from_json('[1, 1]'))",
+            &[],
+        )
+        .unwrap();
+        let r = rows(
+            &db,
+            "SELECT id FROM note ORDER BY vector_distance(v, vec1_from_json('[1, 0]'), 'cosine') LIMIT 2",
+            &[],
+        );
+        assert_eq!(ids(&r), vec![Value::from(1i64), Value::from(2i64)]);
+    }
+}

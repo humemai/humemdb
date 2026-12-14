@@ -188,6 +188,8 @@ def b_fence(text):
     bare = _B_NOISE.sub(" ", text)
     if re.search(r"\b(attach|detach)\b", bare, re.I):
         raise ValueError("ATTACH and DETACH are refused by the scorer")
+    if re.search(r"\bvacuum\b", bare, re.I):  # VACUUM INTO writes a file at a path the answer picks
+        raise ValueError("VACUUM is refused by the scorer")
     for m in re.finditer(r"\bpragma\s+(?:\w+\s*\.\s*)?(\w+)\s*([=(]?)", bare, re.I):
         if m.group(2) and m.group(1).lower() not in B_PRAGMA_READS:
             raise ValueError("a PRAGMA that sets a value is refused by the scorer")
@@ -212,17 +214,26 @@ def humemdb_c(index=True):
     return c
 
 
+_Q_TOKEN = re.compile(
+    r"--[^\n\r]*|/\*.*?(?:\*/|\Z)|'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?|`[^`]*`?|\[[^\]]*\]?|(?<![:\w]):([A-Za-z_]\w*)",
+    re.S,
+)
+
+
 def qmark(text, params):
-    """:name to ? with the values in order, for a driver that takes qmark only."""
+    """:name to ? with the values in order, for a driver that takes qmark only.
+
+    Only a real parameter token converts: text inside a comment, a '...' string, a "..." , `...` or [...] identifier stays.
+    """
     values = []
 
     def sub(m):
-        if m.group(1) in params:
+        if m.group(1) is not None and m.group(1) in params:
             values.append(params[m.group(1)])
             return "?"
         return m.group(0)
 
-    return re.sub(r"(?<![:\w]):([A-Za-z_]\w*)", sub, text), values
+    return _Q_TOKEN.sub(sub, text), values
 
 
 def rewrite_c(text):

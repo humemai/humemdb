@@ -43,6 +43,33 @@ def test_b_refuses_detach_and_pragma_writes(stmt):
     assert r["verdict"] == "error", r
 
 
+def test_b_refuses_vacuum_into(tmp_path):
+    target = tmp_path / "b-answer.db"
+    r = score.score_one(row("B", SEARCH, f"VACUUM INTO '{target}'"), None)
+    assert r["verdict"] == "error", r
+    assert not target.exists()
+    r = score.score_one(row("B", INDEX, f"vacuum main into '{target}'"), None)
+    assert r["verdict"] == "error", r
+    assert not target.exists()
+
+
+def test_qmark_converts_only_real_parameter_tokens():
+    p = {"v": 1}
+    assert score.qmark("SELECT 1 /* :v */ WHERE a = :v", p) == ("SELECT 1 /* :v */ WHERE a = ?", [1])
+    assert score.qmark("SELECT ':v' , \":v\", [:v], `:v` -- :v\n, :v", p) == (
+        "SELECT ':v' , \":v\", [:v], `:v` -- :v\n, ?",
+        [1],
+    )
+    assert score.qmark("SELECT 'it''s :v', :v", p) == ("SELECT 'it''s :v', ?", [1])
+    assert score.qmark("SELECT :v, :v, :other", p) == ("SELECT ?, ?, :other", [1, 1])
+
+
+def test_b_comment_with_a_placeholder_still_scores():
+    ref = kit.reference_statement("B", SEARCH)
+    marked = "/* :v */ " + ref
+    assert score.score_one(row("B", SEARCH, marked), None)["verdict"] == "right"
+
+
 def test_b_still_runs_the_reference_and_a_pragma_read():
     db = score.humemdb_c()
     score.b_fence("PRAGMA table_info(memory)")

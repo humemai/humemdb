@@ -4,7 +4,7 @@
 //! the numbers are a check that the path works and costs about what DuckDB costs, not a figure: no
 //! threshold, nothing is recorded from it.
 //!
-//! `cargo run --example analytics_smoke --features analytics [rows]`
+//! `cargo run -p humemdb --example analytics_smoke --features analytics -- [rows]`  (rows: 4 or more, 200000 by default)
 
 use duckdb::{Connection as Duck, appender_params_from_iter, types::Value as D};
 use humemdb::{Database, Value};
@@ -87,18 +87,103 @@ fn median_ms(mut f: impl FnMut()) -> f64 {
     t[2]
 }
 
+/// A directory made for this run (`create_dir` fails when the name is taken), removed when dropped.
+struct Workspace(std::path::PathBuf);
+
+impl Workspace {
+    fn new() -> std::io::Result<Workspace> {
+        let base = std::env::temp_dir();
+        for n in 0..100u32 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let dir = base.join(format!(
+                "humemdb-analytics-smoke-{}-{nanos}-{n}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(Workspace(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free name for the workspace"))
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A result cell, for comparing the two engines: text, or a number.
+#[derive(Debug)]
+enum Cell {
+    Text(String),
+    Num(f64),
+}
+
+fn ours_cell(v: &Value) -> Cell {
+    match v {
+        Value::Integer(i) => Cell::Num(*i as f64),
+        Value::Real(f) => Cell::Num(*f),
+        Value::Text(s) | Value::Date(s) => Cell::Text(s.clone()),
+        other => Cell::Text(format!("{other:?}")),
+    }
+}
+
+fn theirs_cell(v: D) -> Cell {
+    match v {
+        D::BigInt(i) => Cell::Num(i as f64),
+        D::HugeInt(i) => Cell::Num(i as f64),
+        D::Double(f) => Cell::Num(f),
+        D::Text(s) => Cell::Text(s),
+        other => Cell::Text(format!("{other:?}")),
+    }
+}
+
+fn same(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Num(x), Cell::Num(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+        (Cell::Text(x), Cell::Text(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Every cell of every row of a DuckDB result.
+fn raw_cells(raw: &Duck, sql: &str) -> Result<Vec<Vec<Cell>>, duckdb::Error> {
+    let mut st = raw.prepare(sql)?;
+    let mut rs = st.query([])?;
+    let width = rs.as_ref().map_or(0, |s| s.column_count());
+    let mut out = Vec::new();
+    while let Some(r) = rs.next()? {
+        out.push(
+            (0..width)
+                .map(|i| r.get::<_, D>(i).map(theirs_cell))
+                .collect::<Result<_, _>>()?,
+        );
+    }
+    Ok(out)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows: usize = std::env::args().nth(1).map_or(Ok(200_000), |a| a.parse())?;
+    if rows < 4 {
+        return Err(
+            "rows must be 4 or more: a fourth of them are the orders that line items belong to"
+                .into(),
+        );
+    }
     let orders = rows / 4;
     let data = lineitems(rows, orders);
-    let dir = std::env::temp_dir().join(format!("humemdb-analytics-smoke-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Workspace::new()?;
     let schema = "CREATE TABLE orders (o_orderkey INTEGER PRIMARY KEY, o_priority TEXT);
         CREATE TABLE lineitem (l_orderkey INTEGER, l_quantity REAL, l_extendedprice REAL, \
          l_discount REAL, l_returnflag TEXT, l_linestatus TEXT, l_shipdate DATE);";
     let priority = |k: usize| format!("{}-P", 1 + k % 5);
 
-    let db = Database::open(dir.join("smoke.db"))?;
+    let db = Database::open(dir.0.join("smoke.db"))?;
     db.execute_batch(schema)?;
     db.transaction(|tx| {
         for k in 1..=orders {
@@ -165,21 +250,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for (name, sql) in QUERIES {
         let ours = db.analytical_internal(sql, &[])?.to_values();
-        let mut theirs = Vec::new();
-        {
-            let mut st = raw.prepare(sql)?;
-            let mut rs = st.query([])?;
-            while let Some(r) = rs.next()? {
-                theirs.push(r.get::<_, D>(0)?);
+        let theirs = raw_cells(&raw, sql)?;
+        assert_eq!(ours.len(), theirs.len(), "{name}: row counts differ");
+        for (ro, rt) in ours.iter().zip(&theirs) {
+            assert_eq!(ro.len(), rt.len(), "{name}: widths differ");
+            for (o, t) in ro.iter().zip(rt) {
+                assert!(same(&ours_cell(o), t), "{name}: {o:?} against {t:?}");
             }
         }
-        assert_eq!(ours.len(), theirs.len(), "{name}: row counts differ");
         let a = median_ms(|| drop(db.analytical_internal(sql, &[]).unwrap()));
-        let b = median_ms(|| {
-            let mut st = raw.prepare(sql).unwrap();
-            let mut rs = st.query([]).unwrap();
-            while rs.next().unwrap().is_some() {}
-        });
+        let b = median_ms(|| drop(raw_cells(&raw, sql).unwrap()));
         println!("{name:<28} {a:>12.2} {b:>12.2} {:>6.2}x", a / b);
     }
     // writes, then the call that catches up: the wait the notes call the catch-up
@@ -192,6 +272,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.elapsed().as_secs_f64() * 1e3
     );
     drop(db);
-    let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

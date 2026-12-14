@@ -18,8 +18,10 @@ rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype", "col
 serde = "1.0.229"
 serde_json = "1.0.157"
 # Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes
-# measured; `bundled` compiles DuckDB, so no system library is needed.
-duckdb = { version = "=1.20001.0", features = ["bundled"], optional = true }
+# measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the
+# default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does
+# not allow) to fetch a prebuilt library, and an embedded copy needs no network.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"], optional = true }
 
 # The target condition under which rusqlite uses libsqlite3-sys (wasm32-unknown-unknown uses
 # sqlite-wasm-rs instead). A direct dependency, so that build.rs gets the bundled header

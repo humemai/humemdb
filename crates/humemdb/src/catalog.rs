@@ -128,10 +128,26 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
 }
 
 pub(crate) fn is_vec1(sql: &str) -> bool {
+    // the word `using`, with any white space around it, then the module `vec1`
     let lower = sql.to_ascii_lowercase();
-    lower
-        .split_once(" using ")
-        .is_some_and(|(_, module)| module.trim_start().starts_with("vec1"))
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("using") {
+        let (start, end) = (at + i, at + i + 5);
+        let word_before = lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if word_before && lower[end..].starts_with(char::is_whitespace) {
+            let module = lower[end..].trim_start();
+            if module.starts_with("vec1")
+                && !module[4..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+            {
+                return true;
+            }
+        }
+        at = end;
+    }
+    false
 }
 
 /// The record of #112, empty when no schema command has run yet; the property graph rows are
@@ -420,4 +436,19 @@ pub(crate) fn traversal_drop(db: &Connection) -> Result<()> {
         [traversal::RECORD_KIND],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod vec1_tests {
+    use super::is_vec1;
+
+    #[test]
+    fn using_may_follow_any_white_space() {
+        assert!(is_vec1("CREATE VIRTUAL TABLE v USING vec1(a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE v\nUSING vec1(a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE v\tUSING\r\n  vec1 (a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE v USING fts5(a)"));
+        assert!(!is_vec1("CREATE TABLE reusing_vec1(a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE v USING vec10(a)"));
+    }
 }

@@ -215,10 +215,8 @@ fn the_copy_is_rebuilt_when_deleted_damaged_or_left_half_built() {
     agree(&db, 1);
     assert!(copy.exists());
 
-    // damaged: another program's bytes in its place, and a build that never finished
+    // a copy of this code that did not finish (the format row is not there yet) is its own to delete
     drop(db);
-    std::fs::write(&copy, b"not a database at all, just bytes").unwrap();
-    std::fs::write(dir.join("r.db-duckdb.new"), b"half").unwrap();
     let db = Database::open(&path).unwrap();
     db.execute("DELETE FROM memories WHERE agent = 'bo'", &[])
         .unwrap();
@@ -383,5 +381,269 @@ fn types_come_back_as_sqlite_values() {
         ]
     );
     assert_eq!(v[1][0], Value::Null);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn bytes(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn a_file_that_is_not_the_copy_is_never_changed_or_deleted() {
+    let dir = scratch("foreign");
+    let path = dir.join("o.db");
+    let db = Database::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let copy = sidecar(&path);
+
+    // bytes of no database, a SQLite database, and a DuckDB database that is not a copy
+    let sqlite = dir.join("other.db");
+    {
+        let other = Database::open(&sqlite).unwrap();
+        other.execute_batch("CREATE TABLE z (a)").unwrap();
+    }
+    let duck = dir.join("plain.duckdb");
+    {
+        let d = duckdb::Connection::open(&duck).unwrap();
+        d.execute_batch("CREATE TABLE mine (a INTEGER); INSERT INTO mine VALUES (7); CHECKPOINT")
+            .unwrap();
+    }
+    for (what, source) in [
+        ("garbage", None),
+        ("sqlite", Some(sqlite)),
+        ("duckdb", Some(duck)),
+    ] {
+        match source {
+            None => std::fs::write(&copy, b"not a database at all, just bytes").unwrap(),
+            Some(from) => drop(std::fs::copy(from, &copy).unwrap()),
+        }
+        let before = bytes(&copy);
+        let err = db
+            .analytical_internal("SELECT count(*) FROM t", &[])
+            .unwrap_err();
+        assert!(matches!(err, Error::Open(_)), "{what}: {err}");
+        assert!(err.to_string().contains("o.db-duckdb"), "{what}: {err}");
+        assert_eq!(bytes(&copy), before, "{what}: the file changed");
+        std::fs::remove_file(&copy).unwrap();
+    }
+    // a file where the build stages its copy is not deleted either
+    std::fs::write(dir.join("o.db-duckdb.building"), b"someone's file").unwrap();
+    let err = db
+        .analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap_err();
+    assert!(err.to_string().contains(".building"), "{err}");
+    assert_eq!(bytes(&dir.join("o.db-duckdb.building")), b"someone's file");
+    std::fs::remove_file(dir.join("o.db-duckdb.building")).unwrap();
+    assert_eq!(
+        db.analytical_internal("SELECT count(*) FROM t", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(1)
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_build_waits_for_nobody_and_touches_nothing_while_another_process_holds_the_lock() {
+    let dir = scratch("lock");
+    let path = dir.join("l.db");
+    let db = Database::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+        .unwrap();
+    // another process, as far as the lock file can tell
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("l.db-duckdb.lock"))
+        .unwrap();
+    held.lock().unwrap();
+    std::fs::write(dir.join("l.db-duckdb.building"), b"its staging file").unwrap();
+    let err = db
+        .analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap_err();
+    assert!(matches!(err, Error::Busy(_)), "{err}");
+    assert_eq!(
+        bytes(&dir.join("l.db-duckdb.building")),
+        b"its staging file"
+    );
+    assert!(!sidecar(&path).exists());
+    drop(held);
+    std::fs::remove_file(dir.join("l.db-duckdb.building")).unwrap();
+    assert_eq!(
+        db.analytical_internal("SELECT count(*) FROM t", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(1)
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_read_only_statement_and_nothing_else() {
+    let dir = scratch("batch");
+    let db = Database::open(dir.join("b.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let meta = |db: &Database| {
+        db.analytical_internal("SELECT k, v FROM humemdb_analytics.meta ORDER BY k", &[])
+            .unwrap()
+            .to_values()
+    };
+    let before = meta(&db);
+    for sql in [
+        "SELECT 1; SELECT 2",
+        "SELECT 1; DELETE FROM hdb.t",
+        "SELECT 1; UPDATE humemdb_analytics.meta SET v = 'x'; SELECT 2",
+        "WITH x AS (SELECT 1 AS a) INSERT INTO humemdb_analytics.meta SELECT 'k', 'v'",
+        "SELECT 1 FROM t; COMMIT; DROP TABLE hdb.t",
+    ] {
+        assert!(db.analytical_internal(sql, &[]).is_err(), "{sql}");
+        assert_eq!(meta(&db), before, "{sql}");
+    }
+    // a trailing semicolon and a comment are still one statement
+    assert_eq!(
+        db.analytical_internal("SELECT count(*) FROM t; -- done", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(1)
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_real_rowid_is_the_key_whatever_a_column_is_called() {
+    let dir = scratch("rowid");
+    let db = Database::open(dir.join("k.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE a (rowid TEXT, v INTEGER);
+         CREATE TABLE b (rowid TEXT, oid TEXT, v INTEGER);
+         CREATE TABLE m (v TEXT);
+         INSERT INTO a VALUES ('x', 1), ('y', 2);
+         INSERT INTO b VALUES ('x', 'p', 1), ('y', 'q', 2);
+         INSERT INTO m (rowid, v) VALUES (-9223372036854775808, 'min'), (1, 'one'), (9223372036854775807, 'max');",
+    )
+    .unwrap();
+    let queries = [
+        "SELECT count(*), sum(v) FROM a",
+        "SELECT count(*), sum(v) FROM b",
+        "SELECT count(*), min(v), max(v) FROM m",
+    ];
+    let check = |db: &Database, round: usize| {
+        for q in queries {
+            same(
+                &db.query(q, &[]).unwrap().to_values(),
+                &db.analytical_internal(q, &[]).unwrap().to_values(),
+                &format!("{round}: {q}"),
+            );
+        }
+    };
+    check(&db, 0);
+    db.execute_batch(
+        "INSERT INTO a VALUES ('z', 4); UPDATE a SET v = v * 10 WHERE rowid = 'x'; DELETE FROM a WHERE v = 2;
+         INSERT INTO b VALUES ('z', 'r', 4); UPDATE b SET v = 0 WHERE oid = 'p'; DELETE FROM b WHERE v = 2;
+         UPDATE m SET v = 'MIN' WHERE v = 'min'; DELETE FROM m WHERE v = 'max'",
+    )
+    .unwrap();
+    check(&db, 1);
+    assert_eq!(
+        db.analytical_internal("SELECT v FROM m ORDER BY v", &[])
+            .unwrap()
+            .to_values(),
+        vec![
+            vec![Value::Text("MIN".into())],
+            vec![Value::Text("one".into())]
+        ]
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_temp_table_of_the_same_name_does_not_take_the_triggers_or_the_reads() {
+    let dir = scratch("temp");
+    let db = Database::open(dir.join("m.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); CREATE TEMP TABLE t (a INTEGER); INSERT INTO temp.t VALUES (5), (6), (7)").unwrap();
+    let q = "SELECT count(*), sum(a) FROM t";
+    assert_eq!(
+        db.analytical_internal(q, &[]).unwrap().to_values()[0],
+        [Value::Integer(1), Value::Integer(1)]
+    );
+    db.execute("INSERT INTO main.t VALUES (10)", &[]).unwrap();
+    assert_eq!(
+        db.analytical_internal(q, &[]).unwrap().to_values()[0],
+        [Value::Integer(2), Value::Integer(11)]
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_copys_own_names_do_not_collide_with_a_users() {
+    let dir = scratch("names");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE meta (_rid INTEGER, _rid_ INTEGER, v TEXT);
+         CREATE TABLE hdb (a INTEGER);
+         CREATE TABLE other (x INTEGER);
+         INSERT INTO meta VALUES (5, 6, 'a'), (7, 8, 'b'); INSERT INTO hdb VALUES (1); INSERT INTO other VALUES (2);",
+    )
+    .unwrap();
+    let all = db
+        .analytical_internal("SELECT * FROM meta ORDER BY v", &[])
+        .unwrap();
+    assert_eq!(&*all.columns, ["_rid", "_rid_", "v"].map(String::from));
+    assert_eq!(
+        all.to_values()[1],
+        [
+            Value::Integer(7),
+            Value::Integer(8),
+            Value::Text("b".into())
+        ]
+    );
+    db.execute("DELETE FROM meta WHERE v = 'a'", &[]).unwrap();
+    assert_eq!(
+        db.analytical_internal("SELECT count(*), sum(_rid) FROM meta", &[])
+            .unwrap()
+            .to_values()[0],
+        [Value::Integer(1), Value::Integer(7)]
+    );
+    assert_eq!(
+        db.analytical_internal("SELECT sum(a) FROM hdb", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(1)
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn generated_columns_are_in_the_copy() {
+    let dir = scratch("generated");
+    let db = Database::open(dir.join("g.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) STORED, c INTEGER AS (a * 2));
+         INSERT INTO g (a) VALUES (1), (2), (3);",
+    )
+    .unwrap();
+    let q = "SELECT sum(a), sum(b), sum(c) FROM g";
+    same(
+        &db.query(q, &[]).unwrap().to_values(),
+        &db.analytical_internal(q, &[]).unwrap().to_values(),
+        "first",
+    );
+    db.execute_batch("UPDATE g SET a = a + 10 WHERE a = 2; DELETE FROM g WHERE a = 1")
+        .unwrap();
+    same(
+        &db.query(q, &[]).unwrap().to_values(),
+        &db.analytical_internal(q, &[]).unwrap().to_values(),
+        "after",
+    );
+    drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }

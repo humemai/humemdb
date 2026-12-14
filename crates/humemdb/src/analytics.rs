@@ -8,9 +8,10 @@
 //!   row into `humemdb_analytics_log`, in the same transaction as the change, so a commit and its
 //!   log entry are one atomic write, and a write by any program that uses the file is logged.
 //! * The copy: `<file>-duckdb`, a persistent DuckDB file. Each table is `hdb."t"` (its columns and
-//!   the `_rid` of the SQLite row, no index on it, decided on #22) with a view `"t"` over it that
-//!   leaves `_rid` out. `hdb.meta` holds the format, the epoch of the SQLite file, its schema
-//!   version, and the watermark: the last log entry applied.
+//!   the rowid of the SQLite row under a name that no column has, no index on it, decided on #22)
+//!   with a view `"t"` over it that leaves the rowid out. `humemdb_analytics.meta`, in a schema of
+//!   its own, holds the format, the epoch of the SQLite file, its schema version, and the
+//!   watermark: the last log entry applied.
 //! * Catch-up, before each query, in one SQLite read transaction: the rowids that the log names
 //!   after the watermark are deleted from the copy and read again from SQLite (a row that is gone
 //!   stays gone), and the new watermark is written in the same DuckDB transaction. Applying a log
@@ -20,8 +21,13 @@
 //!   (any DDL, `VACUUM` included, moves SQLite's schema version), further on than the log reaches,
 //!   or has a different row count than SQLite in a table with a unique index (a program that
 //!   replaces rows without recursive triggers, which would not log the removed row). The new file is
-//!   built beside the old one and renamed over it.
+//!   built beside the old one (`<file>-duckdb.building`, under the lock file `<file>-duckdb.lock`,
+//!   so that two processes never build or publish at once) and renamed over it.
+//! * A file at those paths that this code cannot show to be its own (it does not open as DuckDB, or
+//!   has no `humemdb_analytics.meta` with a format) is never changed or deleted: the call fails and
+//!   names the path.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -34,7 +40,10 @@ use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
 const LOG: &str = "humemdb_analytics_log";
 const STATE: &str = "humemdb_analytics_state";
-const FORMAT: &str = "1";
+const FORMAT: &str = "2";
+/// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
+const META: &str = "humemdb_analytics.meta";
+const RIDS: &str = "humemdb_analytics_rids";
 /// Rows read from SQLite and appended to DuckDB at a time.
 const PAGE: i64 = 50_000;
 /// Rowids in one `INSERT` into the temporary table of rowids to delete.
@@ -111,6 +120,10 @@ impl Ty {
 
 struct Table {
     name: String,
+    /// SQLite's rowid under a name that no column of the table shadows: `rowid`, `oid`, or `_rowid_`.
+    key: &'static str,
+    /// The column of the rowid in the copy: `_rid`, with `_` added until no column has the name.
+    rid: String,
     columns: Vec<(String, Ty)>,
     /// A unique index other than the rowid: its table is counted on every call.
     guarded: bool,
@@ -119,8 +132,9 @@ struct Table {
 impl Table {
     fn select(&self, filter: &str) -> String {
         let cols: Vec<String> = self.columns.iter().map(|(c, _)| quote(c)).collect();
+        let key = self.key;
         format!(
-            "SELECT rowid, {} FROM {} WHERE rowid > ?1 {filter} ORDER BY rowid LIMIT {PAGE}",
+            "SELECT {key}, {} FROM main.{} WHERE {key} >= ?1 {filter} ORDER BY {key} LIMIT {PAGE}",
             cols.join(", "),
             quote(&self.name)
         )
@@ -199,6 +213,13 @@ impl Database {
                     .into(),
             ));
         };
+        if crate::statements_of(sql).len() != 1 {
+            return Err(Error::Misuse(
+                "an analytical query is one statement: a batch would run its first statements before the \
+                 last is read, and the copy is read only"
+                    .into(),
+            ));
+        }
         let path = sidecar_path(file);
         let mut slot = lock(&self.shared.analytics.0);
         self.sync(&path, &mut slot)?;
@@ -214,7 +235,7 @@ impl Database {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
                         let _ = self.execute(
-                            &format!("DELETE FROM {LOG} WHERE seq <= ?1"),
+                            &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
                             &[Value::Integer(watermark)],
                         );
                     }
@@ -249,49 +270,50 @@ impl Database {
             c.conn.execute_batch("BEGIN IMMEDIATE")?;
             let out = (|| -> Result<()> {
                 c.conn.execute_batch(&format!(
-                    "CREATE TABLE IF NOT EXISTS {LOG} (seq INTEGER PRIMARY KEY AUTOINCREMENT, \
+                    "CREATE TABLE IF NOT EXISTS main.{LOG} (seq INTEGER PRIMARY KEY AUTOINCREMENT, \
                      tbl TEXT NOT NULL, rid INTEGER NOT NULL);\
-                     CREATE TABLE IF NOT EXISTS {STATE} (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;\
-                     INSERT OR IGNORE INTO {STATE} VALUES ('epoch', lower(hex(randomblob(16))))"
+                     CREATE TABLE IF NOT EXISTS main.{STATE} (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;\
+                     INSERT OR IGNORE INTO main.{STATE} VALUES ('epoch', lower(hex(randomblob(16))))"
                 ))?;
                 let old: Vec<String> = {
                     let mut st = c.conn.prepare(
-                        "SELECT name FROM sqlite_schema WHERE type = 'trigger' \
+                        "SELECT name FROM main.sqlite_schema WHERE type = 'trigger' \
                          AND name LIKE 'humemdb\\_analytics\\_%' ESCAPE '\\'",
                     )?;
                     st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
                 };
                 for name in old {
-                    c.conn.execute_batch(&format!("DROP TRIGGER {}", quote(&name)))?;
+                    c.conn.execute_batch(&format!("DROP TRIGGER main.{}", quote(&name)))?;
                 }
                 for t in tables(c)? {
                     let q = quote(&t.name);
                     let lit = t.name.replace('\'', "''");
+                    let key = t.key;
                     let log = |rid: &str| format!("INSERT INTO {LOG} (tbl, rid) VALUES ('{lit}', {rid});");
                     for (suffix, event, body) in [
-                        ("i", "INSERT", log("new.rowid")),
-                        ("d", "DELETE", log("old.rowid")),
+                        ("i", "INSERT", log(&format!("new.{key}"))),
+                        ("d", "DELETE", log(&format!("old.{key}"))),
                         (
                             "u",
                             "UPDATE",
-                            format!("{} {}", log("old.rowid"), {
+                            format!("{} {}", log(&format!("old.{key}")), {
                                 // a change of the rowid itself leaves a second row to read
                                 format!(
-                                    "INSERT INTO {LOG} (tbl, rid) SELECT '{lit}', new.rowid WHERE new.rowid IS NOT old.rowid;"
+                                    "INSERT INTO {LOG} (tbl, rid) SELECT '{lit}', new.{key} WHERE new.{key} IS NOT old.{key};"
                                 )
                             }),
                         ),
                     ] {
                         let name = quote(&format!("{ANALYTICS_PREFIX}{suffix}_{}", t.name));
                         c.conn.execute_batch(&format!(
-                            "CREATE TRIGGER {name} AFTER {event} ON {q} BEGIN {body} END"
+                            "CREATE TRIGGER main.{name} AFTER {event} ON {q} BEGIN {body} END"
                         ))?;
                     }
                 }
                 // the schema version after the DDL above: a call that finds another one sets up again
                 let sv: i64 = c.conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
                 c.conn.execute(
-                    &format!("INSERT OR REPLACE INTO {STATE} VALUES ('triggers', ?1)"),
+                    &format!("INSERT OR REPLACE INTO main.{STATE} VALUES ('triggers', ?1)"),
                     [sv.to_string()],
                 )?;
                 Ok(())
@@ -317,7 +339,7 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
     let mut vec1 = Vec::new();
     {
         let mut st = c.conn.prepare(
-            "SELECT s.name, t.type, t.wr, coalesce(s.sql, '') FROM sqlite_schema s \
+            "SELECT s.name, t.type, t.wr, coalesce(s.sql, '') FROM main.sqlite_schema s \
              JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
              WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
              ORDER BY s.name",
@@ -343,15 +365,40 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
     });
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let columns = {
-            let mut st = c
-                .conn
-                .prepare("SELECT name, type FROM pragma_table_info(?1, 'main') ORDER BY cid")?;
-            st.query_map([&name], |r| {
-                Ok((r.get::<_, String>(0)?, Ty::of(&r.get::<_, String>(1)?)))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        // every column SQLite can select: the generated ones too, not the hidden ones of a virtual table
+        let (all, columns) = {
+            let mut st = c.conn.prepare(
+                "SELECT name, type, hidden FROM pragma_table_xinfo(?1, 'main') ORDER BY cid",
+            )?;
+            let found = st
+                .query_map([&name], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let all: Vec<String> = found.iter().map(|f| f.0.clone()).collect();
+            let kept: Vec<(String, Ty)> = found
+                .into_iter()
+                .filter(|f| matches!(f.2, 0 | 2 | 3))
+                .map(|f| (f.0, Ty::of(&f.1)))
+                .collect();
+            (all, kept)
         };
+        // a column named `rowid` hides it: SQLite's other names for the key are `oid` and `_rowid_`.
+        // A table that hides all three has no key to address, and is not in the copy.
+        let Some(key) = ["rowid", "oid", "_rowid_"]
+            .into_iter()
+            .find(|k| !all.iter().any(|c| c.eq_ignore_ascii_case(k)))
+        else {
+            continue;
+        };
+        let mut rid = String::from("_rid");
+        while all.iter().any(|c| c.eq_ignore_ascii_case(&rid)) {
+            rid.push('_');
+        }
         let guarded: bool = c.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1, 'main') WHERE \"unique\" = 1)",
             [&name],
@@ -359,6 +406,8 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
         )?;
         out.push(Table {
             name,
+            key,
+            rid,
             columns,
             guarded,
         });
@@ -370,7 +419,7 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
 fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step> {
     let has = |name: &str| -> Result<bool> {
         Ok(c.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = ?1)",
             [name],
             |r| r.get(0),
         )?)
@@ -382,11 +431,11 @@ fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step>
         return Ok(Step::Setup);
     }
     let state = |k: &str| -> Result<Option<String>> {
-        match c
-            .conn
-            .query_row(&format!("SELECT v FROM {STATE} WHERE k = ?1"), [k], |r| {
-                r.get::<_, String>(0)
-            }) {
+        match c.conn.query_row(
+            &format!("SELECT v FROM main.{STATE} WHERE k = ?1"),
+            [k],
+            |r| r.get::<_, String>(0),
+        ) {
             Ok(v) => Ok(Some(v)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
@@ -398,13 +447,15 @@ fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step>
     let epoch =
         state("epoch")?.ok_or_else(|| analytics_error("the state of the copy has no epoch"))?;
     let high: i64 = c.conn.query_row(
-        "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = ?1), 0)",
+        "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
         [LOG],
         |r| r.get(0),
     )?;
-    let low: Option<i64> = c
-        .conn
-        .query_row(&format!("SELECT min(seq) FROM {LOG}"), [], |r| r.get(0))?;
+    let low: Option<i64> =
+        c.conn
+            .query_row(&format!("SELECT min(seq) FROM main.{LOG}"), [], |r| {
+                r.get(0)
+            })?;
 
     if !path.exists() {
         // deleted while open: what is open is a file nobody can see
@@ -434,8 +485,19 @@ fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step>
     Ok(Step::Done { trim: Some(high) })
 }
 
-/// Open the copy that is on disk, if it is a copy this code made; one that cannot be read is
-/// deleted (it is derived). One that another process holds is an error, and stays.
+/// The error for a file at the copy's path that this code cannot show to be its own.
+fn not_ours(path: &Path, why: &str) -> Error {
+    Error::Open(format!(
+        "{} exists and is not an analytical copy that HumemDB made ({why}): HumemDB leaves it as it is. \
+         Move or delete it, and the next analytical call builds the copy there",
+        path.display()
+    ))
+}
+
+/// Open the copy that is on disk. `None` when there is none, or when it is a copy of this code
+/// with another format, which is deleted (it is derived). A file that is not shown to be a copy of
+/// this code (it does not open as DuckDB, or has no format row in `humemdb_analytics.meta`) is an
+/// error and stays untouched, as does a copy that another process holds ([`Error::Busy`]).
 fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
     if !path.exists() {
         return Ok(None);
@@ -444,21 +506,26 @@ fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
         Ok(d) => d,
         Err(e) => {
             let text = e.to_string();
-            if text.contains("lock") {
-                return Err(Error::Busy(format!(
+            return Err(if text.contains("lock") {
+                Error::Busy(format!(
                     "another process has the analytical copy open ({text}): DuckDB lets one process open a file"
-                )));
-            }
-            remove_copy(path);
-            return Ok(None);
+                ))
+            } else {
+                not_ours(path, &text)
+            });
         }
     };
     let meta = |k: &str| -> Option<String> {
-        duck.query_row("SELECT v FROM hdb.meta WHERE k = ?", [k], |r| r.get(0))
-            .ok()
+        duck.query_row(&format!("SELECT v FROM {META} WHERE k = ?"), [k], |r| {
+            r.get(0)
+        })
+        .ok()
+    };
+    let Some(format) = meta("format") else {
+        return Err(not_ours(path, "it has no format row"));
     };
     let read = (|| {
-        if meta("format")? != FORMAT {
+        if format != FORMAT {
             return None;
         }
         Some((
@@ -475,6 +542,7 @@ fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
             watermark,
         })),
         None => {
+            // its own, by the format row: another version, or one that did not finish
             drop(duck);
             remove_copy(path);
             Ok(None)
@@ -490,7 +558,7 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
     let from = side.watermark;
     let changed: Vec<String> = {
         let mut st = c.conn.prepare(&format!(
-            "SELECT DISTINCT tbl FROM {LOG} WHERE seq > ?1 AND seq <= ?2 ORDER BY tbl"
+            "SELECT DISTINCT tbl FROM main.{LOG} WHERE seq > ?1 AND seq <= ?2 ORDER BY tbl"
         ))?;
         st.query_map([from, high], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
@@ -504,38 +572,37 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
             };
             let rids: Vec<i64> = {
                 let mut st = c.conn.prepare(&format!(
-                    "SELECT DISTINCT rid FROM {LOG} WHERE tbl = ?1 AND seq > ?2 AND seq <= ?3"
+                    "SELECT DISTINCT rid FROM main.{LOG} WHERE tbl = ?1 AND seq > ?2 AND seq <= ?3"
                 ))?;
                 st.query_map(rusqlite::params![name, from, high], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?
             };
             side.duck
-                .execute_batch("CREATE OR REPLACE TEMP TABLE hdb_rids (rid BIGINT)")
+                .execute_batch(&format!("CREATE OR REPLACE TEMP TABLE {RIDS} (rid BIGINT)"))
                 .map_err(duck_error)?;
             for chunk in rids.chunks(CHUNK) {
                 let values: Vec<String> = chunk.iter().map(|r| format!("({r})")).collect();
                 side.duck
-                    .execute_batch(&format!(
-                        "INSERT INTO hdb_rids VALUES {}",
-                        values.join(", ")
-                    ))
+                    .execute_batch(&format!("INSERT INTO {RIDS} VALUES {}", values.join(", ")))
                     .map_err(duck_error)?;
             }
             side.duck
                 .execute_batch(&format!(
-                    "DELETE FROM hdb.{} WHERE _rid IN (SELECT rid FROM hdb_rids)",
-                    quote(name)
+                    "DELETE FROM hdb.{} WHERE {} IN (SELECT rid FROM {RIDS})",
+                    quote(name),
+                    quote(&t.rid)
                 ))
                 .map_err(duck_error)?;
             let filter = format!(
-                "AND rowid IN (SELECT rid FROM {LOG} WHERE tbl = '{}' AND seq > {from} AND seq <= {high})",
+                "AND {} IN (SELECT rid FROM main.{LOG} WHERE tbl = '{}' AND seq > {from} AND seq <= {high})",
+                t.key,
                 name.replace('\'', "''")
             );
             copy_rows(c, &side.duck, t, &filter)?;
         }
         side.duck
             .execute(
-                "UPDATE hdb.meta SET v = ? WHERE k = 'watermark'",
+                &format!("UPDATE {META} SET v = ? WHERE k = 'watermark'"),
                 [high.to_string()],
             )
             .map_err(duck_error)?;
@@ -558,7 +625,7 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
 fn counts_agree(c: &Connection, side: &Sidecar, tables: &[Table]) -> Result<bool> {
     for t in tables.iter().filter(|t| t.guarded) {
         let in_sqlite: i64 = c.conn.query_row(
-            &format!("SELECT count(*) FROM {}", quote(&t.name)),
+            &format!("SELECT count(*) FROM main.{}", quote(&t.name)),
             [],
             |r| r.get(0),
         )?;
@@ -581,10 +648,12 @@ fn counts_agree(c: &Connection, side: &Sidecar, tables: &[Table]) -> Result<bool
 fn copy_rows(c: &Connection, duck: &duckdb::Connection, t: &Table, filter: &str) -> Result<u64> {
     let mut st = c.conn.prepare(&t.select(filter))?;
     let mut app = duck.appender_to_db(&t.name, "hdb").map_err(duck_error)?;
-    let (mut last, mut n) = (i64::MIN, 0u64);
-    loop {
-        let mut rows = st.query([last])?;
+    // `>=` from the smallest rowid there is, then past the last one read
+    let (mut next, mut n) = (Some(i64::MIN), 0u64);
+    while let Some(from) = next {
+        let mut rows = st.query([from])?;
         let mut page: i64 = 0;
+        let mut last = from;
         while let Some(r) = rows.next()? {
             last = r.get(0)?;
             let mut cells = Vec::with_capacity(t.columns.len() + 1);
@@ -597,9 +666,11 @@ fn copy_rows(c: &Connection, duck: &duckdb::Connection, t: &Table, filter: &str)
             page += 1;
         }
         n += page as u64;
-        if page < PAGE {
-            break;
-        }
+        next = if page < PAGE {
+            None
+        } else {
+            last.checked_add(1)
+        };
     }
     app.flush().map_err(duck_error)?;
     Ok(n)
@@ -632,7 +703,28 @@ fn convert(v: ValueRef<'_>, ty: Ty, table: &str, column: &str) -> Result<D> {
     })
 }
 
-/// Build the copy from nothing in `<path>.new`, as of the snapshot, and rename it over the old one.
+/// The lock file of the copy: whoever holds it builds and publishes, and nobody else does. A second
+/// process gets [`Error::Busy`] and touches nothing. The file stays on disk, empty.
+fn lock_file(path: &Path) -> Result<File> {
+    let lock = with_suffix(path, ".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .map_err(|e| Error::Open(format!("{}: {e}", lock.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::Busy(format!(
+            "another process is building the analytical copy ({} is locked): call again",
+            lock.display()
+        ))),
+        Err(TryLockError::Error(e)) => Err(Error::Open(format!("{}: {e}", lock.display()))),
+    }
+}
+
+/// Build the copy from nothing in `<path>.building`, as of the snapshot, and rename it over the old
+/// one, holding the lock file from the first check to the publication.
 fn rebuild(
     c: &Connection,
     path: &Path,
@@ -642,14 +734,22 @@ fn rebuild(
     schema_version: i64,
     high: i64,
 ) -> Result<()> {
-    // close and drop what is open, so that nothing holds the old file
+    // close and drop what is open, so that nothing of this process holds the old file
     *slot = None;
-    let new = with_suffix(path, ".new");
+    let _lock = lock_file(path)?;
+    let new = with_suffix(path, ".building");
+    // under the lock a staging file is left over from a build that died: it goes if it is a copy of
+    // this code, and anything else stops the call
+    drop(open_existing(&new)?);
     remove_copy(&new);
     {
         let duck = open_duck(&new).map_err(duck_error)?;
-        duck.execute_batch("CREATE SCHEMA hdb; CREATE TABLE hdb.meta (k VARCHAR, v VARCHAR)")
-            .map_err(duck_error)?;
+        // the format row first, so that a build that dies can be recognised as ours
+        duck.execute_batch(&format!(
+            "CREATE SCHEMA humemdb_analytics; CREATE TABLE {META} (k VARCHAR, v VARCHAR); \
+             INSERT INTO {META} VALUES ('format', 'building'); CREATE SCHEMA hdb; CHECKPOINT"
+        ))
+        .map_err(duck_error)?;
         for t in tables {
             let defs: Vec<String> = t
                 .columns
@@ -658,27 +758,30 @@ fn rebuild(
                 .collect();
             let names: Vec<String> = t.columns.iter().map(|(n, _)| quote(n)).collect();
             duck.execute_batch(&format!(
-                "CREATE TABLE hdb.{q} (_rid BIGINT, {}); CREATE VIEW {q} AS SELECT {} FROM hdb.{q}",
+                "CREATE TABLE hdb.{q} ({rid} BIGINT{comma}{}); CREATE VIEW {q} AS SELECT {} FROM hdb.{q}",
                 defs.join(", "),
                 names.join(", "),
-                q = quote(&t.name)
+                q = quote(&t.name),
+                rid = quote(&t.rid),
+                comma = if defs.is_empty() { "" } else { ", " },
             ))
             .map_err(duck_error)?;
             copy_rows(c, &duck, t, "")?;
         }
-        for (k, v) in [
-            ("format", FORMAT.to_owned()),
-            ("epoch", epoch.to_owned()),
-            ("schema_version", schema_version.to_string()),
-            ("watermark", high.to_string()),
-        ] {
-            duck.execute("INSERT INTO hdb.meta VALUES (?, ?)", [k.to_owned(), v])
-                .map_err(duck_error)?;
-        }
+        // the format row last: before it, the file is a build that did not finish
+        duck.execute_batch(&format!(
+            "DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
+             ('watermark', '{high}'), ('format', '{FORMAT}')",
+            epoch.replace('\'', "''")
+        ))
+        .map_err(duck_error)?;
         duck.execute_batch("CHECKPOINT").map_err(duck_error)?;
     }
-    // a crash between the two lines leaves no copy, which the next call builds again
-    remove_copy(path);
+    // an old copy of this code goes; a file that is not ours stops the call
+    if let Some(old) = open_existing(path)? {
+        drop(old);
+        remove_copy(path);
+    }
     std::fs::rename(&new, path).map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
     let _ = std::fs::remove_file(with_suffix(&new, ".wal"));
     *slot = Some(Sidecar {
@@ -709,19 +812,26 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut st = duck.prepare(sql).map_err(duck_error)?;
-    let mut rs = st.query(params_from_iter(bound)).map_err(duck_error)?;
-    let columns = rs.as_ref().map(|s| s.column_names()).unwrap_or_default();
-    let width = columns.len();
-    let mut out = Rows::with_columns(columns.into());
-    while let Some(row) = rs.next().map_err(duck_error)? {
-        for i in 0..width {
-            let v: D = row.get(i).map_err(duck_error)?;
-            out.push_value(from_duck(v))?;
+    // a read only transaction: the one statement cannot write the copy, whatever it says
+    duck.execute_batch("BEGIN TRANSACTION READ ONLY")
+        .map_err(duck_error)?;
+    let out = (|| {
+        let mut st = duck.prepare(sql).map_err(duck_error)?;
+        let mut rs = st.query(params_from_iter(bound)).map_err(duck_error)?;
+        let columns = rs.as_ref().map(|s| s.column_names()).unwrap_or_default();
+        let width = columns.len();
+        let mut out = Rows::with_columns(columns.into());
+        while let Some(row) = rs.next().map_err(duck_error)? {
+            for i in 0..width {
+                let v: D = row.get(i).map_err(duck_error)?;
+                out.push_value(from_duck(v))?;
+            }
+            out.end_row()?;
         }
-        out.end_row()?;
-    }
-    Ok(out)
+        Ok(out)
+    })();
+    let _ = duck.execute_batch("ROLLBACK");
+    out
 }
 
 fn from_duck(v: D) -> Value {

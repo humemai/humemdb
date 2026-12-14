@@ -25,7 +25,9 @@ def main():
         calls = 0
         for key, label in SETS.items():
             score = json.loads((model_dir / key / "score.json").read_text())
-            runs = [score["runs"][r] for r in sorted(score["runs"])]
+            if sorted(score["runs"]) != ["1", "2", "3"]:
+                sys.exit(f"{model_dir / key}: runs {sorted(score['runs'])}, the table needs runs 1, 2 and 3")
+            runs = [score["runs"][r] for r in ("1", "2", "3")]
             others = {}
             for r in runs:
                 for verdict, n in r["counts"].items():

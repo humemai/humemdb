@@ -884,7 +884,8 @@ const FOLD_FROM: usize = 16;
 /// Run each long row of checks that take no values as a few statements instead of one each: a
 /// table with a foreign key from a thousand tables has a check per foreign key, and each is a
 /// statement to look up and run (#577). The checks are `UNION ALL`ed in order and a check stops
-/// at the first row, so the refusal that comes is the one the first failing check gave.
+/// at the first row, so the refusal that comes is the one the first failing check gave. A check
+/// that can fail to prepare is not folded: see the arm below.
 fn fold_checks(steps: Vec<Step>) -> Vec<Step> {
     let mut out = Vec::with_capacity(steps.len());
     let mut run: Vec<String> = Vec::new();
@@ -906,7 +907,12 @@ fn fold_checks(steps: Vec<Step>) -> Vec<Step> {
     };
     for step in steps {
         match step {
-            Step::Check { sql, binds } if binds.is_empty() => run.push(sql),
+            // a check that names an index (`INDEXED BY`) fails to prepare while the index is
+            // missing, which a check before it refuses with its fix: SQLite prepares every term
+            // of a compound select before the first row, so such a check runs alone, after
+            Step::Check { sql, binds } if binds.is_empty() && !sql.contains(" INDEXED BY ") => {
+                run.push(sql);
+            }
             other => {
                 flush(&mut run, &mut out);
                 out.push(other);

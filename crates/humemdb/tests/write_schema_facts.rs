@@ -138,3 +138,44 @@ fn many_foreign_keys_to_one_table_are_checked_together_and_the_right_one_is_name
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn many_date_comparisons_without_their_indexes_are_refused_with_the_fix_not_a_sqlite_error() {
+    use humemdb::{Mapping, Options};
+    use humemdb_cypher::mapping::{NodeSource, Property, ValueType};
+    let property = |name: String, value_type| Property {
+        column: name.clone(),
+        name,
+        value_type,
+    };
+    let mut properties = vec![property("id".into(), ValueType::Integer)];
+    properties.extend((0..8).map(|i| property(format!("d{i}"), ValueType::Date)));
+    let mut mapping = Mapping::default();
+    mapping.nodes.push(NodeSource {
+        labels: vec!["E".into()],
+        table: "E".into(),
+        key: vec!["id".into()],
+        properties,
+    });
+    let db = Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap();
+    let columns: Vec<String> = (0..8).map(|i| format!("d{i} TEXT")).collect();
+    db.execute(
+        &format!(
+            "CREATE TABLE E(id INTEGER PRIMARY KEY, {})",
+            columns.join(", ")
+        ),
+        &[],
+    )
+    .unwrap();
+    let wheres: Vec<String> = (0..8)
+        .map(|i| format!("e.d{i} < date('2026-01-01')"))
+        .collect();
+    let query = format!(
+        "MATCH (e:E) WHERE {} SET e.d0 = date('2026-02-02')",
+        wheres.join(" AND ")
+    );
+    match db.cypher(&query, &[]) {
+        Err(Error::Refused { fix, .. }) => assert!(fix.contains("CREATE INDEX"), "{fix}"),
+        other => panic!("expected a refusal that names CREATE INDEX, got {other:?}"),
+    }
+}

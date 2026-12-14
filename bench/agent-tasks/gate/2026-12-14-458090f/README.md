@@ -1,4 +1,4 @@
-# Tasks gate on `main` at `458090f`, three runs on each set, 2026-12-15, for 0.3.0
+# Tasks gate on `main` at `458090f`, three runs on each set, 2026-12-14, for 0.3.0
 
 The run that [the pre-registration](../../preregistration-gate-0.3.0.md) fixed: the code and the documentation of `main` at `458090f03edfca7b31802bd0c82764a163d56627`, the prose rule (`AGENT_TASKS_PROSE=1`), the documentation cached as a first block, scored by `run_humemdb.py` on a wheel built from that commit (it reports `0.2.0`, since the workspace version stays `0.2.0` until the release pull request), `run_neo4j.py` on Neo4j 2026.10.2, and `score.py`. The kit is `gate.sh`, run once per model (`claude-sonnet-5-5` at high effort decides the gate; `claude-haiku-5-5` with its defaults is reported beside it). Nobody was asked again and no reply was dropped. Every reply ended with `end_turn`. The tables below are written by `gate_report.py` from the files of the two folders.
 

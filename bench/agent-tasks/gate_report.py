@@ -1,6 +1,6 @@
 """The table of a tasks gate folder (gate/<date>-<sha>/<model>/{first,heldout}), written from its files.
 
-    uv run --no-project python gate_report.py gate/2026-12-15-458090f
+    uv run --no-project python gate_report.py gate/2026-12-14-458090f
 
 Prints markdown: for each model that has a folder, the tasks right on the first try of each run, the
 median, the other verdicts, and the cost and tokens from usage.jsonl. No figure is typed.

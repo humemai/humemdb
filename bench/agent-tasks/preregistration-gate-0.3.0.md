@@ -1,4 +1,4 @@
-# Pre-registration: the tasks gate on `main` at `458090f`, for 0.3.0 (2026-12-15)
+# Pre-registration: the tasks gate on `main` at `458090f`, for 0.3.0 (2026-12-14)
 
 Written and committed before the model is asked. It follows the [protocol](README.md#protocol-for-the-statements) and the [pre-registration of the gate for 0.2.0](preregistration-gate-0.2.0.md), unchanged except for what the table below says. Issue: [#556](https://github.com/humemai/humemdb/issues/556).
 
@@ -26,4 +26,4 @@ Estimated by `estimate.py` per run, from the token counts of the Sonnet run of 2
 
 ## How it is reported
 
-On [#556](https://github.com/humemai/humemdb/issues/556) and in the release pull request as a table of the tasks right on the first try of each run and the median, the other verdicts, and the cost. Statements, usage, and scores of every run are kept in `gate/2026-12-15-458090f/`.
+On [#556](https://github.com/humemai/humemdb/issues/556) and in the release pull request as a table of the tasks right on the first try of each run and the median, the other verdicts, and the cost. Statements, usage, and scores of every run are kept in `gate/2026-12-14-458090f/`.

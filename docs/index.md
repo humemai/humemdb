@@ -23,8 +23,7 @@ The first release, `0.2.0`, is on PyPI: the API will change. It is a Python pack
 | Cypher commands that create and drop indexes and uniqueness constraints | works |
 | Keyword search (FTS5) and vector search (`vec1`), through procedures named as in Neo4j, and Neo4j's `SEARCH ... WHERE ... LIMIT k` for [a vector search with a filter inside it](cypher.md#a-filter-inside-a-vector-search) | works |
 | [Transactions](transactions.md) that SQL and Cypher share | works |
-| [Analytical queries](analytics.md): `query_analytical` runs DuckDB SQL on a copy of your tables that a change log keeps, caught up before each call (built with the cargo feature `analytics`) | works |
-| Choosing the engine for an ordinary query (routing), and tiervec | not built |
+| DuckDB for analytics: the maintained copy is built as groundwork and has no user call; not built yet: routing ([#22](https://github.com/humemai/humemdb/issues/22)) and the translation that keeps SQLite's meaning ([#49](https://github.com/humemai/humemdb/issues/49)). tiervec | not built |
 
 ## One file
 

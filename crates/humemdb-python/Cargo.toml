@@ -16,11 +16,6 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
-[features]
-# The analytical copy (`Connection.query_analytical`, #22): compiles DuckDB into the module, about
-# 52 MiB more and minutes more to build, so a wheel has it only when built with this feature.
-analytics = ["humemdb/analytics"]
-
 [dependencies]
 humemdb = { path = "../humemdb" }
 # Pinned exactly; the stable ABI of CPython 3.11 and later, one wheel per platform (decided

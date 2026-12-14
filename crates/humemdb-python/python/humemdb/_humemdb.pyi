@@ -86,13 +86,6 @@ class Connection:
     def execute(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor: ...
     def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[SqlParam]]) -> Cursor:
         """Run the statement once per parameter sequence, all in one transaction."""
-    def query_analytical(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor:
-        """Run one DuckDB query over the analytical copy (a DuckDB file next to the database file,
-        `<file>-duckdb`), after catching the copy up with every committed transaction. The text is
-        DuckDB SQL, read only (SELECT, WITH, FROM, VALUES, EXPLAIN, DESCRIBE, SUMMARIZE, SHOW, TABLE,
-        PIVOT, UNPIVOT). The first call builds the copy from the file. Needs a wheel built with the
-        cargo feature `analytics` (NotSupportedError otherwise); ProgrammingError in a transaction
-        block or on a database in memory."""
     def executescript(self, sql_script: str) -> Cursor:
         """Outside a block, a script of several statements is one transaction: a failure leaves none
         of the statements before it, unless it controls transactions itself (BEGIN, COMMIT,

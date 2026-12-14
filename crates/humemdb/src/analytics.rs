@@ -1,7 +1,8 @@
 //! The analytical copy (#22): a DuckDB file next to the SQLite file, kept by a change log.
 //!
-//! `Database::query_analytical` runs one DuckDB query over a copy of the user's tables. The SQLite
-//! file stays the only truth; the copy is derived and may be deleted at any time.
+//! `Database::analytical_internal` runs one DuckDB query over a copy of the user's tables; it is
+//! groundwork for routing (#22) and not a public call, since users write SQLite's dialect only (#11).
+//! The SQLite file stays the only truth; the copy is derived and may be deleted at any time.
 //!
 //! * Capture: three triggers on each table (insert, update, delete) write the rowid of the changed
 //!   row into `humemdb_analytics_log`, in the same transaction as the change, so a commit and its

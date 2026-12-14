@@ -1,4 +1,4 @@
-//! The analytical copy (#22, feature `analytics`): after any sequence of writes, `query_analytical`
+//! The analytical copy (#22, feature `analytics`): after any sequence of writes, `analytical_internal`
 //! answers what SQLite answers; the copy is derived, so deleting it, damaging it, or never catching
 //! it up before a crash leaves it catchable and never wrong.
 #![cfg(feature = "analytics")]
@@ -82,7 +82,7 @@ fn same(a: &[Vec<Value>], b: &[Vec<Value>], what: &str) {
 fn agree(db: &Database, round: usize) {
     for q in QUERIES {
         let lite = db.query(q, &[]).unwrap().to_values();
-        let duck = db.query_analytical(q, &[]).unwrap().to_values();
+        let duck = db.analytical_internal(q, &[]).unwrap().to_values();
         same(&lite, &duck, &format!("round {round}: {q}"));
     }
 }
@@ -227,7 +227,7 @@ fn the_copy_is_rebuilt_when_deleted_damaged_or_left_half_built() {
     // a copy from before the file's tables changed
     db.execute_batch("ALTER TABLE notes ADD COLUMN tag TEXT; UPDATE notes SET tag = 'new'")
         .unwrap();
-    let columns = db.query_analytical("SELECT * FROM notes", &[]).unwrap();
+    let columns = db.analytical_internal("SELECT * FROM notes", &[]).unwrap();
     assert_eq!(columns.columns.len(), 4, "{:?}", columns.columns);
     agree(&db, 3);
 
@@ -305,21 +305,21 @@ fn a_failed_catch_up_changes_nothing_and_the_next_call_succeeds() {
     .unwrap();
     let q = "SELECT count(*), sum(n) FROM t";
     assert_eq!(
-        db.query_analytical(q, &[]).unwrap().to_values()[0],
+        db.analytical_internal(q, &[]).unwrap().to_values()[0],
         [Value::Integer(2), Value::Integer(30)]
     );
     // an INTEGER column that holds text cannot be copied: the call says so, and the copy stays as it was
     db.execute_batch("INSERT INTO t VALUES (3, 5); UPDATE t SET n = 'many' WHERE id = 1")
         .unwrap();
-    let err = db.query_analytical(q, &[]).unwrap_err().to_string();
+    let err = db.analytical_internal(q, &[]).unwrap_err().to_string();
     assert!(err.contains("t.n") && err.contains("declared"), "{err}");
-    let err = db.query_analytical(q, &[]).unwrap_err().to_string();
+    let err = db.analytical_internal(q, &[]).unwrap_err().to_string();
     assert!(err.contains("t.n"), "{err}");
     db.execute("UPDATE t SET n = 1 WHERE id = 1", &[]).unwrap();
     let sqlite = db.query(q, &[]).unwrap().to_values();
     same(
         &sqlite,
-        &db.query_analytical(q, &[]).unwrap().to_values(),
+        &db.analytical_internal(q, &[]).unwrap().to_values(),
         "after the fix",
     );
     drop(db);
@@ -338,12 +338,12 @@ fn the_entry_point_is_read_only_and_needs_a_file() {
         "COPY t TO 'out.csv'",
     ] {
         assert!(
-            matches!(db.query_analytical(sql, &[]), Err(Error::Misuse(_))),
+            matches!(db.analytical_internal(sql, &[]), Err(Error::Misuse(_))),
             "{sql}"
         );
     }
     let rows = db
-        .query_analytical(
+        .analytical_internal(
             "SELECT ? + 1 AS n, 'a' || ?",
             &[Value::Integer(1), Value::Text("b".into())],
         )
@@ -355,7 +355,7 @@ fn the_entry_point_is_read_only_and_needs_a_file() {
     );
     let mem = Database::open_in_memory().unwrap();
     assert!(matches!(
-        mem.query_analytical("SELECT 1", &[]),
+        mem.analytical_internal("SELECT 1", &[]),
         Err(Error::Misuse(_))
     ));
     let _ = std::fs::remove_dir_all(dir);
@@ -368,7 +368,7 @@ fn types_come_back_as_sqlite_values() {
     db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, d DATE, r REAL, b BLOB, s TEXT, x);
                       INSERT INTO t VALUES (1, '2024-02-29', 1.5, x'00ff', 'a', 7), (2, NULL, NULL, NULL, NULL, 'q')").unwrap();
     let v = db
-        .query_analytical("SELECT d, r, b, s, x, d + 1 FROM t ORDER BY id", &[])
+        .analytical_internal("SELECT d, r, b, s, x, d + 1 FROM t ORDER BY id", &[])
         .unwrap()
         .to_values();
     assert_eq!(

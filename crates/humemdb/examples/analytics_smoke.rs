@@ -1,5 +1,5 @@
 //! Smoke of the analytical copy (#22, feature `analytics`): a few TPC-H-style aggregates over
-//! synthetic data, through `Database::query_analytical` and through DuckDB alone on the same rows,
+//! synthetic data, through `Database::analytical_internal` and through DuckDB alone on the same rows,
 //! with the ratio of their times printed. It runs in CI on a shared runner and in a dev build, so
 //! the numbers are a check that the path works and costs about what DuckDB costs, not a figure: no
 //! threshold, nothing is recorded from it.
@@ -154,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let first = Instant::now();
-    db.query_analytical("SELECT count(*) FROM lineitem", &[])?;
+    db.analytical_internal("SELECT count(*) FROM lineitem", &[])?;
     println!(
         "first call (triggers, copy built from SQLite, {rows} rows of lineitem): {:.0} ms",
         first.elapsed().as_secs_f64() * 1e3
@@ -164,7 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "query", "humemdb ms", "duckdb ms", "ratio"
     );
     for (name, sql) in QUERIES {
-        let ours = db.query_analytical(sql, &[])?.to_values();
+        let ours = db.analytical_internal(sql, &[])?.to_values();
         let mut theirs = Vec::new();
         {
             let mut st = raw.prepare(sql)?;
@@ -174,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         assert_eq!(ours.len(), theirs.len(), "{name}: row counts differ");
-        let a = median_ms(|| drop(db.query_analytical(sql, &[]).unwrap()));
+        let a = median_ms(|| drop(db.analytical_internal(sql, &[]).unwrap()));
         let b = median_ms(|| {
             let mut st = raw.prepare(sql).unwrap();
             let mut rs = st.query([]).unwrap();
@@ -185,7 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // writes, then the call that catches up: the wait the notes call the catch-up
     db.execute_batch("UPDATE lineitem SET l_discount = l_discount / 2 WHERE rowid % 1000 = 0")?;
     let t = Instant::now();
-    db.query_analytical(QUERIES[0].1, &[])?;
+    db.analytical_internal(QUERIES[0].1, &[])?;
     println!(
         "q1 after {} changed rows: {:.2} ms (catch-up included)",
         rows / 1000,

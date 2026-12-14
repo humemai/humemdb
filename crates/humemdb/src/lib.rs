@@ -100,11 +100,6 @@ const CONSTRAINT_FAILED: &str = "Neo.ClientError.Schema.ConstraintValidationFail
 mod documentation_pages {
     #[doc = include_str!("../../../docs/quickstart-rust.md")]
     struct QuickstartRust;
-
-    // the page runs only with the optional DuckDB copy built in (#22)
-    #[cfg(feature = "analytics")]
-    #[doc = include_str!("../../../docs/analytics.md")]
-    struct Analytics;
 }
 
 /// The crate name.
@@ -692,39 +687,15 @@ impl Database {
         Ok(tx)
     }
 
-    /// Run one DuckDB query over the analytical copy of the database, after bringing the copy up
-    /// to date with every transaction committed so far (feature `analytics`).
-    ///
-    /// The text is DuckDB SQL, not SQLite's: the two dialects differ (the notes in
-    /// `docs/research/routing-and-dialect.md`), and nothing translates it. It must start with
-    /// `SELECT`, `WITH`, `FROM`, `VALUES`, `EXPLAIN`, `DESCRIBE`, `SUMMARIZE`, `SHOW`, `TABLE`, `PIVOT`,
-    /// or `UNPIVOT`: the copy is read only. The tables are named as in SQLite. A table with no
-    /// rowid (`WITHOUT ROWID`), a virtual table, and a table whose name begins with `humemdb_` are
-    /// not in the copy. `?` placeholders take `params`.
-    ///
-    /// The first call, and any call after the file's schema changed, builds the copy from SQLite:
-    /// about 5 seconds for each million rows. The call that does so also puts the change-log
-    /// triggers on the tables, which then cost a write about 1.5 times as long (one row in its own
-    /// transaction), and the log grows until a call catches up. Other calls wait for the catch-up
-    /// only. The copy is a file, `<file>-duckdb`; delete it and the next call rebuilds it. A
-    /// database in memory has none: it fails with [`Error::Misuse`]. Only one process at a time can
-    /// open the copy (DuckDB's file lock): another fails with [`Error::Busy`].
-    ///
-    /// Without the cargo feature `analytics` it fails with [`Error::Refused`].
-    pub fn query_analytical(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        #[cfg(feature = "analytics")]
-        {
-            self.analytical(sql, params)
-        }
-        #[cfg(not(feature = "analytics"))]
-        {
-            let _ = (sql, params);
-            Err(Error::Refused {
-                feature: "analytical queries".into(),
-                fix: "build humemdb with the cargo feature `analytics`, which compiles DuckDB in"
-                    .into(),
-            })
-        }
+    /// The analytical copy's entry point (#22, feature `analytics`), for the tests and the smoke
+    /// of the crate only: not part of the API. It runs one DuckDB query, in DuckDB's dialect, over
+    /// the copy after bringing it up to date with every committed transaction. Users do not call
+    /// it: they write SQLite's dialect, and a later slice routes a query to the copy after
+    /// translating it so that it keeps SQLite's meaning (#11, #49).
+    #[cfg(feature = "analytics")]
+    #[doc(hidden)]
+    pub fn analytical_internal(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.analytical(sql, params)
     }
 
     /// The counts of the program cache, shared by every clone of the handle.

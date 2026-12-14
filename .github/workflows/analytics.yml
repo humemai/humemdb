@@ -1,27 +1,22 @@
 name: analytics
 
 # The analytical copy of #22 (`humemdb` with the cargo feature `analytics`): the DuckDB sidecar file, its
-# change log, and `query_analytical`. The feature compiles DuckDB in (minutes), so it has a job of its
+# change log, and `analytical_internal`. The feature compiles DuckDB in (minutes), so it has a job of its
 # own and the other jobs of ci.yml build without it. This job lints the feature, runs the correctness
-# tests (random writes against SQLite, rebuild, crash, failed catch-up), the documentation page, the
-# Python binding built with the feature, and the smoke that prints how the entry point compares with
-# DuckDB alone. The smoke is a dev build on a shared runner: it checks the path, it is not a figure.
+# tests (random writes against SQLite, rebuild, crash, failed catch-up), and the smoke that prints how
+# the entry point compares with DuckDB alone. The smoke is a dev build on a shared runner: it checks the path, it is not a figure.
 
 on:
   push:
     branches: [main]
     paths:
       - "crates/**"
-      - "docs/analytics.md"
-      - "docs-site/run_snippets.py"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/analytics.yml"
   pull_request:
     paths:
       - "crates/**"
-      - "docs/analytics.md"
-      - "docs-site/run_snippets.py"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/analytics.yml"
@@ -46,25 +41,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
-      - name: uv
-        run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
-          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Lint with the feature
         run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
-      - name: Tests, and the Rust blocks of docs/analytics.md
+      - name: Tests
         run: |
           cargo test -p humemdb --features analytics --locked --test analytics
-          cargo test -p humemdb --features analytics --locked --doc
       - name: Smoke, the entry point against DuckDB alone
         run: |
           cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt
           { echo '```text'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: The Python binding with the feature, its tests, and the Python blocks of docs/analytics.md
-        run: |
-          uvx maturin==1.16.0 build --locked -m crates/humemdb-python/Cargo.toml --features analytics --out dist
-          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
-          export HUMEMDB_ANALYTICS=1
-          uv run --no-project --python 3.11 --with "$wheel" --with pytest==9.2.0 --with numpy \
-            pytest crates/humemdb-python/tests/test_analytics.py
-          uv run --no-project --python 3.11 --with "$wheel" python docs-site/run_snippets.py python

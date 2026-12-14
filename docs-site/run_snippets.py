@@ -25,9 +25,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # docs/README.md and docs/components.md are not pages of the site (mkdocs.yml, exclude_docs)
 NOT_PAGES = {"README.md", "components.md"}
-# pages whose code needs the optional analytical copy (the cargo feature `analytics`, which compiles
-# DuckDB in): their blocks run only with HUMEMDB_ANALYTICS=1, in the CI job that builds it (#22)
-NEEDS_ANALYTICS = {"analytics.md"}
 LANGUAGES = {"python", "bash", "rust", "text"}
 FENCE = re.compile(r"^(\s*)(```+|~~~+)\s*(.*?)\s*$")
 
@@ -86,8 +83,6 @@ def main(wanted: str) -> None:
         if any(language == "rust" for language, _, _ in found):
             if f'include_str!("../../../docs/{page.name}")' not in doctests:
                 sys.exit(f"{page.name}: it has rust blocks; include it in crates/humemdb/src/lib.rs")
-        if page.name in NEEDS_ANALYTICS and os.environ.get("HUMEMDB_ANALYTICS") != "1":
-            continue
         namespace: dict = {"__name__": "__main__"}
         before = os.getcwd()
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

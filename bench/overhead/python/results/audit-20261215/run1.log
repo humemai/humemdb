@@ -1,0 +1,93 @@
+connect_new_file                           0 hdb 0.034272  base 0.033101  x1.04  connect to a path that does not exist, create a table, one select
+reopen_file                           100000 hdb 0.000686  base 0.000431  x1.59  connect to an existing file of N rows and read one row by key
+reopen_file                          1000000 hdb 0.000725  base 0.000445  x1.63  connect to an existing file of N rows and read one row by key
+insert_autocommit_relaxed               2000 hdb 0.000013  base 0.000012  x1.09  one INSERT per commit, relaxed
+update_autocommit_relaxed               2000 hdb 0.000011  base 0.000011  x1.07  one UPDATE by key per commit, relaxed
+insert_autocommit_strict                 200 hdb 0.007712  base 0.007663  x1.01  one INSERT per commit, strict
+update_autocommit_strict                 200 hdb 0.008281  base 0.008221  x1.01  one UPDATE by key per commit, strict
+insert_executemany                      1000 hdb 0.001240  base 0.000886  x1.40  executemany of N rows in one transaction
+insert_loop_in_txn                      1000 hdb 0.001583  base 0.001431  x1.11  N execute calls in one transaction
+insert_executemany                    100000 hdb 0.106652  base 0.061540  x1.73  executemany of N rows in one transaction
+insert_loop_in_txn                    100000 hdb 0.152063  base 0.137698  x1.10  N execute calls in one transaction
+insert_executemany                   1000000 hdb 0.990018  base 0.690919  x1.43  executemany of N rows in one transaction
+update_all_rows                       100000 hdb 0.044464  base 0.042283  x1.05  UPDATE of every row in one transaction
+delete_half                           100000 hdb 0.032809  base 0.035734  x0.92  DELETE of about half of the rows
+update_all_rows                      1000000 hdb 0.227780  base 0.226219  x1.01  UPDATE of every row in one transaction
+delete_half                          1000000 hdb 0.165757  base 0.163308  x1.01  DELETE of about half of the rows
+select_point                            1000 hdb 0.000005  base 0.000004  x1.06  SELECT by primary key, fetchone
+select_secondary_index_one              1000 hdb 0.000005  base 0.000004  x1.08  SELECT by indexed column, limit 1
+fetchall_all_rows                       1000 hdb 0.000513  base 0.000706  x0.73  select id, a, b, s from m
+iterate_all_rows                        1000 hdb 0.000535  base 0.000717  x0.75  select id, a, b, s from m
+fetchmany_1000_all_rows                 1000 hdb 0.000525  base 0.000737  x0.71  select id, a, b, s from m
+fetchall_indexed_1pct                   1000 hdb 0.000043  base 0.000042  x1.03  select id, a, b, s from m where a=5
+aggregate_group_by                      1000 hdb 0.000430  base 0.000487  x0.88  select a, count(*), sum(b), avg(b) from m group by a
+count_star                              1000 hdb 0.000019  base 0.000017  x1.11  select count(*) from m
+order_by_limit_unindexed                1000 hdb 0.000295  base 0.000290  x1.02  select id, b from m order by b desc limit 10
+like_scan                               1000 hdb 0.000113  base 0.000109  x1.04  select count(*) from m where s like '%99%'
+arrow_table_all_rows                    1000 hdb 0.000468  base 0.002745  x0.17  HumemDB: pa.table(cursor); sqlite3 has no Arrow stream, so fetchall + from_pylist
+select_point                          100000 hdb 0.000003  base 0.000005  x0.61  SELECT by primary key, fetchone
+select_secondary_index_one            100000 hdb 0.000003  base 0.000004  x0.72  SELECT by indexed column, limit 1
+fetchall_all_rows                     100000 hdb 0.043065  base 0.130863  x0.33  select id, a, b, s from m
+iterate_all_rows                      100000 hdb 0.040488  base 0.124096  x0.33  select id, a, b, s from m
+fetchmany_1000_all_rows               100000 hdb 0.036776  base 0.136813  x0.27  select id, a, b, s from m
+fetchall_indexed_1pct                 100000 hdb 0.000967  base 0.002392  x0.40  select id, a, b, s from m where a=5
+aggregate_group_by                    100000 hdb 0.041593  base 0.085309  x0.49  select a, count(*), sum(b), avg(b) from m group by a
+count_star                            100000 hdb 0.000054  base 0.000055  x0.99  select count(*) from m
+order_by_limit_unindexed              100000 hdb 0.018890  base 0.019298  x0.98  select id, b from m order by b desc limit 10
+like_scan                             100000 hdb 0.007453  base 0.007422  x1.00  select count(*) from m where s like '%99%'
+arrow_table_all_rows                  100000 hdb 0.024920  base 0.203835  x0.12  HumemDB: pa.table(cursor); sqlite3 has no Arrow stream, so fetchall + from_pylist
+select_point                         1000000 hdb 0.000004  base 0.000006  x0.63  SELECT by primary key, fetchone
+select_secondary_index_one           1000000 hdb 0.000003  base 0.000004  x0.72  SELECT by indexed column, limit 1
+fetchall_all_rows                    1000000 hdb 0.438740  base 1.348087  x0.33  select id, a, b, s from m
+iterate_all_rows                     1000000 hdb 0.482421  base 1.320050  x0.37  select id, a, b, s from m
+fetchmany_1000_all_rows              1000000 hdb 0.447554  base 1.438764  x0.31  select id, a, b, s from m
+fetchall_indexed_1pct                1000000 hdb 0.009289  base 0.023748  x0.39  select id, a, b, s from m where a=5
+aggregate_group_by                   1000000 hdb 0.619398  base 0.986901  x0.63  select a, count(*), sum(b), avg(b) from m group by a
+count_star                           1000000 hdb 0.000348  base 0.002725  x0.13  select count(*) from m
+order_by_limit_unindexed             1000000 hdb 0.191424  base 0.190365  x1.01  select id, b from m order by b desc limit 10
+like_scan                            1000000 hdb 0.072560  base 0.074207  x0.98  select count(*) from m where s like '%99%'
+arrow_table_all_rows                 1000000 hdb 0.253134  base 2.241276  x0.11  HumemDB: pa.table(cursor); sqlite3 has no Arrow stream, so fetchall + from_pylist
+create_index_on_filled_table          100000 hdb 0.019585  base 0.022449  x0.87  CREATE INDEX on one int column of N rows
+alter_table                           100000 hdb 0.000482  base 0.000374  x1.29  ADD COLUMN and RENAME COLUMN
+drop_table                            100000 hdb 0.000825  base 0.001026  x0.80  DROP TABLE of N rows
+create_index_on_filled_table         1000000 hdb 0.264598  base 0.288754  x0.92  CREATE INDEX on one int column of N rows
+alter_table                          1000000 hdb 0.008947  base 0.008650  x1.03  ADD COLUMN and RENAME COLUMN
+drop_table                           1000000 hdb 0.014695  base 0.018916  x0.78  DROP TABLE of N rows
+create_table_x100                        100 hdb 0.022381  base 0.021276  x1.05  100 CREATE TABLE statements, autocommit
+cypher_match_point                    100000 hdb 0.000004  base 0.000006  x0.78  Cypher MATCH by key, single(); baseline hand SQL on sqlite3
+cypher_create_node_autocommit           1000 hdb 0.000041  base 0.000009  x4.73  Cypher CREATE of one node per commit vs INSERT
+cypher_merge_existing_autocommit        1000 hdb 0.000126  base 0.000010  x12.53  MERGE of an existing node + SET vs upsert
+cypher_match_all_data                 100000 hdb 0.060859  base 0.133935  x0.45  MATCH ... RETURN 4 properties, .data() (list of dicts) vs fetchall
+cypher_return_nodes                   100000 hdb 0.125569  base 0.128456  x0.98  RETURN m (whole nodes as dicts) vs fetchall
+cypher_traverse_1hop                    1000 hdb 0.000005  base 0.000007  x0.69  one hop from one node, all neighbours
+cypher_traverse_2hop_count              1000 hdb 0.000028  base 0.000011  x2.55  friends of friends, count distinct
+cypher_traverse_var_1_3                 1000 hdb 0.000145  base 0.000120  x1.21  variable length 1..3 vs recursive CTE
+cypher_traverse_1hop                  100000 hdb 0.000006  base 0.000010  x0.55  one hop from one node, all neighbours
+cypher_traverse_2hop_count            100000 hdb 0.000032  base 0.000019  x1.69  friends of friends, count distinct
+cypher_traverse_var_1_3               100000 hdb 0.000164  base 0.000169  x0.97  variable length 1..3 vs recursive CTE
+fts_build_index                         1000 hdb 0.007808  base 0.006275  x1.24  create the full-text index on N filled rows (40 words each)
+fts_query_top10                         1000 hdb 0.000069  base 0.000081  x0.84  top 10 for one word; baseline FTS5 MATCH ... ORDER BY rank LIMIT 10
+fts_insert_autocommit_indexed           1000 hdb 0.000097  base 0.000096  x1.01  INSERT of one 40-word row per commit with the index kept
+fts_build_index                       100000 hdb 0.559467  base 0.564832  x0.99  create the full-text index on N filled rows (40 words each)
+fts_query_top10                       100000 hdb 0.002253  base 0.002298  x0.98  top 10 for one word; baseline FTS5 MATCH ... ORDER BY rank LIMIT 10
+fts_insert_autocommit_indexed         100000 hdb 0.000099  base 0.000100  x0.99  INSERT of one 40-word row per commit with the index kept
+vector_build_index                      1000 hdb 0.046116  base 0.020244  x2.28  index on N filled 384-d vectors, cosine; baseline sqlite-vec vec0 filled from the table
+vector_search_top10                     1000 hdb 0.000785  base 0.000646  x1.22  top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn
+vector_search_top10_numpy_query         1000 hdb 0.000680  base 0.000647  x1.05  as above, query passed as a float32 numpy array
+vector_sql_scan_top10                   1000 hdb 0.000633  base 0.001319  x0.48  SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)
+vector_insert_autocommit_indexed        1000 hdb 0.000042  base 0.000043  x0.97  INSERT of one vector per commit with the index kept
+vector_build_index                     20000 hdb 0.337263  base 0.291824  x1.16  index on N filled 384-d vectors, cosine; baseline sqlite-vec vec0 filled from the table
+vector_search_top10                    20000 hdb 0.012823  base 0.017610  x0.73  top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn
+vector_search_top10_numpy_query        20000 hdb 0.012998  base 0.017959  x0.72  as above, query passed as a float32 numpy array
+vector_sql_scan_top10                  20000 hdb 0.033150  base 0.028807  x1.15  SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)
+vector_insert_autocommit_indexed       20000 hdb 0.000047  base 0.000051  x0.92  INSERT of one vector per commit with the index kept
+vector_build_index                    100000 hdb 1.712983  base 2.090354  x0.82  index on N filled 384-d vectors, cosine; baseline sqlite-vec vec0 filled from the table
+vector_search_top10                   100000 hdb 0.129187  base 0.087254  x1.48  top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn
+vector_search_top10_numpy_query       100000 hdb 0.129652  base 0.086821  x1.49  as above, query passed as a float32 numpy array
+vector_sql_scan_top10                 100000 hdb 0.155795  base 0.133110  x1.17  SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)
+vector_insert_autocommit_indexed      100000 hdb 0.000073  base 0.000081  x0.90  INSERT of one vector per commit with the index kept
+concurrent_4readers                   100000 hdb 0.000019  base 0.000101  x0.19  4 reader threads, point reads, 4 s; latency per read; the counts are reads and writes per second
+concurrent_4readers_1writer           100000 hdb 0.000029  base 0.000112  x0.26  4 reader threads, point reads, 4 s, plus one thread inserting in autocommit; latency per read; the counts are reads and writes per second
+concurrent_8readers                   100000 hdb 0.000028  base 0.000347  x0.08  8 reader threads, point reads, 4 s; latency per read; the counts are reads and writes per second
+concurrent_8readers_1writer           100000 hdb 0.000061  base 0.000351  x0.17  8 reader threads, point reads, 4 s, plus one thread inserting in autocommit; latency per read; the counts are reads and writes per second
+FINISHED 0

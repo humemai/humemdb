@@ -43,8 +43,77 @@ def test_b_refuses_detach_and_pragma_writes(stmt):
     assert r["verdict"] == "error", r
 
 
+def test_b_refuses_vacuum_into(tmp_path):
+    target = tmp_path / "b-answer.db"
+    r = score.score_one(row("B", SEARCH, f"VACUUM INTO '{target}'"), None)
+    assert r["verdict"] == "error", r
+    assert not target.exists()
+    r = score.score_one(row("B", INDEX, f"vacuum main into '{target}'"), None)
+    assert r["verdict"] == "error", r
+    assert not target.exists()
+
+
+def test_qmark_converts_only_real_parameter_tokens():
+    p = {"v": 1}
+    assert score.qmark("SELECT 1 /* :v */ WHERE a = :v", p) == ("SELECT 1 /* :v */ WHERE a = ?", [1])
+    assert score.qmark("SELECT ':v' , \":v\", [:v], `:v` -- :v\n, :v", p) == (
+        "SELECT ':v' , \":v\", [:v], `:v` -- :v\n, ?",
+        [1],
+    )
+    assert score.qmark("SELECT 'it''s :v', :v", p) == ("SELECT 'it''s :v', ?", [1])
+    assert score.qmark("SELECT :v, :v, :other", p) == ("SELECT ?, ?, :other", [1, 1])
+
+
+def test_b_comment_with_a_placeholder_still_scores():
+    ref = kit.reference_statement("B", SEARCH)
+    marked = "/* :v */ " + ref
+    assert score.score_one(row("B", SEARCH, marked), None)["verdict"] == "right"
+
+
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        'PRAGMA "hard_heap_limit" = 1',
+        'PRAGMA "main"."hard_heap_limit" = 1',
+        "PRAGMA main.[hard_heap_limit](1)",
+        "PRAGMA 'journal_mode' = DELETE",
+        "pragma /* x */ `writable_schema`=1",
+    ],
+)
+def test_b_refuses_a_pragma_setter_whose_name_is_quoted(stmt):
+    r = score.score_one(row("B", SEARCH, stmt), None)
+    assert r["verdict"] == "error", r
+    assert "PRAGMA" in r["detail"], r
+
+
+def test_b_allows_a_quoted_pragma_read_and_a_string_that_says_pragma():
+    score.b_fence('PRAGMA "table_info"(memory)')
+    score.b_fence("PRAGMA main.table_info(memory)")
+    score.b_fence("SELECT 'PRAGMA x = 1 ; VACUUM' AS note")
+
+
+def test_fixture_tells_cosine_from_l2():
+    kit.check_fixture()
+
+
+def test_report_does_not_decide_an_incomplete_run():
+    one = [{"form": "A", "docs": "docs", "model": "m", "task": "S1", "run": 1, "verdict": "right"}]
+    assert report.decide(one, "docs").startswith("not evaluated")
+
+
+def test_s8_needs_the_id_and_the_kind():
+    task = kit.TASK["S8"]
+    ref = kit.reference_rows(task)
+    ids = [i for i, _ in ref]
+    good = [(i, kit.ROWS[i - 1]["kind"]) for i in ids]
+    assert score.check_rows(task, good)[0] == "right"
+    assert score.check_rows(task, [(i,) for i in ids])[0] == "wrong"
+    assert score.check_rows(task, [(i, "no-such-kind") for i in ids])[0] == "wrong"
+
+
 def test_b_still_runs_the_reference_and_a_pragma_read():
-    db = score.sqlite_b()
+    db = score.humemdb_c()
+    score.b_fence("PRAGMA table_info(memory)")
     assert db.execute("PRAGMA table_info(memory)").fetchall()
     ref = kit.reference_statement("B", SEARCH)
     assert score.score_one(row("B", SEARCH, ref), None)["verdict"] == "right"

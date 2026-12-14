@@ -1,0 +1,31 @@
+cypher_create_node_in_txn               1000 hdb 0.000025  base 0.000001  x20.93  Cypher CREATE of one node, 1000 inside one transaction (no commit per call) vs INSERT
+cypher_match_set_autocommit           100000 hdb 0.000090  base 0.000012  x7.39  MATCH by key + SET one property per commit vs UPDATE
+cypher_delete_node_autocommit         100000 hdb 0.000368  base 0.000008  x47.38  MATCH by key + DELETE per commit vs DELETE
+cypher_novel_text_each_call           100000 hdb 0.000113  base 0.000008  x13.80  a new query text every call (literal inlined): compile + run vs prepare + run
+cypher_unwind_create_10k               10000 hdb 0.137194  base 0.007537  x18.20  UNWIND $rows CREATE (10k nodes, one statement) vs executemany; list-of-dicts build included
+cypher_merge_text_key                   1000 hdb 0.000199  base 0.000009  x22.57  MERGE of an existing node with a TEXT primary key vs upsert, table of N rows
+cypher_set_text_key                     1000 hdb 0.000081  base 0.000004  x19.35  MATCH + SET with a TEXT primary key vs UPDATE, table of N rows
+cypher_merge_text_key                 100000 hdb 0.000215  base 0.000016  x13.21  MERGE of an existing node with a TEXT primary key vs upsert, table of N rows
+cypher_set_text_key                   100000 hdb 0.000092  base 0.000007  x13.03  MATCH + SET with a TEXT primary key vs UPDATE, table of N rows
+cypher_set_schema_tables                  10 hdb 0.000112  base 0.000008  x13.69  MATCH + SET on one table while the file has N other tables (each with a foreign key to it)
+cypher_create_schema_tables               10 hdb 0.000047  base 0.000008  x5.80  CREATE of one node per commit while the file has N other tables
+cypher_set_schema_tables                 100 hdb 0.000330  base 0.000008  x40.79  MATCH + SET on one table while the file has N other tables (each with a foreign key to it)
+cypher_create_schema_tables              100 hdb 0.000095  base 0.000012  x7.74  CREATE of one node per commit while the file has N other tables
+cypher_set_schema_tables                1000 hdb 0.002981  base 0.000007  x403.60  MATCH + SET on one table while the file has N other tables (each with a foreign key to it)
+cypher_create_schema_tables             1000 hdb 0.009563  base 0.000007  x1360.01  CREATE of one node per commit while the file has N other tables
+vector_build_index                      1000 hdb 0.035691  base 0.010989  x3.25  index on N filled 384-d vectors, cosine; baseline sqlite-vec vec0 filled from the table
+vector_search_top10                     1000 hdb 0.000777  base 0.000659  x1.18  top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn
+vector_search_top10_numpy_query         1000 hdb 0.000678  base 0.000658  x1.03  as above, query passed as a float32 numpy array
+vector_sql_scan_top10                   1000 hdb 0.000643  base 0.001337  x0.48  SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)
+vector_insert_autocommit_indexed        1000 hdb 0.000064  base 0.000064  x1.00  INSERT of one vector per commit with the index kept
+vector_build_index                     20000 hdb 0.460377  base 0.319761  x1.44  index on N filled 384-d vectors, cosine; baseline sqlite-vec vec0 filled from the table
+vector_search_top10                    20000 hdb 0.012898  base 0.015924  x0.81  top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn
+vector_search_top10_numpy_query        20000 hdb 0.012787  base 0.015911  x0.80  as above, query passed as a float32 numpy array
+vector_sql_scan_top10                  20000 hdb 0.031605  base 0.026849  x1.18  SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)
+vector_insert_autocommit_indexed       20000 hdb 0.000081  base 0.000098  x0.83  INSERT of one vector per commit with the index kept
+vector_build_index                    100000 hdb 1.704263  base 1.516783  x1.12  index on N filled 384-d vectors, cosine; baseline sqlite-vec vec0 filled from the table
+vector_search_top10                   100000 hdb 0.142003  base 0.084280  x1.68  top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn
+vector_search_top10_numpy_query       100000 hdb 0.134203  base 0.088969  x1.51  as above, query passed as a float32 numpy array
+vector_sql_scan_top10                 100000 hdb 0.155729  base 0.143428  x1.09  SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)
+vector_insert_autocommit_indexed      100000 hdb 0.000104  base 0.000101  x1.03  INSERT of one vector per commit with the index kept
+FINISHED 0

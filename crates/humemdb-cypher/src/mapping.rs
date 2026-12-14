@@ -195,6 +195,25 @@ pub struct Mapping {
     /// The node tables whose rows carry their label or their properties in a column, by table
     /// (`DYNAMIC LABEL` and `DYNAMIC PROPERTIES` of the mapping DDL, #444).
     pub dynamic: BTreeMap<String, DynamicColumns>,
+    /// What the main schema holds that the checks of a write would otherwise ask the database on
+    /// every call, set by [`Mapping::know_schema`]. `None` when the caller did not read it: a
+    /// write then keeps the checks that ask. The mapping is read again whenever the schema
+    /// version changes, so these facts are as old as the schema they were read from.
+    pub schema: Option<SchemaFacts>,
+}
+
+/// Facts of the main schema that depend on the schema only (#575, #577). Names are in lower case
+/// (ASCII, as `COLLATE NOCASE` compares).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SchemaFacts {
+    /// The `(table, column)` pairs that a foreign key of any table of the schema references. A
+    /// foreign key without columns references the columns of the primary key of its table.
+    pub referenced: BTreeSet<(String, String)>,
+    /// The tables that a foreign key references and whose `ON DELETE` is not `NO ACTION` or
+    /// `RESTRICT`: a delete of a row of one of them may act on other tables.
+    pub acting_parents: BTreeSet<String>,
+    /// The tables that have a trigger in the main schema, not counting HumemDB's own.
+    pub triggered: BTreeSet<String>,
 }
 
 /// The columns of an open-graph node table: a column whose value is the node's label, and a JSON
@@ -551,6 +570,36 @@ impl Mapping {
             Collation::Binary => self.collations.remove(&at),
             other => self.collations.insert(at, other),
         };
+    }
+
+    /// Set the facts of the main schema that a write would otherwise ask for on every call.
+    pub fn know_schema(&mut self, facts: SchemaFacts) {
+        self.schema = Some(facts);
+    }
+
+    /// Whether a foreign key may reference `column` of `table`: true unless the schema was read
+    /// and holds none.
+    pub fn may_be_referenced(&self, table: &str, column: &str) -> bool {
+        self.schema.as_ref().is_none_or(|s| {
+            s.referenced
+                .contains(&(table.to_ascii_lowercase(), column.to_ascii_lowercase()))
+        })
+    }
+
+    /// Whether a delete of rows of `table` may start an `ON DELETE` action: true unless the
+    /// schema was read and no foreign key to `table` has one.
+    pub fn may_act_on_delete(&self, table: &str) -> bool {
+        self.schema
+            .as_ref()
+            .is_none_or(|s| s.acting_parents.contains(&table.to_ascii_lowercase()))
+    }
+
+    /// Whether the main schema may have a trigger on one of `tables`: true unless the schema
+    /// was read and none has one.
+    pub fn may_have_trigger<'t>(&self, mut tables: impl Iterator<Item = &'t str>) -> bool {
+        self.schema
+            .as_ref()
+            .is_none_or(|s| tables.any(|t| s.triggered.contains(&t.to_ascii_lowercase())))
     }
 
     /// Say what the database holds of a node table: the rows that [`FACTS_READ`] gave for it.

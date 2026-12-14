@@ -443,6 +443,7 @@ impl<'a> Writer<'a> {
         // no `ON UPDATE` action runs
         let schema = columns
             .iter()
+            .filter(|c| self.m.may_be_referenced(edge.table, &c.column))
             .map(|c| {
                 let (t, c_text) = (text(edge.table), text(&c.column));
                 check_step(refusal(

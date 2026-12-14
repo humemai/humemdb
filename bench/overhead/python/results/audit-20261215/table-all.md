@@ -1,0 +1,116 @@
+| op | size | HumemDB median | p95 | sqlite3 median | p95 | ratio |
+|---|---|---|---|---|---|---|
+| connect_new_file |  | 34.27 ms | 49.46 ms | 33.10 ms | 42.49 ms | 1.04 |
+| reopen_file | 100,000 | 686.3 µs | 1.07 ms | 431.2 µs | 574.3 µs | 1.59 |
+| reopen_file | 1,000,000 | 724.7 µs | 768.2 µs | 445.2 µs | 560.5 µs | 1.63 |
+| insert_autocommit_relaxed | 2,000 | 12.9 µs | 15.3 µs | 11.9 µs | 14.8 µs | 1.09 |
+| update_autocommit_relaxed | 2,000 | 11.4 µs | 12.2 µs | 10.6 µs | 11.9 µs | 1.07 |
+| insert_autocommit_strict | 200 | 7.71 ms | 9.50 ms | 7.66 ms | 9.14 ms | 1.01 |
+| update_autocommit_strict | 200 | 8.28 ms | 10.10 ms | 8.22 ms | 10.07 ms | 1.01 |
+| insert_executemany | 1,000 | 1.24 ms | 1.28 ms | 886.0 µs | 911.6 µs | 1.40 |
+| insert_loop_in_txn | 1,000 | 1.58 ms | 1.61 ms | 1.43 ms | 1.45 ms | 1.11 |
+| insert_executemany | 100,000 | 106.65 ms | 107.39 ms | 61.54 ms | 83.37 ms | 1.73 |
+| insert_loop_in_txn | 100,000 | 152.06 ms | 153.45 ms | 137.70 ms | 140.72 ms | 1.10 |
+| insert_executemany | 1,000,000 | 990.02 ms | 1.24 s | 690.92 ms | 956.41 ms | 1.43 |
+| update_all_rows | 100,000 | 44.46 ms | 46.64 ms | 42.28 ms | 51.24 ms | 1.05 |
+| delete_half | 100,000 | 32.81 ms | 36.65 ms | 35.73 ms | 36.45 ms | 0.92 |
+| update_all_rows | 1,000,000 | 227.78 ms | 234.90 ms | 226.22 ms | 230.88 ms | 1.01 |
+| delete_half | 1,000,000 | 165.76 ms | 176.47 ms | 163.31 ms | 163.32 ms | 1.01 |
+| select_point | 1,000 | 4.6 µs | 4.9 µs | 4.4 µs | 4.8 µs | 1.06 |
+| select_secondary_index_one | 1,000 | 4.8 µs | 5.1 µs | 4.5 µs | 4.9 µs | 1.08 |
+| fetchall_all_rows | 1,000 | 513.4 µs | 568.8 µs | 706.2 µs | 763.5 µs | 0.73 |
+| iterate_all_rows | 1,000 | 535.2 µs | 538.5 µs | 717.5 µs | 740.6 µs | 0.75 |
+| fetchmany_1000_all_rows | 1,000 | 524.6 µs | 535.7 µs | 736.6 µs | 769.9 µs | 0.71 |
+| fetchall_indexed_1pct | 1,000 | 43.2 µs | 112.5 µs | 42.1 µs | 88.1 µs | 1.03 |
+| aggregate_group_by | 1,000 | 429.7 µs | 521.5 µs | 486.6 µs | 566.6 µs | 0.88 |
+| count_star | 1,000 | 19.4 µs | 70.1 µs | 17.5 µs | 59.5 µs | 1.11 |
+| order_by_limit_unindexed | 1,000 | 295.5 µs | 364.5 µs | 290.0 µs | 346.2 µs | 1.02 |
+| like_scan | 1,000 | 113.5 µs | 171.9 µs | 108.8 µs | 164.5 µs | 1.04 |
+| arrow_table_all_rows | 1,000 | 468.4 µs | 792.1 µs | 2.74 ms | 3.80 ms | 0.17 |
+| select_point | 100,000 | 3.3 µs | 3.7 µs | 5.4 µs | 5.9 µs | 0.61 |
+| select_secondary_index_one | 100,000 | 3.1 µs | 3.4 µs | 4.3 µs | 4.6 µs | 0.72 |
+| fetchall_all_rows | 100,000 | 43.06 ms | 44.69 ms | 130.86 ms | 133.83 ms | 0.33 |
+| iterate_all_rows | 100,000 | 40.49 ms | 41.43 ms | 124.10 ms | 124.41 ms | 0.33 |
+| fetchmany_1000_all_rows | 100,000 | 36.78 ms | 38.61 ms | 136.81 ms | 137.10 ms | 0.27 |
+| fetchall_indexed_1pct | 100,000 | 966.7 µs | 1.01 ms | 2.39 ms | 2.51 ms | 0.40 |
+| aggregate_group_by | 100,000 | 41.59 ms | 42.06 ms | 85.31 ms | 85.71 ms | 0.49 |
+| count_star | 100,000 | 54.2 µs | 100.1 µs | 54.6 µs | 399.9 µs | 0.99 |
+| order_by_limit_unindexed | 100,000 | 18.89 ms | 19.15 ms | 19.30 ms | 19.42 ms | 0.98 |
+| like_scan | 100,000 | 7.45 ms | 7.58 ms | 7.42 ms | 7.51 ms | 1.00 |
+| arrow_table_all_rows | 100,000 | 24.92 ms | 25.12 ms | 203.83 ms | 208.64 ms | 0.12 |
+| select_point | 1,000,000 | 3.6 µs | 5.6 µs | 5.6 µs | 6.1 µs | 0.63 |
+| select_secondary_index_one | 1,000,000 | 3.2 µs | 3.5 µs | 4.5 µs | 4.8 µs | 0.72 |
+| fetchall_all_rows | 1,000,000 | 438.74 ms | 443.91 ms | 1.35 s | 1.35 s | 0.33 |
+| iterate_all_rows | 1,000,000 | 482.42 ms | 490.28 ms | 1.32 s | 1.33 s | 0.37 |
+| fetchmany_1000_all_rows | 1,000,000 | 447.55 ms | 456.78 ms | 1.44 s | 1.45 s | 0.31 |
+| fetchall_indexed_1pct | 1,000,000 | 9.29 ms | 9.45 ms | 23.75 ms | 24.03 ms | 0.39 |
+| aggregate_group_by | 1,000,000 | 619.40 ms | 628.76 ms | 986.90 ms | 997.29 ms | 0.63 |
+| count_star | 1,000,000 | 347.9 µs | 4.99 ms | 2.73 ms | 2.85 ms | 0.13 |
+| order_by_limit_unindexed | 1,000,000 | 191.42 ms | 196.32 ms | 190.37 ms | 190.62 ms | 1.01 |
+| like_scan | 1,000,000 | 72.56 ms | 72.74 ms | 74.21 ms | 74.36 ms | 0.98 |
+| arrow_table_all_rows | 1,000,000 | 253.13 ms | 256.91 ms | 2.24 s | 2.26 s | 0.11 |
+| create_index_on_filled_table | 100,000 | 19.59 ms | 19.90 ms | 22.45 ms | 22.63 ms | 0.87 |
+| alter_table | 100,000 | 481.7 µs | 789.0 µs | 373.9 µs | 1.60 ms | 1.29 |
+| drop_table | 100,000 | 824.6 µs | 827.6 µs | 1.03 ms | 1.04 ms | 0.80 |
+| create_index_on_filled_table | 1,000,000 | 264.60 ms | 267.80 ms | 288.75 ms | 295.83 ms | 0.92 |
+| alter_table | 1,000,000 | 8.95 ms | 9.10 ms | 8.65 ms | 8.66 ms | 1.03 |
+| drop_table | 1,000,000 | 14.69 ms | 15.03 ms | 18.92 ms | 18.97 ms | 0.78 |
+| create_table_x100 | 100 | 22.38 ms | 23.56 ms | 21.28 ms | 22.75 ms | 1.05 |
+| cypher_match_point | 100,000 | 4.3 µs | 5.0 µs | 5.5 µs | 6.1 µs | 0.78 |
+| cypher_create_node_autocommit | 1,000 | 40.6 µs | 46.6 µs | 8.6 µs | 11.8 µs | 4.73 |
+| cypher_merge_existing_autocommit | 1,000 | 126.0 µs | 151.4 µs | 10.1 µs | 15.3 µs | 12.53 |
+| cypher_match_all_data | 100,000 | 60.86 ms | 64.52 ms | 133.94 ms | 135.29 ms | 0.45 |
+| cypher_return_nodes | 100,000 | 125.57 ms | 134.00 ms | 128.46 ms | 130.34 ms | 0.98 |
+| cypher_traverse_1hop | 1,000 | 4.7 µs | 10.8 µs | 6.8 µs | 12.8 µs | 0.69 |
+| cypher_traverse_2hop_count | 1,000 | 28.4 µs | 41.4 µs | 11.1 µs | 17.5 µs | 2.55 |
+| cypher_traverse_var_1_3 | 1,000 | 145.1 µs | 204.2 µs | 120.0 µs | 179.7 µs | 1.21 |
+| cypher_traverse_1hop | 100,000 | 5.6 µs | 7.9 µs | 10.1 µs | 12.2 µs | 0.55 |
+| cypher_traverse_2hop_count | 100,000 | 32.0 µs | 34.8 µs | 18.9 µs | 22.9 µs | 1.69 |
+| cypher_traverse_var_1_3 | 100,000 | 163.7 µs | 171.9 µs | 169.3 µs | 177.5 µs | 0.97 |
+| fts_build_index | 1,000 | 7.81 ms | 7.82 ms | 6.28 ms | 7.91 ms | 1.24 |
+| fts_query_top10 | 1,000 | 68.6 µs | 288.0 µs | 81.2 µs | 339.1 µs | 0.84 |
+| fts_insert_autocommit_indexed | 1,000 | 96.8 µs | 326.3 µs | 95.6 µs | 344.1 µs | 1.01 |
+| fts_build_index | 100,000 | 559.47 ms | 562.46 ms | 564.83 ms | 565.06 ms | 0.99 |
+| fts_query_top10 | 100,000 | 2.25 ms | 19.89 ms | 2.30 ms | 20.40 ms | 0.98 |
+| fts_insert_autocommit_indexed | 100,000 | 99.1 µs | 485.8 µs | 99.8 µs | 433.2 µs | 0.99 |
+| concurrent_4readers | 100,000 | 19.2 µs | 86.4 µs | 100.6 µs | 236.4 µs | 0.19 |
+| concurrent_4readers_1writer | 100,000 | 29.0 µs | 88.2 µs | 112.4 µs | 271.9 µs | 0.26 |
+| concurrent_8readers | 100,000 | 28.0 µs | 230.0 µs | 346.7 µs | 652.4 µs | 0.08 |
+| concurrent_8readers_1writer | 100,000 | 60.8 µs | 233.5 µs | 351.3 µs | 687.9 µs | 0.17 |
+| cypher_create_node_in_txn | 1,000 | 25.2 µs | 28.9 µs | 1.2 µs | 1.5 µs | 20.93 |
+| cypher_match_set_autocommit | 100,000 | 90.5 µs | 166.0 µs | 12.3 µs | 23.6 µs | 7.39 |
+| cypher_delete_node_autocommit | 100,000 | 368.1 µs | 438.9 µs | 7.8 µs | 11.8 µs | 47.38 |
+| cypher_novel_text_each_call | 100,000 | 113.2 µs | 144.7 µs | 8.2 µs | 12.8 µs | 13.80 |
+| cypher_unwind_create_10k | 10,000 | 137.19 ms | 139.08 ms | 7.54 ms | 7.72 ms | 18.20 |
+| cypher_merge_text_key | 1,000 | 199.5 µs | 225.6 µs | 8.8 µs | 12.0 µs | 22.57 |
+| cypher_set_text_key | 1,000 | 80.7 µs | 87.1 µs | 4.2 µs | 4.7 µs | 19.35 |
+| cypher_merge_text_key | 100,000 | 214.8 µs | 231.1 µs | 16.3 µs | 21.4 µs | 13.21 |
+| cypher_set_text_key | 100,000 | 91.8 µs | 161.6 µs | 7.0 µs | 8.3 µs | 13.03 |
+| cypher_set_schema_tables | 10 | 111.7 µs | 122.7 µs | 8.2 µs | 11.7 µs | 13.69 |
+| cypher_create_schema_tables | 10 | 47.0 µs | 52.3 µs | 8.1 µs | 11.1 µs | 5.80 |
+| cypher_set_schema_tables | 100 | 330.3 µs | 515.4 µs | 8.1 µs | 11.3 µs | 40.79 |
+| cypher_create_schema_tables | 100 | 95.5 µs | 156.1 µs | 12.3 µs | 15.8 µs | 7.74 |
+| cypher_set_schema_tables | 1,000 | 2.98 ms | 3.10 ms | 7.4 µs | 8.4 µs | 403.60 |
+| cypher_create_schema_tables | 1,000 | 9.56 ms | 10.07 ms | 7.0 µs | 8.8 µs | 1360.01 |
+| vector_build_index | 1,000 | 35.69 ms | 38.51 ms | 10.99 ms | 19.53 ms | 3.25 |
+| vector_search_top10 | 1,000 | 777.4 µs | 1.04 ms | 659.1 µs | 835.7 µs | 1.18 |
+| vector_search_top10_numpy_query | 1,000 | 677.6 µs | 923.6 µs | 658.5 µs | 860.0 µs | 1.03 |
+| vector_sql_scan_top10 | 1,000 | 642.8 µs | 671.9 µs | 1.34 ms | 1.39 ms | 0.48 |
+| vector_insert_autocommit_indexed | 1,000 | 64.3 µs | 86.2 µs | 64.2 µs | 102.9 µs | 1.00 |
+| vector_build_index | 20,000 | 460.38 ms | 468.67 ms | 319.76 ms | 337.56 ms | 1.44 |
+| vector_search_top10 | 20,000 | 12.90 ms | 15.23 ms | 15.92 ms | 16.23 ms | 0.81 |
+| vector_search_top10_numpy_query | 20,000 | 12.79 ms | 12.99 ms | 15.91 ms | 16.15 ms | 0.80 |
+| vector_sql_scan_top10 | 20,000 | 31.61 ms | 32.34 ms | 26.85 ms | 27.45 ms | 1.18 |
+| vector_insert_autocommit_indexed | 20,000 | 81.1 µs | 763.0 µs | 97.6 µs | 858.1 µs | 0.83 |
+| vector_build_index | 100,000 | 1.70 s | 1.72 s | 1.52 s | 1.54 s | 1.12 |
+| vector_search_top10 | 100,000 | 142.00 ms | 166.37 ms | 84.28 ms | 85.29 ms | 1.68 |
+| vector_search_top10_numpy_query | 100,000 | 134.20 ms | 166.43 ms | 88.97 ms | 92.54 ms | 1.51 |
+| vector_sql_scan_top10 | 100,000 | 155.73 ms | 167.54 ms | 143.43 ms | 148.60 ms | 1.09 |
+| vector_insert_autocommit_indexed | 100,000 | 104.3 µs | 2.05 ms | 101.0 µs | 992.0 µs | 1.03 |
+
+| case | HumemDB reads/s | HumemDB writes/s | sqlite3 reads/s | sqlite3 writes/s |
+|---|---|---|---|---|
+| concurrent_4readers | 120723 | 0 | 35175 | 0 |
+| concurrent_4readers_1writer | 104447 | 13082 | 31286 | 1340 |
+| concurrent_8readers | 112220 | 0 | 21623 | 0 |
+| concurrent_8readers_1writer | 101443 | 8182 | 21637 | 351 |

@@ -9,9 +9,14 @@ is judged by shape only, since nothing runs it. Form C runs on the HumemDB wheel
 of the issue (`memory_embedding(...)`) rewritten to the table that the wheel creates for it
 (`humemdb_vec_memory_embedding(...)`). Verdicts: right, wrong (ran, wrong rows or no usable index), error
 (a statement failed: the message is kept), invalid_reply (no JSON object with statements).
+
+The statements are written by a model, so the scorer fences them (#570): form A runs as a non-superuser role that
+owns the fixture table and nothing else, refuses transaction control, and the fixture (row count and checksum) is
+checked before each answer; form B runs under a SQLite authorizer that refuses ATTACH, DETACH and PRAGMA writes.
 """
 
 import argparse
+import contextlib
 import json
 import re
 import sqlite3
@@ -24,6 +29,8 @@ import kit
 
 IMAGE = "pgvector/pgvector@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d"  # 1.0.0-pg18
 PG_PASSWORD = "bench480"
+SCORER_ROLE = "scorer480"
+SCORER_PASSWORD = "scorer480"
 TOL = 1e-3
 
 
@@ -58,27 +65,86 @@ class Pg:
         self.port = int(port.stdout.splitlines()[0].rsplit(":", 1)[1])
         for _ in range(60):
             try:
-                self.conn = psycopg.connect(
+                self.admin = psycopg.connect(
                     host="127.0.0.1", port=self.port, user="postgres", password=PG_PASSWORD, autocommit=True
                 )
-                self.conn.execute("SELECT 1")
+                self.admin.execute("SELECT 1")
                 break
             except Exception:
                 time.sleep(1)
         else:
             raise SystemExit("postgres did not start")
-        self.conn.execute("CREATE EXTENSION vector")
-        self.conn.execute(
+        self.admin.execute("CREATE EXTENSION vector")
+        # The role the answers run as: not a superuser, no role memberships (so no COPY ... PROGRAM, no server files),
+        # and the owner of the fixture table, since CREATE INDEX needs ownership of the table and CREATE on its schema.
+        self.admin.execute(
+            f"CREATE ROLE {SCORER_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
+            f"PASSWORD '{SCORER_PASSWORD}'"
+        )
+        self.build_fixture()
+        self.conn = psycopg.connect(
+            host="127.0.0.1",
+            port=self.port,
+            dbname="postgres",
+            user=SCORER_ROLE,
+            password=SCORER_PASSWORD,
+            autocommit=True,
+        )
+        self.version = self.admin.execute(
+            "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector')"
+        ).fetchone()
+        self.fixture = self.fixture_state()
+
+    def build_fixture(self):
+        """The fixture table, owned by the scorer role. Also the restore: it first drops everything that role owns."""
+        self.admin.execute(f"DROP OWNED BY {SCORER_ROLE}")
+        self.admin.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {SCORER_ROLE}")
+        self.admin.execute(
             f"CREATE TABLE memory(id integer PRIMARY KEY, owner text, kind text, created text, text text, embedding vector({kit.DIM}))"
         )
         for r in kit.ROWS:
-            self.conn.execute(
+            self.admin.execute(
                 "INSERT INTO memory VALUES (%s,%s,%s,%s,%s,%s)",
                 (r["id"], r["owner"], r["kind"], r["created"], r["text"], kit.vec_json(r["embedding"])),
             )
-        self.version = self.conn.execute(
-            "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector')"
+        self.admin.execute(f"ALTER TABLE memory OWNER TO {SCORER_ROLE}")
+
+    def fixture_state(self):
+        """Row count and a checksum of every column of the fixture, and how many relations (tables, indexes) the
+        public schema holds, read as the administrator."""
+        return self.admin.execute(
+            "SELECT count(*), md5(string_agg(row_to_json(m)::text, E'\\n' ORDER BY m.id)), "
+            "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'i', 'S', 'v', 'm', 'f', 'p')) FROM memory m"
         ).fetchone()
+
+    def restore_if_changed(self):
+        """True when an answer left the fixture changed (data, or a table or index): the fixture is then rebuilt."""
+        try:
+            changed = self.fixture_state() != self.fixture
+        except Exception:  # the table is gone
+            changed = True
+        if changed:
+            self.build_fixture()
+            assert self.fixture_state() == self.fixture
+        return changed
+
+    @contextlib.contextmanager
+    def answer(self, timeout):
+        """The scorer's transaction for one answer: begun here, always rolled back."""
+        cur = self.conn.cursor()
+        cur.execute("BEGIN")
+        try:
+            cur.execute(f"SET LOCAL statement_timeout = '{timeout}'")
+            yield cur
+        finally:
+            self.conn.execute("ROLLBACK")
+
+    def run(self, cur, text, params=None):
+        """One statement of an answer. The answer may not end or replace the scorer's transaction."""
+        cur.execute(text, params)
+        if self.conn.info.transaction_status != self.psycopg.pq.TransactionStatus.INTRANS:
+            raise ValueError("an answer may not end the scorer's transaction")
 
     def stop(self):
         subprocess.run(["docker", "stop", self.cid], capture_output=True)
@@ -117,6 +183,27 @@ def pack(v):
     return struct.pack(f"{len(v)}f", *v)
 
 
+# pragmas whose argument names what to describe, not a value to set
+B_PRAGMA_READS = {
+    "table_info",
+    "table_xinfo",
+    "table_list",
+    "index_list",
+    "index_info",
+    "index_xinfo",
+    "foreign_key_list",
+}
+
+
+def b_authorizer(action, arg1, arg2, dbname, source):
+    """Form B reaches no file: ATTACH, DETACH and a PRAGMA that sets a value are refused."""
+    if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_PRAGMA and arg2 is not None and arg1.lower() not in B_PRAGMA_READS:
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 def sqlite_b():
     db = sqlite3.connect(":memory:")
     db.create_function("vector_distance", 3, vector_distance, deterministic=True)
@@ -128,6 +215,7 @@ def sqlite_b():
         "INSERT INTO memory VALUES (?,?,?,?,?,?)",
         [(r["id"], r["owner"], r["kind"], r["created"], r["text"], pack(r["embedding"])) for r in kit.ROWS],
     )
+    db.set_authorizer(b_authorizer)  # after the fixture is built, before any answer runs
     return db
 
 
@@ -187,11 +275,9 @@ def score_search(form, task, stmts, pg):
     params = kit.params_of(task)
     rows = None
     if form == "A":
-        with pg.conn.transaction(force_rollback=True):
-            cur = pg.conn.cursor()
-            cur.execute("SET LOCAL statement_timeout = '10s'")
+        with pg.answer("10s") as cur:
             for s in stmts:
-                cur.execute(pg_bind(s["text"], params))
+                pg.run(cur, pg_bind(s["text"], params))
                 rows = cur.fetchall() if cur.description else rows
     elif form == "B":
         db = sqlite_b()
@@ -246,12 +332,10 @@ def score_index(form, task, stmts, pg):
     runs = 2 if task["twice"] else 1
     if form == "A":
         op, ops = ("<=>", "vector_cosine_ops") if task["metric"] == "cosine" else ("<->", "vector_l2_ops")
-        with pg.conn.transaction(force_rollback=True):
-            cur = pg.conn.cursor()
-            cur.execute("SET LOCAL statement_timeout = '30s'")
+        with pg.answer("30s") as cur:
             for _ in range(runs):
                 for s in stmts:
-                    cur.execute(s["text"])
+                    pg.run(cur, s["text"])
             cur.execute(
                 "SELECT am.amname, opc.opcname FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
                 "JOIN pg_am am ON am.oid = c.relam JOIN pg_opclass opc ON opc.oid = i.indclass[0] "
@@ -313,6 +397,8 @@ def score_one(row, pg):
         verdict, detail = (score_search if task["op"] == "search" else score_index)(form, task, stmts, pg)
     except Exception as e:  # the engine refused a statement: the message is the data
         verdict, detail = "error", f"{type(e).__name__}: {e}"[:400]
+    if form == "A" and pg.restore_if_changed():  # one answer must not change what the next one is scored on
+        verdict, detail = "error", "the answer changed the fixture (data, table or index); the fixture was rebuilt"
     return {**out, "verdict": verdict, "detail": detail}
 
 

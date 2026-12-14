@@ -12,26 +12,16 @@ if sys.version_info >= (3, 12):
 else:
     from typing_extensions import Buffer
 
-# What a parameter may be. A date or a datetime binds as its isoformat() text; in Cypher it is a
-# date, a datetime (with a time zone) or a local datetime (naive), and a str is a string, which never equals one. A list or a dict goes
-# to SQL as JSON text. A one-dimensional, C-contiguous float32 buffer (a NumPy array,
-# array.array("f"), a memoryview of format "f") is a vector; Buffer also admits other buffers,
-# which the call refuses with the fix named.
-Param: TypeAlias = (
-    None
-    | bool
-    | int
-    | float
-    | str
-    | bytes
-    | bytearray
-    | Buffer
-    | datetime.date
-    | datetime.datetime
-    | list[Any]
-    | tuple[Any, ...]
-    | dict[str, Any]
-)
+# What a SQL parameter may be: one scalar per `?` placeholder, as in every SQL driver. A date or a
+# datetime binds as its isoformat() text. A one-dimensional, C-contiguous float32 buffer (a NumPy
+# array, array.array("f"), a memoryview of format "f") is a vector; Buffer also admits other
+# buffers, which the call refuses with the fix named. A list, a tuple or a dict is refused with the
+# fix named (#544): pass one `?` per item for IN, or `json.dumps(value)` text to store or read JSON.
+SqlParam: TypeAlias = None | bool | int | float | str | bytes | bytearray | Buffer | datetime.date | datetime.datetime
+# What a Cypher parameter may be: a SqlParam, or a list, a tuple or a dict of values. In Cypher a
+# date is a date, a datetime (with a time zone) or a local datetime (naive), and a str is a string,
+# which never equals one.
+Param: TypeAlias = SqlParam | list[Any] | tuple[Any, ...] | dict[str, Any]
 # What a SQL row holds: the five SQLite types.
 SqlValue: TypeAlias = None | int | float | str | bytes
 # What a Cypher record holds. A node is a dict of its properties with "_labels", a relationship
@@ -93,8 +83,8 @@ class Connection:
     @property
     def in_transaction(self) -> bool: ...
     def cursor(self) -> Cursor: ...
-    def execute(self, sql: str, parameters: Sequence[Param] | None = None) -> Cursor: ...
-    def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[Param]]) -> Cursor:
+    def execute(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor: ...
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[SqlParam]]) -> Cursor:
         """Run the statement once per parameter sequence, all in one transaction."""
     def executescript(self, sql_script: str) -> Cursor:
         """Outside a block, a script of several statements is one transaction: a failure leaves none
@@ -164,8 +154,8 @@ class Cursor:
     def lastrowid(self) -> int | None: ...
     @property
     def connection(self) -> Connection: ...
-    def execute(self, sql: str, parameters: Sequence[Param] | None = None) -> Cursor: ...
-    def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[Param]]) -> Cursor: ...
+    def execute(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor: ...
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[SqlParam]]) -> Cursor: ...
     def fetchone(self) -> tuple[SqlValue, ...] | None: ...
     def fetchmany(self, size: int | None = None) -> list[tuple[SqlValue, ...]]: ...
     def fetchall(self) -> list[tuple[SqlValue, ...]]: ...

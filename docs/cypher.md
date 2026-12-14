@@ -533,7 +533,7 @@ The dimension is an integer literal and must be the one of the vector index and 
 
 A vector property reads as a list of numbers by default. In Python, `vectors="numpy"` on the call hands a result column that is a vector property (`RETURN n.embedding`, or a variable that holds one) over as a NumPy `float32` array, the same numbers that `vector($v, n, FLOAT32)` wrote. A null vector stays `None`, and a vector inside a list or a map stays a list. NumPy is not a dependency of HumemDB: without it the call raises an error that says `uv add numpy`, and it never falls back to another type. The Rust API is unchanged and returns the list; the type of the column is `Type::Vector` in `Rows::types()`.
 
-For example, `conn.cypher("MATCH (n:note {id: 1}) RETURN n.embedding AS e", vectors="numpy").single()["e"]` gives `array([0.1, 0.9, 0. ], dtype=float32)`.
+For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("MATCH (n:note {id: 1}) RETURN n.embedding AS e", vectors="numpy").single()["e"]` gives `array([0.1, 0.9, 0. ], dtype=float32)`.
 
 `vectors` is a keyword-only argument of `cypher()`, so a query parameter of that name goes in the `parameters` dict.
 

@@ -1,4 +1,6 @@
-"""Markdown tables from the audit results: uv run python report.py results/audit-YYYYMMDD [--over 1.5]."""
+"""Markdown tables from the audit results: uv run python report.py results/audit-YYYYMMDD [RERUN_DIR ...] [--over 1.5] [--defaults].
+
+A later directory replaces the lines of the same op and size in an earlier one (a rerun of some operations); meta.json is read from the first."""
 
 import json
 import os
@@ -36,11 +38,20 @@ def defaults(d):
 
 
 def main():
-    d = sys.argv[1]
-    if "--defaults" in sys.argv:
-        return defaults(d)
-    over = float(sys.argv[sys.argv.index("--over") + 1]) if "--over" in sys.argv else 0
-    rows = [json.loads(line) for line in open(os.path.join(d, "results.jsonl"))]
+    args = sys.argv[1:]
+    over = float(args[args.index("--over") + 1]) if "--over" in args else 0
+    if "--over" in args:
+        del args[args.index("--over") : args.index("--over") + 2]
+    flags = [a for a in args if a.startswith("--")]
+    dirs = [a for a in args if not a.startswith("--")]
+    if "--defaults" in flags:
+        return defaults(dirs[0])
+    merged = {}
+    for d in dirs:
+        for line in open(os.path.join(d, "results.jsonl")):
+            r = json.loads(line)
+            merged[(r["op"], r["size"])] = r
+    rows = list(merged.values())
     print("| op | size | HumemDB median | p95 | sqlite3 median | p95 | ratio |")
     print("|---|---|---|---|---|---|---|")
     for r in rows:

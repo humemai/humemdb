@@ -1,4 +1,4 @@
-"""Vector search over a table larger than the page cache (humemdb#96 audit): `python -I vector_cache.py FILE`; needs numpy."""
+"""Vector search over a table larger than the page cache (humemdb#96 audit): `python -I vector_cache.py FILE` (FILE and its -wal and -shm must not exist); needs numpy."""
 
 import humemdb
 import numpy as np
@@ -10,7 +10,7 @@ import os
 p = sys.argv[1]
 for e in ("", "-wal", "-shm"):
     if os.path.exists(p + e):
-        os.remove(p + e)
+        sys.exit("refusing to overwrite %s: give a path that does not exist (nothing is deleted)" % (p + e))
 n, dim = 100000, 384
 rng = np.random.default_rng(5)
 v = rng.standard_normal((n, dim), dtype=np.float32)

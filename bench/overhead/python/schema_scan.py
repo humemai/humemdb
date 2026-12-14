@@ -1,5 +1,5 @@
-"""Cost of a Cypher CREATE on a file with N other tables (humemdb#96 audit): `python -I schema_scan.py`; plain sqlite3 runs the same
-pragma scan the generated checks use."""
+"""In-memory control (`:memory:` in both arms, not the file-backed audit) for the cost of a Cypher CREATE with N other tables
+(humemdb#96 audit): `python -I schema_scan.py`; plain sqlite3 runs the same pragma scan the generated checks use."""
 
 import humemdb
 import sqlite3

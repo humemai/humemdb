@@ -23,13 +23,15 @@ import shutil
 import sqlite3
 import statistics
 import sys
+import tempfile
 import threading
 import time
 
 import humemdb
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.environ.get("AUDIT_DATA", os.path.expanduser("~/build-scratch/hdb-audit-data"))
+DATA_BASE = os.environ.get("AUDIT_DATA", os.path.expanduser("~/build-scratch/hdb-audit-data"))
+DATA = None  # a unique subdirectory of DATA_BASE, created by main() and the only thing it deletes
 SCHEMA = "create table m(id integer primary key, a integer, b real, s text)"
 GRAPH = "CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)"
 SYNC = {"relaxed": "NORMAL", "strict": "FULL"}
@@ -390,6 +392,27 @@ def op_cypher(rec, sc):
     h, b = per_call(arms, point, 10000)
     rec.add(result("cypher_match_point", n, h, b, "Cypher MATCH by key, single(); baseline hand SQL on sqlite3"))
 
+    # the unfiltered reads run before any CREATE, so both read exactly the n loaded rows
+    def allrows(k, a):
+        if k == "hdb":
+            a.conn.cypher("MATCH (m:M) RETURN m.id, m.a, m.b, m.s").data()
+        else:
+            a.conn.execute("select id, a, b, s from m").fetchall()
+
+    h, b = bulk(lambda k: next(x for x in arms if x.kind == k), allrows, 5, close_state=False)
+    rec.add(
+        result("cypher_match_all_data", n, h, b, "MATCH ... RETURN 4 properties, .data() (list of dicts) vs fetchall")
+    )
+
+    def allnodes(k, a):
+        if k == "hdb":
+            a.conn.cypher("MATCH (m:M) RETURN m").data()
+        else:
+            a.conn.execute("select id, a, b, s from m").fetchall()
+
+    h, b = bulk(lambda k: next(x for x in arms if x.kind == k), allnodes, 5, close_state=False)
+    rec.add(result("cypher_return_nodes", n, h, b, "RETURN m (whole nodes as dicts) vs fetchall"))
+
     def create(a, i):
         nxt[a.kind] += 1
         if a.kind == "hdb":
@@ -410,25 +433,6 @@ def op_cypher(rec, sc):
     h, b = per_call(arms, merge, 1000, warm=20)
     rec.add(result("cypher_merge_existing_autocommit", 1000, h, b, "MERGE of an existing node + SET vs upsert"))
 
-    def allrows(k, a):
-        if k == "hdb":
-            a.conn.cypher("MATCH (m:M) RETURN m.id, m.a, m.b, m.s").data()
-        else:
-            a.conn.execute("select id, a, b, s from m").fetchall()
-
-    h, b = bulk(lambda k: next(x for x in arms if x.kind == k), allrows, 5, close_state=False)
-    rec.add(
-        result("cypher_match_all_data", n, h, b, "MATCH ... RETURN 4 properties, .data() (list of dicts) vs fetchall")
-    )
-
-    def allnodes(k, a):
-        if k == "hdb":
-            a.conn.cypher("MATCH (m:M) RETURN m").data()
-        else:
-            a.conn.execute("select id, a, b, s from m").fetchall()
-
-    h, b = bulk(lambda k: next(x for x in arms if x.kind == k), allnodes, 5, close_state=False)
-    rec.add(result("cypher_return_nodes", n, h, b, "RETURN m (whole nodes as dicts) vs fetchall"))
     for a in arms:
         a.close()
     # traversal: people and a knows table, about 5 edges per person
@@ -468,7 +472,9 @@ def op_cypher(rec, sc):
                 ).single()
             else:
                 a.conn.execute(
-                    "select count(distinct k2.dst) from knows k1 join knows k2 on k2.src=k1.dst where k1.src=?", (j,)
+                    "select count(distinct k2.dst) from knows k1 join knows k2 on k2.src=k1.dst "
+                    "where k1.src=? and not (k2.src=k1.src and k2.dst=k1.dst)",
+                    (j,),
                 ).fetchone()
 
         h, b = per_call(pa, hop2, 2000)
@@ -533,8 +539,12 @@ def op_cypher2(rec, sc):
     h, b = per_call(arms, setp, 1000, warm=20)
     rec.add(result("cypher_match_set_autocommit", n, h, b, "MATCH by key + SET one property per commit vs UPDATE"))
 
+    dn = {"hdb": 0, "sqlite3": 0}
+
     def delete(a, i):
-        j = n + 1 + i
+        # warm-up and measured calls take different ids: every call deletes a row that exists
+        j = n + 1 + dn[a.kind]
+        dn[a.kind] += 1
         if a.kind == "hdb":
             a.conn.cypher("MATCH (m:M {id: $id}) DELETE m", {"id": j})
         else:
@@ -550,7 +560,8 @@ def op_cypher2(rec, sc):
         else:
             a.conn.execute("select a, b, s from m where id=%d" % j).fetchone()
 
-    h, b = per_call(arms, novel, 3000, warm=0)
+    # i * 7919 + 1 mod n is distinct for i < n (7919 is prime and does not divide n), so every text is new
+    h, b = per_call(arms, novel, min(3000, n), warm=0)
     rec.add(
         result(
             "cypher_novel_text_each_call",
@@ -563,7 +574,10 @@ def op_cypher2(rec, sc):
     rows_ = [(10_000_000 + i, i, 0.5, "x") for i in range(10_000)]
 
     def make(k):
-        return next(x for x in arms if x.kind == k)
+        a = next(x for x in arms if x.kind == k)
+        # reset the rows of the previous repetition outside the timed interval
+        a.conn.execute("delete from m where id >= 10000000")
+        return a
 
     def unwind(k, a):
         with a.txn():
@@ -574,7 +588,6 @@ def op_cypher2(rec, sc):
                 )
             else:
                 a.conn.executemany("insert into m values (?,?,?,?)", rows_)
-        a.conn.execute("delete from m where id >= 10000000")
 
     h, b = bulk(make, unwind, 5, close_state=False)
     rec.add(
@@ -714,7 +727,8 @@ def op_fts(rec, sc):
             w = "w%d" % (i * 13 % 300)
             if a.kind == "hdb":
                 a.conn.cypher(
-                    "CALL db.index.fulltext.queryNodes('ft', $w) YIELD node, score RETURN node.id AS id, score LIMIT 10",
+                    "CALL db.index.fulltext.queryNodes('ft', $w, {limit: 10}) YIELD node, score "
+                    "RETURN node.id AS id, score ORDER BY score DESC LIMIT 10",
                     w=w,
                 ).data()
             else:
@@ -896,21 +910,31 @@ def op_conc(rec, sc):
                     conns = [shared] * readers
                 wconn = shared if a.kind == "hdb" else a.open()
 
+                errors = []
+
                 def reader(c, seed):
                     i = seed
-                    while not stop.is_set():
-                        t = time.perf_counter()
-                        c.execute("select a, b, s from m where id=?", (i * 7919 % n,)).fetchone()
-                        lat.append(time.perf_counter() - t)
-                        i += 1
-                        counts["r"] += 1
+                    try:
+                        while not stop.is_set():
+                            t = time.perf_counter()
+                            c.execute("select a, b, s from m where id=?", (i * 7919 % n,)).fetchone()
+                            lat.append(time.perf_counter() - t)
+                            i += 1
+                            counts["r"] += 1
+                    except Exception as e:
+                        errors.append("reader: %r" % e)
+                        stop.set()
 
                 def writer(c):
                     i = n + 1
-                    while not stop.is_set():
-                        c.execute("insert into m values (?,?,?,?)", (i, 1, 1.0, "w"))
-                        i += 1
-                        counts["w"] += 1
+                    try:
+                        while not stop.is_set():
+                            c.execute("insert into m values (?,?,?,?)", (i, 1, 1.0, "w"))
+                            i += 1
+                            counts["w"] += 1
+                    except Exception as e:
+                        errors.append("writer: %r" % e)
+                        stop.set()
 
                 ts = [threading.Thread(target=reader, args=(conns[j], j * 1000)) for j in range(readers)]
                 if with_writer:
@@ -931,6 +955,11 @@ def op_conc(rec, sc):
                 a.conn = a.open()
                 # drop the rows the writer added so the next case starts alike
                 a.conn.execute("delete from m where id > ?", (n,))
+                if errors:
+                    # a failed worker means a partial window: no row for this case
+                    raise RuntimeError(
+                        "concurrency worker failed (%s, %d readers): %s" % (a.kind, readers, "; ".join(errors))
+                    )
             for k in ("hdb", "sqlite3"):
                 pass
             hc, hl = res["hdb"]
@@ -1063,7 +1092,19 @@ def main():
     ap.add_argument("--scale", default="smoke", choices=SCALES)
     ap.add_argument("--only", default=",".join(OPS))
     args = ap.parse_args()
-    os.makedirs(DATA, exist_ok=True)
+    # validate before anything is written: an exact op name, else every op name that starts with the token
+    names = []
+    for tok in args.only.split(","):
+        hit = [tok] if tok in OPS else [o for o in OPS if o.startswith(tok)] if tok else []
+        if not hit:
+            ap.error("--only: %r matches no operation (known: %s)" % (tok, ", ".join(OPS)))
+        names += [o for o in hit if o not in names]
+    # a run directory holds one run: meta.json and results.jsonl must describe the same invocation
+    if os.path.isdir(args.out) and os.listdir(args.out):
+        ap.error("--out %s exists and is not empty; use a new directory" % args.out)
+    global DATA
+    os.makedirs(DATA_BASE, exist_ok=True)
+    DATA = tempfile.mkdtemp(prefix="run-", dir=DATA_BASE)
     os.makedirs(args.out, exist_ok=True)
     meta = {
         "humemdb": getattr(humemdb, "__version__", None),
@@ -1074,9 +1115,11 @@ def main():
     }
     json.dump(meta, open(os.path.join(args.out, "meta.json"), "w"), indent=1)
     rec = Rec(os.path.join(args.out, "results.jsonl"))
-    for name in args.only.split(","):
-        OPS[name](rec, SCALES[args.scale])
-    shutil.rmtree(DATA, ignore_errors=True)
+    try:
+        for name in names:
+            OPS[name](rec, SCALES[args.scale])
+    finally:
+        shutil.rmtree(DATA, ignore_errors=True)
 
 
 if __name__ == "__main__":

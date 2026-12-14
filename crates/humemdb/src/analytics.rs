@@ -182,6 +182,55 @@ fn open_duck(path: &Path) -> std::result::Result<duckdb::Connection, duckdb::Err
     duckdb::Connection::open_with_flags(path, Config::default())
 }
 
+/// How many statements DuckDB's own parser finds in `sql`, with nothing prepared or run (so that
+/// `$$a;b$$` is one, which a splitter that follows SQLite's rules does not see). A syntax error is
+/// DuckDB's message.
+fn statement_count(sql: &str) -> Result<usize> {
+    use duckdb::ffi;
+    let text = std::ffi::CString::new(sql)
+        .map_err(|_| Error::Misuse("an analytical query has no NUL character".into()))?;
+    // SAFETY: each handle is created, used, and destroyed here, in this order, and not shared
+    unsafe {
+        let mut db: ffi::duckdb_database = std::ptr::null_mut();
+        if ffi::duckdb_open(std::ptr::null(), &mut db) != ffi::DuckDBSuccess {
+            return Err(analytics_error(
+                "DuckDB could not open a database in memory",
+            ));
+        }
+        let mut con: ffi::duckdb_connection = std::ptr::null_mut();
+        let out = if ffi::duckdb_connect(db, &mut con) != ffi::DuckDBSuccess {
+            Err(analytics_error(
+                "DuckDB could not connect to a database in memory",
+            ))
+        } else {
+            let mut extracted: ffi::duckdb_extracted_statements = std::ptr::null_mut();
+            let n = ffi::duckdb_extract_statements(con, text.as_ptr(), &mut extracted);
+            let out = if n == 0 && !extracted.is_null() {
+                let message = ffi::duckdb_extract_statements_error(extracted);
+                if message.is_null() {
+                    Ok(0)
+                } else {
+                    Err(Error::Statement {
+                        code: "DuckDB".into(),
+                        message: std::ffi::CStr::from_ptr(message)
+                            .to_string_lossy()
+                            .into_owned(),
+                    })
+                }
+            } else {
+                Ok(usize::try_from(n).unwrap_or(usize::MAX))
+            };
+            if !extracted.is_null() {
+                ffi::duckdb_destroy_extracted(&mut extracted);
+            }
+            ffi::duckdb_disconnect(&mut con);
+            out
+        };
+        ffi::duckdb_close(&mut db);
+        out
+    }
+}
+
 /// What a call found when it looked at the SQLite file in its read transaction.
 enum Step {
     Done {
@@ -213,7 +262,16 @@ impl Database {
                     .into(),
             ));
         };
-        if crate::statements_of(sql).len() != 1 {
+        // a call inside a transaction block would read the committed data, not the block's: refused
+        // before it takes anything
+        if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
+            return Err(Error::Misuse(
+                "this thread holds the writer in an open transaction block: the analytical copy holds \
+                 committed data, so call it outside the block"
+                    .into(),
+            ));
+        }
+        if statement_count(sql)? != 1 {
             return Err(Error::Misuse(
                 "an analytical query is one statement: a batch would run its first statements before the \
                  last is read, and the copy is read only"
@@ -476,8 +534,10 @@ fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step>
         let side = slot.as_mut().expect("usable");
         let applied = catch_up(c, side, &tables, high)?;
         if counts_agree(c, side, &tables)? {
+            // entries at or below the watermark that are still there (a trim that failed before)
+            // are taken again; a log that is already clear is not written
             return Ok(Step::Done {
-                trim: applied.then_some(high),
+                trim: (applied || low.is_some_and(|l| l <= high)).then_some(high),
             });
         }
     }
@@ -502,26 +562,39 @@ fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
     if !path.exists() {
         return Ok(None);
     }
-    let duck = match open_duck(path) {
-        Ok(d) => d,
+    let open = |config: Config| match duckdb::Connection::open_with_flags(path, config) {
+        Ok(d) => Ok(d),
         Err(e) => {
             let text = e.to_string();
-            return Err(if text.contains("lock") {
+            Err(if text.contains("lock") {
                 Error::Busy(format!(
                     "another process has the analytical copy open ({text}): DuckDB lets one process open a file"
                 ))
             } else {
                 not_ours(path, &text)
-            });
+            })
         }
     };
-    let meta = |k: &str| -> Option<String> {
+    let meta = |duck: &duckdb::Connection, k: &str| -> Option<String> {
         duck.query_row(&format!("SELECT v FROM {META} WHERE k = ?"), [k], |r| {
             r.get(0)
         })
         .ok()
     };
-    let Some(format) = meta("format") else {
+    // looked at read only first: opening a file for writing replays and checkpoints its log, which
+    // changes a file that may not be ours
+    let probe = open(
+        Config::default()
+            .access_mode(duckdb::AccessMode::ReadOnly)
+            .map_err(duck_error)?,
+    )?;
+    let shown = meta(&probe, "format").is_some();
+    drop(probe);
+    if !shown {
+        return Err(not_ours(path, "it has no format row"));
+    }
+    let duck = open(Config::default())?;
+    let Some(format) = meta(&duck, "format") else {
         return Err(not_ours(path, "it has no format row"));
     };
     let read = (|| {
@@ -529,9 +602,9 @@ fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
             return None;
         }
         Some((
-            meta("epoch")?,
-            meta("schema_version")?.parse().ok()?,
-            meta("watermark")?.parse().ok()?,
+            meta(&duck, "epoch")?,
+            meta(&duck, "schema_version")?.parse().ok()?,
+            meta(&duck, "watermark")?.parse().ok()?,
         ))
     })();
     match read {
@@ -556,26 +629,28 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
         return Ok(false);
     }
     let from = side.watermark;
-    let changed: Vec<String> = {
+    // the window of the log, read once: the changed rowids of each table, each once
+    let mut changed: std::collections::BTreeMap<String, Vec<i64>> =
+        std::collections::BTreeMap::new();
+    {
         let mut st = c.conn.prepare(&format!(
-            "SELECT DISTINCT tbl FROM main.{LOG} WHERE seq > ?1 AND seq <= ?2 ORDER BY tbl"
+            "SELECT tbl, rid FROM main.{LOG} WHERE seq > ?1 AND seq <= ?2"
         ))?;
-        st.query_map([from, high], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
+        let mut rows = st.query([from, high])?;
+        while let Some(r) = rows.next()? {
+            changed.entry(r.get(0)?).or_default().push(r.get(1)?);
+        }
+    }
+    for rids in changed.values_mut() {
+        rids.sort_unstable();
+        rids.dedup();
+    }
     side.duck.execute_batch("BEGIN").map_err(duck_error)?;
     let out = (|| -> Result<()> {
-        for name in &changed {
+        for (name, rids) in &changed {
             // a table that is gone: the schema version would have changed
             let Some(t) = tables.iter().find(|t| &t.name == name) else {
                 continue;
-            };
-            let rids: Vec<i64> = {
-                let mut st = c.conn.prepare(&format!(
-                    "SELECT DISTINCT rid FROM main.{LOG} WHERE tbl = ?1 AND seq > ?2 AND seq <= ?3"
-                ))?;
-                st.query_map(rusqlite::params![name, from, high], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?
             };
             side.duck
                 .execute_batch(&format!("CREATE OR REPLACE TEMP TABLE {RIDS} (rid BIGINT)"))
@@ -593,12 +668,12 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
                     quote(&t.rid)
                 ))
                 .map_err(duck_error)?;
-            let filter = format!(
-                "AND {} IN (SELECT rid FROM main.{LOG} WHERE tbl = '{}' AND seq > {from} AND seq <= {high})",
-                t.key,
-                name.replace('\'', "''")
-            );
-            copy_rows(c, &side.duck, t, &filter)?;
+            // the rows again from SQLite, the rowids the window named and no more
+            for chunk in rids.chunks(CHUNK) {
+                let list: Vec<String> = chunk.iter().map(i64::to_string).collect();
+                let filter = format!("AND {} IN ({})", t.key, list.join(", "));
+                copy_rows(c, &side.duck, t, &filter)?;
+            }
         }
         side.duck
             .execute(
@@ -687,7 +762,14 @@ fn convert(v: ValueRef<'_>, ty: Ty, table: &str, column: &str) -> Result<D> {
     Ok(match (v, ty) {
         (ValueRef::Null, _) => D::Null,
         (ValueRef::Integer(i), Ty::Int) => D::BigInt(i),
-        (ValueRef::Integer(i), Ty::Real) => D::Double(i as f64),
+        (ValueRef::Integer(i), Ty::Real) => {
+            // a DOUBLE holds an integer exactly up to 2^53: a larger one that rounds is refused
+            let f = i as f64;
+            if f as i128 != i128::from(i) {
+                return Err(wrong("an integer that a DOUBLE does not hold exactly"));
+            }
+            D::Double(f)
+        }
         (ValueRef::Integer(i), Ty::Text) => D::Text(i.to_string()),
         (ValueRef::Real(f), Ty::Real) => D::Double(f),
         (ValueRef::Real(f), Ty::Text) => D::Text(f.to_string()),
@@ -740,7 +822,15 @@ fn rebuild(
     let new = with_suffix(path, ".building");
     // under the lock a staging file is left over from a build that died: it goes if it is a copy of
     // this code, and anything else stops the call
-    drop(open_existing(&new)?);
+    let staged_wal = with_suffix(&new, ".wal");
+    if open_existing(&new)?.is_none() && staged_wal.exists() {
+        // a log beside a staging file that is not there is not shown to be ours
+        return Err(not_ours(
+            &staged_wal,
+            "no staging file of this code goes with it",
+        ));
+    }
+    // the staging file is shown to be ours (or absent), and so is its log
     remove_copy(&new);
     {
         let duck = open_duck(&new).map_err(duck_error)?;
@@ -770,8 +860,8 @@ fn rebuild(
         }
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(
-            "DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
-             ('watermark', '{high}'), ('format', '{FORMAT}')",
+            "BEGIN; DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
+             ('watermark', '{high}'), ('format', '{FORMAT}'); COMMIT",
             epoch.replace('\'', "''")
         ))
         .map_err(duck_error)?;

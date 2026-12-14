@@ -647,3 +647,168 @@ fn generated_columns_are_in_the_copy() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn one_statement_is_counted_by_duckdbs_parser() {
+    let dir = scratch("dollar");
+    let db = Database::open(dir.join("d.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER)").unwrap();
+    // a dollar-quoted string holds a semicolon: one statement for DuckDB
+    assert_eq!(
+        db.analytical_internal("SELECT $$a;b$$ AS s", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Text("a;b".into())
+    );
+    // a syntax error is DuckDB's, and an empty text is no statement
+    assert!(matches!(
+        db.analytical_internal("SELECT FROM WHERE", &[]),
+        Err(Error::Statement { .. })
+    ));
+    assert!(db.analytical_internal("SELECT 1;SELECT 2", &[]).is_err());
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_call_inside_a_transaction_block_is_refused_whatever_the_pool() {
+    let dir = scratch("txblock");
+    let db = Database::open(dir.join("x.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+        .unwrap();
+    // warm: the copy is current at the committed snapshot
+    db.analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap();
+    let err = db
+        .transaction(|tx| {
+            tx.execute("INSERT INTO t VALUES (2)", &[])?;
+            db.analytical_internal("SELECT count(*) FROM t", &[])
+                .map(|_| ())
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Misuse(_)), "{err}");
+    assert_eq!(
+        db.analytical_internal("SELECT count(*) FROM t", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(1),
+        "the block rolled back"
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn log_entries_the_copy_has_taken_are_trimmed_even_without_a_new_change() {
+    let dir = scratch("trim");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1), (2)")
+        .unwrap();
+    let log = |db: &Database| {
+        db.query("SELECT count(*) FROM humemdb_analytics_log", &[])
+            .unwrap()
+            .to_values()[0][0]
+            .clone()
+    };
+    db.analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap();
+    assert_eq!(log(&db), Value::Integer(0));
+    // what a failed trim leaves: an entry at or below the watermark, and no new change
+    db.execute(
+        "INSERT INTO humemdb_analytics_log (seq, tbl, rid) VALUES (1, 't', 1)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(log(&db), Value::Integer(1));
+    db.analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap();
+    assert_eq!(log(&db), Value::Integer(0));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_integer_that_a_double_cannot_hold_is_refused_not_rounded() {
+    let dir = scratch("numeric");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE n (id INTEGER PRIMARY KEY, x NUMERIC); \
+         INSERT INTO n VALUES (1, 9007199254740992), (2, 5)",
+    )
+    .unwrap();
+    assert_eq!(
+        db.analytical_internal("SELECT count(*) FROM n", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(2)
+    );
+    db.execute("INSERT INTO n VALUES (3, 9007199254740993)", &[])
+        .unwrap();
+    let err = db
+        .analytical_internal("SELECT count(*) FROM n", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("n.x") && err.contains("exactly"), "{err}");
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_log_beside_a_staging_file_that_is_not_there_is_not_deleted() {
+    let dir = scratch("stagewal");
+    let db = Database::open(dir.join("s.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let wal = dir.join("s.db-duckdb.building.wal");
+    std::fs::write(&wal, b"someone's file").unwrap();
+    let err = db
+        .analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap_err();
+    assert!(err.to_string().contains(".building.wal"), "{err}");
+    assert_eq!(bytes(&wal), b"someone's file");
+    std::fs::remove_file(&wal).unwrap();
+    assert_eq!(
+        db.analytical_internal("SELECT count(*) FROM t", &[])
+            .unwrap()
+            .to_values()[0][0],
+        Value::Integer(1)
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_foreign_duckdb_file_with_a_log_is_not_replayed_by_the_refusal() {
+    let dir = scratch("foreignwal");
+    let path = dir.join("w.db");
+    let db = Database::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+        .unwrap();
+    let copy = sidecar(&path);
+    // a DuckDB file that is not a copy, with a log that has not been checkpointed into it
+    let source = dir.join("src.duckdb");
+    let src = duckdb::Connection::open(&source).unwrap();
+    src.execute_batch(
+        "SET checkpoint_threshold = '1TB'; PRAGMA disable_checkpoint_on_shutdown; \
+         CREATE TABLE mine (a INTEGER); INSERT INTO mine VALUES (7)",
+    )
+    .unwrap();
+    let wal = |p: &Path| {
+        let mut name = p.as_os_str().to_owned();
+        name.push(".wal");
+        PathBuf::from(name)
+    };
+    std::fs::copy(&source, &copy).unwrap();
+    std::fs::copy(wal(&source), wal(&copy)).unwrap();
+    drop(src);
+    let (main_before, wal_before) = (bytes(&copy), bytes(&wal(&copy)));
+    assert!(!wal_before.is_empty());
+    let err = db
+        .analytical_internal("SELECT count(*) FROM t", &[])
+        .unwrap_err();
+    assert!(matches!(err, Error::Open(_)), "{err}");
+    assert_eq!(bytes(&copy), main_before, "the file changed");
+    assert_eq!(bytes(&wal(&copy)), wal_before, "the log changed");
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -127,27 +127,107 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
     Ok(Catalog { tables })
 }
 
+/// Whether a virtual table was declared `USING vec1`: the module is the token after the `USING`
+/// that follows the table's name, so a quoted name that contains the word does not count.
 pub(crate) fn is_vec1(sql: &str) -> bool {
-    // the word `using`, with any white space around it, then the module `vec1`
-    let lower = sql.to_ascii_lowercase();
-    let mut at = 0;
-    while let Some(i) = lower[at..].find("using") {
-        let (start, end) = (at + i, at + i + 5);
-        let word_before = lower[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        if word_before && lower[end..].starts_with(char::is_whitespace) {
-            let module = lower[end..].trim_start();
-            if module.starts_with("vec1")
-                && !module[4..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-            {
-                return true;
+    let mut tokens = Tokens(sql);
+    let mut next = || tokens.next();
+    // CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING module
+    let word =
+        |t: Option<Token>, w: &str| matches!(t, Some(Token::Word(x)) if x.eq_ignore_ascii_case(w));
+    if !(word(next(), "create") && word(next(), "virtual") && word(next(), "table")) {
+        return false;
+    }
+    let mut t = next();
+    if word(t.clone(), "if") {
+        if !(word(next(), "not") && word(next(), "exists")) {
+            return false;
+        }
+        t = next();
+    }
+    // the name, with a schema before it
+    if !matches!(t, Some(Token::Word(_) | Token::Quoted(_))) {
+        return false;
+    }
+    t = next();
+    if matches!(t, Some(Token::Punct('.'))) {
+        next();
+        t = next();
+    }
+    if !word(t, "using") {
+        return false;
+    }
+    matches!(next(), Some(Token::Word(m) | Token::Quoted(m)) if m.eq_ignore_ascii_case("vec1"))
+}
+
+#[derive(Clone)]
+enum Token {
+    Word(String),
+    Quoted(String),
+    Punct(char),
+}
+
+/// SQLite's tokens, as far as a `CREATE VIRTUAL TABLE` head needs: blanks and comments skipped,
+/// quoted names (`"x"`, `'x'`, `` `x` ``, `[x]`) one token each.
+struct Tokens<'a>(&'a str);
+
+impl Iterator for Tokens<'_> {
+    type Item = Token;
+
+    fn next(&mut self) -> Option<Token> {
+        loop {
+            let s = self.0.trim_start();
+            if let Some(r) = s.strip_prefix("--") {
+                self.0 = r.split_once('\n').map_or("", |(_, tail)| tail);
+            } else if let Some(r) = s.strip_prefix("/*") {
+                self.0 = r.split_once("*/").map_or("", |(_, tail)| tail);
+            } else {
+                self.0 = s;
+                break;
             }
         }
-        at = end;
+        let first = self.0.chars().next()?;
+        if let Some(close) = match first {
+            '"' | '\'' | '`' => Some(first),
+            '[' => Some(']'),
+            _ => None,
+        } {
+            let mut text = String::new();
+            let mut rest = &self.0[1..];
+            loop {
+                match rest.find(close) {
+                    None => {
+                        self.0 = "";
+                        return Some(Token::Quoted(text + rest));
+                    }
+                    Some(i) => {
+                        text.push_str(&rest[..i]);
+                        rest = &rest[i + close.len_utf8()..];
+                        // a doubled quote is one quote inside the name
+                        if close != ']' && rest.starts_with(close) {
+                            text.push(close);
+                            rest = &rest[close.len_utf8()..];
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            self.0 = rest;
+            return Some(Token::Quoted(text));
+        }
+        if first.is_alphanumeric() || first == '_' {
+            let end = self
+                .0
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(self.0.len());
+            let (w, rest) = self.0.split_at(end);
+            self.0 = rest;
+            return Some(Token::Word(w.to_owned()));
+        }
+        self.0 = &self.0[first.len_utf8()..];
+        Some(Token::Punct(first))
     }
-    false
 }
 
 /// The record of #112, empty when no schema command has run yet; the property graph rows are
@@ -450,5 +530,14 @@ mod vec1_tests {
         assert!(!is_vec1("CREATE VIRTUAL TABLE v USING fts5(a)"));
         assert!(!is_vec1("CREATE TABLE reusing_vec1(a)"));
         assert!(!is_vec1("CREATE VIRTUAL TABLE v USING vec10(a)"));
+        // the module is read from the declaration, not from inside a quoted name
+        assert!(!is_vec1(
+            "CREATE VIRTUAL TABLE \"notes\tusing vec1\" USING fts5(a)"
+        ));
+        assert!(!is_vec1("CREATE TABLE \"notes\tusing vec1_model\" (a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE \"a using b\" USING vec1(a)"));
+        assert!(is_vec1(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS main.[v] /* using x */ USING -- c\n vec1(a)"
+        ));
     }
 }

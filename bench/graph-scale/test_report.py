@@ -91,3 +91,42 @@ def test_the_report_names_the_wrong_cell_and_does_not_time_it(tmp_path):
     ).stdout
     assert "V5 answers: WRONG" in out and "duckpgq" in out
     assert "| path13 | wrong |" in out
+
+
+def run_report(tmp_path, env_text):
+    res = tmp_path / "results.jsonl"
+    res.write_text(json.dumps(row("a", "sql", "point", 7)) + "\n")
+    env = tmp_path / "env.txt"
+    env.write_text(env_text)
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(HERE / "report.py"), str(res), "--env", str(env)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def throttle(when, cpu, core):
+    return f"throttle {when} cpu{cpu} core {core} package 0 core_ms 0 package_ms 0\n"
+
+
+def test_v2_needs_a_start_and_end_pair(tmp_path):
+    out = run_report(tmp_path, throttle("start", 0, 0) + throttle("start", 1, 0))
+    assert "V2 throttle counters: not checked (start read 2 cpus, end read 0, unreadable counters on [])" in out
+    assert "did not grow" not in out
+
+
+def test_v2_compares_every_cpu(tmp_path):
+    both = throttle("start", 0, 0) + throttle("start", 1, 0)
+    assert "did not grow (2 cpus read)" in run_report(tmp_path, both + throttle("end", 0, 0) + throttle("end", 1, 0))
+    grown = run_report(tmp_path, both + throttle("end", 0, 0) + throttle("end", 1, 3))
+    assert "grew on ['cpu1']" in grown
+
+
+def test_v2_unknown_counter_is_not_checked(tmp_path):
+    ok = throttle("start", 0, 0) + throttle("end", 0, 0)
+    for snap in ("start", "end"):
+        bad = throttle(snap, 1, "unknown") + throttle("end" if snap == "start" else "start", 1, 0)
+        out = run_report(tmp_path, ok + bad)
+        assert "V2 throttle counters: not checked" in out and "cpu1" in out
+        assert "did not grow" not in out

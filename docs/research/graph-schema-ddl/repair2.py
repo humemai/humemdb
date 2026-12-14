@@ -37,7 +37,8 @@ class DB:
     def __init__(self, variant): self.v = variant; self.nodes = collections.OrderedDict(); self.rels = collections.OrderedDict()
     def node_def(self, L):
         n = self.nodes[L]; cols = [f"{c} {t or '<type>'}" for c, t in n["cols"].items()]
-        return f"CREATE NODE TABLE {L}({', '.join(cols + ([f'PRIMARY KEY ({k})' for k in [sorted(n['pk'])[0]]] if n['pk'] else []))});"
+        key = [f"PRIMARY KEY ({', '.join(sorted(n['pk']))})"] if n["pk"] else []
+        return f"CREATE NODE TABLE {L}({', '.join(cols + key)});"
     def rel_def(self, T):
         r = self.rels[T]; parts = [f"FROM {a} TO {b}" for a, b in r["pairs"]] + [f"{c} {t}" for c, t in r["cols"].items()]
         return f"CREATE REL TABLE {T}({', '.join(parts)});"

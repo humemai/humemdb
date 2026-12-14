@@ -198,14 +198,19 @@ def main(argv):
     out.append("\n## Validity\n")
     if "--env" in opt:
         env = open(opt["--env"]).read()
-        start = {
-            ln.split(" ", 2)[1:3][0] + ln.split()[3]: ln for ln in env.splitlines() if ln.startswith("throttle start")
+        counters = {
+            when: {ln.split()[2]: ln.split(None, 3)[3] for ln in env.splitlines() if ln.startswith(f"throttle {when} ")}
+            for when in ("start", "end")
         }
-        end = {ln.split(" ", 2)[1:3][0] + ln.split()[3]: ln for ln in env.splitlines() if ln.startswith("throttle end")}
-        grew = [k for k in start if k in end and start[k].split(" ", 2)[2] != end[k].split(" ", 2)[2]]
-        out.append(
-            f"V2 throttle counters: {'grew on ' + str(grew) if grew else 'did not grow'} ({len(start)} cpus read)"
-        )
+        start, end = counters["start"], counters["end"]
+        grew = [cpu for cpu in start if cpu in end and start[cpu] != end[cpu]]
+        if not start or set(start) != set(end):
+            # a run needs both readings of every cpu; without them nothing was compared
+            out.append(f"V2 throttle counters: not checked (start read {len(start)} cpus, end read {len(end)})")
+        else:
+            out.append(
+                f"V2 throttle counters: {'grew on ' + str(grew) if grew else 'did not grow'} ({len(start)} cpus read)"
+            )
         dry = "dry 1" in env
         out.append(f"dry run: {dry}" + (" (measures nothing)" if dry else ""))
     if "--lanes" in opt:

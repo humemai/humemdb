@@ -50,37 +50,6 @@ def test_b_still_runs_the_reference_and_a_pragma_read():
     assert score.score_one(row("B", SEARCH, ref), None)["verdict"] == "right"
 
 
-@pytest.mark.parametrize(
-    "stmt",
-    [
-        "BEGIN",
-        "COMMIT",
-        "rollback",
-        "SAVEPOINT s",
-        "RELEASE s",
-        "END",
-        "START TRANSACTION",
-        "/* x */ COMMIT",
-        "SELECT 1; COMMIT",
-        "-- note\nROLLBACK",
-        "-- '\nCOMMIT; -- '",
-        "/* ' */ COMMIT; /* ' */",
-        "/* a /* nested */ still comment */ COMMIT",
-        "SELECT 'it''s'; COMMIT",
-    ],
-)
-def test_a_refuses_transaction_control_in_text(stmt):
-    with pytest.raises(ValueError):
-        score.refuse_transaction_control(stmt)
-
-
-def test_a_allows_words_inside_other_statements():
-    score.refuse_transaction_control("SELECT id FROM memory WHERE text = 'commit; begin'")
-    score.refuse_transaction_control("SELECT $q$ COMMIT; $q$")
-    score.refuse_transaction_control('SELECT $$ COMMIT $$, "commit"')
-    score.refuse_transaction_control("SELECT id FROM memory ORDER BY embedding <=> (:v)::vector LIMIT 3")
-
-
 @pytest.fixture(scope="module")
 def pg():
     try:
@@ -94,12 +63,57 @@ def pg():
     p.stop()
 
 
-@pytest.mark.parametrize("stmt", ["COMMIT", "SELECT 1; ROLLBACK", "SAVEPOINT s"])
-def test_a_transaction_control_scores_error(pg, stmt):
+ANSWERS_THAT_END_THE_TRANSACTION = [
+    "COMMIT",
+    "SELECT 1; ROLLBACK",
+    "-- note\rCOMMIT",
+    "SELECT E'\\''; COMMIT; -- '",
+    "SELECT 1 AS x$q$; COMMIT; SELECT 1 AS y$q$",
+    "-- '\nCOMMIT; -- '",
+    "/* ' */ COMMIT; /* ' */",
+]
+
+
+def reference_answer(tid):
+    return (
+        [kit.reference_statement("A", tid)]
+        if kit.TASK[tid]["op"] == "search"
+        else [s["text"] for s in kit.reference_index_statements("A", tid)]
+    )
+
+
+@pytest.mark.parametrize("stmt", ANSWERS_THAT_END_THE_TRANSACTION)
+def test_a_answer_that_ends_the_transaction_scores_error_and_the_fixture_is_restored(pg, stmt):
+    r = score.score_one(row("A", SEARCH, "UPDATE memory SET kind = kind || 'x' WHERE id = 1; " + stmt), pg)
+    assert r["verdict"] == "error", r
+    assert pg.fixture_state() == pg.fixture
+    assert score.score_one(row("A", SEARCH, *reference_answer(SEARCH)), pg)["verdict"] == "right"
+
+
+@pytest.mark.parametrize("stmt", ["COMMIT", "SELECT 1; ROLLBACK"])
+def test_a_answer_that_ends_the_transaction_scores_error_alone(pg, stmt):
     r = score.score_one(row("A", SEARCH, stmt), pg)
     assert r["verdict"] == "error", r
-    assert "transaction control" in r["detail"]
-    pg.check_fixture("after the refused statement")
+    assert "transaction" in r["detail"]
+
+
+def test_a_savepoint_is_harmless(pg):
+    r = score.score_one(row("A", SEARCH, "SAVEPOINT s", *reference_answer(SEARCH)), pg)
+    assert r["verdict"] == "right", r
+
+
+def test_a_committed_index_or_table_is_removed(pg):
+    r = score.score_one(
+        row("A", SEARCH, "CREATE TABLE junk(a int); CREATE INDEX junk_i ON memory (kind); COMMIT; BEGIN"), pg
+    )
+    assert r["verdict"] == "error", r
+    assert pg.fixture_state() == pg.fixture
+    assert pg.admin.execute("SELECT to_regclass('junk')").fetchone() == (None,)
+
+
+def test_a_dollar_quoted_text_is_an_allowed_statement(pg):
+    r = score.score_one(row("A", SEARCH, "SELECT $q$ COMMIT; $q$", *reference_answer(SEARCH)), pg)
+    assert r["verdict"] == "right", r
 
 
 def test_a_role_is_not_a_superuser_and_cannot_run_programs(pg):
@@ -122,26 +136,17 @@ def test_a_role_still_scores_the_references(pg):
         assert r["verdict"] == "right", r
 
 
-def test_a_fixture_change_stops_the_run(pg):
-    pg.admin.execute("UPDATE memory SET kind = kind || 'x' WHERE id = 1")
-    try:
-        with pytest.raises(SystemExit):
-            score.score_one(row("A", SEARCH, "SELECT 1"), pg)
-    finally:
-        pg.admin.execute("UPDATE memory SET kind = left(kind, length(kind) - 1) WHERE id = 1")
-    pg.check_fixture("after the repair")
+def test_a_answer_that_edits_data_without_committing_is_fine(pg):
+    r = score.score_one(row("A", SEARCH, "UPDATE memory SET kind = 'x' WHERE id = 1", *reference_answer(SEARCH)), pg)
+    assert pg.fixture_state() == pg.fixture
+    assert r["verdict"] in ("right", "wrong"), r
 
 
 def test_a_fixture_check_sees_a_value_moved_between_columns(pg):
     pg.admin.execute("UPDATE memory SET owner = owner || '|' || kind, kind = NULL WHERE id = 1")
-    try:
-        with pytest.raises(SystemExit):
-            pg.check_fixture("the moved value")
-    finally:
-        pg.admin.execute(
-            "UPDATE memory SET kind = split_part(owner, '|', 2), owner = split_part(owner, '|', 1) WHERE id = 1"
-        )
-    pg.check_fixture("after the repair")
+    assert pg.fixture_state() != pg.fixture
+    assert pg.restore_if_changed()
+    assert pg.fixture_state() == pg.fixture
 
 
 def test_report_marks_a_void_run(tmp_path):

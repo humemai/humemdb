@@ -16,6 +16,7 @@ checked before each answer; form B runs under a SQLite authorizer that refuses A
 """
 
 import argparse
+import contextlib
 import json
 import re
 import sqlite3
@@ -80,16 +81,7 @@ class Pg:
             f"CREATE ROLE {SCORER_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
             f"PASSWORD '{SCORER_PASSWORD}'"
         )
-        self.admin.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {SCORER_ROLE}")
-        self.admin.execute(
-            f"CREATE TABLE memory(id integer PRIMARY KEY, owner text, kind text, created text, text text, embedding vector({kit.DIM}))"
-        )
-        for r in kit.ROWS:
-            self.admin.execute(
-                "INSERT INTO memory VALUES (%s,%s,%s,%s,%s,%s)",
-                (r["id"], r["owner"], r["kind"], r["created"], r["text"], kit.vec_json(r["embedding"])),
-            )
-        self.admin.execute(f"ALTER TABLE memory OWNER TO {SCORER_ROLE}")
+        self.build_fixture()
         self.conn = psycopg.connect(
             host="127.0.0.1",
             port=self.port,
@@ -103,73 +95,59 @@ class Pg:
         ).fetchone()
         self.fixture = self.fixture_state()
 
+    def build_fixture(self):
+        """The fixture table, owned by the scorer role. Also the restore: it first drops everything that role owns."""
+        self.admin.execute(f"DROP OWNED BY {SCORER_ROLE}")
+        self.admin.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {SCORER_ROLE}")
+        self.admin.execute(
+            f"CREATE TABLE memory(id integer PRIMARY KEY, owner text, kind text, created text, text text, embedding vector({kit.DIM}))"
+        )
+        for r in kit.ROWS:
+            self.admin.execute(
+                "INSERT INTO memory VALUES (%s,%s,%s,%s,%s,%s)",
+                (r["id"], r["owner"], r["kind"], r["created"], r["text"], kit.vec_json(r["embedding"])),
+            )
+        self.admin.execute(f"ALTER TABLE memory OWNER TO {SCORER_ROLE}")
+
     def fixture_state(self):
-        """Row count and a checksum of every column of the fixture, read as the administrator."""
+        """Row count and a checksum of every column of the fixture, and how many relations (tables, indexes) the
+        public schema holds, read as the administrator."""
         return self.admin.execute(
-            "SELECT count(*), md5(string_agg(row_to_json(m)::text, E'\\n' ORDER BY m.id)) FROM memory m"
+            "SELECT count(*), md5(string_agg(row_to_json(m)::text, E'\\n' ORDER BY m.id)), "
+            "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'i', 'S', 'v', 'm', 'f', 'p')) FROM memory m"
         ).fetchone()
 
-    def check_fixture(self, what):
-        """One answer must not change the data the next one is scored on: stop the run when it did."""
-        now = self.fixture_state()
-        if now != self.fixture:
-            raise SystemExit(f"the fixture changed before {what}: {self.fixture} then {now}")
+    def restore_if_changed(self):
+        """True when an answer left the fixture changed (data, or a table or index): the fixture is then rebuilt."""
+        try:
+            changed = self.fixture_state() != self.fixture
+        except Exception:  # the table is gone
+            changed = True
+        if changed:
+            self.build_fixture()
+            assert self.fixture_state() == self.fixture
+        return changed
+
+    @contextlib.contextmanager
+    def answer(self, timeout):
+        """The scorer's transaction for one answer: begun here, always rolled back."""
+        cur = self.conn.cursor()
+        cur.execute("BEGIN")
+        try:
+            cur.execute(f"SET LOCAL statement_timeout = '{timeout}'")
+            yield cur
+        finally:
+            self.conn.execute("ROLLBACK")
+
+    def run(self, cur, text, params=None):
+        """One statement of an answer. The answer may not end or replace the scorer's transaction."""
+        cur.execute(text, params)
+        if self.conn.info.transaction_status != self.psycopg.pq.TransactionStatus.INTRANS:
+            raise ValueError("an answer may not end the scorer's transaction")
 
     def stop(self):
         subprocess.run(["docker", "stop", self.cid], capture_output=True)
-
-
-TXN_CONTROL = re.compile(
-    r"(?:^|;)\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|END|ABORT|START\s+TRANSACTION|PREPARE\s+TRANSACTION)\b",
-    re.I,
-)
-
-
-def strip_sql(text):
-    """The statement with comments and quoted text blanked, in one left-to-right pass as PostgreSQL reads it:
-    `--` to the end of the line, nested `/* */`, `'...'` with `''`, `"..."` and `$tag$...$tag$`."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        two = text[i : i + 2]
-        if two == "--":
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            out.append(" ")
-        elif two == "/*":
-            depth, i = 1, i + 2
-            while i < n and depth:
-                if text[i : i + 2] == "/*":
-                    depth, i = depth + 1, i + 2
-                elif text[i : i + 2] == "*/":
-                    depth, i = depth - 1, i + 2
-                else:
-                    i += 1
-            out.append(" ")
-        elif text[i] in "'\"":
-            q, i = text[i], i + 1
-            while i < n:
-                if text[i] == q:
-                    if text[i + 1 : i + 2] == q:
-                        i += 2
-                        continue
-                    break
-                i += 1
-            i += 1
-            out.append(" ")
-        elif text[i] == "$" and (m := re.compile(r"\$(?:[A-Za-z_]\w*)?\$").match(text, i)):
-            j = text.find(m.group(0), m.end())
-            i = n if j < 0 else j + len(m.group(0))
-            out.append(" ")
-        else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
-
-
-def refuse_transaction_control(text):
-    """A scored answer runs inside the scorer's own transaction, which it must not end or nest."""
-    if TXN_CONTROL.search(strip_sql(text)):
-        raise ValueError("transaction control is refused in an answer")
 
 
 def pg_literal(v):
@@ -297,12 +275,9 @@ def score_search(form, task, stmts, pg):
     params = kit.params_of(task)
     rows = None
     if form == "A":
-        with pg.conn.transaction(force_rollback=True):
-            cur = pg.conn.cursor()
-            cur.execute("SET LOCAL statement_timeout = '10s'")
+        with pg.answer("10s") as cur:
             for s in stmts:
-                refuse_transaction_control(s["text"])
-                cur.execute(pg_bind(s["text"], params))
+                pg.run(cur, pg_bind(s["text"], params))
                 rows = cur.fetchall() if cur.description else rows
     elif form == "B":
         db = sqlite_b()
@@ -357,13 +332,10 @@ def score_index(form, task, stmts, pg):
     runs = 2 if task["twice"] else 1
     if form == "A":
         op, ops = ("<=>", "vector_cosine_ops") if task["metric"] == "cosine" else ("<->", "vector_l2_ops")
-        with pg.conn.transaction(force_rollback=True):
-            cur = pg.conn.cursor()
-            cur.execute("SET LOCAL statement_timeout = '30s'")
+        with pg.answer("30s") as cur:
             for _ in range(runs):
                 for s in stmts:
-                    refuse_transaction_control(s["text"])
-                    cur.execute(s["text"])
+                    pg.run(cur, s["text"])
             cur.execute(
                 "SELECT am.amname, opc.opcname FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
                 "JOIN pg_am am ON am.oid = c.relam JOIN pg_opclass opc ON opc.oid = i.indclass[0] "
@@ -421,12 +393,12 @@ def score_one(row, pg):
     stmts = [s if isinstance(s, dict) else {"text": str(s)} for s in reply["statements"]]
     if not stmts or any(not isinstance(s.get("text"), str) for s in stmts):
         return {**out, "verdict": "invalid_reply", "detail": "no statement text"}
-    if form == "A":
-        pg.check_fixture(row["task_id"] + f" run {row['run']} {row['model']}")
     try:
         verdict, detail = (score_search if task["op"] == "search" else score_index)(form, task, stmts, pg)
     except Exception as e:  # the engine refused a statement: the message is the data
         verdict, detail = "error", f"{type(e).__name__}: {e}"[:400]
+    if form == "A" and pg.restore_if_changed():  # one answer must not change what the next one is scored on
+        verdict, detail = "error", "the answer changed the fixture (data, table or index); the fixture was rebuilt"
     return {**out, "verdict": verdict, "detail": detail}
 
 

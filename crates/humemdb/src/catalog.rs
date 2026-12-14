@@ -216,11 +216,11 @@ impl Iterator for Tokens<'_> {
             self.0 = rest;
             return Some(Token::Quoted(text));
         }
-        if first.is_alphanumeric() || first == '_' {
-            let end = self
-                .0
-                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                .unwrap_or(self.0.len());
+        // SQLite's identifier characters: ASCII letters, digits, `_`, `$`, and every character
+        // outside ASCII (`v🚀` is one name)
+        let id_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
+        if id_char(first) && first != '$' {
+            let end = self.0.find(|c: char| !id_char(c)).unwrap_or(self.0.len());
             let (w, rest) = self.0.split_at(end);
             self.0 = rest;
             return Some(Token::Word(w.to_owned()));
@@ -539,5 +539,11 @@ mod vec1_tests {
         assert!(is_vec1(
             "CREATE VIRTUAL TABLE IF NOT EXISTS main.[v] /* using x */ USING -- c\n vec1(a)"
         ));
+        // a name with characters outside ASCII is one name, as SQLite reads it
+        assert!(is_vec1("CREATE VIRTUAL TABLE v🚀 USING vec1(vector)"));
+        assert!(is_vec1(
+            "CREATE VIRTUAL TABLE notizen_für_später USING vec1(a)"
+        ));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE v🚀 USING fts5(a)"));
     }
 }

@@ -778,6 +778,30 @@ impl Transaction<'_> {
         })
     }
 
+    /// Run one SQL statement once for each of `batch` (the parameters of one row each), and give
+    /// the rows changed, summed, and the last rowid inserted, as `executemany` reports them. Rows
+    /// the statement returns are not kept. It is [`Transaction::query`] for each item in turn,
+    /// stopping at the first error, except that an `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`
+    /// that returns no columns is looked up and checked once for the whole batch (#579).
+    pub fn query_many(
+        &self,
+        sql: &str,
+        batch: &[Vec<Value>],
+    ) -> Result<(Option<u64>, Option<i64>)> {
+        if sql_kind(sql) != Kind::Change || batch.is_empty() {
+            let (mut changes, mut last) = (None, None);
+            for params in batch {
+                let rows = self.query(sql, params)?;
+                if let Some(n) = rows.changes {
+                    changes = Some(changes.unwrap_or(0) + n);
+                }
+                last = rows.last_insert_rowid.or(last);
+            }
+            return Ok((changes, last));
+        }
+        self.sql(sql, || self.conn.change_many(sql, batch))
+    }
+
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         self.sql(sql, || self.conn.declared_types(sql))
@@ -918,6 +942,15 @@ impl OwnedTransaction {
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         self.held().query(sql, params)
+    }
+
+    /// Run one statement for each of `batch`, as [`Transaction::query_many`].
+    pub fn query_many(
+        &self,
+        sql: &str,
+        batch: &[Vec<Value>],
+    ) -> Result<(Option<u64>, Option<i64>)> {
+        self.held().query_many(sql, batch)
     }
 
     /// The declared types of a statement's columns, as [`Database::declared_types`].
@@ -2296,6 +2329,39 @@ impl Connection {
             out.last_insert_rowid = Some(self.conn.last_insert_rowid());
         }
         Ok(out)
+    }
+
+    /// A change statement run for each of `batch` on one prepared statement: the rows changed,
+    /// summed, and the last rowid. A statement that returns columns runs item by item through
+    /// [`Connection::query_as`], as a loop of calls would. The run stops after the item that
+    /// ended the transaction (SQLite rolled it back by itself): the block wrapper reports that.
+    fn change_many(&self, sql: &str, batch: &[Vec<Value>]) -> Result<(Option<u64>, Option<i64>)> {
+        let mut st = self.prepare_as(sql, Kind::Change)?;
+        let (mut changes, mut last) = (None, None);
+        if st.column_count() != 0 {
+            drop(st);
+            for params in batch {
+                let rows = self.query_as(sql, Kind::Change, params)?;
+                changes = Some(changes.unwrap_or(0) + rows.changes.unwrap_or(0));
+                last = rows.last_insert_rowid.or(last);
+                if !self.in_transaction() {
+                    break;
+                }
+            }
+            return Ok((changes, last));
+        }
+        for params in batch {
+            check_sql_params(params)?;
+            let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
+            while found.next()?.is_some() {}
+            drop(found);
+            changes = Some(changes.unwrap_or(0) + self.conn.changes());
+            last = Some(self.conn.last_insert_rowid());
+            if !self.in_transaction() {
+                break;
+            }
+        }
+        Ok((changes, last))
     }
 
     /// The declared type of each column of a statement in its table (SQLite's

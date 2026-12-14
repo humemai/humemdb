@@ -1278,22 +1278,11 @@ impl Cursor {
             .try_iter()?
             .map(|p| sql_params(Some(&p?)))
             .collect::<PyResult<Vec<_>>>()?;
-        let run_all = |t: Target<'_>| -> humemdb::Result<(Option<u64>, Option<i64>)> {
-            let (mut changes, mut last) = (None, None);
-            for params in &all {
-                let rows = t.query(sql, params)?;
-                if let Some(n) = rows.changes {
-                    changes = Some(changes.unwrap_or(0) + n);
-                }
-                last = rows.last_insert_rowid.or(last);
-            }
-            Ok((changes, last))
-        };
         let (changes, last) = self.conn.get().run(py, |t| match t {
-            Target::Tx(_) => run_all(t),
+            Target::Tx(tx) => tx.query_many(sql, &all),
             Target::Db(db) => {
                 let tx = db.begin()?;
-                let out = run_all(Target::Tx(&tx))?;
+                let out = tx.query_many(sql, &all)?;
                 tx.commit()?;
                 Ok(out)
             }

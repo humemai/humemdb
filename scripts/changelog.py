@@ -50,11 +50,17 @@ RULES = [
         r"^(Fixed cost|Pool|Node values|Rows no longer|Value::Entity|RETURN n as typed|Release profile|"
         r"Cypher call:|Cypher path:|Python binding:|Python: (a node|SQL rows|counters)|bench:|Python binding note)",
     ),
-    ("Python and install", r"^(Release|wheels:|Ctrl-C|Python:|A free-threaded|install-from-index|Python Cypher results)"),
-    ("Language (Cypher and SQL)", r"^(Cypher|Parser|SEARCH|A list or a datetime|Notice for|Rows|SQL:|Declare the graph|Make the traversal|"
+    (
+        "Python and install",
+        r"^(Release|wheels:|Ctrl-C|Python:|A free-threaded|install-from-index|Python Cypher results)",
+    ),
+    (
+        "Language (Cypher and SQL)",
+        r"^(Cypher|Parser|SEARCH|A list or a datetime|Notice for|Rows|SQL:|Declare the graph|Make the traversal|"
         r"Traversal indexes|Resolve each|A key constraint|Mapping|Filtered vector search|Vector indexes|"
         r"Relationship|repair2|Store vectors|Refuse legacy|Check a legacy|Send a list|Write the JSON|Keep the held|"
-        r"Test the stored type|type_of)"),
+        r"Test the stored type|type_of)",
+    ),
     ("Docs and notes", r"^(Docs|docs|README)"),
 ]
 

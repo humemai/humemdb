@@ -98,3 +98,129 @@ fn top_k_matches_a_reference_and_the_cache_fits_the_index() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn index_ddl() -> String {
+    format!(
+        "CREATE VECTOR INDEX ve IF NOT EXISTS FOR (n:v) ON n.embedding OPTIONS \
+         {{indexConfig: {{`vector.dimensions`: {DIM}, `vector.similarity_function`: 'cosine'}}}}"
+    )
+}
+
+fn cache_kib(tx: &humemdb::Transaction<'_>) -> i64 {
+    match tx.query("PRAGMA cache_size", &[]).unwrap().to_values()[0][0] {
+        Value::Integer(n) => -n,
+        ref other => panic!("cache_size is an integer, got {other:?}"),
+    }
+}
+
+fn pages(tx: &humemdb::Transaction<'_>) -> i64 {
+    match tx.query("PRAGMA page_count", &[]).unwrap().to_values()[0][0] {
+        Value::Integer(n) => n,
+        ref other => panic!("page_count is an integer, got {other:?}"),
+    }
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("humemdb-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_cache_follows_an_index_that_grows_into_free_pages() {
+    let dir = scratch("vtopk-free");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE junk(id INTEGER PRIMARY KEY, b BLOB);
+         CREATE TABLE v(id INTEGER PRIMARY KEY, embedding BLOB);",
+    )
+    .unwrap();
+    db.transaction(|tx| {
+        for i in 0..160 {
+            tx.execute(
+                "INSERT INTO junk VALUES (?1, zeroblob(1000000))",
+                &[(i as i64).into()],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.execute_batch("DROP TABLE junk").unwrap();
+    db.cypher(&index_ddl(), &[]).unwrap();
+    let search =
+        "CALL db.index.vector.queryNodes('ve', 10, $v) YIELD node, score RETURN node.id AS id";
+    let q = blob(&vec_of(ROWS + 7));
+    let insert =
+        |tx: &humemdb::Transaction<'_>, range: std::ops::Range<usize>| -> humemdb::Result<()> {
+            for i in range {
+                tx.execute(
+                    "INSERT INTO v VALUES (?1, ?2)",
+                    &[(i as i64).into(), blob(&vec_of(i))],
+                )?;
+            }
+            Ok(())
+        };
+    db.transaction(|tx| {
+        insert(tx, 0..500)?;
+        tx.cypher(search, &[("v", q.clone())])?;
+        let (small, before) = (cache_kib(tx), pages(tx));
+        assert!(small < 32 * 1024 + 1, "{small} KiB for 3 MB of vectors");
+        insert(tx, 500..ROWS)?;
+        // the new rows went into the pages that DROP TABLE freed
+        assert_eq!(pages(tx), before, "the file did not grow");
+        tx.cypher(search, &[("v", q.clone())])?;
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cancelled_fit_returns_the_cancellation_and_the_next_search_fits() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = scratch("vtopk-cancel");
+    let armed = Arc::new(AtomicBool::new(false));
+    let flag = armed.clone();
+    let mut options = humemdb::Options::default();
+    // true once, after the test arms it, and false from then on
+    options.progress = Some(humemdb::Progress {
+        every: 1,
+        check: Arc::new(move || flag.swap(false, Ordering::SeqCst)),
+    });
+    let db = Database::open_with(dir.join("v.db"), options).unwrap();
+    db.execute_batch("CREATE TABLE v(id INTEGER PRIMARY KEY, embedding BLOB);")
+        .unwrap();
+    db.transaction(|tx| {
+        for i in 0..ROWS {
+            tx.execute(
+                "INSERT INTO v VALUES (?1, ?2)",
+                &[(i as i64).into(), blob(&vec_of(i))],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.cypher(&index_ddl(), &[]).unwrap();
+    // a SQL statement over the vec1 table fits the cache before it runs
+    let sql = "SELECT count(*) FROM humemdb_vec_ve_base";
+    db.transaction(|tx| {
+        armed.store(true, Ordering::SeqCst);
+        let e = tx.query(sql, &[]).unwrap_err().to_string().to_lowercase();
+        assert!(e.contains("interrupt"), "{e}");
+        assert!(
+            cache_kib(tx) <= 32 * 1024,
+            "the cancelled fit changed the cache"
+        );
+        tx.query(sql, &[]).unwrap();
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

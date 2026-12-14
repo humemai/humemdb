@@ -12,6 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cksumvfs/cksumvfs.c");
     println!("cargo:rerun-if-changed=vec1/PIN");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(humemdb_vec1_avx2)");
 
     let pin = fs::read_to_string("vec1/PIN").expect("read vec1/PIN");
     let field = |key: &str| -> String {
@@ -76,9 +77,10 @@ fn main() {
         .warnings(false);
     // On x86-64 a build for the baseline CPU has no AVX2 and measures the distances in scalar
     // code (#578: the kernel was 54% of a 100k x 384 top-10 with the pages cached). vec1 ships
-    // for that case: one object built with AVX2 and FMA, one for the baseline, and the entry
-    // point picks by CPU when a connection opens (VEC1SIMD in vec1.c). Both read and write the
-    // same file format.
+    // for that case, as a second object built with AVX2 and FMA; `register_vec1` in lib.rs picks
+    // it when the CPU has both and calls the baseline entry point otherwise. The pick is made in
+    // Rust, since the one in vec1.c (`__builtin_cpu_supports`) needs `___cpu_model`, which the
+    // x86-64 macOS link does not have. Both read and write the same file format.
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
         let mut avx2 = cc::Build::new();
         avx2.file("vec1/vec1.c")
@@ -95,10 +97,9 @@ fn main() {
         for flag in flags {
             avx2.flag(flag);
         }
-        vec1.define("VEC1SIMD", Some("281243987")); // SCALAR in vec1.c, with the CPU check
-        // the baseline object calls into the AVX2 one, so that one is linked after it
         vec1.compile("humemdb_vec1");
         avx2.compile("humemdb_vec1_avx2");
+        println!("cargo:rustc-cfg=humemdb_vec1_avx2");
     } else {
         vec1.compile("humemdb_vec1");
     }

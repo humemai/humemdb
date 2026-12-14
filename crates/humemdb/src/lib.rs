@@ -1341,10 +1341,32 @@ fn register_vec1(conn: &rusqlite::Connection) -> Result<()> {
             api: *const c_void,
         ) -> c_int;
     }
+    #[cfg(humemdb_vec1_avx2)]
+    unsafe extern "C" {
+        // the same extension built with AVX2 and FMA, which `vec1.c` names so for VEC1SIMD
+        fn sqlite3Vec1InitAVX2(
+            db: *mut rusqlite::ffi::sqlite3,
+            err: *mut *mut c_char,
+            api: *const c_void,
+        ) -> c_int;
+    }
     let mut err: *mut c_char = std::ptr::null_mut();
     // SAFETY: the handle is open and owned by `conn` on this thread; with VEC1_STATIC the API
     // table is not read, and an error message is SQLite memory, freed here.
-    let rc = unsafe { humemdb_vec1_init(conn.handle(), &mut err, std::ptr::null()) };
+    // x86-64: the object built with AVX2 and FMA when this CPU has both (build.rs, #578)
+    #[cfg(humemdb_vec1_avx2)]
+    let init: unsafe extern "C" fn(
+        *mut rusqlite::ffi::sqlite3,
+        *mut *mut c_char,
+        *const c_void,
+    ) -> c_int = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        sqlite3Vec1InitAVX2
+    } else {
+        humemdb_vec1_init
+    };
+    #[cfg(not(humemdb_vec1_avx2))]
+    let init = humemdb_vec1_init;
+    let rc = unsafe { init(conn.handle(), &mut err, std::ptr::null()) };
     if rc != rusqlite::ffi::SQLITE_OK {
         let message = if err.is_null() {
             format!("error code {rc}")
@@ -1737,9 +1759,11 @@ struct Connection {
     /// had written down for it, and its count of times SQLite prepared it again, read after the
     /// rows were read (#347).
     last_query: Cell<Option<(Option<statements::Checked>, i32)>>,
-    /// The page count of the file when [`Connection::fit_vector_cache`] last measured the vector
-    /// indexes, so that a search measures them again only after the file changed (#578).
-    fitted_pages: Cell<i64>,
+    /// What the file looked like when [`Connection::fit_vector_cache`] last measured the vector
+    /// indexes (page count, `data_version`, this connection's `total_changes`), so that a search
+    /// measures them again only after something changed, including inserts that reuse free pages
+    /// (#578).
+    fitted: Cell<(i64, i64, i64)>,
 }
 
 /// The most that a connection's page cache grows to for a vector search (1 GiB): a flat scan reads
@@ -1932,7 +1956,7 @@ impl Connection {
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
             last_query: Cell::new(None),
-            fitted_pages: Cell::new(-1),
+            fitted: Cell::new((-1, -1, -1)),
         })
     }
 
@@ -1941,47 +1965,50 @@ impl Connection {
     /// flat search reads the whole index, so with a cache smaller than the index every search
     /// reads its pages again and checks each page's checksum again. SQLite allocates the cache
     /// as pages are read, so the setting costs nothing until a search needs it. The measure (the
-    /// header of each `vec1` list, not its pages) is repeated only when the file's page count
-    /// changed. A failure leaves the cache as it was.
-    fn fit_vector_cache(&self, sql: &str) {
+    /// header of each `vec1` list, not its pages) is repeated only when the page count, the
+    /// `data_version`, or this connection's own count of changes differs from the last measure,
+    /// and what was seen is recorded only after the measure succeeded. An error, a cancellation
+    /// by [`Progress`] included, is returned and the statement does not run.
+    fn fit_vector_cache(&self, sql: &str) -> Result<()> {
         if !sql.contains(humemdb_cypher::VEC_PREFIX) {
-            return;
+            return Ok(());
         }
-        let fit = || -> rusqlite::Result<()> {
-            let pages: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-            if pages == self.fitted_pages.get() {
-                return Ok(());
-            }
-            self.fitted_pages.set(pages);
-            let tables: Vec<String> = self
-                .conn
-                .prepare(
-                    "SELECT name FROM sqlite_schema WHERE type = 'table' \
-                     AND name GLOB 'humemdb_vec_*_idx' AND sql LIKE 'CREATE TABLE%'",
-                )?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut bytes = 0i64;
-            for t in tables {
-                let q = format!(
-                    "SELECT coalesce(sum(length(val)), 0) FROM \"{}\"",
-                    t.replace('"', "\"\"")
-                );
-                bytes += self.conn.query_row(&q, [], |r| r.get::<_, i64>(0))?;
-            }
-            // the pages hold the lists with a little over them
-            let want = ((bytes + bytes / 16) / 1024 + 1).min(VECTOR_CACHE_MAX_KIB);
-            let size: i64 = self.conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-            let page: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-            // a negative size is KiB, a positive one is pages
-            let have = if size < 0 { -size } else { size * page / 1024 };
-            if want > have {
-                self.conn
-                    .execute_batch(&format!("PRAGMA cache_size = -{want}"))?;
-            }
-            Ok(())
-        };
-        let _ = fit();
+        let pages: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let seen = (pages, version, self.conn.total_changes() as i64);
+        if seen == self.fitted.get() {
+            return Ok(());
+        }
+        let tables: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type = 'table' \
+                 AND name GLOB 'humemdb_vec_*_idx' AND sql LIKE 'CREATE TABLE%'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut bytes = 0i64;
+        for t in tables {
+            let q = format!(
+                "SELECT coalesce(sum(length(val)), 0) FROM \"{}\"",
+                t.replace('"', "\"\"")
+            );
+            bytes += self.conn.query_row(&q, [], |r| r.get::<_, i64>(0))?;
+        }
+        // the pages hold the lists with a little over them
+        let want = ((bytes + bytes / 16) / 1024 + 1).min(VECTOR_CACHE_MAX_KIB);
+        let size: i64 = self.conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+        let page: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        // a negative size is KiB, a positive one is pages
+        let have = if size < 0 { -size } else { size * page / 1024 };
+        if want > have {
+            self.conn
+                .execute_batch(&format!("PRAGMA cache_size = -{want}"))?;
+        }
+        self.fitted.set(seen);
+        Ok(())
     }
 
     /// Take the settings that every connection of the `Database` shares: `foreign_keys`.
@@ -2567,6 +2594,9 @@ impl Connection {
 
     /// [`Connection::query`] for a text whose [`Kind`] is known.
     fn query_as(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Rows> {
+        // a SQL search over a vector index, rewritten (#480) or written by hand, fits the cache
+        // like a Cypher search does
+        self.fit_vector_cache(sql)?;
         #[cfg(feature = "failpoints")]
         let checkpoint = sql
             .trim_start()
@@ -3336,7 +3366,7 @@ impl Connection {
                         }
                         _ => unreachable!("matched as a query or a choice"),
                     };
-                    self.fit_vector_cache(sql);
+                    self.fit_vector_cache(sql)?;
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the

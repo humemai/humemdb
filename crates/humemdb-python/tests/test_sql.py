@@ -124,3 +124,59 @@ def test_one_placeholder_per_item_and_json_each_answer_an_in_list(mem):
         "SELECT key FROM t WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key", (json.dumps(keys),)
     ).fetchall()
     assert got == [("a",), ("b",)]
+
+
+def test_executemany_inside_a_block_keeps_the_rows_before_the_failing_one(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)")
+    with mem.transaction():
+        mem.execute("INSERT INTO t VALUES (0, 'first')")
+        with pytest.raises(humemdb.IntegrityError, match="UNIQUE"):
+            mem.executemany("INSERT INTO t VALUES (?, ?)", [(1, "a"), (2, "b"), (1, "c"), (3, "d")])
+        # the statement failed, not the block: rows 0 to 2 of the batch stay, row 3 never ran
+        assert mem.execute("SELECT id FROM t ORDER BY id").fetchall() == [(0,), (1,), (2,)]
+    assert mem.execute("SELECT count(*) FROM t").fetchone() == (3,)
+
+
+def test_executemany_counts_and_edges(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)")
+    cur = mem.cursor()
+    cur.executemany("INSERT INTO t VALUES (?, ?)", [])
+    assert (cur.rowcount, cur.lastrowid) == (-1, None)
+    cur.executemany("INSERT INTO t VALUES (?, ?)", iter([(5, "a"), (9, "b"), (7, "c")]))
+    assert (cur.rowcount, cur.lastrowid) == (3, 7)
+    cur.executemany("UPDATE t SET v = upper(v) WHERE id >= ?", [(5,), (8,), (100,)])
+    assert cur.rowcount == 3 + 1 + 0
+    cur.executemany("DELETE FROM t WHERE id = ?", [(5,), (6,)])
+    assert cur.rowcount == 1
+    # a statement that returns rows: they are not kept, the count is still summed
+    cur.executemany("INSERT INTO t VALUES (?, ?) RETURNING id", [(20, "x"), (21, "y")])
+    assert (cur.rowcount, cur.lastrowid, cur.description) == (2, 21, None)
+    assert cur.fetchall() == []
+    # a read: no count
+    cur.executemany("SELECT v FROM t WHERE id = ?", [(20,), (21,)])
+    assert cur.rowcount == -1
+
+
+def test_executemany_stops_at_the_first_bad_row(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)")
+    # a parameter the binding cannot convert: nothing runs, whichever row it is
+    with pytest.raises(humemdb.ProgrammingError, match="not supported"):
+        mem.executemany("INSERT INTO t VALUES (?, ?)", [(1, "a"), (2, object())])
+    assert mem.execute("SELECT count(*) FROM t").fetchone() == (0,)
+    # a list as a scalar parameter, and a row with the wrong count, fail at their row, and the
+    # statement is one transaction outside a block, so none of the earlier rows is kept
+    with pytest.raises(humemdb.ProgrammingError):
+        mem.executemany("INSERT INTO t VALUES (?, ?)", [(1, "a"), (2, [1, 2])])
+    with pytest.raises(humemdb.ProgrammingError):
+        mem.executemany("INSERT INTO t VALUES (?, ?)", [(1, "a"), (2,)])
+    assert mem.execute("SELECT count(*) FROM t").fetchone() == (0,)
+
+
+def test_executemany_that_rolls_the_block_back_stops_there(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+    mem.execute("INSERT INTO t VALUES (1)")
+    with pytest.raises(humemdb.Error):
+        with mem.transaction():
+            mem.execute("INSERT INTO t VALUES (2)")
+            mem.executemany("INSERT OR ROLLBACK INTO t VALUES (?)", [(3,), (1,), (4,)])
+    assert mem.execute("SELECT id FROM t ORDER BY id").fetchall() == [(1,)]

@@ -36,4 +36,4 @@ arrow-schema = { version = "=60.2.0", default-features = false, features = ["ffi
 arrow-buffer = { version = "=60.2.0", default-features = false }
 # Parses the ISO-8601 text of dates and datetimes for Arrow's date32 and timestamp columns; already
 # in the tree through arrow-array.
-chrono = { version = "=0.4.45", default-features = false, features = ["alloc"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["alloc"] }

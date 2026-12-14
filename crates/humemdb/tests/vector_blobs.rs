@@ -950,12 +950,12 @@ fn a_vector_column_is_typed_and_still_reads_as_a_list() {
 }
 
 #[test]
-fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
+fn the_strict_recipe_keeps_an_index_and_a_composite_uniqueness_constraint() {
     // docs/cypher.md, "Upgrading from 0.2.0": the STRICT rebuild (#573)
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT, embedding TEXT) STRICT;
-         INSERT INTO note VALUES (1, 'a', '[1.0, 0.0, 0.0]'), (2, 'b', '[0.0, 1.0, 0.0]');",
+        "CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding TEXT) STRICT;
+         INSERT INTO note VALUES (1, 'a', 'x', '[1.0, 0.0, 0.0]'), (2, 'b', 'x', '[0.0, 1.0, 0.0]');",
     )
     .unwrap();
     db.cypher(
@@ -964,7 +964,7 @@ fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
     )
     .unwrap();
     db.cypher(
-        "CREATE CONSTRAINT note_text IF NOT EXISTS FOR (n:note) REQUIRE n.text IS UNIQUE",
+        "CREATE CONSTRAINT note_text_category IF NOT EXISTS FOR (n:note) REQUIRE (n.text, n.category) IS UNIQUE",
         &[],
     )
     .unwrap();
@@ -993,13 +993,14 @@ fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
     assert_eq!(
         constraints,
         vec![vec![
-            Value::from("note_text"),
+            Value::from("note_text_category"),
             Value::from("note"),
-            Value::from("[\"text\"]"),
+            Value::from("[\"text\",\"category\"]"),
         ]]
     );
     db.cypher("DROP INDEX note_embedding_index", &[]).unwrap();
-    db.cypher("DROP CONSTRAINT note_text", &[]).unwrap();
+    db.cypher("DROP CONSTRAINT note_text_category", &[])
+        .unwrap();
     // step 2: no index of the user's own is left to save
     let own = db
         .query(
@@ -1012,8 +1013,8 @@ fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
     // step 3: the rebuild, in one transaction
     db.execute_batch(
         "BEGIN;
-         CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, embedding BLOB) STRICT;
-         INSERT INTO note_new SELECT id, text, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note;
+         CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
+         INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note;
          DROP TABLE note;
          ALTER TABLE note_new RENAME TO note;
          COMMIT;",
@@ -1026,7 +1027,7 @@ fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
     )
     .unwrap();
     db.cypher(
-        "CREATE CONSTRAINT note_text IF NOT EXISTS FOR (n:note) REQUIRE n.text IS UNIQUE",
+        "CREATE CONSTRAINT note_text_category IF NOT EXISTS FOR (n:note) REQUIRE (n.text, n.category) IS UNIQUE",
         &[],
     )
     .unwrap();
@@ -1049,12 +1050,12 @@ fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
         objects,
         vec![
             vec![Value::from("note_embedding_index"), Value::from("RANGE")],
-            vec![Value::from("note_text"), Value::from("UNIQUENESS")],
+            vec![Value::from("note_text_category"), Value::from("UNIQUENESS")],
         ]
     );
     let in_schema = db
         .query(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name IN ('note_embedding_index', 'note_text')",
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name IN ('note_embedding_index', 'note_text_category')",
             &[],
         )
         .unwrap()
@@ -1074,15 +1075,18 @@ fn the_strict_recipe_keeps_an_index_and_a_uniqueness_constraint() {
             vec![Value::from(2), Value::from("blob"), Value::from(12)],
         ]
     );
-    // a duplicate text is still refused, and nothing is written
-    let dup = db.cypher(
-        "CREATE (:note {id: 3, text: 'a', embedding: [0.0, 0.0, 1.0]})",
-        &[],
-    );
-    assert!(dup.is_err());
+    // ('a', 'y') is a new pair under the composite constraint, so it is accepted
+    db.cypher("CREATE (:note {id: 3, text: 'a', category: 'y'})", &[])
+        .unwrap();
+    // ('a', 'x') repeats row 1, so the uniqueness check refuses it and nothing is written
+    let dup = db
+        .cypher("CREATE (:note {id: 4, text: 'a', category: 'x'})", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(dup.contains("ConstraintValidationFailed"), "{dup}");
     let count = db
         .query("SELECT count(*) FROM note", &[])
         .unwrap()
         .to_values();
-    assert_eq!(count, vec![vec![Value::from(2)]]);
+    assert_eq!(count, vec![vec![Value::from(3)]]);
 }

@@ -2073,9 +2073,13 @@ impl Connection {
     /// `sql` rewritten to answer a vector search from the index of its column (#480), or `None`
     /// for a statement that is not that shape, or whose column has no index of the metric.
     fn vector_search(&self, sh: &Shared, sql: &str) -> Result<Option<String>> {
-        let mapping = self.current_mapping(sh)?;
+        // the shape is recognised first, and the mapping is read only for a statement that has it:
+        // a text that merely mentions the function runs as written, whatever state the graph
+        // metadata is in. A mapping that cannot be read leaves the statement exact, which gives
+        // the same rows.
         Ok(vector_sql::rewrite(sql, |table, column, cosine| {
             use humemdb_cypher::mapping::{SearchKind, Similarity};
+            let mapping = self.current_mapping(sh).ok()?;
             let want = if cosine {
                 Similarity::Cosine
             } else {

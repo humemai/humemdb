@@ -199,7 +199,7 @@ fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
                 _ => return stored(values),
             }
         }
-        Type::Json | Type::Map | Type::Node | Type::Relationship => Kind::Json,
+        Type::Json | Type::Vector | Type::Map | Type::Node | Type::Relationship => Kind::Json,
         Type::List(element) => {
             let items: Vec<CellRef<'_>> = values
                 .iter()

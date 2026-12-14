@@ -1076,7 +1076,13 @@ fn type_kinds(t: &Type) -> Kinds {
         Type::DateTime => Some(Form::DateTime),
         Type::LocalDateTime => Some(Form::LocalDateTime),
         Type::Integer | Type::Float | Type::String | Type::Boolean | Type::Bytes => None,
-        Type::Null | Type::Any | Type::Json | Type::Map | Type::Node | Type::Relationship => {
+        Type::Null
+        | Type::Any
+        | Type::Json
+        | Type::Vector
+        | Type::Map
+        | Type::Node
+        | Type::Relationship => {
             return Kinds::new();
         }
     };

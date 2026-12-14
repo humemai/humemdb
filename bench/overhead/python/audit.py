@@ -1113,7 +1113,9 @@ def main():
         "defaults": defaults(None),
         "cpu": [x.split(":")[1].strip() for x in open("/proc/cpuinfo") if x.startswith("model name")][:1],
     }
-    json.dump(meta, open(os.path.join(args.out, "meta.json"), "w"), indent=1)
+    with open(os.path.join(args.out, "meta.json"), "w") as f:
+        json.dump(meta, f, indent=1)
+        f.write("\n")
     rec = Rec(os.path.join(args.out, "results.jsonl"))
     try:
         for name in names:

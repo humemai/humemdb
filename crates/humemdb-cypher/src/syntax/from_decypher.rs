@@ -229,6 +229,15 @@ fn schema_command(text: &str, cmd: &dsc::SchemaCommand) -> R<Schema> {
                 SchemaKind::Index => "schema.index.create",
                 _ => "schema.index.vector_fulltext",
             };
+            if !c.with_properties.is_empty() {
+                return Err(Refusal::Feature(
+                    row,
+                    sp(c.span),
+                    Some(
+                        "a vector index takes no filter properties here; drop the WITH [...] list and keep ON n.property",
+                    ),
+                ));
+            }
             let (var, target) = schema_target(&c.pattern)?;
             schema_create(
                 kind,
@@ -442,9 +451,9 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
             Span::default(),
             Some("a schema command is not a query; compile() and syntax::parse_statement take it"),
         )),
-        dq::QueryBody::Show(_) => Err(Refusal::Feature(
+        dq::QueryBody::Show(show) => Err(Refusal::Feature(
             "schema.show",
-            Span::default(),
+            sp(show.span),
             Some("read the SQLite catalog (sqlite_schema) instead"),
         )),
         dq::QueryBody::Use(_) => Err(Refusal::NotOpenCypher(
@@ -506,6 +515,7 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
                 let mut written = false;
                 for c in &part.clauses {
                     match c {
+                        dq::QueryClause::Annotation(a) => return Err(annotation(a)),
                         dq::QueryClause::Reading(r) => out.push(reading(r)?),
                         dq::QueryClause::Updating(u) if !written => {
                             written = true;
@@ -558,6 +568,7 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
     let mut first_write: Option<usize> = None;
     for c in &p.clauses {
         match c {
+            dq::QueryClause::Annotation(a) => return Err(annotation(a)),
             dq::QueryClause::Reading(r) => {
                 let clause = reading(r)?;
                 // Cypher 25 lets a read follow a write; the older grammar filed it with the
@@ -891,8 +902,20 @@ fn has_chain(e: &dp::PatternElement) -> bool {
     }
 }
 
+fn annotation(a: &dc::Annotation) -> Refusal {
+    Refusal::NotOpenCypher(
+        "a query annotation (@Name(...)) is Cypher 25, not openCypher; leave it out",
+        sp(a.span),
+    )
+}
+
 fn reading(r: &dq::ReadingClause) -> R<Clause> {
     match r {
+        dq::ReadingClause::Show(show) => Err(Refusal::Feature(
+            "schema.show",
+            sp(show.span),
+            Some("read the SQLite catalog (sqlite_schema) instead"),
+        )),
         dq::ReadingClause::Match(m) => {
             if m.mode.is_some() {
                 return Err(Refusal::NotOpenCypher(
@@ -1283,6 +1306,23 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 "NORMALIZE, map comprehensions, and interpolated strings are Cypher 25, not openCypher",
                 span,
             ));
+        }
+        E::Chronological { op, negated, .. } => {
+            use de::ChronologicalOperator as C;
+            let msg = match (op, *negated) {
+                (C::Before, false) => "IS BEFORE is Cypher 25, not openCypher; use <",
+                (C::Before, true) => "IS NOT BEFORE is Cypher 25, not openCypher; use >=",
+                (C::After, false) => "IS AFTER is Cypher 25, not openCypher; use >",
+                (C::After, true) => "IS NOT AFTER is Cypher 25, not openCypher; use <=",
+                (C::SameInstant, false) => "IS SAME INSTANT is Cypher 25, not openCypher; use =",
+                (C::SameInstant, true) => {
+                    "IS NOT SAME INSTANT is Cypher 25, not openCypher; use <>"
+                }
+                (C::SameRepresentation, _) => {
+                    "IS [NOT] SAME REPRESENTATION is Cypher 25, not openCypher; compare the components, as in a.year = b.year AND a.month = b.month"
+                }
+            };
+            return Err(Refusal::NotOpenCypher(msg, span));
         }
         E::IsNormalized { .. } | E::IsTyped { .. } => {
             return Err(Refusal::NotOpenCypher(

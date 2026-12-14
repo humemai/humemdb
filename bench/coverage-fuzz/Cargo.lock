@@ -46,9 +46,9 @@ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 
 [[package]]
 name = "decypher"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29517062670db678a73304d9372ff84ece52d72775e493d09cef12d69192fbf3"
+checksum = "962236055e5916f33423fec0fc38e462b54d4d3d884dd42b7045b5dfa8d23fff"
 dependencies = [
  "rowan",
  "unicode-ident",

@@ -2073,23 +2073,37 @@ impl Connection {
     /// `sql` rewritten to answer a vector search from the index of its column (#480), or `None`
     /// for a statement that is not that shape, or whose column has no index of the metric.
     fn vector_search(&self, sh: &Shared, sql: &str) -> Result<Option<String>> {
-        // the shape is recognised first, and the mapping is read only for a statement that has it:
+        // The shape is recognised first, and the mapping is read only for a statement that has it:
         // a text that merely mentions the function runs as written, whatever state the graph
-        // metadata is in. A mapping that cannot be read leaves the statement exact, which gives
-        // the same rows.
-        Ok(vector_sql::rewrite(sql, |table, column, cosine| {
+        // metadata is in. Only "the declared tables no longer fit" (a `Misuse`) leaves such a
+        // statement exact, which gives the same rows; an interrupt of the `Progress` check, or any
+        // other error, is the call's error.
+        let failure: std::cell::RefCell<Option<Error>> = std::cell::RefCell::new(None);
+        let found = vector_sql::rewrite(sql, |table, column, cosine| {
             use humemdb_cypher::mapping::{SearchKind, Similarity};
-            let mapping = self.current_mapping(sh).ok()?;
+            let mapping = match self.current_mapping(sh) {
+                Ok(m) => m,
+                Err(Error::Misuse(_)) => return None,
+                Err(e) => {
+                    *failure.borrow_mut() = Some(e);
+                    return None;
+                }
+            };
+            // a temp table or view of the name shadows the main one, which the rewritten text
+            // would filter by the main index's keys: such a statement is the exact scan
+            match self.shadowed_by_temp(table) {
+                Ok(false) => {}
+                Ok(true) => return None,
+                Err(e) => {
+                    *failure.borrow_mut() = Some(e);
+                    return None;
+                }
+            }
             let want = if cosine {
                 Similarity::Cosine
             } else {
                 Similarity::Euclidean
             };
-            // a temp table or view of the name shadows the main one, which the rewritten text
-            // would filter by the main index's keys: such a statement is the exact scan
-            if self.shadowed_by_temp(table) {
-                return None;
-            }
             let found = mapping.search.iter().find(|s| {
                 s.kind == SearchKind::Vector(want)
                     && s.table.eq_ignore_ascii_case(table)
@@ -2109,19 +2123,24 @@ impl Connection {
                     .vector_dimensions(&found.table, found.node_column.as_deref()?)
                     .flatten(),
             })
-        }))
+        });
+        match failure.take() {
+            Some(e) => Err(e),
+            None => Ok(found),
+        }
     }
 
     /// Whether a temp table or view has the name, so that an unqualified `table` is not `main`'s.
-    fn shadowed_by_temp(&self, table: &str) -> bool {
-        // when the temp schema cannot be read the rewrite is declined: the exact scan is safe
-        self.conn
-            .query_row(
-                "SELECT 1 FROM temp.sqlite_master WHERE type IN ('table', 'view') AND lower(name) = lower(?1)",
-                [table],
-                |_| Ok(()),
-            )
-            .map_or_else(|e| !matches!(e, rusqlite::Error::QueryReturnedNoRows), |()| true)
+    fn shadowed_by_temp(&self, table: &str) -> Result<bool> {
+        match self.conn.query_row(
+            "SELECT 1 FROM temp.sqlite_master WHERE type IN ('table', 'view') AND lower(name) = lower(?1)",
+            [table],
+            |_| Ok(()),
+        ) {
+            Ok(()) => Ok(true),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(e) => Err(self.sql_error(e)),
+        }
     }
 
     /// Run HumemDB's own steps for a statement: its savepoints and the SQL of its steps are not

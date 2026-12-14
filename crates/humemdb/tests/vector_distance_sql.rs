@@ -645,3 +645,31 @@ fn a_search_text_before_the_first_cypher_still_queues_the_traversal_notice() {
         .unwrap();
     assert_eq!(first.notices.len(), 1, "{:?}", first.notices);
 }
+
+#[test]
+fn a_cancelled_vector_query_returns_the_cancellation_and_not_rows() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let armed = Arc::new(AtomicBool::new(false));
+    let flag = armed.clone();
+    let mut options = humemdb::Options::default();
+    // true once, after the test arms it, and false from then on
+    options.progress = Some(humemdb::Progress {
+        every: 1,
+        check: Arc::new(move || flag.swap(false, Ordering::SeqCst)),
+    });
+    let db = Database::open_in_memory_with(options).unwrap();
+    small(&db, "note", &[(1, "[1, 0]"), (2, "[0, 1]")]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    let sql = "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1";
+    assert_eq!(rows(&db, sql, &[]), vec![vec![int(1)]]);
+    armed.store(true, Ordering::SeqCst);
+    let e = err(&db, sql, &[]);
+    assert!(e.to_lowercase().contains("interrupt"), "{e}");
+    // the next call is not cancelled
+    assert_eq!(rows(&db, sql, &[]), vec![vec![int(1)]]);
+}

@@ -537,6 +537,16 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 `vectors` is a keyword-only argument of `cypher()`, so a query parameter of that name goes in the `parameters` dict.
 
+### Upgrading from 0.2.0: vectors are stored as float32 blobs
+
+Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats in `vec1`'s format ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a write to that vector and on `CREATE VECTOR INDEX` ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. To migrate, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
+
+1. `DROP INDEX note_embedding` (Cypher, `cypher()`)
+2. `UPDATE note SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text'` (SQL, `execute()`)
+3. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
+
+The three steps were run on a file made by `0.2.0` with the code of this release.
+
 ### A filter inside a vector search
 
 A search that filters after it ranks loses most of its hits when the filter is selective: `db.index.vector.queryNodes` returns the `k` nearest rows of the whole table, and a `WHERE` after `YIELD` then drops those of other owners. Neo4j's `SEARCH` subclause (Cypher 25) puts the filter inside the search, so the `k` hits are the nearest of the rows that pass it:

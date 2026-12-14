@@ -1780,7 +1780,7 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
-     WHERE name <> 'humemdb_held') \
+     WHERE name NOT IN ('humemdb_held', 'humemdb_gone')) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// The authorizer of a connection, called while SQLite prepares a statement: it notes what
@@ -3330,6 +3330,10 @@ impl Connection {
                 }
                 Step::Hold { columns } => {
                     write::hold(&mut WriteHost(&self.conn), columns)
+                        .map_err(|e| schema_error(e, program.access))?;
+                }
+                Step::Gone { columns } => {
+                    write::hold_gone(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
                 }
                 Step::Create(create) => {

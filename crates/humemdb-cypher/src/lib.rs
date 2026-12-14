@@ -171,6 +171,10 @@ pub enum Step {
     /// after it ends, emptied, so that the next call of the same shape does not change the
     /// schema and prepare every statement again.
     Hold { columns: String },
+    /// The same for the temporary table [`write::GONE`] of a `DELETE`, a `WITHOUT ROWID` table
+    /// with the definition `columns` (its columns and its primary key), with
+    /// [`write::hold_gone`].
+    Gone { columns: String },
 }
 
 /// The two plans of a [`Step::Choose`] and what picks between them.

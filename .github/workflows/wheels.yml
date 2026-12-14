@@ -176,7 +176,8 @@ jobs:
   # `cp314t` wheel, not the abi3 one above. PyO3 0.30 declares the module free-threading safe, so
   # importing it keeps the GIL off. The tests run without `-X gil=0`, so a module that turned the GIL
   # back on at import fails test_free_threaded.py instead of passing slowly. Linux x86-64 only, on every
-  # pull request that touches the crates.
+  # pull request that touches the crates. Its artifact is `test-wheel-cp314t`, outside the `wheel-*` pattern
+  # that release.yml publishes: the wheel is built with manylinux off, which PyPI refuses, and it is a test.
   wheel-freethreaded:
     if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
     name: wheel (cp314t, free-threaded)
@@ -212,6 +213,6 @@ jobs:
             python crates/humemdb-python/examples/quickstart.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheel-cp314t
+          name: test-wheel-cp314t
           path: dist/humemdb-*.whl
           if-no-files-found: error

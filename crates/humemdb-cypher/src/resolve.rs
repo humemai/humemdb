@@ -72,12 +72,7 @@ impl Type {
     pub fn is_json(&self) -> bool {
         matches!(
             self,
-            Type::Json
-                | Type::List(_)
-                | Type::Map
-                | Type::Node
-                | Type::Relationship
-                | Type::Vector
+            Type::Json | Type::List(_) | Type::Map | Type::Node | Type::Relationship | Type::Vector
         )
     }
 

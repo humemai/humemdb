@@ -36,7 +36,7 @@ Ctrl-C stops a long statement: a `KeyboardInterrupt` ends it within 100 ms (3 ms
 
 The release profile of the workspace builds with one codegen unit and fat link-time optimisation. The binding is a cdylib over the engine, and without it the cost of a call moved by 4 to 5 percent between builds that changed only code off its path; with it a trivial call, a lookup and a node value are 6 to 15 percent cheaper (#161).
 
-A SQL `?` placeholder takes one scalar (None, bool, int, float, str, bytes, a date or datetime, or a float32 vector buffer), as in every SQL driver. A list, tuple or dict raises `ProgrammingError` that names the fix (#544): for `IN`, write one `?` per item (`IN (?, ?, ?)`); to store or match JSON, pass `json.dumps(value)` text, and read a list back with `IN (SELECT value FROM json_each(?))`. Cypher parameters (`conn.cypher(query, params)`) take lists and dicts as values.
+A SQL `?` placeholder takes one scalar (None, bool, int, float, str, bytes, a date or datetime, or a float32 vector buffer), as in every SQL driver. A list, tuple or dict raises `ProgrammingError` that names the fix (#544): for `IN`, write one `?` per item (`IN (?, ?, ?)`); to store or match JSON, pass `json.dumps(value, separators=(",", ":"))` text (compact, the form lists and dicts were stored in before), and read a list back with `IN (SELECT value FROM json_each(?))`. Cypher parameters (`conn.cypher(query, params)`) take lists and dicts as values.
 
 SQL statements go through a per-connection cache of 128 prepared statements, as in `sqlite3`: a statement that SQLite's authorizer noted something on (a temp object, an attached database, a `PRAGMA`, `last_insert_rowid()`) is not cached, since a cached run would not note it again.
 

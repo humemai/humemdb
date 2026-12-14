@@ -673,3 +673,42 @@ fn a_cancelled_vector_query_returns_the_cancellation_and_not_rows() {
     // the next call is not cancelled
     assert_eq!(rows(&db, sql, &[]), vec![vec![int(1)]]);
 }
+
+#[test]
+fn a_temp_table_of_the_target_name_refuses_the_index_statement() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB);
+         INSERT INTO note VALUES (1, vec1_from_json('[1, 0]')), (2, vec1_from_json('[0, 1]'));
+         CREATE TEMP TABLE note(id INTEGER PRIMARY KEY, v BLOB);",
+    )
+    .unwrap();
+    let e = db
+        .execute(
+            "CREATE VECTOR INDEX i ON note(v) WITH (dimensions = 2)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("temp table or view named note"), "{e}");
+    // nothing was created for the main table
+    let left = rows(
+        &db,
+        "SELECT count(*) FROM main.sqlite_master WHERE name LIKE 'humemdb_vec_%'",
+        &[],
+    );
+    assert_eq!(left[0][0], Value::from(0));
+}
+
+#[test]
+fn a_label_shared_with_another_table_does_not_stop_the_index_statement() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE a(id INT64 PRIMARY KEY, v BLOB);
+         CREATE NODE TABLE b(id INT64 PRIMARY KEY, v BLOB);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (a KEY (id) LABEL Common LABEL A, b KEY (id) LABEL Common);",
+    )
+    .unwrap();
+    db.execute("CREATE VECTOR INDEX i ON a(v) WITH (dimensions = 2)", &[])
+        .unwrap();
+}

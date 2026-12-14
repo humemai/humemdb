@@ -86,6 +86,13 @@ def test_b_refuses_a_pragma_setter_whose_name_is_quoted(stmt):
     assert "PRAGMA" in r["detail"], r
 
 
+@pytest.mark.parametrize("stmt", ["PRAGMA \ufeffhard_heap_limit = 1", "\ufeffPRAGMA\ufeff\ufeffhard_heap_limit(1)"])
+def test_b_refuses_a_pragma_setter_after_a_byte_order_mark(stmt):
+    # SQLite reads U+FEFF as white space, so the name is the one after it
+    with pytest.raises(ValueError, match="PRAGMA"):
+        score.b_fence(stmt)
+
+
 def test_b_allows_a_quoted_pragma_read_and_a_string_that_says_pragma():
     score.b_fence('PRAGMA "table_info"(memory)')
     score.b_fence("PRAGMA main.table_info(memory)")

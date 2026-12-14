@@ -196,6 +196,8 @@ def b_fence(text):
     """Form B reaches no file and sets no engine state: ATTACH, DETACH, VACUUM (INTO writes a file at a path the
     answer picks) and a PRAGMA that sets a value are refused before the statement runs. The PRAGMA name is read as
     SQLite reads it, so `PRAGMA "hard_heap_limit" = 1` is the setter it is."""
+    # SQLite reads a byte-order mark as white space, so `PRAGMA <BOM>hard_heap_limit = 1` is the setter
+    text = text.replace("\ufeff", " ")
     toks = [t for t in _B_TOKEN.findall(text) if not t.startswith(("--", "/*"))]
     for t in toks:
         if t.lower() in ("attach", "detach"):

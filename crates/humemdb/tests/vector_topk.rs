@@ -326,3 +326,40 @@ fn a_hand_written_search_fits_the_cache_of_the_reader() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_fit_taken_in_a_rolled_back_transaction_is_not_kept_for_the_restored_state() {
+    let dir = scratch("vtopk-rollback-reuse");
+    let path = dir.join("v.db");
+    {
+        let db = Database::open(&path).unwrap();
+        make(&db, "v", "ve", ROWS);
+        make(&db, "w", "sm", 50);
+        db.execute_batch("CREATE TABLE e(x)").unwrap();
+    }
+    // a new connection has fitted nothing, and its cache is the 32 MiB default
+    let db = Database::open(&path).unwrap();
+    let search = |name: &str| {
+        format!("CALL db.index.vector.queryNodes('{name}', 3, $v) YIELD node RETURN node.id AS id")
+    };
+    let q = blob(&vec_of(7));
+    // the large index is dropped in a transaction, a small one is searched (the fit records the
+    // small set), and the transaction is rolled back, which restores the large index
+    let rolled: humemdb::Result<()> = db.transaction(|tx| {
+        tx.execute_batch("DROP TABLE humemdb_vec_ve_idx")?;
+        tx.cypher(&search("sm"), &[("v", q.clone())])?;
+        Err(humemdb::Error::Misuse("roll back".into()))
+    });
+    assert!(rolled.is_err());
+    // an unrelated drop brings the schema version back to the recorded one
+    db.transaction(|tx| {
+        tx.execute_batch("DROP TABLE e")?;
+        tx.cypher(&search("ve"), &[("v", q.clone())])?;
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

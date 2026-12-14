@@ -1967,7 +1967,8 @@ impl Connection {
     /// as pages are read, so the setting costs nothing until a search needs it. The measure (the
     /// header of each `vec1` list, not its pages) is repeated only when the page count, the
     /// `data_version`, or this connection's own count of changes differs from the last measure,
-    /// and what was seen is recorded only after the measure succeeded. An error, a cancellation
+    /// and what was seen is recorded only after the measure succeeded, and only outside a
+    /// transaction (#588). An error, a cancellation
     /// by [`Progress`] included, is returned and the statement does not run.
     fn fit_vector_cache(&self, sql: &str) -> Result<()> {
         if !sql.contains(humemdb_cypher::VEC_PREFIX) {
@@ -2019,7 +2020,12 @@ impl Connection {
             self.conn
                 .execute_batch(&format!("PRAGMA cache_size = -{want}"))?;
         }
-        self.fitted.set(seen);
+        // what a transaction measured may be rolled back, and SQLite can then reuse the schema
+        // version, so that the record would match a state it never described: only the committed
+        // state is recorded, and a search inside a transaction measures again when it differs
+        if self.conn.is_autocommit() {
+            self.fitted.set(seen);
+        }
         Ok(())
     }
 
@@ -2118,6 +2124,15 @@ impl Connection {
             return Ok(sql.to_owned());
         };
         let c = parsed.map_err(Error::Misuse)?;
+        // the backfill and the triggers name the table unqualified, which a temp table of the name
+        // would take: the index is of `main`'s table, so the statement is refused (#583)
+        if self.shadowed_by_temp(&c.table)? {
+            return Err(Error::Misuse(format!(
+                "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
+                 drop it, or rename it, and run the statement again",
+                c.name, c.table
+            )));
+        }
         let mapping = self.current_mapping(sh)?;
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
         // name is taken
@@ -2153,9 +2168,13 @@ impl Connection {
                     c.name, c.table, c.column
                 ))
             })?;
+        // a label that no other table carries: Cypher's index names one table by its label, and
+        // the first label of the table may be shared (#583)
         let label = node
             .labels
-            .first()
+            .iter()
+            .find(|l| mapping.sources_of(l).count() == 1)
+            .or(node.labels.first())
             .cloned()
             .unwrap_or_else(|| node.table.clone());
         let (table, column) = (node.table.clone(), property.column.clone());

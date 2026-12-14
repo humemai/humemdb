@@ -63,6 +63,10 @@ def test_b_still_runs_the_reference_and_a_pragma_read():
         "/* x */ COMMIT",
         "SELECT 1; COMMIT",
         "-- note\nROLLBACK",
+        "-- '\nCOMMIT; -- '",
+        "/* ' */ COMMIT; /* ' */",
+        "/* a /* nested */ still comment */ COMMIT",
+        "SELECT 'it''s'; COMMIT",
     ],
 )
 def test_a_refuses_transaction_control_in_text(stmt):
@@ -72,12 +76,18 @@ def test_a_refuses_transaction_control_in_text(stmt):
 
 def test_a_allows_words_inside_other_statements():
     score.refuse_transaction_control("SELECT id FROM memory WHERE text = 'commit; begin'")
+    score.refuse_transaction_control("SELECT $q$ COMMIT; $q$")
+    score.refuse_transaction_control('SELECT $$ COMMIT $$, "commit"')
     score.refuse_transaction_control("SELECT id FROM memory ORDER BY embedding <=> (:v)::vector LIMIT 3")
 
 
 @pytest.fixture(scope="module")
 def pg():
-    if subprocess.run(["docker", "version"], capture_output=True).returncode != 0:
+    try:
+        ok = subprocess.run(["docker", "version"], capture_output=True).returncode == 0
+    except FileNotFoundError:
+        ok = False
+    if not ok:
         pytest.skip("docker is not available")
     p = score.Pg()
     yield p
@@ -119,6 +129,18 @@ def test_a_fixture_change_stops_the_run(pg):
             score.score_one(row("A", SEARCH, "SELECT 1"), pg)
     finally:
         pg.admin.execute("UPDATE memory SET kind = left(kind, length(kind) - 1) WHERE id = 1")
+    pg.check_fixture("after the repair")
+
+
+def test_a_fixture_check_sees_a_value_moved_between_columns(pg):
+    pg.admin.execute("UPDATE memory SET owner = owner || '|' || kind, kind = NULL WHERE id = 1")
+    try:
+        with pytest.raises(SystemExit):
+            pg.check_fixture("the moved value")
+    finally:
+        pg.admin.execute(
+            "UPDATE memory SET kind = split_part(owner, '|', 2), owner = split_part(owner, '|', 1) WHERE id = 1"
+        )
     pg.check_fixture("after the repair")
 
 

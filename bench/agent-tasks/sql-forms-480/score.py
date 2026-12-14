@@ -106,8 +106,7 @@ class Pg:
     def fixture_state(self):
         """Row count and a checksum of every column of the fixture, read as the administrator."""
         return self.admin.execute(
-            "SELECT count(*), md5(string_agg(concat_ws('|', id, owner, kind, created, text, embedding::text), "
-            "E'\\n' ORDER BY id)) FROM memory"
+            "SELECT count(*), md5(string_agg(row_to_json(m)::text, E'\\n' ORDER BY m.id)) FROM memory m"
         ).fetchone()
 
     def check_fixture(self, what):
@@ -126,11 +125,50 @@ TXN_CONTROL = re.compile(
 )
 
 
+def strip_sql(text):
+    """The statement with comments and quoted text blanked, in one left-to-right pass as PostgreSQL reads it:
+    `--` to the end of the line, nested `/* */`, `'...'` with `''`, `"..."` and `$tag$...$tag$`."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        two = text[i : i + 2]
+        if two == "--":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            out.append(" ")
+        elif two == "/*":
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text[i : i + 2] == "/*":
+                    depth, i = depth + 1, i + 2
+                elif text[i : i + 2] == "*/":
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+        elif text[i] in "'\"":
+            q, i = text[i], i + 1
+            while i < n:
+                if text[i] == q:
+                    if text[i + 1 : i + 2] == q:
+                        i += 2
+                        continue
+                    break
+                i += 1
+            i += 1
+            out.append(" ")
+        elif text[i] == "$" and (m := re.compile(r"\$(?:[A-Za-z_]\w*)?\$").match(text, i)):
+            j = text.find(m.group(0), m.end())
+            i = n if j < 0 else j + len(m.group(0))
+            out.append(" ")
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def refuse_transaction_control(text):
     """A scored answer runs inside the scorer's own transaction, which it must not end or nest."""
-    bare = re.sub(r"'(?:[^']|'')*'", "''", text)  # a quoted value may hold any word
-    bare = re.sub(r"/\*.*?\*/|--[^\n]*", " ", bare, flags=re.S)
-    if TXN_CONTROL.search(bare):
+    if TXN_CONTROL.search(strip_sql(text)):
         raise ValueError("transaction control is refused in an answer")
 
 

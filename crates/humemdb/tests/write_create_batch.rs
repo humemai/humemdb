@@ -1,0 +1,138 @@
+//! `UNWIND ... CREATE` of one node inserts the held rows in runs of one statement each (#575):
+//! the order of the new keys, the counters, the notices, the stop on a failing row, and the
+//! refusal of a table that skips a row must be what a row-by-row insert gave.
+
+use humemdb::{Counters, Database, Error, Value};
+
+fn db() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE n(id INTEGER PRIMARY KEY, a INTEGER, s TEXT DEFAULT 'd'); \
+         CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER UNIQUE)",
+    )
+    .unwrap();
+    db
+}
+
+fn rows(values: &[(Option<i64>, Option<&str>)]) -> Value {
+    Value::List(
+        values
+            .iter()
+            .map(|(a, s)| {
+                let mut m = std::collections::BTreeMap::new();
+                if let Some(a) = a {
+                    m.insert("a".to_owned(), Value::from(*a));
+                }
+                if let Some(s) = s {
+                    m.insert("s".to_owned(), Value::from(*s));
+                }
+                Value::Map(m)
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn rows_with_different_columns_are_created_in_order_with_their_keys() {
+    let db = db();
+    // runs of rows with the same columns: both, a only, both, s only
+    let given = rows(&[
+        (Some(1), Some("x")),
+        (Some(2), Some("y")),
+        (Some(3), None),
+        (Some(4), Some("z")),
+        (None, Some("w")),
+    ]);
+    let out = db
+        .cypher(
+            "UNWIND $rows AS r CREATE (m:n {a: r.a, s: r.s}) RETURN m.id AS id, m.a AS a, m.s AS s",
+            &[("rows", given)],
+        )
+        .unwrap();
+    assert_eq!(
+        out.to_values(),
+        vec![
+            vec![1.into(), 1.into(), "x".into()],
+            vec![2.into(), 2.into(), "y".into()],
+            vec![3.into(), 3.into(), "d".into()],
+            vec![4.into(), 4.into(), "z".into()],
+            vec![5.into(), Value::Null, "w".into()],
+        ]
+    );
+    assert_eq!(
+        out.counters,
+        Some(Counters {
+            nodes_created: 5,
+            properties_set: 8,
+            ..Counters::default()
+        })
+    );
+    assert_eq!(out.notices.len(), 1, "{:?}", out.notices);
+}
+
+#[test]
+fn a_node_without_properties_is_created_once_for_each_row() {
+    let db = db();
+    let out = db
+        .cypher("UNWIND [1, 2, 3] AS i CREATE (m:n) RETURN m.id AS id", &[])
+        .unwrap();
+    assert_eq!(
+        out.to_values(),
+        vec![vec![1.into()], vec![2.into()], vec![3.into()]]
+    );
+    assert_eq!(out.counters.unwrap().nodes_created, 3);
+}
+
+#[test]
+fn a_failing_row_stops_the_statement_and_nothing_is_written() {
+    let db = db();
+    let given = Value::List(vec![1.into(), 2.into(), 2.into(), 3.into()]);
+    match db.cypher("UNWIND $a AS x CREATE (:u {a: x})", &[("a", given)]) {
+        Err(Error::Statement { code, message }) => {
+            assert!(code.ends_with("ConstraintValidationFailed"), "{code}");
+            assert!(message.contains("CREATE"), "{message}");
+        }
+        other => panic!("expected a constraint error, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM u", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
+#[test]
+fn a_table_that_skips_a_row_is_refused() {
+    let db = db();
+    db.execute_batch(
+        "CREATE TRIGGER skip BEFORE INSERT ON n WHEN new.a = 2 BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let given = Value::List(vec![1.into(), 2.into(), 3.into()]);
+    match db.cypher("UNWIND $a AS x CREATE (:n {a: x})", &[("a", given)]) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node");
+            assert!(fix.contains("did not keep the row"), "{fix}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
+#[test]
+fn more_rows_than_one_statement_keeps_come_back_in_order() {
+    let db = db();
+    let given = Value::List((0..1203).map(|i| Value::from(i * 2)).collect());
+    let out = db
+        .cypher(
+            "UNWIND $a AS x CREATE (m:n {a: x}) RETURN m.id AS id, m.a AS a",
+            &[("a", given)],
+        )
+        .unwrap();
+    let rows = out.to_values();
+    assert_eq!(rows.len(), 1203);
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(
+            r,
+            &vec![Value::from(i as i64 + 1), Value::from(i as i64 * 2)]
+        );
+    }
+}

@@ -675,6 +675,7 @@ impl<'a> Writer<'a> {
             relationships: 0,
             kind: None,
             open: None,
+            sql: Default::default(),
         };
         Ok((
             Link::Row(insert),

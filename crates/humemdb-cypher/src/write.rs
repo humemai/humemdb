@@ -92,6 +92,19 @@ pub struct Insert {
     pub kind: Option<(String, String)>,
     /// On a table with `DYNAMIC PROPERTIES`: the JSON column and the properties that go in it.
     pub open: Option<Open>,
+    /// The statements of [`insert_rows`], written once for the node and not on every call.
+    sql: std::sync::OnceLock<InsertSql>,
+}
+
+/// The statements that [`insert_rows`] runs for one [`Insert`].
+#[derive(Debug, Clone, PartialEq)]
+struct InsertSql {
+    /// The flags of every held row ([`Insert::present_all`]).
+    present: String,
+    /// The insert where every column has a value, and whether it names the rows.
+    whole: (String, bool),
+    /// [`Insert::keep`].
+    keep: String,
 }
 
 /// The properties of a new row that the mapping does not list: one JSON object, one key each.
@@ -162,6 +175,11 @@ impl Insert {
     /// Which of the columns have a value on the held row `?1`: one row of 0s and 1s, after a
     /// column that is always 1.
     fn present(&self) -> String {
+        format!("{} FROM {HELD_SQL} WHERE rowid = ?1", self.flags())
+    }
+
+    /// The select list of [`Insert::present`].
+    fn flags(&self) -> String {
         let mut s = String::from("SELECT 1");
         for c in &self.columns {
             s.push_str(&format!(", {} IS NOT NULL", quote(&c.held)));
@@ -169,13 +187,18 @@ impl Insert {
         for e in self.open.iter().flat_map(|o| &o.entries) {
             s.push_str(&format!(", {} IS NOT NULL", quote(&e.held)));
         }
-        format!("{s} FROM {HELD_SQL} WHERE rowid = ?1")
+        s
     }
 
-    /// The insert for the held row `?1`, with the columns that have a value, and whether it
-    /// names the row. It returns the key of the new row. `OR ABORT` overrides a table's own
-    /// `ON CONFLICT` clause.
-    fn insert(&self, present: &[bool]) -> (String, bool) {
+    /// The flags of [`Insert::present`] for every held row, in order: one result row each.
+    fn present_all(&self) -> String {
+        format!("{} FROM {HELD_SQL} ORDER BY rowid", self.flags())
+    }
+
+    /// The insert for the held row `?1`, or for the held rows `?1` to `?2` in order where
+    /// `rows`, with the columns that have a value, and whether it names the rows. It returns the
+    /// key of each new row. `OR ABORT` overrides a table's own `ON CONFLICT` clause.
+    fn insert(&self, present: &[bool], rows: bool) -> (String, bool) {
         let written = self
             .columns
             .iter()
@@ -214,9 +237,14 @@ impl Insert {
             Some(e) => (e.tables.as_str(), format!(" AND {}", e.on)),
             None => ("", String::new()),
         };
+        let (which, order) = if rows {
+            ("h.rowid BETWEEN ?1 AND ?2", " ORDER BY h.rowid")
+        } else {
+            ("h.rowid = ?1", "")
+        };
         let sql = format!(
             "INSERT OR ABORT INTO {table} ({}) SELECT {} FROM {HELD_SQL} AS h{tables} \
-             WHERE h.rowid = ?1{on} RETURNING {}",
+             WHERE {which}{on}{order} RETURNING {}",
             columns.join(", "),
             values.join(", "),
             key.join(", ")
@@ -341,6 +369,13 @@ impl Written {
 pub fn create<H: Host>(host: &mut H, create: &Create) -> Result<Created, Stopped<H::Error>> {
     let count = held_rows(host)?;
     let mut done = Created::default();
+    if let ([node], []) = (create.nodes.as_slice(), create.relationships.as_slice())
+        && node.before.is_empty()
+        && node.ends.is_none()
+    {
+        insert_rows(host, node, count, &mut done)?;
+        return Ok(done);
+    }
     for row in 1..=count {
         let row = [H::integer(row)];
         for node in &create.nodes {
@@ -459,55 +494,185 @@ fn insert_row<H: Host>(
         return Err(refused("a held row of the statement is gone"));
     }
     // `DEFAULT VALUES` has no placeholder
-    let (sql, named) = node.insert(&present);
+    let (sql, named) = node.insert(&present, false);
     let binds: &[H::Value] = if named { row } else { &[] };
     let inserted = host.rows(&sql, binds).map_err(failed)?;
     let changed = host.changes();
-    let [key] = inserted.as_slice() else {
-        let why = if node.ends.is_some() {
-            "an end node is not found once by the columns that the relationship refers to, or a trigger skipped the row"
-        } else {
-            "a trigger skipped it"
-        };
-        return Err(refused(&format!(
-            "the table {} did not keep the row: {why}; change the trigger, or insert the row in SQL",
-            node.table
-        )));
-    };
-    if changed != 1 {
-        return Err(refused(&format!(
-            "the insert changed {changed} rows of the table {} where it must change one; check the table's triggers",
-            node.table
-        )));
-    }
-    if key.iter().any(H::is_null) {
-        return Err(refused(&format!(
-            "the new row of the table {} has no key: give the key in the pattern, or give its column a default",
-            node.table
-        )));
-    }
+    let key = node.inserted::<H>(&inserted, changed, 1)?.flatten();
     let mut binds = row.to_vec();
-    binds.extend(key.iter().cloned());
+    binds.extend(key.cloned());
     host.rows(&node.keep(), &binds).map_err(Stopped::Failed)?;
-    if node.ends.is_some() {
-        done.counters.relationships_created += 1;
-    } else {
-        done.counters.nodes_created += 1;
-        done.counters.relationships_created += node.relationships;
+    node.count(&present, done);
+    Ok(())
+}
+
+/// The insert of a node for every held row, `count` of them, in order: the rows that have the
+/// same columns set, one run after another, are one statement each, which inserts them in the
+/// order of the held rows, instead of three statements for every row. What stops it is what
+/// stopped the row-by-row insert: a table that did not take a row, or a key that is null.
+fn insert_rows<H: Host>(
+    host: &mut H,
+    node: &Insert,
+    count: i64,
+    done: &mut Created,
+) -> Result<(), Stopped<H::Error>> {
+    let verb = verb(node.feature);
+    let refused = |why: &str| Stopped::Refused {
+        feature: node.feature,
+        fix: format!("{}:{}: {verb} {}: {why}", node.line, node.column, node.node),
+    };
+    let failed = |error: H::Error| Stopped::Write {
+        error,
+        clause: format!("{verb} {}", node.node),
+        line: node.line,
+        column: node.column,
+    };
+    let opens = node.open.as_ref().map_or(0, |o| o.entries.len());
+    let sql = node.sql();
+    let flags = host.rows(&sql.present, &[]).map_err(Stopped::Failed)?;
+    let wide = node.columns.len() + opens;
+    let flags: Vec<Vec<bool>> = flags
+        .iter()
+        .map(|r| {
+            r.iter()
+                .skip(1)
+                .map(|v| H::as_integer(v) == Some(1))
+                .collect()
+        })
+        .collect();
+    if flags.len() as i64 != count || flags.iter().any(|f| f.len() != wide) {
+        return Err(refused("a held row of the statement is gone"));
     }
-    for (c, present) in node.columns.iter().zip(&present) {
-        if *present {
-            done.counters.properties_set += 1;
-        } else if let Some(default) = &c.default {
-            let notice = default_notice(&node.table, &c.column, default);
-            if !done.notices.contains(&notice) {
-                done.notices.push(notice);
+    let mut first = 0;
+    while first < flags.len() {
+        let mut end = first + 1;
+        while end < flags.len() && flags[end] == flags[first] {
+            end += 1;
+        }
+        let present = &flags[first];
+        let rows = (end - first) as u64;
+        let (lo, hi) = (first as i64 + 1, end as i64);
+        let all = present.iter().all(|p| *p);
+        let own;
+        let (insert, named) = if all {
+            (&sql.whole.0, sql.whole.1)
+        } else {
+            own = node.insert(present, true);
+            (&own.0, own.1)
+        };
+        if !named {
+            // `DEFAULT VALUES` inserts one row at a time
+            for row in lo..=hi {
+                let inserted = host
+                    .rows(&node.insert(present, false).0, &[])
+                    .map_err(failed)?;
+                let changed = host.changes();
+                let key = node.inserted::<H>(&inserted, changed, 1)?.flatten();
+                let mut binds = vec![H::integer(row)];
+                binds.extend(key.cloned());
+                host.rows(&sql.keep, &binds).map_err(Stopped::Failed)?;
+                node.count(present, done);
+            }
+            first = end;
+            continue;
+        }
+        let inserted = host
+            .rows(insert, &[H::integer(lo), H::integer(hi)])
+            .map_err(failed)?;
+        let changed = host.changes();
+        let keys = node.inserted::<H>(&inserted, changed, rows)?;
+        for (row, key) in (lo..=hi).zip(keys) {
+            let mut binds = vec![H::integer(row)];
+            binds.extend(key.iter().cloned());
+            host.rows(&sql.keep, &binds).map_err(Stopped::Failed)?;
+        }
+        for _ in 0..rows {
+            node.count(present, done);
+        }
+        first = end;
+    }
+    Ok(())
+}
+
+impl Insert {
+    fn sql(&self) -> &InsertSql {
+        self.sql.get_or_init(|| InsertSql {
+            present: self.present_all(),
+            whole: self.insert(&vec![true; self.columns.len()], true),
+            keep: self.keep(),
+        })
+    }
+
+    /// The keys that the insert of `rows` rows returned, or why the table did not take them.
+    fn inserted<'r, H: Host>(
+        &self,
+        inserted: &'r [Vec<H::Value>],
+        changed: u64,
+        rows: u64,
+    ) -> Result<impl Iterator<Item = &'r Vec<H::Value>>, Stopped<H::Error>> {
+        let refused = |why: &str| Stopped::Refused {
+            feature: self.feature,
+            fix: format!(
+                "{}:{}: {} {}: {why}",
+                self.line,
+                self.column,
+                verb(self.feature),
+                self.node
+            ),
+        };
+        if inserted.len() as u64 != rows {
+            let why = if self.ends.is_some() {
+                "an end node is not found once by the columns that the relationship refers to, or a trigger skipped the row"
+            } else {
+                "a trigger skipped it"
+            };
+            return Err(refused(&format!(
+                "the table {} did not keep the row: {why}; change the trigger, or insert the row in SQL",
+                self.table
+            )));
+        }
+        if changed != rows {
+            let must = if rows == 1 {
+                "one".to_owned()
+            } else {
+                rows.to_string()
+            };
+            return Err(refused(&format!(
+                "the insert changed {changed} rows of the table {} where it must change {must}; check the table's triggers",
+                self.table
+            )));
+        }
+        if inserted.iter().flatten().any(|v| H::is_null(v)) {
+            return Err(refused(&format!(
+                "the new row of the table {} has no key: give the key in the pattern, or give its column a default",
+                self.table
+            )));
+        }
+        Ok(inserted.iter())
+    }
+
+    /// What one inserted row adds to the counters and the notices, where `present` says which
+    /// columns it wrote.
+    fn count(&self, present: &[bool], done: &mut Created) {
+        if self.ends.is_some() {
+            done.counters.relationships_created += 1;
+        } else {
+            done.counters.nodes_created += 1;
+            done.counters.relationships_created += self.relationships;
+        }
+        for (c, present) in self.columns.iter().zip(present) {
+            if *present {
+                done.counters.properties_set += 1;
+            } else if let Some(default) = &c.default {
+                let notice = default_notice(&self.table, &c.column, default);
+                if !done.notices.contains(&notice) {
+                    done.notices.push(notice);
+                }
             }
         }
+        done.counters.properties_set +=
+            present[self.columns.len()..].iter().filter(|p| **p).count() as u64;
     }
-    done.counters.properties_set +=
-        present[node.columns.len()..].iter().filter(|p| **p).count() as u64;
-    Ok(())
 }
 
 /// One `SET` or `REMOVE` clause: for each held row, in order, each of its items.
@@ -2108,6 +2273,7 @@ impl<'a> Writer<'a> {
                 relationships: fills.len() as u64,
                 kind,
                 open,
+                sql: Default::default(),
             },
             values,
             read_back,

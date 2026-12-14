@@ -3254,12 +3254,23 @@ impl Connection {
                     }
                 }
                 Step::Execute { sql, binds: b } => {
-                    let done = if b.is_empty() {
-                        self.conn.execute_batch(sql)
-                    } else {
-                        self.conn
-                            .execute(sql, rusqlite::params_from_iter(bind_refs(&given, b)))
-                            .map(drop)
+                    // one statement is kept prepared between calls (`INSERT` into and `DELETE`
+                    // from the held table were parsed again on every call); a text of several
+                    // statements runs as a batch
+                    let done = match self.statements.take(&self.conn, sql) {
+                        Ok(mut st) => st
+                            .execute(rusqlite::params_from_iter(bind_refs(&given, b)))
+                            .map(drop),
+                        Err(rusqlite::Error::MultipleStatement) => {
+                            if b.is_empty() {
+                                self.conn.execute_batch(sql)
+                            } else {
+                                self.conn
+                                    .execute(sql, rusqlite::params_from_iter(bind_refs(&given, b)))
+                                    .map(drop)
+                            }
+                        }
+                        Err(e) => Err(e),
                     };
                     if let Err(e) = done {
                         return Err(schema_error(e, program.access));

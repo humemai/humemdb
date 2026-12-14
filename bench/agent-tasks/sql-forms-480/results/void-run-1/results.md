@@ -1,3 +1,5 @@
+**VOID RUN: not counted, not used in any figure.** The prompts named the index statement on search tasks, so agents prepended it and the stand-in of form B refused it (26 of 66 statements of B with the reference). See the section on the first full run in preregistration.md. The counted run is results/2026-12-15.
+
 ### With the short reference of the form (the primary condition)
 
 Right statements of all, search and index tasks together, both models, three runs each:

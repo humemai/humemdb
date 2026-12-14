@@ -9,6 +9,7 @@ a form wins when it leads the second by 5 points or more and is first or tied fi
 import argparse
 import collections
 import json
+import os
 
 FORMS = ["A", "B", "C"]
 LABEL = {"A": "A pgvector `<=>`", "B": "B `vector_distance`", "C": "C vec1 table-valued"}
@@ -65,16 +66,25 @@ def decide_complete(scores, docs):
     )
 
 
+def void_banner(path):
+    """The top lines of results.md for a run with a VOID file; none otherwise. The file's text is the reason."""
+    if not os.path.exists(path):
+        return []
+    reason = open(path, encoding="utf-8").read().strip()
+    return ["**VOID RUN: not counted, not used in any figure.** " + reason, ""]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scores", required=True)
     ap.add_argument("--usage", required=True)
     ap.add_argument("--md", required=True)
+    ap.add_argument("--void", help="a file whose existence marks the run as void (default: VOID next to --scores)")
     args = ap.parse_args()
     scores = [json.loads(line) for line in open(args.scores, encoding="utf-8") if line.strip()]
     usage = [json.loads(line) for line in open(args.usage, encoding="utf-8") if line.strip()]
     models = sorted({r["model"] for r in scores})
-    out = []
+    out = void_banner(args.void or os.path.join(os.path.dirname(os.path.abspath(args.scores)), "VOID"))
     for docs, title in (
         ("docs", "With the short reference of the form (the primary condition)"),
         ("none", "Without it (secondary)"),

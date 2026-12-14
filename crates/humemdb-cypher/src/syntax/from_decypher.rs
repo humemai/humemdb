@@ -229,6 +229,15 @@ fn schema_command(text: &str, cmd: &dsc::SchemaCommand) -> R<Schema> {
                 SchemaKind::Index => "schema.index.create",
                 _ => "schema.index.vector_fulltext",
             };
+            if !c.with_properties.is_empty() {
+                return Err(Refusal::Feature(
+                    row,
+                    sp(c.span),
+                    Some(
+                        "a vector index takes no filter properties here; drop the WITH [...] list and keep ON n.property",
+                    ),
+                ));
+            }
             let (var, target) = schema_target(&c.pattern)?;
             schema_create(
                 kind,
@@ -442,9 +451,9 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
             Span::default(),
             Some("a schema command is not a query; compile() and syntax::parse_statement take it"),
         )),
-        dq::QueryBody::Show(_) => Err(Refusal::Feature(
+        dq::QueryBody::Show(show) => Err(Refusal::Feature(
             "schema.show",
-            Span::default(),
+            sp(show.span),
             Some("read the SQLite catalog (sqlite_schema) instead"),
         )),
         dq::QueryBody::Use(_) => Err(Refusal::NotOpenCypher(
@@ -902,9 +911,9 @@ fn annotation(a: &dc::Annotation) -> Refusal {
 
 fn reading(r: &dq::ReadingClause) -> R<Clause> {
     match r {
-        dq::ReadingClause::Show(_) => Err(Refusal::Feature(
+        dq::ReadingClause::Show(show) => Err(Refusal::Feature(
             "schema.show",
-            Span::default(),
+            sp(show.span),
             Some("read the SQLite catalog (sqlite_schema) instead"),
         )),
         dq::ReadingClause::Match(m) => {
@@ -1298,11 +1307,22 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 span,
             ));
         }
-        E::Chronological { .. } => {
-            return Err(Refusal::NotOpenCypher(
-                "IS BEFORE, IS AFTER and IS SAME are Cypher 25, not openCypher; compare the values with < and >",
-                span,
-            ));
+        E::Chronological { op, negated, .. } => {
+            use de::ChronologicalOperator as C;
+            let msg = match (op, *negated) {
+                (C::Before, false) => "IS BEFORE is Cypher 25, not openCypher; use <",
+                (C::Before, true) => "IS NOT BEFORE is Cypher 25, not openCypher; use >=",
+                (C::After, false) => "IS AFTER is Cypher 25, not openCypher; use >",
+                (C::After, true) => "IS NOT AFTER is Cypher 25, not openCypher; use <=",
+                (C::SameInstant, false) => "IS SAME INSTANT is Cypher 25, not openCypher; use =",
+                (C::SameInstant, true) => {
+                    "IS NOT SAME INSTANT is Cypher 25, not openCypher; use <>"
+                }
+                (C::SameRepresentation, _) => {
+                    "IS [NOT] SAME REPRESENTATION is Cypher 25, not openCypher; compare the components, as in a.year = b.year AND a.month = b.month"
+                }
+            };
+            return Err(Refusal::NotOpenCypher(msg, span));
         }
         E::IsNormalized { .. } | E::IsTyped { .. } => {
             return Err(Refusal::NotOpenCypher(

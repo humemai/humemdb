@@ -744,6 +744,10 @@ mod tests {
                 "ext.schema",
             ),
             (
+                "CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A) ON n.e WITH [n.p]",
+                "schema.index.vector_fulltext",
+            ),
+            (
                 "CREATE INDEX i IF NOT EXISTS FOR (n:Person) ON (n.name) OPTIONS {indexProvider: 'range-1.0'}",
                 "schema.index.create",
             ),
@@ -822,8 +826,22 @@ mod tests {
             ),
             (
                 "RETURN 1 IS BEFORE 2 AS x",
-                "IS BEFORE, IS AFTER and IS SAME are Cypher 25",
+                "IS BEFORE is Cypher 25, not openCypher; use <",
             ),
+            (
+                "RETURN 1 IS NOT BEFORE 2 AS x",
+                "IS NOT BEFORE is Cypher 25, not openCypher; use >=",
+            ),
+            (
+                "RETURN 1 IS AFTER 2 AS x",
+                "IS AFTER is Cypher 25, not openCypher; use >",
+            ),
+            ("RETURN 1 IS NOT AFTER 2 AS x", "use <="),
+            (
+                "RETURN 1 IS SAME INSTANT 2 AS x",
+                "IS SAME INSTANT is Cypher 25, not openCypher; use =",
+            ),
+            ("RETURN 1 IS NOT SAME INSTANT 2 AS x", "use <>"),
         ] {
             match parse(q) {
                 Err(Error::Syntax(e)) => {
@@ -832,6 +850,26 @@ mod tests {
                 other => panic!("{q}: expected a syntax error naming Cypher 25, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn show_after_another_clause_is_located() {
+        let q = "MATCH (n) SHOW FUNCTIONS YIELD name RETURN name";
+        let Err(Error::Unsupported(u)) = parse(q) else {
+            panic!("{q}: {:?}", parse(q))
+        };
+        assert_eq!(u.feature, "schema.show", "{u}");
+        assert_eq!((u.line, u.column), (1, 11), "{u}");
+    }
+
+    #[test]
+    fn vector_filter_properties_are_refused_with_the_fix() {
+        let Err(Error::Unsupported(u)) =
+            parse_statement("CREATE VECTOR INDEX i IF NOT EXISTS FOR (n:A) ON n.e WITH [n.p]")
+        else {
+            panic!()
+        };
+        assert!(u.fix.as_deref().unwrap().contains("WITH"), "{u}");
     }
 
     #[test]

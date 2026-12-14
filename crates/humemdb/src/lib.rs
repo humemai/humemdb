@@ -1615,8 +1615,29 @@ fn declared(st: &rusqlite::Statement<'_>) -> Vec<Option<String>> {
         .collect()
 }
 
+/// A SQL placeholder takes one scalar, as in every SQL driver (`sqlite3` refuses a list too). A
+/// list or a map bound as text would make `IN (?)` match nothing without an error (#544), so it
+/// is refused with the fix named. Cypher parameters are not checked here: a list is a value there.
+fn check_sql_params(params: &[Value]) -> Result<()> {
+    for (i, v) in params.iter().enumerate() {
+        let what = match v {
+            Value::List(_) => "a list",
+            Value::Map(_) | Value::Entity(_) => "a map",
+            _ => continue,
+        };
+        return Err(Error::Misuse(format!(
+            "SQL parameter {} is {what}, but a ? placeholder takes one scalar: for IN, write one \
+             ? per item (`IN (?, ?, ?)`) and pass the items; for a whole list as one value, pass \
+             its JSON text and read it with `IN (SELECT value FROM json_each(?))`",
+            i + 1
+        )));
+    }
+    Ok(())
+}
+
 /// The rows of a prepared query, as SQLite stored them.
 fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
+    check_sql_params(params)?;
     let columns = st.column_names();
     let n = columns.len();
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
@@ -2178,6 +2199,7 @@ impl Connection {
     }
 
     fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        check_sql_params(params)?;
         self.conn
             .execute(sql, rusqlite::params_from_iter(params.iter()))
             .map_err(|e| self.sql_error(e))

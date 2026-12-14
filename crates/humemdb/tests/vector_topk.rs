@@ -224,3 +224,105 @@ fn a_cancelled_fit_returns_the_cancellation_and_the_next_search_fits() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn make(db: &Database, table: &str, index: &str, rows: usize) {
+    db.execute_batch(&format!(
+        "CREATE TABLE {table}(id INTEGER PRIMARY KEY, embedding BLOB);"
+    ))
+    .unwrap();
+    db.transaction(|tx| {
+        for i in 0..rows {
+            tx.execute(
+                &format!("INSERT INTO {table} VALUES (?1, ?2)"),
+                &[(i as i64).into(), blob(&vec_of(i))],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.cypher(
+        &format!(
+            "CREATE VECTOR INDEX {index} IF NOT EXISTS FOR (n:{table}) ON n.embedding OPTIONS \
+             {{indexConfig: {{`vector.dimensions`: {DIM}, `vector.similarity_function`: 'cosine'}}}}"
+        ),
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_temp_table_of_a_backing_name_does_not_stop_a_search() {
+    let dir = scratch("vtopk-temp");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    make(&db, "v", "ve", 300);
+    db.transaction(|tx| {
+        tx.execute_batch("CREATE TEMP TABLE humemdb_vec_ve_idx(x)")?;
+        let rows = tx.cypher(
+            "CALL db.index.vector.queryNodes('ve', 3, $v) YIELD node RETURN node.id AS id",
+            &[("v", blob(&vec_of(7)))],
+        )?;
+        assert_eq!(rows.len(), 3);
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rollback_of_a_dropped_index_does_not_keep_the_smaller_fit() {
+    let dir = scratch("vtopk-rollback");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    make(&db, "v", "ve", ROWS);
+    make(&db, "w", "we", 100);
+    let tx = db.begin().unwrap();
+    // the raw statement skips the fit; the search of the small index measures without `ve`
+    tx.execute_batch("DROP TABLE humemdb_vec_ve").unwrap();
+    tx.cypher(
+        "CALL db.index.vector.queryNodes('we', 3, $v) YIELD node RETURN node.id AS id",
+        &[("v", blob(&vec_of(7)))],
+    )
+    .unwrap();
+    tx.rollback().unwrap();
+    db.transaction(|tx| {
+        tx.cypher(
+            "CALL db.index.vector.queryNodes('ve', 3, $v) YIELD node RETURN node.id AS id",
+            &[("v", blob(&vec_of(7)))],
+        )?;
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hand_written_search_fits_the_cache_of_the_reader() {
+    let dir = scratch("vtopk-reader");
+    let mut options = humemdb::Options::default();
+    options.readers = 1;
+    let db = Database::open_with(dir.join("v.db"), options).unwrap();
+    make(&db, "v", "ve", ROWS);
+    let q = blob(&vec_of(7));
+    // outside a block, on the reader
+    let found = db
+        .query(
+            "SELECT rowid FROM humemdb_vec_ve(?1, '{K:3}')",
+            std::slice::from_ref(&q),
+        )
+        .unwrap();
+    assert_eq!(found.len(), 3);
+    let size = db
+        .query("SELECT cache_size FROM pragma_cache_size", &[])
+        .unwrap()
+        .to_values();
+    let Value::Integer(size) = size[0][0] else {
+        panic!("cache_size is an integer")
+    };
+    let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+    assert!(-size >= index_kib, "the reader holds {size} KiB");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

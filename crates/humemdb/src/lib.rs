@@ -1763,7 +1763,7 @@ struct Connection {
     /// indexes (page count, `data_version`, this connection's `total_changes`), so that a search
     /// measures them again only after something changed, including inserts that reuse free pages
     /// (#578).
-    fitted: Cell<(i64, i64, i64)>,
+    fitted: Cell<(i64, i64, i64, i64)>,
 }
 
 /// The most that a connection's page cache grows to for a vector search (1 GiB): a flat scan reads
@@ -1956,7 +1956,7 @@ impl Connection {
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
             last_query: Cell::new(None),
-            fitted: Cell::new((-1, -1, -1)),
+            fitted: Cell::new((-1, -1, -1, -1)),
         })
     }
 
@@ -1977,7 +1977,12 @@ impl Connection {
         let version: i64 = self
             .conn
             .query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        let seen = (pages, version, self.conn.total_changes() as i64);
+        // the schema version is what a rollback of a dropped or created table puts back, so a
+        // measure taken inside a transaction that was rolled back is not trusted afterwards
+        let schema: i64 = self
+            .conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        let seen = (pages, version, self.conn.total_changes() as i64, schema);
         if seen == self.fitted.get() {
             return Ok(());
         }
@@ -1992,7 +1997,7 @@ impl Connection {
         let mut bytes = 0i64;
         for t in tables {
             let q = format!(
-                "SELECT coalesce(sum(length(val)), 0) FROM \"{}\"",
+                "SELECT coalesce(sum(length(val)), 0) FROM main.\"{}\"",
                 t.replace('"', "\"\"")
             );
             bytes += self.conn.query_row(&q, [], |r| r.get::<_, i64>(0))?;
@@ -2581,6 +2586,8 @@ impl Connection {
 
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
     fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
+        // every SQL statement over a vector index, on the writer or a reader, fits the cache
+        self.fit_vector_cache(sql)?;
         self.seen.touched.store(false, Ordering::Relaxed);
         let mut st = self
             .statements
@@ -2594,9 +2601,6 @@ impl Connection {
 
     /// [`Connection::query`] for a text whose [`Kind`] is known.
     fn query_as(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Rows> {
-        // a SQL search over a vector index, rewritten (#480) or written by hand, fits the cache
-        // like a Cypher search does
-        self.fit_vector_cache(sql)?;
         #[cfg(feature = "failpoints")]
         let checkpoint = sql
             .trim_start()

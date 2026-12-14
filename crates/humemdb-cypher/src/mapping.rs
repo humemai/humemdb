@@ -265,6 +265,9 @@ pub struct FactRow {
 /// The table in the caller's database where the schema commands record each index, constraint,
 /// search table, and trigger they create, in the same transaction as the object itself.
 pub const RECORD_TABLE: &str = "humemdb_objects";
+/// The prefix of the tables and triggers of the analytical copy (`humemdb`, feature `analytics`, #22):
+/// its change log and its state belong to HumemDB, not to the user's data, so no mapping reads them.
+pub const ANALYTICS_PREFIX: &str = "humemdb_analytics_";
 
 /// What a schema command runs first, so that the record exists. One row per SQLite object.
 pub const RECORD_DDL: &str = "CREATE TABLE IF NOT EXISTS humemdb_objects (\
@@ -662,6 +665,7 @@ impl Mapping {
             // the record and the search tables (with their FTS5 and vec1 shadow tables) that the
             // schema commands create are HumemDB's own, not the user's data
             if t.name == RECORD_TABLE
+                || t.name.starts_with(ANALYTICS_PREFIX)
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
                 || t.name.starts_with(crate::schema::VEC_PREFIX)
                 || t.name.starts_with(crate::schema::KEY_PREFIX)

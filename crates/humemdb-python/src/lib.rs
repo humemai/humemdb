@@ -303,6 +303,17 @@ impl Target<'_> {
         }
     }
 
+    fn query_analytical(&self, sql: &str, params: &[Value]) -> humemdb::Result<Rows> {
+        match self {
+            Target::Db(db) => db.query_analytical(sql, params),
+            Target::Tx(_) => Err(humemdb::Error::Misuse(
+                "query_analytical() cannot run inside a transaction block: the analytical copy \
+                 holds committed data, so end the block first"
+                    .into(),
+            )),
+        }
+    }
+
     fn declared_types(&self, sql: &str) -> humemdb::Result<Vec<Option<String>>> {
         match self {
             Target::Db(db) => db.declared_types(sql),
@@ -993,6 +1004,21 @@ impl Connection {
         Ok(cur)
     }
 
+    /// Run one DuckDB query over the analytical copy of the database, after bringing the copy up
+    /// to date with every transaction committed so far; a cursor over its rows. Needs a wheel built
+    /// with the cargo feature `analytics` (NotSupportedError otherwise).
+    #[pyo3(signature = (sql, parameters=None))]
+    fn query_analytical(
+        slf: Py<Self>,
+        py: Python<'_>,
+        sql: &Bound<'_, PyString>,
+        parameters: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Cursor> {
+        let mut cur = Cursor::new(slf);
+        cur.run_with(py, sql, parameters, true)?;
+        Ok(cur)
+    }
+
     /// Run SQL statements separated by semicolons, without parameters.
     fn executescript(slf: Py<Self>, py: Python<'_>, sql_script: &str) -> PyResult<Cursor> {
         slf.get().run(py, |t| match t {
@@ -1257,15 +1283,33 @@ impl Cursor {
         sql: &Bound<'_, PyString>,
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        self.run_with(py, sql, params, false)
+    }
+
+    /// `analytical`: the statement is DuckDB SQL for the analytical copy, not SQLite's.
+    fn run_with(
+        &mut self,
+        py: Python<'_>,
+        sql: &Bound<'_, PyString>,
+        params: Option<&Bound<'_, PyAny>>,
+        analytical: bool,
+    ) -> PyResult<()> {
         self.open()?;
         let params = sql_params(params)?;
         let text = sql.to_str()?;
-        let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
+        let rows = self.conn.get().run(py, |t| {
+            if analytical {
+                t.query_analytical(text, &params)
+            } else {
+                t.query(text, &params)
+            }
+        })?;
         self.rowcount = rows.changes.map_or(-1, |n| n as i64);
         if rows.last_insert_rowid.is_some() {
             self.lastrowid = rows.last_insert_rowid;
         }
-        self.sql = (!rows.columns.is_empty()).then(|| sql.clone().unbind());
+        // Arrow reads the declared types of SQLite's columns, which an analytical result has none of
+        self.sql = (!analytical && !rows.columns.is_empty()).then(|| sql.clone().unbind());
         self.columns = rows.columns.clone();
         self.rows = rows;
         self.next = 0;

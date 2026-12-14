@@ -17,7 +17,7 @@ use crate::Result;
 
 /// The shadow tables that `vec1` creates beside each of its virtual tables. `vec1` does not
 /// name them to SQLite (no `xShadowName`), so `pragma_table_list` lists them as tables.
-const VEC1_SHADOW: [&str; 5] = ["config", "base", "idx", "model", "meta"];
+pub(crate) const VEC1_SHADOW: [&str; 5] = ["config", "base", "idx", "model", "meta"];
 
 /// The user's tables, in the order they were created: no internal, virtual, or shadow table.
 pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
@@ -127,7 +127,7 @@ pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
     Ok(Catalog { tables })
 }
 
-fn is_vec1(sql: &str) -> bool {
+pub(crate) fn is_vec1(sql: &str) -> bool {
     let lower = sql.to_ascii_lowercase();
     lower
         .split_once(" using ")

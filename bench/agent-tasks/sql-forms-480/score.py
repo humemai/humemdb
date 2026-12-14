@@ -206,7 +206,8 @@ def score_search(form, task, stmts, pg):
         c = humemdb_c()
         for s in stmts:
             if s.get("language") == "cypher":
-                if C_INDEX.match(s["text"]):  # the index of the task exists: an idempotent CREATE of it is a no-op
+                if C_INDEX.match(s["text"]):  # the index of the task exists: run it, a malformed one raises
+                    c.cypher(s["text"])
                     continue
                 raise ValueError("a search was written in Cypher")
             text, values = qmark(rewrite_c(s["text"]), params)

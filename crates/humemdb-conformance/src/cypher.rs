@@ -1108,6 +1108,10 @@ fn write_steps(
                 humemdb_cypher::write::hold(&mut Host(db), columns)
                     .map_err(|e| write_error(&e, "hold"))?;
             }
+            Step::Gone { columns } => {
+                humemdb_cypher::write::hold_gone(&mut Host(db), columns)
+                    .map_err(|e| write_error(&e, "hold"))?;
+            }
             Step::Create(create) => {
                 let done = humemdb_cypher::write::create(&mut Host(db), create)
                     .map_err(|e| write_stopped(e, "CREATE"))?;

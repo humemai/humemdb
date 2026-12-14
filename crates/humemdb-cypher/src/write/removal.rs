@@ -126,7 +126,7 @@ pub(super) struct Compiled {
     /// Checks after all writes: what the statement removed is gone.
     pub after: Vec<Step>,
     pub notices: Vec<Step>,
-    /// What drops [`GONE`] again, after the notices.
+    /// What empties [`GONE`] again, after the notices.
     pub end: Vec<Step>,
     /// The tables that the statement changes.
     pub tables: BTreeSet<String>,
@@ -530,12 +530,13 @@ impl<'a> Writer<'a> {
         }
 
         let names: Vec<String> = (0..width).map(|i| format!("\"k{i}\"")).collect();
-        out.steps.push(execute_step(format!(
-            "CREATE TEMP TABLE {} (\"s\", {}, \"d\", PRIMARY KEY (\"s\", {})) WITHOUT ROWID",
-            quote(GONE),
-            names.join(", "),
-            names.join(", ")
-        )));
+        out.steps.push(Step::Gone {
+            columns: format!(
+                "\"s\", {}, \"d\", PRIMARY KEY (\"s\", {})",
+                names.join(", "),
+                names.join(", ")
+            ),
+        });
         // `INSERT` into the set the rows of the columns `key` that `rest` gives
         let insert = |code: i64, alias: &str, key: &[String], detach: bool, rest: &str| {
             let mut values = vec![code.to_string()];
@@ -897,7 +898,9 @@ impl<'a> Writer<'a> {
             counted: None,
             removals: removed,
         }));
-        out.end.push(execute_step(format!("DROP TABLE {GONE_SQL}")));
+        // emptied, not dropped: a schema change would make every statement prepare again
+        out.end
+            .push(execute_step(format!("DELETE FROM {GONE_SQL}")));
         for (node, _) in doomed_nodes.values() {
             out.tables.insert(node.table.clone());
         }
@@ -1020,6 +1023,9 @@ impl<'a> Writer<'a> {
                 continue;
             }
             for c in &edge.source.to.columns {
+                if !m.may_be_referenced(edge.table, c) {
+                    continue;
+                }
                 let (t, c_text) = (text(edge.table), text(c));
                 out.before.push(self.gone_refusal(
                     at,
@@ -1043,7 +1049,9 @@ impl<'a> Writer<'a> {
                     .map(|(e, _)| e.table),
             )
             .collect();
-        if deleted.is_empty() {
+        // no foreign key to these tables has an `ON DELETE` action: the three statements below
+        // start from such a key, so they would find nothing
+        if deleted.is_empty() || !deleted.iter().any(|t| m.may_act_on_delete(t)) {
             return;
         }
         let mut mapped: BTreeSet<&str> = m.nodes.iter().map(|n| n.table.as_str()).collect();

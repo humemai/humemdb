@@ -8,7 +8,7 @@ use humemdb_cypher::graph_ddl;
 use humemdb_cypher::graph_schema::{self, Declared};
 use humemdb_cypher::mapping::{
     Catalog, Column, FACTS_READ, FactRow, ForeignKey, Mapping, RECORD_READ, RECORD_TABLE, Recorded,
-    RelationshipOrigin, Table,
+    RelationshipOrigin, SchemaFacts, Table,
 };
 use humemdb_cypher::traversal::{self, IndexInfo};
 use rusqlite::Connection;
@@ -273,6 +273,59 @@ pub(crate) fn base_mapping(catalog: &Catalog, declared: Option<&Mapping>) -> Res
     })
 }
 
+/// What the main schema holds that the generated checks of a write would ask for on every call:
+/// the columns that a foreign key references, the tables whose `ON DELETE` acts, and the tables
+/// that have a trigger. Read with the mapping, once per schema version (#575, #577).
+fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
+    let mut facts = SchemaFacts::default();
+    let mut st = db.prepare(
+        "SELECT DISTINCT f.\"table\", f.\"to\", f.on_delete FROM pragma_table_list AS t, \
+         pragma_foreign_key_list(t.name, t.schema) AS f WHERE t.schema = 'main'",
+    )?;
+    let mut by_key: BTreeSet<String> = BTreeSet::new();
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let (parent, to, on_delete): (String, Option<String>, String) =
+            (r.get(0)?, r.get(1)?, r.get(2)?);
+        let parent = parent.to_ascii_lowercase();
+        if !matches!(on_delete.as_str(), "NO ACTION" | "RESTRICT") {
+            facts.acting_parents.insert(parent.clone());
+        }
+        match to {
+            Some(column) => {
+                facts
+                    .referenced
+                    .insert((parent, column.to_ascii_lowercase()));
+            }
+            None => {
+                by_key.insert(parent);
+            }
+        }
+    }
+    drop(rows);
+    drop(st);
+    // a reference without columns is to the primary key of the table it names
+    let mut st =
+        db.prepare("SELECT lower(x.name) FROM pragma_table_xinfo(?1, 'main') AS x WHERE x.pk > 0")?;
+    for parent in by_key {
+        let columns = st
+            .query_map([&parent], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        facts
+            .referenced
+            .extend(columns.into_iter().map(|c| (parent.clone(), c)));
+    }
+    drop(st);
+    let mut st = db.prepare(
+        "SELECT DISTINCT lower(tbl_name) FROM main.sqlite_schema WHERE type = 'trigger' \
+         AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\'",
+    )?;
+    facts.triggered = st
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(facts)
+}
+
 /// The mapping to compile against: the declared one, or the one inferred from the catalog, with
 /// the stored property graph on top, the record and the facts of its node tables added.
 pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
@@ -305,6 +358,7 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
             }
         }))
         .collect();
+    mapping.know_schema(schema_facts(db)?);
     for table in tables {
         if let Ok(rows) = facts(db, &table) {
             mapping.describe(&table, rows);

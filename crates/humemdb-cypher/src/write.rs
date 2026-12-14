@@ -244,22 +244,36 @@ impl Insert {
 /// lives in the transaction like any other write, so a rollback that undoes its creation leaves
 /// the next call to make it, because the lookup reads the schema as it is.
 pub fn hold<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
+    keep(host, HELD, columns, "")
+}
+
+/// Have [`GONE`] with the definition `columns` and no rows, as a [`Step::Gone`] asks: kept
+/// between calls like [`HELD`], because creating and dropping it changed the schema of the
+/// connection on every `DELETE`, and every prepared statement was prepared again (#575).
+pub fn hold_gone<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
+    keep(host, GONE, columns, " WITHOUT ROWID")
+}
+
+/// The body of [`hold`] and [`hold_gone`]: the temporary table `table`, made as `CREATE TEMP
+/// TABLE table (columns)tail` unless it is there as that, and empty.
+fn keep<H: Host>(host: &mut H, table: &str, columns: &str, tail: &str) -> Result<(), H::Error> {
+    let sql = format!("DELETE FROM temp.{}", quote(table));
     // SQLite stores the text of a `CREATE TEMP TABLE` as `CREATE TABLE`, the rest as written
     let same = host.rows(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'table' AND name = {0} AND sql = {1}) \
              AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE tbl_name = {0} COLLATE NOCASE AND type <> 'table')",
-            text(HELD),
-            text(&format!("CREATE TABLE {} ({columns})", quote(HELD)))
+            text(table),
+            text(&format!("CREATE TABLE {} ({columns}){tail}", quote(table)))
         ),
         &[],
     )?;
     if same.first().and_then(|r| r.first()).and_then(H::as_integer) == Some(1) {
-        host.rows(&format!("DELETE FROM {HELD_SQL}"), &[])?;
+        host.rows(&sql, &[])?;
     } else {
-        host.rows(&format!("DROP TABLE IF EXISTS {HELD_SQL}"), &[])?;
+        host.rows(&format!("DROP TABLE IF EXISTS temp.{}", quote(table)), &[])?;
         host.rows(
-            &format!("CREATE TEMP TABLE {} ({columns})", quote(HELD)),
+            &format!("CREATE TEMP TABLE {} ({columns}){tail}", quote(table)),
             &[],
         )?;
     }
@@ -858,6 +872,49 @@ fn refusal(feature: &str, fix: &str, rest: &str) -> String {
         text(&format!("{REFUSAL_PREFIX}{feature}")),
         text(fix)
     )
+}
+
+/// The most checks that [`fold_checks`] puts in one statement (SQLite allows 500 terms in a
+/// compound select).
+const FOLDED: usize = 100;
+
+/// The fewest checks in a row that [`fold_checks`] folds.
+const FOLD_FROM: usize = 16;
+
+/// Run each long row of checks that take no values as a few statements instead of one each: a
+/// table with a foreign key from a thousand tables has a check per foreign key, and each is a
+/// statement to look up and run (#577). The checks are `UNION ALL`ed in order and a check stops
+/// at the first row, so the refusal that comes is the one the first failing check gave.
+fn fold_checks(steps: Vec<Step>) -> Vec<Step> {
+    let mut out = Vec::with_capacity(steps.len());
+    let mut run: Vec<String> = Vec::new();
+    let flush = |run: &mut Vec<String>, out: &mut Vec<Step>| {
+        if run.len() < FOLD_FROM {
+            out.extend(run.drain(..).map(check_step));
+        } else {
+            for chunk in run.chunks(FOLDED) {
+                out.push(check_step(
+                    chunk
+                        .iter()
+                        .map(|sql| format!("SELECT * FROM ({sql})"))
+                        .collect::<Vec<_>>()
+                        .join(" UNION ALL "),
+                ));
+            }
+            run.clear();
+        }
+    };
+    for step in steps {
+        match step {
+            Step::Check { sql, binds } if binds.is_empty() => run.push(sql),
+            other => {
+                flush(&mut run, &mut out);
+                out.push(other);
+            }
+        }
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 fn check_step(sql: String) -> Step {
@@ -2834,7 +2891,7 @@ impl<'a> Writer<'a> {
                     code: format!("{REFUSAL_PREFIX}{}", self.feature),
                     message: format!("the column {} of {table} holds the key, a relationship, or a generated value, which SET does not change: give the value it holds, or delete the row and create it again", assigned.column),
                 });
-            } else if !opened {
+            } else if !opened && self.m.may_be_referenced(&table, &assigned.column) {
                 // no `ON UPDATE` action runs, and no reference is left dangling
                 let (t, c) = (text(&table), text(&assigned.column));
                 item.values.push(check_step(refusal(
@@ -3851,11 +3908,16 @@ pub(crate) fn compile(
         .map(text)
         .collect();
     let names = names.into_iter().collect::<Vec<_>>().join(", ");
+    // HumemDB's own temporary tables are the ones that nearly always exist: leaving them out
+    // first keeps the long list of names from being built when there is nothing else to compare
     steps.push(check_step(refusal(
         CREATE_NODE,
         "a temporary table or view has the name of a mapped table: drop it, or rename it, before writing",
         &format!(
-            "FROM temp.sqlite_schema WHERE type IN ('table', 'view') AND name COLLATE NOCASE IN ({names})"
+            "FROM temp.sqlite_schema WHERE type IN ('table', 'view') AND name NOT IN ({}, {}) \
+             AND name COLLATE NOCASE IN ({names})",
+            text(HELD),
+            text(GONE)
         ),
     )));
     steps.extend(planned.checks.iter().cloned().map(check_step));
@@ -4177,12 +4239,19 @@ pub(crate) fn compile(
     }
     let tables: Vec<String> = written.iter().map(|t| text(t)).collect();
     // HumemDB's own triggers keep its search tables, and are not named
+    // the triggers of the main schema are known from the mapping, which is read again when the
+    // schema changes: when none is on these tables, only the temporary schema is asked, which
+    // holds HumemDB's own tables and the caller's, not the thousand tables of a large file
+    let main = if mapping.may_have_trigger(written.iter().copied()) {
+        "SELECT type, name, tbl_name FROM main.sqlite_schema UNION ALL "
+    } else {
+        ""
+    };
     steps.push(Step::Notice {
         sql: format!(
             "SELECT 'the table ' || tbl_name || ' has the trigger ' || name || \
              ', which may run with this write: its work is not part of the statement' \
-             FROM (SELECT type, name, tbl_name FROM main.sqlite_schema \
-             UNION ALL SELECT type, name, tbl_name FROM temp.sqlite_schema) \
+             FROM ({main}SELECT type, name, tbl_name FROM temp.sqlite_schema) \
              WHERE type = 'trigger' AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' \
              AND tbl_name COLLATE NOCASE IN ({}) ORDER BY tbl_name, name",
             tables.join(", ")
@@ -4235,7 +4304,7 @@ pub(crate) fn compile(
         }
     }
     Ok(Program::new(
-        steps,
+        fold_checks(steps),
         parameters,
         bound
             .columns(mapping)

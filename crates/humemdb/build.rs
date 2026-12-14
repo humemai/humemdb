@@ -65,16 +65,43 @@ fn main() {
          move vec1/vec1.c and vec1/PIN to the bundled release in the same change"
     );
 
-    cc::Build::new()
-        .file("vec1/vec1.c")
+    let mut vec1 = cc::Build::new();
+    vec1.file("vec1/vec1.c")
         .include(&include)
         // built in, against sqlite3.h, with no extension API table
         .define("VEC1_STATIC", None)
         .define("NDEBUG", None)
         // the generic entry point gets a name of its own in the library
         .define("sqlite3_extension_init", Some("humemdb_vec1_init"))
-        .warnings(false)
-        .compile("humemdb_vec1");
+        .warnings(false);
+    // On x86-64 a build for the baseline CPU has no AVX2 and measures the distances in scalar
+    // code (#578: the kernel was 54% of a 100k x 384 top-10 with the pages cached). vec1 ships
+    // for that case: one object built with AVX2 and FMA, one for the baseline, and the entry
+    // point picks by CPU when a connection opens (VEC1SIMD in vec1.c). Both read and write the
+    // same file format.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        let mut avx2 = cc::Build::new();
+        avx2.file("vec1/vec1.c")
+            .include(&include)
+            .define("VEC1_STATIC", None)
+            .define("NDEBUG", None)
+            .define("VEC1SIMD", Some("949193913")) // AVX2 in vec1.c
+            .warnings(false);
+        let flags: &[&str] = if avx2.get_compiler().is_like_msvc() {
+            &["/arch:AVX2"]
+        } else {
+            &["-mavx2", "-mfma"]
+        };
+        for flag in flags {
+            avx2.flag(flag);
+        }
+        vec1.define("VEC1SIMD", Some("281243987")); // SCALAR in vec1.c, with the CPU check
+        // the baseline object calls into the AVX2 one, so that one is linked after it
+        vec1.compile("humemdb_vec1");
+        avx2.compile("humemdb_vec1_avx2");
+    } else {
+        vec1.compile("humemdb_vec1");
+    }
     // the page checksum VFS (#343), built in as well: `sqlite3_register_cksumvfs` makes it the
     // default VFS of the process, wrapping the one that was
     cc::Build::new()

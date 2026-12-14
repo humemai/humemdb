@@ -31,7 +31,7 @@ use crate::{Access, Error, Program, REFUSAL_PREFIX, Step};
 /// The prefix of the FTS5 table of a full-text index: `humemdb_fts_<index name>`.
 pub(crate) const FTS_PREFIX: &str = "humemdb_fts_";
 /// The prefix of the `vec1` table of a vector index: `humemdb_vec_<index name>`.
-pub(crate) const VEC_PREFIX: &str = "humemdb_vec_";
+pub const VEC_PREFIX: &str = "humemdb_vec_";
 /// The one column of the `vec1` table of a vector index.
 pub(crate) const VECTOR_COLUMN: &str = "vector";
 /// The prefix of the key table of a search index over a table with a key that is not an integer:

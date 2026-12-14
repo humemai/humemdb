@@ -1737,7 +1737,15 @@ struct Connection {
     /// had written down for it, and its count of times SQLite prepared it again, read after the
     /// rows were read (#347).
     last_query: Cell<Option<(Option<statements::Checked>, i32)>>,
+    /// The page count of the file when [`Connection::fit_vector_cache`] last measured the vector
+    /// indexes, so that a search measures them again only after the file changed (#578).
+    fitted_pages: Cell<i64>,
 }
+
+/// The most that a connection's page cache grows to for a vector search (1 GiB): a flat scan reads
+/// every vector of the index, and a cache smaller than the index reads and checks each page
+/// again on every search (#578). A larger index scans through this much cache, as it did before.
+const VECTOR_CACHE_MAX_KIB: i64 = 1024 * 1024;
 
 /// The most statements that a connection keeps prepared: the size of the cache of Python's
 /// `sqlite3` (the statements of a program, and a caller's SQL, stay prepared; rusqlite's own is
@@ -1924,7 +1932,56 @@ impl Connection {
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
             last_query: Cell::new(None),
+            fitted_pages: Cell::new(-1),
         })
+    }
+
+    /// Before a statement that searches a vector index: raise this connection's page cache to hold
+    /// the vectors of the indexes, up to [`VECTOR_CACHE_MAX_KIB`], and never lower it (#578). A
+    /// flat search reads the whole index, so with a cache smaller than the index every search
+    /// reads its pages again and checks each page's checksum again. SQLite allocates the cache
+    /// as pages are read, so the setting costs nothing until a search needs it. The measure (the
+    /// header of each `vec1` list, not its pages) is repeated only when the file's page count
+    /// changed. A failure leaves the cache as it was.
+    fn fit_vector_cache(&self, sql: &str) {
+        if !sql.contains(humemdb_cypher::VEC_PREFIX) {
+            return;
+        }
+        let fit = || -> rusqlite::Result<()> {
+            let pages: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            if pages == self.fitted_pages.get() {
+                return Ok(());
+            }
+            self.fitted_pages.set(pages);
+            let tables: Vec<String> = self
+                .conn
+                .prepare(
+                    "SELECT name FROM sqlite_schema WHERE type = 'table' \
+                     AND name GLOB 'humemdb_vec_*_idx' AND sql LIKE 'CREATE TABLE%'",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut bytes = 0i64;
+            for t in tables {
+                let q = format!(
+                    "SELECT coalesce(sum(length(val)), 0) FROM \"{}\"",
+                    t.replace('"', "\"\"")
+                );
+                bytes += self.conn.query_row(&q, [], |r| r.get::<_, i64>(0))?;
+            }
+            // the pages hold the lists with a little over them
+            let want = ((bytes + bytes / 16) / 1024 + 1).min(VECTOR_CACHE_MAX_KIB);
+            let size: i64 = self.conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+            let page: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            // a negative size is KiB, a positive one is pages
+            let have = if size < 0 { -size } else { size * page / 1024 };
+            if want > have {
+                self.conn
+                    .execute_batch(&format!("PRAGMA cache_size = -{want}"))?;
+            }
+            Ok(())
+        };
+        let _ = fit();
     }
 
     /// Take the settings that every connection of the `Database` shares: `foreign_keys`.
@@ -3279,6 +3336,7 @@ impl Connection {
                         }
                         _ => unreachable!("matched as a query or a choice"),
                     };
+                    self.fit_vector_cache(sql);
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the

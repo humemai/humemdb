@@ -26,11 +26,14 @@ def f32(x):
 
 def make_rows():
     rng = random.Random(480)
+    scale_rng = random.Random(481)
     rows = []
     for i in range(1, N_ROWS + 1):
         raw = [rng.gauss(0, 1) for _ in range(DIM)]
         norm = math.sqrt(sum(x * x for x in raw))
-        vec = [f32(round(x / norm, 5)) for x in raw]
+        # a length of 0.4 to 2.5, so that cosine and L2 rank the rows differently (unit vectors rank alike)
+        scale = scale_rng.uniform(0.4, 2.5)
+        vec = [f32(round(x / norm * scale, 5)) for x in raw]
         month = rng.randint(1, 12)
         day = rng.randint(1, 28)
         rows.append(
@@ -131,7 +134,7 @@ TASKS = [
         op="search",
         seed=107,
         k=5,
-        where={"owner": "bob", "exclude_id": 5},
+        where={"owner": "bob", "exclude_id": 97},  # the nearest of bob, so the exclusion changes the result
         dist=False,
         ask="Find the 5 nearest memories of owner :owner to the query vector (cosine distance), leaving out the memory whose id is :exclude_id. Return their ids, nearest first.",
     ),
@@ -179,9 +182,9 @@ def params_of(task):
     return p
 
 
-def reference_rows(task):
-    """(id, distance) of the right rows, nearest first, by exact cosine distance in Python."""
-    w = task["where"]
+def reference_rows(task, metric="cosine", where=None):
+    """(id, distance) of the right rows, nearest first, by exact distance (cosine unless told) in Python."""
+    w = task["where"] if where is None else where
     q = query_vector(task["seed"])
     out = []
     for r in ROWS:
@@ -195,9 +198,24 @@ def reference_rows(task):
             continue
         if "exclude_id" in w and r["id"] == w["exclude_id"]:
             continue
-        out.append((r["id"], distance(r["embedding"], q, "cosine")))
+        out.append((r["id"], distance(r["embedding"], q, metric)))
     out.sort(key=lambda x: (x[1], x[0]))
     return out[: task["k"]]
+
+
+def check_fixture():
+    """The data must tell the metrics apart and S7's exclusion must matter; raises otherwise."""
+    for t in TASKS:
+        if t["op"] == "search":
+            cos = [i for i, _ in reference_rows(t)]
+            if cos == [i for i, _ in reference_rows(t, "l2")]:
+                raise AssertionError(f"{t['id']}: cosine and L2 give the same ids, the metric is not tested")
+    s7 = TASK["S7"]
+    free = {k: v for k, v in s7["where"].items() if k != "exclude_id"}
+    if [i for i, _ in reference_rows(s7)] == [i for i, _ in reference_rows(s7, where=free)]:
+        raise AssertionError("S7: the excluded id is not among the nearest, the exclusion is not tested")
+    if reference_index_probe("cosine") == reference_index_probe("l2"):
+        raise AssertionError("the index probe gives the same ids for cosine and L2")
 
 
 def reference_index_probe(metric):

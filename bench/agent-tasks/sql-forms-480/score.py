@@ -177,6 +177,9 @@ def check_rows(task, rows):
     if task["dist"]:
         if any(len(r) < 2 or r[1] is None or abs(float(r[1]) - d) > TOL for r, (_, d) in zip(rows, ref)):
             return "wrong", "the distance column differs from the cosine distance"
+    if task["id"] == "S8":  # the id and the kind of the nearest memory: two columns
+        if any(len(r) != 2 or r[1] != kit.ROWS[r[0] - 1]["kind"] for r in rows):
+            return "wrong", "S8 wants two columns, the id and the kind of that memory"
     return "right", ""
 
 
@@ -203,6 +206,8 @@ def score_search(form, task, stmts, pg):
         c = humemdb_c()
         for s in stmts:
             if s.get("language") == "cypher":
+                if C_INDEX.match(s["text"]):  # the index of the task exists: an idempotent CREATE of it is a no-op
+                    continue
                 raise ValueError("a search was written in Cypher")
             text, values = qmark(rewrite_c(s["text"]), params)
             cur = c.execute(text, values)
@@ -211,6 +216,12 @@ def score_search(form, task, stmts, pg):
         return "wrong", "no statement returned rows"
     return check_rows(task, [tuple(r) for r in rows])
 
+
+C_INDEX = re.compile(
+    r"^\s*CREATE\s+VECTOR\s+INDEX\s+memory_embedding\s+IF\s+NOT\s+EXISTS\s+FOR\s*\(\s*\w+\s*:\s*memory\s*\)"
+    r"\s+ON\s+\w+\.embedding\b.*?['\"]cosine['\"]\s*\}?\s*\}?\s*;?\s*$",
+    re.I | re.S,
+)
 
 B_INDEX = re.compile(
     r"^\s*CREATE\s+VECTOR\s+INDEX\s+(?P<ine>IF\s+NOT\s+EXISTS\s+)?(?P<name>\w+)\s+ON\s+memory\s*\(\s*embedding\s*\)\s*"
@@ -334,6 +345,7 @@ def main():
         if args.reference
         else [json.loads(line) for line in open(args.statements, encoding="utf-8") if line.strip()]
     )
+    kit.check_fixture()
     pg = Pg()
     try:
         print("postgres:", pg.version, file=sys.stderr)

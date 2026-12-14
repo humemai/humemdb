@@ -5,7 +5,7 @@
 # Cost limits per call group: Sonnet 2.2 USD, Haiku 0.8 USD (six groups: at most 9 USD of the 15 USD stop).
 set -euo pipefail
 wheel=$(realpath "$1")
-out="$2"
+out=$(realpath -m "$2")
 tasks="${3:-}"
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"

@@ -13,6 +13,21 @@ import json
 FORMS = ["A", "B", "C"]
 LABEL = {"A": "A pgvector `<=>`", "B": "B `vector_distance`", "C": "C vec1 table-valued"}
 MARGIN = 5.0
+MODELS = ["claude-haiku-5-5", "claude-sonnet-5-5"]
+TASK_IDS = [f"S{i}" for i in range(1, 9)] + [f"I{i}" for i in range(1, 4)]
+RUNS = [1, 2, 3]
+
+
+def cell_problems(scores):
+    """The expected cells (form, docs, model, task, run) that are missing or doubled; empty when complete."""
+    seen = collections.Counter((r["form"], r["docs"], r["model"], r["task"], r["run"]) for r in scores)
+    expected = [
+        (f, d, m, t, n) for f in FORMS for d in ("docs", "none") for m in MODELS for t in TASK_IDS for n in RUNS
+    ]
+    out = [f"missing {c}" for c in expected if seen[c] == 0]
+    out += [f"doubled {c} x{n}" for c, n in seen.items() if n > 1]
+    out += [f"unexpected {c}" for c in seen if c not in set(expected)]
+    return out
 
 
 def share(rows):
@@ -25,6 +40,14 @@ def cell(rows):
 
 
 def decide(scores, docs):
+    problems = cell_problems(scores)
+    if problems:
+        shown = "; ".join(problems[:8]) + (f"; and {len(problems) - 8} more" if len(problems) > 8 else "")
+        return f"not evaluated: the rule needs all {len(FORMS) * 2 * len(MODELS) * len(TASK_IDS) * len(RUNS)} cells ({shown})"
+    return decide_complete(scores, docs)
+
+
+def decide_complete(scores, docs):
     by = {f: [r for r in scores if r["form"] == f and r["docs"] == docs] for f in FORMS}
     pooled = sorted(FORMS, key=lambda f: -share(by[f]))
     lead = share(by[pooled[0]]) - share(by[pooled[1]])

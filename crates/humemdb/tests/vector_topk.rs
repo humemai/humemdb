@@ -1,0 +1,328 @@
+//! The flat vector search answers exactly, and its page cache grows to the index (#578).
+
+use humemdb::{Database, Value};
+
+const DIM: usize = 1536;
+const ROWS: usize = 6000;
+const K: usize = 10;
+
+fn vec_of(i: usize) -> Vec<f32> {
+    let mut x = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (0..DIM)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x % 2_000_000) as f32 / 1_000_000.0) - 1.0
+        })
+        .collect()
+}
+
+fn blob(v: &[f32]) -> Value {
+    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+}
+
+/// The score the index reports, `(1 + cos) / 2`, in 64-bit floats.
+fn score(a: &[f32], b: &[f32]) -> f64 {
+    let (mut dot, mut na, mut nb) = (0f64, 0f64, 0f64);
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (f64::from(*x), f64::from(*y));
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    (1.0 + dot / (na.sqrt() * nb.sqrt())) / 2.0
+}
+
+#[test]
+fn top_k_matches_a_reference_and_the_cache_fits_the_index() {
+    let dir = std::env::temp_dir().join(format!("humemdb-vtopk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.db");
+    let db = Database::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE v(id INTEGER PRIMARY KEY, embedding BLOB);")
+        .unwrap();
+    let data: Vec<Vec<f32>> = (0..ROWS).map(vec_of).collect();
+    db.transaction(|tx| {
+        for (i, v) in data.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO v VALUES (?1, ?2)",
+                &[(i as i64).into(), blob(v)],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.cypher(
+        &format!(
+            "CREATE VECTOR INDEX ve IF NOT EXISTS FOR (n:v) ON n.embedding OPTIONS \
+             {{indexConfig: {{`vector.dimensions`: {DIM}, `vector.similarity_function`: 'cosine'}}}}"
+        ),
+        &[],
+    )
+    .unwrap();
+    let q = vec_of(ROWS + 7);
+    let mut reference: Vec<(f64, usize)> = data
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (score(&q, v), i))
+        .collect();
+    reference.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let search = "CALL db.index.vector.queryNodes('ve', 10, $v) YIELD node, score \
+                  RETURN node.id AS id, score ORDER BY score DESC";
+    // in a block, so that the search and the PRAGMA run on the writer's connection
+    let (rows, cache_kib) = db
+        .transaction(|tx| {
+            let rows = tx.cypher(search, &[("v", blob(&q))])?.to_values();
+            let size = tx.query("PRAGMA cache_size", &[])?.to_values();
+            Ok((rows, size[0][0].clone()))
+        })
+        .unwrap();
+    assert_eq!(rows.len(), K);
+    for (row, want) in rows.iter().zip(&reference) {
+        assert_eq!(row[0], Value::Integer(want.1 as i64), "ids of the top {K}");
+        let Value::Real(got) = row[1] else {
+            panic!("a score is a real, got {:?}", row[1])
+        };
+        assert!((got - want.0).abs() < 1e-6, "{got} against {}", want.0);
+    }
+    // the vectors are 36 MB, more than the 32 MiB default
+    let Value::Integer(size) = cache_kib else {
+        panic!("cache_size is an integer")
+    };
+    let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+    assert!(
+        size < 0 && -size >= index_kib,
+        "cache_size {size} holds the {index_kib} KiB of vectors"
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn index_ddl() -> String {
+    format!(
+        "CREATE VECTOR INDEX ve IF NOT EXISTS FOR (n:v) ON n.embedding OPTIONS \
+         {{indexConfig: {{`vector.dimensions`: {DIM}, `vector.similarity_function`: 'cosine'}}}}"
+    )
+}
+
+fn cache_kib(tx: &humemdb::Transaction<'_>) -> i64 {
+    match tx.query("PRAGMA cache_size", &[]).unwrap().to_values()[0][0] {
+        Value::Integer(n) => -n,
+        ref other => panic!("cache_size is an integer, got {other:?}"),
+    }
+}
+
+fn pages(tx: &humemdb::Transaction<'_>) -> i64 {
+    match tx.query("PRAGMA page_count", &[]).unwrap().to_values()[0][0] {
+        Value::Integer(n) => n,
+        ref other => panic!("page_count is an integer, got {other:?}"),
+    }
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("humemdb-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn the_cache_follows_an_index_that_grows_into_free_pages() {
+    let dir = scratch("vtopk-free");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE junk(id INTEGER PRIMARY KEY, b BLOB);
+         CREATE TABLE v(id INTEGER PRIMARY KEY, embedding BLOB);",
+    )
+    .unwrap();
+    db.transaction(|tx| {
+        for i in 0..160 {
+            tx.execute(
+                "INSERT INTO junk VALUES (?1, zeroblob(1000000))",
+                &[(i as i64).into()],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.execute_batch("DROP TABLE junk").unwrap();
+    db.cypher(&index_ddl(), &[]).unwrap();
+    let search =
+        "CALL db.index.vector.queryNodes('ve', 10, $v) YIELD node, score RETURN node.id AS id";
+    let q = blob(&vec_of(ROWS + 7));
+    let insert =
+        |tx: &humemdb::Transaction<'_>, range: std::ops::Range<usize>| -> humemdb::Result<()> {
+            for i in range {
+                tx.execute(
+                    "INSERT INTO v VALUES (?1, ?2)",
+                    &[(i as i64).into(), blob(&vec_of(i))],
+                )?;
+            }
+            Ok(())
+        };
+    db.transaction(|tx| {
+        insert(tx, 0..500)?;
+        tx.cypher(search, &[("v", q.clone())])?;
+        let (small, before) = (cache_kib(tx), pages(tx));
+        assert!(small < 32 * 1024 + 1, "{small} KiB for 3 MB of vectors");
+        insert(tx, 500..ROWS)?;
+        // the new rows went into the pages that DROP TABLE freed
+        assert_eq!(pages(tx), before, "the file did not grow");
+        tx.cypher(search, &[("v", q.clone())])?;
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cancelled_fit_returns_the_cancellation_and_the_next_search_fits() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = scratch("vtopk-cancel");
+    let armed = Arc::new(AtomicBool::new(false));
+    let flag = armed.clone();
+    let mut options = humemdb::Options::default();
+    // true once, after the test arms it, and false from then on
+    options.progress = Some(humemdb::Progress {
+        every: 1,
+        check: Arc::new(move || flag.swap(false, Ordering::SeqCst)),
+    });
+    let db = Database::open_with(dir.join("v.db"), options).unwrap();
+    db.execute_batch("CREATE TABLE v(id INTEGER PRIMARY KEY, embedding BLOB);")
+        .unwrap();
+    db.transaction(|tx| {
+        for i in 0..ROWS {
+            tx.execute(
+                "INSERT INTO v VALUES (?1, ?2)",
+                &[(i as i64).into(), blob(&vec_of(i))],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.cypher(&index_ddl(), &[]).unwrap();
+    // a SQL statement over the vec1 table fits the cache before it runs
+    let sql = "SELECT count(*) FROM humemdb_vec_ve_base";
+    db.transaction(|tx| {
+        armed.store(true, Ordering::SeqCst);
+        let e = tx.query(sql, &[]).unwrap_err().to_string().to_lowercase();
+        assert!(e.contains("interrupt"), "{e}");
+        assert!(
+            cache_kib(tx) <= 32 * 1024,
+            "the cancelled fit changed the cache"
+        );
+        tx.query(sql, &[]).unwrap();
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn make(db: &Database, table: &str, index: &str, rows: usize) {
+    db.execute_batch(&format!(
+        "CREATE TABLE {table}(id INTEGER PRIMARY KEY, embedding BLOB);"
+    ))
+    .unwrap();
+    db.transaction(|tx| {
+        for i in 0..rows {
+            tx.execute(
+                &format!("INSERT INTO {table} VALUES (?1, ?2)"),
+                &[(i as i64).into(), blob(&vec_of(i))],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    db.cypher(
+        &format!(
+            "CREATE VECTOR INDEX {index} IF NOT EXISTS FOR (n:{table}) ON n.embedding OPTIONS \
+             {{indexConfig: {{`vector.dimensions`: {DIM}, `vector.similarity_function`: 'cosine'}}}}"
+        ),
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_temp_table_of_a_backing_name_does_not_stop_a_search() {
+    let dir = scratch("vtopk-temp");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    make(&db, "v", "ve", 300);
+    db.transaction(|tx| {
+        tx.execute_batch("CREATE TEMP TABLE humemdb_vec_ve_idx(x)")?;
+        let rows = tx.cypher(
+            "CALL db.index.vector.queryNodes('ve', 3, $v) YIELD node RETURN node.id AS id",
+            &[("v", blob(&vec_of(7)))],
+        )?;
+        assert_eq!(rows.len(), 3);
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_rollback_of_a_dropped_index_does_not_keep_the_smaller_fit() {
+    let dir = scratch("vtopk-rollback");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    make(&db, "v", "ve", ROWS);
+    make(&db, "w", "we", 100);
+    let tx = db.begin().unwrap();
+    // the raw statement skips the fit; the search of the small index measures without `ve`
+    tx.execute_batch("DROP TABLE humemdb_vec_ve").unwrap();
+    tx.cypher(
+        "CALL db.index.vector.queryNodes('we', 3, $v) YIELD node RETURN node.id AS id",
+        &[("v", blob(&vec_of(7)))],
+    )
+    .unwrap();
+    tx.rollback().unwrap();
+    db.transaction(|tx| {
+        tx.cypher(
+            "CALL db.index.vector.queryNodes('ve', 3, $v) YIELD node RETURN node.id AS id",
+            &[("v", blob(&vec_of(7)))],
+        )?;
+        let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+        assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hand_written_search_fits_the_cache_of_the_reader() {
+    let dir = scratch("vtopk-reader");
+    let mut options = humemdb::Options::default();
+    options.readers = 1;
+    let db = Database::open_with(dir.join("v.db"), options).unwrap();
+    make(&db, "v", "ve", ROWS);
+    let q = blob(&vec_of(7));
+    // outside a block, on the reader
+    let found = db
+        .query(
+            "SELECT rowid FROM humemdb_vec_ve(?1, '{K:3}')",
+            std::slice::from_ref(&q),
+        )
+        .unwrap();
+    assert_eq!(found.len(), 3);
+    let size = db
+        .query("SELECT cache_size FROM pragma_cache_size", &[])
+        .unwrap()
+        .to_values();
+    let Value::Integer(size) = size[0][0] else {
+        panic!("cache_size is an integer")
+    };
+    let index_kib = (ROWS * DIM * 4 / 1024) as i64;
+    assert!(-size >= index_kib, "the reader holds {size} KiB");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

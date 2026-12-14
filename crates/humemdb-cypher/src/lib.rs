@@ -27,6 +27,7 @@ pub mod write;
 use std::fmt;
 
 pub use render::Dialect;
+pub use schema::VEC_PREFIX;
 
 /// The crate name, so that the workspace has something to build and test.
 pub const NAME: &str = "humemdb-cypher";

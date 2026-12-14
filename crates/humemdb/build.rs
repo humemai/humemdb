@@ -12,6 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cksumvfs/cksumvfs.c");
     println!("cargo:rerun-if-changed=vec1/PIN");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(humemdb_vec1_avx2)");
 
     let pin = fs::read_to_string("vec1/PIN").expect("read vec1/PIN");
     let field = |key: &str| -> String {
@@ -65,16 +66,43 @@ fn main() {
          move vec1/vec1.c and vec1/PIN to the bundled release in the same change"
     );
 
-    cc::Build::new()
-        .file("vec1/vec1.c")
+    let mut vec1 = cc::Build::new();
+    vec1.file("vec1/vec1.c")
         .include(&include)
         // built in, against sqlite3.h, with no extension API table
         .define("VEC1_STATIC", None)
         .define("NDEBUG", None)
         // the generic entry point gets a name of its own in the library
         .define("sqlite3_extension_init", Some("humemdb_vec1_init"))
-        .warnings(false)
-        .compile("humemdb_vec1");
+        .warnings(false);
+    // On x86-64 a build for the baseline CPU has no AVX2 and measures the distances in scalar
+    // code (#578: the kernel was 54% of a 100k x 384 top-10 with the pages cached). vec1 ships
+    // for that case, as a second object built with AVX2 and FMA; `register_vec1` in lib.rs picks
+    // it when the CPU has both and calls the baseline entry point otherwise. The pick is made in
+    // Rust, since the one in vec1.c (`__builtin_cpu_supports`) needs `___cpu_model`, which the
+    // x86-64 macOS link does not have. Both read and write the same file format.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        let mut avx2 = cc::Build::new();
+        avx2.file("vec1/vec1.c")
+            .include(&include)
+            .define("VEC1_STATIC", None)
+            .define("NDEBUG", None)
+            .define("VEC1SIMD", Some("949193913")) // AVX2 in vec1.c
+            .warnings(false);
+        let flags: &[&str] = if avx2.get_compiler().is_like_msvc() {
+            &["/arch:AVX2"]
+        } else {
+            &["-mavx2", "-mfma"]
+        };
+        for flag in flags {
+            avx2.flag(flag);
+        }
+        vec1.compile("humemdb_vec1");
+        avx2.compile("humemdb_vec1_avx2");
+        println!("cargo:rustc-cfg=humemdb_vec1_avx2");
+    } else {
+        vec1.compile("humemdb_vec1");
+    }
     // the page checksum VFS (#343), built in as well: `sqlite3_register_cksumvfs` makes it the
     // default VFS of the process, wrapping the one that was
     cc::Build::new()

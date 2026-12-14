@@ -7,15 +7,13 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     groups:
@@ -29,16 +27,14 @@ updates:
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
   # The Python binding's build tool and test dependencies (crates/humemdb-python/pyproject.toml).
   - package-ecosystem: uv
     directory: /crates/humemdb-python
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
   # The pins of the documentation build (MkDocs Material and mike). The build check shows what a
@@ -46,8 +42,7 @@ updates:
   - package-ecosystem: pip
     directory: /docs-site
     schedule:
-      interval: cron
-      cronjob: "0 5 * * *"  # every day, weekends too (`daily` skips them)
+      interval: daily
     cooldown:
       default-days: 2
     groups:

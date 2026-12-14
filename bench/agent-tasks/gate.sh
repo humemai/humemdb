@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gate.sh WHEEL COMMIT OUTDIR: the tasks gate of #226 in one command, as the protocol in README.md
-# writes it: claude-sonnet-5-5 at high effort, the shared documentation cached, the prose rule
+# writes it: claude-sonnet-5-5 at high effort (GATE_MODEL and GATE_EFFORT change the model), the shared documentation cached, the prose rule
 # (AGENT_TASKS_PROSE=1), three runs on each of the two sets, then the checkers on the wheel.
 #
 #   WHEEL   a wheel of humemdb built from COMMIT (a tag or main), for the Python version of this machine
@@ -20,6 +20,13 @@ out="$3"
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 export AGENT_TASKS_PROSE=1
+# GATE_MAX_COST (USD of one run) replaces the 25 percent limit, for a model whose output is far from the Sonnet mean.
+# GATE_MODEL / GATE_EFFORT: the model asked (default claude-sonnet-5-5 at high effort); an empty GATE_EFFORT
+# leaves the effort out, the model default (claude-haiku-5-5 in the gate of 0.3.0)
+model="${GATE_MODEL:-claude-sonnet-5-5}"
+effort="${GATE_EFFORT-high}"
+effort_args=()
+[ -z "$effort" ] || effort_args=(--effort "$effort")
 key_file="${ANTHROPIC_KEY_FILE:-$HOME/.tokens/anthropic_token}"
 image=neo4j@sha256:eedb3acecd599df040cc3eef195f7b2bc723876b12dbef87de470989a3104bf0
 password=agent-tasks-gate
@@ -51,12 +58,12 @@ for set in first heldout; do
   mkdir -p "$d"
   uv run --no-project python prompt.py --out "$d/prompts.jsonl" >/dev/null
   limit=$(uv run --no-project python estimate.py --prompts "$d/prompts.jsonl" --usage "$usage_ref" \
-    --usage-chars "$usage_chars" | tee "$d/estimate.json" | python3 -c "import json,sys; print(json.load(sys.stdin)['limit_usd'])")
+    --usage-chars "$usage_chars" --model "$model" | tee "$d/estimate.json" | python3 -c "import json,sys; print(json.load(sys.stdin)['limit_usd'])")
   for run in 1 2 3; do
     # the key is in the environment of this one command only
     ANTHROPIC_API_KEY="$(cat "$key_file")" uv run --no-project --with anthropic python ask_model.py \
-      --prompts "$d/prompts.jsonl" --model claude-sonnet-5-5 --effort high --cache --run "$run" \
-      --out "$d/statements.jsonl" --usage "$d/usage.jsonl" --max-cost "$limit" --workers "${WORKERS:-6}"
+      --prompts "$d/prompts.jsonl" --model "$model" "${effort_args[@]}" --cache --run "$run" \
+      --out "$d/statements.jsonl" --usage "$d/usage.jsonl" --max-cost "${GATE_MAX_COST:-$limit}" --workers "${WORKERS:-6}"
   done
   uv run --no-project --python 3.12 --with "$wheel" python run_humemdb.py \
     --statements "$d/statements.jsonl" --out "$d/results.humemdb.jsonl"

@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-conformance"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "humemdb-cypher",
  "libsqlite3-sys",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-coverage-fuzz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "humemdb-conformance",
  "libfuzzer-sys",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "decypher",
 ]

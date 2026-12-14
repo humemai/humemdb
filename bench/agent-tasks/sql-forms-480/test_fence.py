@@ -70,6 +70,47 @@ def test_b_comment_with_a_placeholder_still_scores():
     assert score.score_one(row("B", SEARCH, marked), None)["verdict"] == "right"
 
 
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        'PRAGMA "hard_heap_limit" = 1',
+        'PRAGMA "main"."hard_heap_limit" = 1',
+        "PRAGMA main.[hard_heap_limit](1)",
+        "PRAGMA 'journal_mode' = DELETE",
+        "pragma /* x */ `writable_schema`=1",
+    ],
+)
+def test_b_refuses_a_pragma_setter_whose_name_is_quoted(stmt):
+    r = score.score_one(row("B", SEARCH, stmt), None)
+    assert r["verdict"] == "error", r
+    assert "PRAGMA" in r["detail"], r
+
+
+def test_b_allows_a_quoted_pragma_read_and_a_string_that_says_pragma():
+    score.b_fence('PRAGMA "table_info"(memory)')
+    score.b_fence("PRAGMA main.table_info(memory)")
+    score.b_fence("SELECT 'PRAGMA x = 1 ; VACUUM' AS note")
+
+
+def test_fixture_tells_cosine_from_l2():
+    kit.check_fixture()
+
+
+def test_report_does_not_decide_an_incomplete_run():
+    one = [{"form": "A", "docs": "docs", "model": "m", "task": "S1", "run": 1, "verdict": "right"}]
+    assert report.decide(one, "docs").startswith("not evaluated")
+
+
+def test_s8_needs_the_id_and_the_kind():
+    task = kit.TASK["S8"]
+    ref = kit.reference_rows(task)
+    ids = [i for i, _ in ref]
+    good = [(i, kit.ROWS[i - 1]["kind"]) for i in ids]
+    assert score.check_rows(task, good)[0] == "right"
+    assert score.check_rows(task, [(i,) for i in ids])[0] == "wrong"
+    assert score.check_rows(task, [(i, "no-such-kind") for i in ids])[0] == "wrong"
+
+
 def test_b_still_runs_the_reference_and_a_pragma_read():
     db = score.humemdb_c()
     score.b_fence("PRAGMA table_info(memory)")

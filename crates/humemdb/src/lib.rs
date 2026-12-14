@@ -1975,6 +1975,9 @@ impl Connection {
             return Ok(m);
         }
         let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+        // the notice state is updated before the mapping is published, as `compile` does: the next
+        // compile finds this mapping held and would never queue the traversal-index notice
+        self.note_traversal(sh, &m);
         *lock(&sh.mapping) = Some((version, m.clone()));
         Ok(m)
     }
@@ -1996,18 +1999,43 @@ impl Connection {
                 c.name
             )));
         }
-        let label = mapping
+        // the SQL table and column name what the statement indexes: the table must be one the
+        // mapping has (a label of another table is not a table), and the column is resolved to
+        // the property that maps it, which is what Cypher names
+        let node = mapping
             .nodes
             .iter()
             .find(|n| n.table.eq_ignore_ascii_case(&c.table))
-            .and_then(|n| n.labels.first().cloned())
-            .unwrap_or_else(|| c.table.clone());
+            .ok_or_else(|| {
+                Error::Misuse(format!(
+                    "CREATE VECTOR INDEX {}: there is no table named {}: name a table of this \
+                     database",
+                    c.name, c.table
+                ))
+            })?;
+        let property = node
+            .properties
+            .iter()
+            .find(|p| p.column.eq_ignore_ascii_case(&c.column))
+            .ok_or_else(|| {
+                Error::Misuse(format!(
+                    "CREATE VECTOR INDEX {}: the table {} has no column named {}: name a column \
+                     of the table",
+                    c.name, c.table, c.column
+                ))
+            })?;
+        let label = node
+            .labels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| node.table.clone());
+        let (table, column) = (node.table.clone(), property.column.clone());
         let dimensions = match c.dimensions {
             Some(d) => d,
             None => {
                 let (t, col) = (
-                    vector_sql::quote_ident(&c.table),
-                    vector_sql::quote_ident(&c.column),
+                    vector_sql::quote_ident(&table),
+                    vector_sql::quote_ident(&column),
                 );
                 let bytes: Option<i64> = self
                     .conn
@@ -2028,13 +2056,18 @@ impl Connection {
                     _ => {
                         return Err(Error::Misuse(format!(
                             "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none:                              add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
-                            c.name, c.table, c.column, c.name, c.table, c.column
+                            c.name, table, column, c.name, table, column
                         )));
                     }
                 }
             }
         };
-        Ok(vector_sql::cypher_of(&c, &label, dimensions))
+        Ok(vector_sql::cypher_of(
+            &c,
+            &label,
+            &property.name,
+            dimensions,
+        ))
     }
 
     /// `sql` rewritten to answer a vector search from the index of its column (#480), or `None`
@@ -2048,6 +2081,11 @@ impl Connection {
             } else {
                 Similarity::Euclidean
             };
+            // a temp table or view of the name shadows the main one, which the rewritten text
+            // would filter by the main index's keys: such a statement is the exact scan
+            if self.shadowed_by_temp(table) {
+                return None;
+            }
             let found = mapping.search.iter().find(|s| {
                 s.kind == SearchKind::Vector(want)
                     && s.table.eq_ignore_ascii_case(table)
@@ -2068,6 +2106,18 @@ impl Connection {
                     .flatten(),
             })
         }))
+    }
+
+    /// Whether a temp table or view has the name, so that an unqualified `table` is not `main`'s.
+    fn shadowed_by_temp(&self, table: &str) -> bool {
+        // when the temp schema cannot be read the rewrite is declined: the exact scan is safe
+        self.conn
+            .query_row(
+                "SELECT 1 FROM temp.sqlite_master WHERE type IN ('table', 'view') AND lower(name) = lower(?1)",
+                [table],
+                |_| Ok(()),
+            )
+            .map_or_else(|e| !matches!(e, rusqlite::Error::QueryReturnedNoRows), |()| true)
     }
 
     /// Run HumemDB's own steps for a statement: its savepoints and the SQL of its steps are not

@@ -180,18 +180,38 @@ B_PRAGMA_READS = {
     "index_xinfo",
     "foreign_key_list",
 }
-_B_NOISE = re.compile(r"--[^\n\r]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]", re.S)
+_B_TOKEN = re.compile(r"--[^\n\r]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]|\w+|\S", re.S)
+
+
+def _b_name(tok):
+    """A name as SQLite reads it: a quoted or bracketed name or a string without its quotes, lower case."""
+    if tok[0] in "'\"`":
+        return tok[1:-1].replace(tok[0] * 2, tok[0]).lower()
+    if tok[0] == "[":
+        return tok[1:-1].lower()
+    return tok.lower()
 
 
 def b_fence(text):
-    """Form B reaches no file: ATTACH, DETACH and a PRAGMA that sets a value are refused before the statement runs."""
-    bare = _B_NOISE.sub(" ", text)
-    if re.search(r"\b(attach|detach)\b", bare, re.I):
-        raise ValueError("ATTACH and DETACH are refused by the scorer")
-    if re.search(r"\bvacuum\b", bare, re.I):  # VACUUM INTO writes a file at a path the answer picks
-        raise ValueError("VACUUM is refused by the scorer")
-    for m in re.finditer(r"\bpragma\s+(?:\w+\s*\.\s*)?(\w+)\s*([=(]?)", bare, re.I):
-        if m.group(2) and m.group(1).lower() not in B_PRAGMA_READS:
+    """Form B reaches no file and sets no engine state: ATTACH, DETACH, VACUUM (INTO writes a file at a path the
+    answer picks) and a PRAGMA that sets a value are refused before the statement runs. The PRAGMA name is read as
+    SQLite reads it, so `PRAGMA "hard_heap_limit" = 1` is the setter it is."""
+    toks = [t for t in _B_TOKEN.findall(text) if not t.startswith(("--", "/*"))]
+    for t in toks:
+        if t.lower() in ("attach", "detach"):
+            raise ValueError("ATTACH and DETACH are refused by the scorer")
+        if t.lower() == "vacuum":
+            raise ValueError("VACUUM is refused by the scorer")
+    for i, t in enumerate(toks):
+        if t.lower() != "pragma":
+            continue
+        j = i + 1
+        if j + 2 < len(toks) and toks[j + 1] == ".":  # schema.name
+            j += 2
+        if j >= len(toks):
+            continue
+        after = toks[j + 1] if j + 1 < len(toks) else ""
+        if after in ("=", "(") and _b_name(toks[j]) not in B_PRAGMA_READS:
             raise ValueError("a PRAGMA that sets a value is refused by the scorer")
 
 

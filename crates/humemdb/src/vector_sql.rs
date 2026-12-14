@@ -45,8 +45,9 @@ fn json_floats(text: &str) -> Option<Vec<f32>> {
             t.trim()
                 .parse::<f64>()
                 .ok()
-                .filter(|x| x.is_finite())
                 .map(|x| x as f32)
+                // finite as a 32-bit float: `1e100` is finite as a double and not as a float
+                .filter(|x| x.is_finite())
         })
         .collect()
 }
@@ -64,11 +65,19 @@ fn floats(who: &str, v: ValueRef<'_>) -> FnResult<Vec<f32>> {
                     b.len()
                 ));
             }
-            Ok(b.as_chunks::<4>()
+            let v: Vec<f32> = b
+                .as_chunks::<4>()
                 .0
                 .iter()
                 .map(|c| f32::from_ne_bytes(*c))
-                .collect())
+                .collect();
+            if v.iter().any(|x| !x.is_finite()) {
+                return refuse(format!(
+                    "{who}: a vector holds a NaN or an infinite value, which has no distance: \
+                     write finite numbers, as in vec1_from_json('[...]')"
+                ));
+            }
+            Ok(v)
         }
         ValueRef::Text(t) => std::str::from_utf8(t)
             .ok()
@@ -76,8 +85,8 @@ fn floats(who: &str, v: ValueRef<'_>) -> FnResult<Vec<f32>> {
             .map_or_else(
                 || {
                     refuse(format!(
-                        "{who}: text is read only as a JSON array of numbers such as '[0.1, \
-                         0.9]'; this text is not one: pass a JSON array, a float32 blob, or \
+                        "{who}: text is read only as a JSON array of finite 32-bit numbers such as \
+                         '[0.1, 0.9]'; this text is not one: pass a JSON array, a float32 blob, or \
                          vec1_from_json('[...]')"
                     ))
                 },
@@ -165,9 +174,20 @@ fn vector_distance(ctx: &Context<'_>) -> FnResult<S> {
 /// `humemdb_query_vector(q, dimensions)`: the blob that a `vec1` table is asked about, from a blob
 /// or a JSON array, checked against the dimensions of the index (null: any).
 fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
+    // A NULL query ranks no row first, as `vector_distance` of it is NULL for every row, and the
+    // exact scan returns any `k` of them. The index is asked about the zero vector, which
+    // is as far from every row, so that the statement runs the same way and the outer ORDER BY
+    // sees NULL throughout. Without declared dimensions there is no zero vector to ask about.
     if matches!(ctx.get_raw(0), ValueRef::Null) {
+        if let ValueRef::Integer(d) = ctx.get_raw(1)
+            && let Ok(d) = usize::try_from(d)
+        {
+            return Ok(S::Blob(vec![0u8; d * 4]));
+        }
         return refuse(
-            "vector_distance: the query vector is NULL: bind a float32 blob or a JSON array".into(),
+            "vector_distance: the query vector is NULL and the index has no declared dimensions: \
+             bind a float32 blob or a JSON array"
+                .into(),
         );
     }
     let v = floats("vector_distance", ctx.get_raw(0))?;
@@ -191,6 +211,10 @@ pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     conn.create_scalar_function("vector_distance", 3, flags, |ctx| vector_distance(ctx))?;
     conn.create_scalar_function("humemdb_query_vector", 2, flags, |ctx| query_vector(ctx))
 }
+
+/// The most rows `vec1` is asked for (its K maximum), and the candidates asked for beyond the LIMIT.
+const MAX_K: i64 = 33_554_432;
+const SLACK: i64 = 64;
 
 // ---------------------------------------------------------------- tokens
 
@@ -260,8 +284,14 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
                 }
                 K::Param
             }
-            _ if c.is_ascii_alphabetic() || c == b'_' => {
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$')
+            // a byte of 0x80 or more belongs to a multi-byte character, which SQLite takes as part
+            // of a name: the token is whole characters, so slicing it cannot split one
+            _ if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 => {
+                while i < b.len()
+                    && (b[i].is_ascii_alphanumeric()
+                        || b[i] == b'_'
+                        || b[i] == b'$'
+                        || b[i] >= 0x80)
                 {
                     i += 1;
                 }
@@ -430,6 +460,35 @@ fn recognise(original: &str) -> Option<Shape> {
     if select.len() != 1 || from.len() != 1 || order.len() != 1 || limit.len() != 1 {
         return None;
     }
+    // an aggregate or a window function in the list reads every row, and the rewrite would hand
+    // it the candidates only: `count(*)` would count them
+    if from[0] > select[0] {
+        for i in select[0]..from[0] {
+            let word = |w: &str| is_word(&sql, &toks[i], w);
+            let call = toks.get(i + 1).is_some_and(|n| n.kind == K::Punct(b'('));
+            if word("over")
+                || (call
+                    && [
+                        "count",
+                        "sum",
+                        "avg",
+                        "total",
+                        "min",
+                        "max",
+                        "group_concat",
+                        "string_agg",
+                        "json_group_array",
+                        "json_group_object",
+                        "jsonb_group_array",
+                        "jsonb_group_object",
+                    ]
+                    .iter()
+                    .any(|w| word(w)))
+            {
+                return None;
+            }
+        }
+    }
     // a WHERE is answered by the exact scan of the rows that pass it
     if !wher.is_empty() {
         return None;
@@ -555,13 +614,18 @@ pub(crate) fn rewrite(
         .dimensions
         .map_or_else(|| "NULL".to_owned(), |d| d.to_string());
     let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
-    let want = if shape.limit_is_literal {
-        format!("max(1, {k})")
+    // how many rows the outer LIMIT wants: a negative bound is every row
+    let wanted = if shape.limit_is_literal {
+        format!("max(1, CAST({k} AS INTEGER))")
     } else {
         format!(
             "CASE WHEN CAST({k} AS INTEGER) < 0 THEN {every} ELSE max(1, CAST({k} AS INTEGER)) END"
         )
     };
+    // The index ranks in 32-bit floats and the outer ORDER BY in doubles, so two rows the index
+    // ties or swaps can be told apart only by the outer ranking: ask for more candidates than the
+    // LIMIT, and never more than `vec1` accepts. The outer LIMIT is not changed.
+    let want = format!("min({MAX_K}, 2 * {wanted} + {SLACK})");
     let ask = format!("{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || {want} || '}}')");
     let owner = quote_ident(shape.alias.as_deref().unwrap_or(&shape.table));
     let key = format!("{owner}.{}", quote_ident(&index.key_column));
@@ -716,7 +780,7 @@ fn parse_create_rest(
 
 /// The Cypher statement that makes the same index (`CREATE VECTOR INDEX ... FOR (n:label) ON
 /// n.column`), once the label and the dimensions are known.
-pub(crate) fn cypher_of(c: &CreateIndex, label: &str, dimensions: i64) -> String {
+pub(crate) fn cypher_of(c: &CreateIndex, label: &str, property: &str, dimensions: i64) -> String {
     let q = |s: &str| format!("`{}`", s.replace('`', "``"));
     format!(
         "CREATE VECTOR INDEX {} {}FOR (n:{}) ON n.{} OPTIONS {{indexConfig: {{`vector.dimensions`: \
@@ -724,7 +788,7 @@ pub(crate) fn cypher_of(c: &CreateIndex, label: &str, dimensions: i64) -> String
         q(&c.name),
         "IF NOT EXISTS ",
         q(label),
-        q(&c.column),
+        q(property),
         if c.cosine { "cosine" } else { "euclidean" }
     )
 }

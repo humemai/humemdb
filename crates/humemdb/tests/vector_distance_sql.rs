@@ -454,3 +454,194 @@ fn index_names_that_differ_only_in_case_are_refused() {
         assert_eq!(ids(&r), vec![Value::from(1i64), Value::from(2i64)]);
     }
 }
+
+// ---- review round 1 (PR #568) ------------------------------------------------------------
+
+fn small(db: &Database, table: &str, rows: &[(i64, &str)]) {
+    db.execute_batch(&format!(
+        "CREATE TABLE {table}(id INTEGER PRIMARY KEY, v BLOB)"
+    ))
+    .unwrap();
+    for (id, json) in rows {
+        db.execute(
+            &format!("INSERT INTO {table} VALUES (?1, vec1_from_json(?2))"),
+            &[Value::from(*id), Value::from(*json)],
+        )
+        .unwrap();
+    }
+}
+
+fn int(v: i64) -> Value {
+    Value::from(v)
+}
+
+#[test]
+fn a_vector_that_is_not_finite_as_a_float_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    let e = err(&db, "SELECT vector_distance('[1e100]', '[0]', 'l2')", &[]);
+    assert!(e.contains("finite"), "{e}");
+    let nan = Value::Blob(f32::NAN.to_ne_bytes().to_vec());
+    let e = err(&db, "SELECT vector_distance(?1, ?1, 'l2')", &[nan]);
+    assert!(e.contains("NaN or an infinite"), "{e}");
+}
+
+#[test]
+fn a_null_query_vector_is_null_on_the_indexed_path_too() {
+    let db = Database::open_in_memory().unwrap();
+    small(&db, "note", &[(1, "[1, 0]"), (2, "[0, 1]")]);
+    let sql = "SELECT id FROM note ORDER BY vector_distance(v, ?1, 'cosine') LIMIT 1";
+    let exact = rows(&db, sql, &[Value::Null]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(rows(&db, sql, &[Value::Null]), exact);
+    assert_eq!(exact.len(), 1);
+}
+
+#[test]
+fn names_of_other_scripts_are_whole_tokens() {
+    let db = Database::open_in_memory().unwrap();
+    small(&db, "表", &[(1, "[1, 0]"), (2, "[0, 1]")]);
+    let sql = "SELECT id FROM 表 ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1";
+    assert_eq!(rows(&db, sql, &[]), vec![vec![int(1)]]);
+    db.execute("CREATE VECTOR INDEX 名 ON 表(v) WITH (dimensions = 2)", &[])
+        .unwrap();
+    assert_eq!(rows(&db, sql, &[]), vec![vec![int(1)]]);
+}
+
+#[test]
+fn an_aggregate_or_a_window_over_the_table_stays_on_the_exact_path() {
+    let db = Database::open_in_memory().unwrap();
+    small(&db, "note", &[(1, "[1, 0]"), (2, "[0, 1]"), (3, "[1, 1]")]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    let order = "ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1";
+    let r = rows(&db, &format!("SELECT count(*) FROM note {order}"), &[]);
+    assert_eq!(r, vec![vec![int(3)]]);
+    let r = rows(
+        &db,
+        &format!("SELECT id, count(*) OVER () FROM note {order}"),
+        &[],
+    );
+    assert_eq!(r, vec![vec![int(1), int(3)]]);
+}
+
+#[test]
+fn a_limit_above_the_index_maximum_returns_the_rows_there_are() {
+    let db = Database::open_in_memory().unwrap();
+    small(&db, "note", &[(1, "[1, 0]"), (2, "[0, 1]")]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    let order = "ORDER BY vector_distance(v, '[1, 0]', 'cosine')";
+    let r = rows(
+        &db,
+        &format!("SELECT id FROM note {order} LIMIT 33554433"),
+        &[],
+    );
+    assert_eq!(r.len(), 2);
+    let r = rows(
+        &db,
+        &format!("SELECT id FROM note {order} LIMIT ?1"),
+        &[int(i64::MAX)],
+    );
+    assert_eq!(r.len(), 2);
+}
+
+#[test]
+fn a_row_the_index_ties_with_another_is_ranked_by_the_exact_distance() {
+    let db = Database::open_in_memory().unwrap();
+    small(&db, "note", &[(1, "[1, 0.0001]"), (2, "[1, 0]")]);
+    let sql = "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1";
+    assert_eq!(rows(&db, sql, &[]), vec![vec![int(2)]]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(rows(&db, sql, &[]), vec![vec![int(2)]]);
+}
+
+#[test]
+fn a_temp_table_of_the_name_is_searched_not_the_index_of_main() {
+    let db = Database::open_in_memory().unwrap();
+    small(&db, "note", &[(1, "[1, 0]"), (2, "[0, 1]")]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE note(id INTEGER PRIMARY KEY, v BLOB);
+         INSERT INTO temp.note VALUES (10, vec1_from_json('[1, 0]')), (11, vec1_from_json('[0, 1]'));",
+    )
+    .unwrap();
+    let r = rows(
+        &db,
+        "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1",
+        &[],
+    );
+    assert_eq!(r, vec![vec![int(10)]]);
+}
+
+#[test]
+fn an_index_on_a_name_that_is_a_label_and_not_a_table_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE src(id INT64 PRIMARY KEY, v BLOB);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (src KEY (id) LABEL alias PROPERTIES (id, v));",
+    )
+    .unwrap();
+    let e = db
+        .execute(
+            "CREATE VECTOR INDEX i ON alias(v) WITH (dimensions = 2)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no table named alias"), "{e}");
+}
+
+#[test]
+fn the_sql_column_is_resolved_to_the_property_that_maps_it() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE doc(id INT64 PRIMARY KEY, v BLOB, w BLOB);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (doc KEY (id) LABEL Doc PROPERTIES (id, w AS v, v AS other));",
+    )
+    .unwrap();
+    db.execute("CREATE VECTOR INDEX i ON doc(v) WITH (dimensions = 2)", &[])
+        .unwrap();
+    let triggers = rows(
+        &db,
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vec_%'",
+        &[],
+    );
+    let text = format!("{triggers:?}");
+    assert!(text.contains("new.\\\"v\\\""), "{text}");
+    assert!(!text.contains("new.\\\"w\\\""), "{text}");
+}
+
+#[test]
+fn a_search_text_before_the_first_cypher_still_queues_the_traversal_notice() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, city_id INTEGER REFERENCES city(id));
+         INSERT INTO city VALUES (1, 'Delft');
+         INSERT INTO person VALUES (1, 'Ada', 1);",
+    )
+    .unwrap();
+    rows(&db, "SELECT 'vector_distance'", &[]);
+    let first = db
+        .cypher("MATCH (p:person) RETURN p.name AS n", &[])
+        .unwrap();
+    assert_eq!(first.notices.len(), 1, "{:?}", first.notices);
+}

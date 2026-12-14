@@ -30,11 +30,6 @@ DRY="${G_DRYRUN:-0}"
 O="$HERE/$OUT"
 [ "$DRY" != 1 ] || O="${G_OUT_ROOT:?a dry run needs G_OUT_ROOT}/$OUT"
 mkdir -p "$O"
-# A fresh output folder per invocation: a retry would append to results.jsonl and the report pools by the label prefix.
-if [ -s "$O/results.jsonl" ] || [ -e "$O/env.txt" ]; then
-    echo "refused: $O already holds a run (results.jsonl or env.txt); move it away or use a fresh kit folder" >&2
-    exit 2
-fi
 (cd "$HERE" && sha256sum --quiet -c SHA256SUMS) || { echo "the kit differs from SHA256SUMS" >&2; exit 2; }
 bin="$G_TARGET/release/graph-scale"
 [ -x "$bin" ] || { echo "no prebuilt $bin" >&2; exit 2; }
@@ -54,6 +49,11 @@ if ! flock -n 8; then
     exit 2
 fi
 printf '%s %s\n' "$kit" "$$" >"$lockf"
+# A fresh output folder per invocation, checked under the lock so two launches cannot both pass it: a retry would append to results.jsonl and the report pools by the label prefix.
+if [ -s "$O/results.jsonl" ] || [ -e "$O/env.txt" ]; then
+    echo "refused: $O already holds a run (results.jsonl or env.txt); move it away or use a fresh kit folder" >&2
+    exit 2
+fi
 
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
 allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"

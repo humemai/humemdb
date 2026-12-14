@@ -204,9 +204,12 @@ def main(argv):
         }
         start, end = counters["start"], counters["end"]
         grew = [cpu for cpu in start if cpu in end and start[cpu] != end[cpu]]
-        if not start or set(start) != set(end):
-            # a run needs both readings of every cpu; without them nothing was compared
-            out.append(f"V2 throttle counters: not checked (start read {len(start)} cpus, end read {len(end)})")
+        unknown = [cpu for snap in (start, end) for cpu, v in snap.items() if "unknown" in v.split()]
+        if not start or set(start) != set(end) or unknown:
+            # a run needs both readings of every cpu, and a counter that could not be read compares nothing
+            out.append(
+                f"V2 throttle counters: not checked (start read {len(start)} cpus, end read {len(end)}, unreadable counters on {sorted(set(unknown))})"
+            )
         else:
             out.append(
                 f"V2 throttle counters: {'grew on ' + str(grew) if grew else 'did not grow'} ({len(start)} cpus read)"

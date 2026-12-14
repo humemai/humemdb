@@ -3,8 +3,9 @@
 # build cores (0-3 under a 6 GB cap, nice 10, the release of rust-toolchain.toml) and write config.env (the run reads it; never
 # edit it by hand) and build-info.txt. Fixtures are built by make_fixtures.sh with that binary.
 # Usage: bash pin.sh <40-hex commit>
+# (kit.env: copy kit.env.example and edit it first; provenance.txt is written by hand.)
 # Then: bash make_fixtures.sh (writes fixtures.sha256), and refresh SHA256SUMS:
-#   sha256sum run_ab.sh config.env lanes_idle.py pin.sh make_fixtures.sh fixtures.sha256 build-info.txt provenance.txt >SHA256SUMS
+#   sha256sum run_ab.sh config.env kit.env lanes_idle.py pin.sh make_fixtures.sh fixtures.sha256 build-info.txt provenance.txt >SHA256SUMS
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 commit="${1:?usage: pin.sh <40-hex commit>}"
@@ -33,8 +34,8 @@ sum="$(sha256sum "$bin" | cut -d' ' -f1)"
 } >"$HERE/build-info.txt"
 {
     printf '# the pinned humemdb checkout and its binary (written by pin.sh, not by hand)\n'
-    printf 'G_COMMIT=%s\nG_TREE=%s\nG_TARGET=%s\nG_BIN_SHA256=%s\n' "$commit" "$tree" "$target" "$sum"
-    printf 'G_DATA=%s\nG_WORK=%s\n' "$base/fixtures" "$base/work-$kit"
+    printf 'G_COMMIT=%q\nG_TREE=%q\nG_TARGET=%q\nG_BIN_SHA256=%q\n' "$commit" "$tree" "$target" "$sum"
+    printf 'G_DATA=%q\nG_WORK=%q\n' "$base/fixtures" "$base/work-$kit"
 } >"$HERE/config.env.new"
 mv "$HERE/config.env.new" "$HERE/config.env"
 echo "pinned $commit; binary sha256 $sum"

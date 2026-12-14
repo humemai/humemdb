@@ -2000,7 +2000,14 @@ impl Connection {
                 "SELECT coalesce(sum(length(val)), 0) FROM main.\"{}\"",
                 t.replace('"', "\"\"")
             );
-            bytes += self.conn.query_row(&q, [], |r| r.get::<_, i64>(0))?;
+            match self.conn.query_row(&q, [], |r| r.get::<_, i64>(0)) {
+                Ok(n) => bytes += n,
+                // another connection committed a drop of that index after the names were read:
+                // it has no vectors to hold, and a search of another index must not fail on it
+                Err(rusqlite::Error::SqliteFailure(_, Some(m)))
+                    if m.starts_with("no such table") => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         // the pages hold the lists with a little over them
         let want = ((bytes + bytes / 16) / 1024 + 1).min(VECTOR_CACHE_MAX_KIB);

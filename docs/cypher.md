@@ -789,7 +789,7 @@ error
 
 | Statement | What it does |
 |---|---|
-| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, the same `vec1` table with the same triggers, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `DROP INDEX name` removes it, as in Cypher |
+| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, the same `vec1` table with the same triggers, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
 | `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'` (the number of `vec1_cos_distance`), and the Euclidean distance for `'l2'` (the square root of `vec1_l2_distance`). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
 | `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: the `k` nearest rows are asked of the index and ranked with the same function. Otherwise it is an exact scan of the table, with the same rows and the same distances |
 
@@ -831,7 +831,10 @@ except humemdb.Error as e:
 ```
 
 ```text
-OUTPUT
+(2, 0.0061)
+(3, 0.2191)
+[(3,)]
+SQLite: vector_distance: the vectors differ in length (3 and 2 floats): the query vector must have the dimensions of the column
 ```
 
 What the index changes and what it does not:
@@ -850,6 +853,6 @@ What is refused, with the fix in the error:
 | a metric other than `'cosine'` and `'l2'` | use `'cosine'` or `'l2'` |
 | a number, or a blob that is not a multiple of 4 bytes | bind the query vector as a blob or as `'[...]'` text |
 | `CREATE VECTOR INDEX` of an empty column | add `WITH (dimensions = N)` |
-| `CREATE VECTOR INDEX` of a name that exists | write `IF NOT EXISTS`, or `DROP INDEX name` first |
+| `CREATE VECTOR INDEX` of a name that exists | write `IF NOT EXISTS`, or drop the index first |
 
 pgvector's `<=>` is not accepted: SQLite cannot parse it, and HumemDB has no SQL parser yet ([#566](https://github.com/humemai/humemdb/issues/566)). `vec1`'s own table-valued search stays usable as [the Cypher index above](#keyword-and-vector-search) creates it, but this is the form to write.

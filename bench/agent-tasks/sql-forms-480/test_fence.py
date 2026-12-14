@@ -44,7 +44,8 @@ def test_b_refuses_detach_and_pragma_writes(stmt):
 
 
 def test_b_still_runs_the_reference_and_a_pragma_read():
-    db = score.sqlite_b()
+    db = score.humemdb_c()
+    score.b_fence("PRAGMA table_info(memory)")
     assert db.execute("PRAGMA table_info(memory)").fetchall()
     ref = kit.reference_statement("B", SEARCH)
     assert score.score_one(row("B", SEARCH, ref), None)["verdict"] == "right"

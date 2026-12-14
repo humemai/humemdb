@@ -3,23 +3,24 @@
     uv run --no-project --python 3.12 --with ../../../dist/humemdb-X.whl --with "psycopg[binary]==3.3.3" \
         python score.py --statements statements.jsonl --out scores.jsonl [--reference]
 
-Form A runs on PostgreSQL 18 with pgvector 1.0.0 (a pinned container). Form B runs on SQLite with a stand-in
-`vector_distance` (exact scan, which the issue says is the result without an index); its CREATE VECTOR INDEX
-is judged by shape only, since nothing runs it. Form C runs on the HumemDB wheel as it is, with the index name
+Form A runs on PostgreSQL 18 with pgvector 1.0.0 (a pinned container). Form B runs on the HumemDB wheel that
+builds it (`vector_distance` and `CREATE VECTOR INDEX`, #480): a search runs on a table with the cosine index, and
+an index statement is right when the index it makes answers a probe search of its metric with the nearest rows (the
+counted run of 2026-12-15 was scored by a SQLite stand-in and by the shape of the index statement). Form C runs on the HumemDB wheel as it is, with the index name
 of the issue (`memory_embedding(...)`) rewritten to the table that the wheel creates for it
 (`humemdb_vec_memory_embedding(...)`). Verdicts: right, wrong (ran, wrong rows or no usable index), error
 (a statement failed: the message is kept), invalid_reply (no JSON object with statements).
 
 The statements are written by a model, so the scorer fences them (#570): form A runs as a non-superuser role that
 owns the fixture table and nothing else, refuses transaction control, and the fixture (row count and checksum) is
-checked before each answer; form B runs under a SQLite authorizer that refuses ATTACH, DETACH and PRAGMA writes.
+checked before each answer; form B refuses ATTACH, DETACH and PRAGMA writes before it runs a statement (the wheel has no
+authorizer hook, so the text is read with strings and comments removed).
 """
 
 import argparse
 import contextlib
 import json
 import re
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -164,21 +165,7 @@ def pg_bind(text, params):
     )
 
 
-# ---------------------------------------------------------------- sqlite stand-in for form B
-def to_floats(x):
-    if isinstance(x, (bytes, bytearray)):
-        return list(struct.unpack(f"{len(x) // 4}f", x))
-    return [float(t) for t in json.loads(x)]
-
-
-def vector_distance(a, b, metric):
-    if a is None or b is None:
-        return None
-    if metric not in ("cosine", "l2"):
-        raise ValueError(f"unknown metric {metric!r}: use 'cosine' or 'l2'")
-    return kit.distance(to_floats(a), to_floats(b), metric)
-
-
+# ---------------------------------------------------------------- humemdb for forms B and C
 def pack(v):
     return struct.pack(f"{len(v)}f", *v)
 
@@ -193,33 +180,19 @@ B_PRAGMA_READS = {
     "index_xinfo",
     "foreign_key_list",
 }
+_B_NOISE = re.compile(r"--[^\n\r]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|\[[^\]]*\]", re.S)
 
 
-def b_authorizer(action, arg1, arg2, dbname, source):
-    """Form B reaches no file: ATTACH, DETACH and a PRAGMA that sets a value are refused."""
-    if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
-        return sqlite3.SQLITE_DENY
-    if action == sqlite3.SQLITE_PRAGMA and arg2 is not None and arg1.lower() not in B_PRAGMA_READS:
-        return sqlite3.SQLITE_DENY
-    return sqlite3.SQLITE_OK
+def b_fence(text):
+    """Form B reaches no file: ATTACH, DETACH and a PRAGMA that sets a value are refused before the statement runs."""
+    bare = _B_NOISE.sub(" ", text)
+    if re.search(r"\b(attach|detach)\b", bare, re.I):
+        raise ValueError("ATTACH and DETACH are refused by the scorer")
+    for m in re.finditer(r"\bpragma\s+(?:\w+\s*\.\s*)?(\w+)\s*([=(]?)", bare, re.I):
+        if m.group(2) and m.group(1).lower() not in B_PRAGMA_READS:
+            raise ValueError("a PRAGMA that sets a value is refused by the scorer")
 
 
-def sqlite_b():
-    db = sqlite3.connect(":memory:")
-    db.create_function("vector_distance", 3, vector_distance, deterministic=True)
-    db.create_function("vec1_from_json", 1, lambda s: pack(to_floats(s)), deterministic=True)
-    db.execute(
-        "CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, kind TEXT, created TEXT, text TEXT, embedding BLOB)"
-    )
-    db.executemany(
-        "INSERT INTO memory VALUES (?,?,?,?,?,?)",
-        [(r["id"], r["owner"], r["kind"], r["created"], r["text"], pack(r["embedding"])) for r in kit.ROWS],
-    )
-    db.set_authorizer(b_authorizer)  # after the fixture is built, before any answer runs
-    return db
-
-
-# ---------------------------------------------------------------- humemdb for form C
 def humemdb_c(index=True):
     import humemdb
 
@@ -279,18 +252,15 @@ def score_search(form, task, stmts, pg):
             for s in stmts:
                 pg.run(cur, pg_bind(s["text"], params))
                 rows = cur.fetchall() if cur.description else rows
-    elif form == "B":
-        db = sqlite_b()
-        for s in stmts:
-            # the index of the task exists: an idempotent CREATE VECTOR INDEX of it is a no-op, as in the other forms
-            m = B_INDEX.match(s["text"])
-            if m and m.group("ine") and m.group("name") == "memory_embedding" and m.group("metric").lower() == "cosine":
-                continue
-            cur = db.execute(s["text"], params)
-            rows = cur.fetchall() if cur.description else rows
     else:
         c = humemdb_c()
         for s in stmts:
+            if form == "B":
+                b_fence(s["text"])
+                text, values = qmark(s["text"], params)
+                cur = c.execute(text, values)
+                rows = cur.fetchall() if cur.description else rows
+                continue
             if s.get("language") == "cypher":
                 if C_INDEX.match(s["text"]):  # the index of the task exists: run it, a malformed one raises
                     c.cypher(s["text"])
@@ -310,25 +280,8 @@ C_INDEX = re.compile(
     re.I | re.S,
 )
 
-B_INDEX = re.compile(
-    r"^\s*CREATE\s+VECTOR\s+INDEX\s+(?P<ine>IF\s+NOT\s+EXISTS\s+)?(?P<name>\w+)\s+ON\s+memory\s*\(\s*embedding\s*\)\s*"
-    r"WITH\s*\(\s*metric\s*=\s*'(?P<metric>[a-z0-9]+)'\s*\)\s*;?\s*$",
-    re.I | re.S,
-)
-
 
 def score_index(form, task, stmts, pg):
-    if form == "B":
-        if len(stmts) != 1:
-            return "wrong", f"{len(stmts)} statements, one CREATE VECTOR INDEX expected"
-        m = B_INDEX.match(stmts[0]["text"])
-        if not m:
-            return "wrong", "not the shape CREATE VECTOR INDEX name ON memory(embedding) WITH (metric = '...')"
-        if m.group("name") != task["name"] or m.group("metric").lower() != task["metric"]:
-            return "wrong", f"name {m.group('name')!r} or metric {m.group('metric')!r} differs from the task"
-        if task["twice"] and not m.group("ine"):
-            return "wrong", "no IF NOT EXISTS, so the second run fails"
-        return "right", "shape only"
     runs = 2 if task["twice"] else 1
     if form == "A":
         op, ops = ("<=>", "vector_cosine_ops") if task["metric"] == "cosine" else ("<->", "vector_l2_ops")
@@ -359,6 +312,8 @@ def score_index(form, task, stmts, pg):
             if s.get("language") == "cypher":
                 c.cypher(s["text"])
             else:
+                if form == "B":
+                    b_fence(s["text"])
                 c.execute(s["text"])
     last = None
     for table in (f"humemdb_vec_{task['name']}", task["name"]):

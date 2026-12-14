@@ -539,13 +539,14 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 ### Upgrading from 0.2.0: vectors are stored as float32 blobs
 
-Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats in `vec1`'s format ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a Cypher write to that vector and on `CREATE VECTOR INDEX` ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. SQL through `execute()` is not checked: a blob written with SQL to that column drops the row from the old index, so migrate before any SQL write too. To migrate, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
+Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats in `vec1`'s format ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a Cypher write to that vector and on `CREATE VECTOR INDEX` ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. SQL through `execute()` is not checked: a blob written with SQL to that column drops the row from the old index, so migrate before any SQL write too. To migrate, check the column, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
 
-1. `DROP INDEX note_embedding` (Cypher, `cypher()`)
-2. `UPDATE note SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text'` (SQL, `execute()`)
-3. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
+1. `SELECT id, embedding FROM note WHERE typeof(embedding) = 'text' AND NOT (json_valid(embedding) AND json_type(embedding) = 'array')` (SQL, `execute()`): text that is not a JSON array, which the old index skipped. Correct each row or set it to `NULL` before you go on, because the new index refuses text.
+2. `DROP INDEX note_embedding` (Cypher, `cypher()`)
+3. `UPDATE note SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text' AND json_valid(embedding) AND json_type(embedding) = 'array'` (SQL, `execute()`)
+4. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
 
-The three steps were run on a file made by `0.2.0` with the code of this release.
+The check and the conversion were run on the code of this release with a column that held a JSON array, the text `unknown`, and `NULL`: the check returned the `unknown` row, and the conversion turned only the array into a blob. The drop and the index steps were run on a file made by `0.2.0`.
 
 ### A filter inside a vector search
 

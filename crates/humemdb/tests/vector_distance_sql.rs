@@ -712,3 +712,39 @@ fn a_label_shared_with_another_table_does_not_stop_the_index_statement() {
     db.execute("CREATE VECTOR INDEX i ON a(v) WITH (dimensions = 2)", &[])
         .unwrap();
 }
+
+#[test]
+fn the_index_statement_resolves_its_label_against_the_mapping_in_force() {
+    // two handles of one file stand for two processes: the second changes the mapping after the
+    // first has read it, and the statement of the first is converted against the new one (#583)
+    let dir = std::env::temp_dir().join(format!("humemdb-vsql-map-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.db");
+    let (one, two) = {
+        let one = Database::open(&path).unwrap();
+        one.execute_batch(
+            "CREATE NODE TABLE a(id INT64 PRIMARY KEY, v BLOB);
+             CREATE NODE TABLE b(id INT64 PRIMARY KEY, v BLOB);
+             CREATE PROPERTY GRAPH g VERTEX TABLES (a KEY (id) LABEL Only, b KEY (id) LABEL Other);",
+        )
+        .unwrap();
+        (one, Database::open(&path).unwrap())
+    };
+    one.execute("CREATE VECTOR INDEX i ON a(v) WITH (dimensions = 2)", &[])
+        .unwrap();
+    // the label Only now names b: the index of a must not be built on it
+    two.execute_batch(
+        "CREATE OR REPLACE PROPERTY GRAPH g VERTEX TABLES (a KEY (id) LABEL Other, b KEY (id) LABEL Only)",
+    )
+    .unwrap();
+    one.execute("CREATE VECTOR INDEX j ON a(v) WITH (dimensions = 2)", &[])
+        .unwrap();
+    let on_a = rows(
+        &one,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vec_j%' AND tbl_name = 'a'",
+        &[],
+    );
+    assert_eq!(on_a[0][0], Value::from(3), "{on_a:?}");
+    drop((one, two));
+    let _ = std::fs::remove_dir_all(&dir);
+}

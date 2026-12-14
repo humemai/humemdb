@@ -2300,6 +2300,31 @@ impl Connection {
         out
     }
 
+    /// Run the schema statement `sql` (see [`Connection::is_graph_schema`]). The SQL `CREATE
+    /// VECTOR INDEX` is converted to Cypher against the mapping, which names the table by a label:
+    /// the conversion and the run are one write transaction, so that the mapping cannot change
+    /// between them (another process could commit a change) and the label still names the table
+    /// of the SQL statement (#583). Inside a caller's transaction the caller's snapshot is that.
+    fn schema_statement(&self, sh: &Shared, sql: &str) -> Result<Ran> {
+        let own = vector_sql::is_create_index(sql) && self.conn.is_autocommit();
+        if own {
+            self.conn
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| self.sql_error(e))?;
+        }
+        let out = self
+            .schema_text(sh, sql)
+            .and_then(|text| self.internally(|| self.cypher(sh, &text, &[], false, None)));
+        if own && !self.conn.is_autocommit() {
+            let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
+            let out = out?;
+            ended?;
+            return Ok(out);
+        }
+        out
+    }
+
     /// [`Connection::execute`], or the property graph statement that `sql` is.
     fn execute_with(&self, sh: &Shared, sql: &str, params: &[Value]) -> Result<usize> {
         if sql_kind(sql) == Kind::Other && graph_ddl::is_graph_statement(sql) {
@@ -2307,8 +2332,7 @@ impl Connection {
             return Ok(0);
         }
         if self.is_graph_schema(sql) {
-            let text = self.schema_text(sh, sql)?;
-            self.internally(|| self.cypher(sh, &text, &[], false, None))?;
+            self.schema_statement(sh, sql)?;
             return Ok(0);
         }
         self.execute(sql, params)
@@ -2322,10 +2346,7 @@ impl Connection {
             return Ok(Rows::with_columns(Arc::from(Vec::new())));
         }
         if kind == Kind::Other && self.is_graph_schema(sql) {
-            let text = self.schema_text(sh, sql)?;
-            return self
-                .internally(|| self.cypher(sh, &text, &[], false, None))?
-                .rows();
+            return self.schema_statement(sh, sql)?.rows();
         }
         if kind == Kind::Read
             && vector_sql::mentions(sql)

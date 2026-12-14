@@ -189,13 +189,13 @@ pub trait Frontend {
     }
 }
 
-/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.5.0.
+/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.6.0.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decypher;
 
 impl Frontend for Decypher {
     fn name(&self) -> &'static str {
-        "decypher 0.5.0"
+        "decypher 0.6.0"
     }
 
     fn parse(&self, text: &str, limits: &Limits) -> Result<ast::Query, Error> {
@@ -789,7 +789,7 @@ mod tests {
         ));
     }
 
-    /// decypher 0.5.0 parses Cypher 25, which 0.4.1 answered with a syntax error at the first
+    /// decypher 0.5.0 and later parse Cypher 25, which 0.4.1 answered with a syntax error at the first
     /// word it did not know. Each construct that is not built is now a syntax error that says
     /// what it is and what to write instead, and none is read as something else.
     #[test]
@@ -815,6 +815,14 @@ mod tests {
             (
                 "MATCH DIFFERENT RELATIONSHIPS (a)-->(b) RETURN a",
                 "match modes",
+            ),
+            (
+                "@Description(\"x\") MATCH (n) RETURN n",
+                "a query annotation",
+            ),
+            (
+                "RETURN 1 IS BEFORE 2 AS x",
+                "IS BEFORE, IS AFTER and IS SAME are Cypher 25",
             ),
         ] {
             match parse(q) {

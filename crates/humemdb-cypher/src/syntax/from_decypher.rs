@@ -506,6 +506,7 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
                 let mut written = false;
                 for c in &part.clauses {
                     match c {
+                        dq::QueryClause::Annotation(a) => return Err(annotation(a)),
                         dq::QueryClause::Reading(r) => out.push(reading(r)?),
                         dq::QueryClause::Updating(u) if !written => {
                             written = true;
@@ -558,6 +559,7 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
     let mut first_write: Option<usize> = None;
     for c in &p.clauses {
         match c {
+            dq::QueryClause::Annotation(a) => return Err(annotation(a)),
             dq::QueryClause::Reading(r) => {
                 let clause = reading(r)?;
                 // Cypher 25 lets a read follow a write; the older grammar filed it with the
@@ -891,8 +893,20 @@ fn has_chain(e: &dp::PatternElement) -> bool {
     }
 }
 
+fn annotation(a: &dc::Annotation) -> Refusal {
+    Refusal::NotOpenCypher(
+        "a query annotation (@Name(...)) is Cypher 25, not openCypher; leave it out",
+        sp(a.span),
+    )
+}
+
 fn reading(r: &dq::ReadingClause) -> R<Clause> {
     match r {
+        dq::ReadingClause::Show(_) => Err(Refusal::Feature(
+            "schema.show",
+            Span::default(),
+            Some("read the SQLite catalog (sqlite_schema) instead"),
+        )),
         dq::ReadingClause::Match(m) => {
             if m.mode.is_some() {
                 return Err(Refusal::NotOpenCypher(
@@ -1281,6 +1295,12 @@ fn expr(e: &de::Expression) -> R<Expr> {
         | E::InterpolatedString(_) => {
             return Err(Refusal::NotOpenCypher(
                 "NORMALIZE, map comprehensions, and interpolated strings are Cypher 25, not openCypher",
+                span,
+            ));
+        }
+        E::Chronological { .. } => {
+            return Err(Refusal::NotOpenCypher(
+                "IS BEFORE, IS AFTER and IS SAME are Cypher 25, not openCypher; compare the values with < and >",
                 span,
             ));
         }

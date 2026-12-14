@@ -97,3 +97,30 @@ def test_a_pragma_that_breaks_the_one_writer_is_refused(path):
     conn.execute("PRAGMA foreign_keys = OFF")
     assert conn.execute("SELECT foreign_keys FROM pragma_foreign_keys").fetchone() == (0,)
     conn.close()
+
+
+@pytest.mark.parametrize("value", [["a", "b"], ("a", "b"), {"k": "v"}])
+def test_a_list_or_map_for_a_placeholder_is_refused_with_the_fix(mem, value):
+    """#544: a list was bound as JSON text, so `IN (?)` matched nothing and raised nothing."""
+    mem.execute("CREATE TABLE t(key TEXT)")
+    mem.execute("INSERT INTO t VALUES ('a'), ('b')")
+    for sql in ("SELECT key FROM t WHERE key IN (?)", "SELECT ?"):
+        with pytest.raises(humemdb.ProgrammingError, match=r"IN \(\?, \?, \?\).*json_each"):
+            mem.execute(sql, (value,)).fetchall()
+    with pytest.raises(humemdb.ProgrammingError, match="json_each"):
+        mem.execute("INSERT INTO t VALUES (?)", (value,))
+
+
+def test_one_placeholder_per_item_and_json_each_answer_an_in_list(mem):
+    import json
+
+    mem.execute("CREATE TABLE t(key TEXT)")
+    mem.execute("INSERT INTO t VALUES ('a'), ('b'), ('c')")
+    keys = ["a", "b"]
+    marks = ", ".join("?" * len(keys))
+    sql = f"SELECT key FROM t WHERE key IN ({marks}) ORDER BY key"
+    assert mem.execute(sql, keys).fetchall() == [("a",), ("b",)]
+    got = mem.execute(
+        "SELECT key FROM t WHERE key IN (SELECT value FROM json_each(?)) ORDER BY key", (json.dumps(keys),)
+    ).fetchall()
+    assert got == [("a",), ("b",)]

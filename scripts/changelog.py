@@ -1,6 +1,6 @@
 """Write CHANGELOG.md from the merged pull requests of `git log` (first parent of a ref).
 
-    python3 scripts/changelog.py --since 2026-12-02 --until origin/main --version 0.3.0 > CHANGELOG.md
+    uv run --no-project python scripts/changelog.py --since 2026-12-03T20:37:21+09:00 --until 458090f --version 0.3.0 > CHANGELOG.md
 
 Each pull request is a line of its subject, with its number linked, put in one group by the
 first rule that matches its subject (RULES below). Nothing is typed by hand: a subject that

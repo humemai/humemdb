@@ -60,6 +60,7 @@ mod failpoints;
 mod rows;
 mod statements;
 mod value;
+mod vector_sql;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -558,7 +559,10 @@ impl Database {
     /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         let kind = sql_kind(sql);
+        // a statement that may be a vector search is answered from an index by the writer, which
+        // reads what the index is
         if kind == Kind::Read
+            && !vector_sql::mentions(sql)
             && !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
@@ -778,6 +782,30 @@ impl Transaction<'_> {
         })
     }
 
+    /// Run one SQL statement once for each of `batch` (the parameters of one row each), and give
+    /// the rows changed, summed, and the last rowid inserted, as `executemany` reports them. Rows
+    /// the statement returns are not kept. It is [`Transaction::query`] for each item in turn,
+    /// stopping at the first error, except that an `INSERT`, `UPDATE`, `DELETE`, or `REPLACE`
+    /// that returns no columns is looked up and checked once for the whole batch (#579).
+    pub fn query_many(
+        &self,
+        sql: &str,
+        batch: &[Vec<Value>],
+    ) -> Result<(Option<u64>, Option<i64>)> {
+        if sql_kind(sql) != Kind::Change || batch.is_empty() {
+            let (mut changes, mut last) = (None, None);
+            for params in batch {
+                let rows = self.query(sql, params)?;
+                if let Some(n) = rows.changes {
+                    changes = Some(changes.unwrap_or(0) + n);
+                }
+                last = rows.last_insert_rowid.or(last);
+            }
+            return Ok((changes, last));
+        }
+        self.sql(sql, || self.conn.change_many(sql, batch))
+    }
+
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         self.sql(sql, || self.conn.declared_types(sql))
@@ -918,6 +946,15 @@ impl OwnedTransaction {
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         self.held().query(sql, params)
+    }
+
+    /// Run one statement for each of `batch`, as [`Transaction::query_many`].
+    pub fn query_many(
+        &self,
+        sql: &str,
+        batch: &[Vec<Value>],
+    ) -> Result<(Option<u64>, Option<i64>)> {
+        self.held().query_many(sql, batch)
     }
 
     /// The declared types of a statement's columns, as [`Database::declared_types`].
@@ -1431,6 +1468,7 @@ fn open_sqlite(
     }
     register_vec1(&conn)?;
     register_functions(&conn)?;
+    vector_sql::register(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
     // SQLite fires the delete triggers of a row that `INSERT OR REPLACE` removes only with this
@@ -1742,7 +1780,7 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
-     WHERE name <> 'humemdb_held') \
+     WHERE name NOT IN ('humemdb_held', 'humemdb_gone')) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// The authorizer of a connection, called while SQLite prepares a statement: it notes what
@@ -1942,11 +1980,199 @@ impl Connection {
     /// TABLE` of a table that they declared.
     fn is_graph_schema(&self, sql: &str) -> bool {
         use humemdb_cypher::graph_schema::Route;
+        if vector_sql::is_create_index(sql) {
+            return true;
+        }
         match humemdb_cypher::graph_schema::route(sql) {
             Some(Route::Create) => true,
             Some(Route::OnTable(table)) => catalog::read_declared(&self.conn)
                 .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table))),
             _ => false,
+        }
+    }
+
+    /// The mapping now in force: the held one when nothing is open in a transaction.
+    fn current_mapping(&self, sh: &Shared) -> Result<Arc<Mapping>> {
+        if !self.conn.is_autocommit() {
+            return Ok(Arc::new(catalog::mapping(
+                &self.conn,
+                sh.declared.as_ref(),
+            )?));
+        }
+        let version = self.mapping_version()?;
+        let held = lock(&sh.mapping)
+            .as_ref()
+            .filter(|(v, _)| *v == version)
+            .map(|(_, m)| m.clone());
+        if let Some(m) = held {
+            return Ok(m);
+        }
+        let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+        // the notice state is updated before the mapping is published, as `compile` does: the next
+        // compile finds this mapping held and would never queue the traversal-index notice
+        self.note_traversal(sh, &m);
+        *lock(&sh.mapping) = Some((version, m.clone()));
+        Ok(m)
+    }
+
+    /// The text of a schema statement to run: the Cypher statement that the SQL
+    /// `CREATE VECTOR INDEX name ON table(column)` stands for (#480), or the statement itself.
+    fn schema_text(&self, sh: &Shared, sql: &str) -> Result<String> {
+        let Some(parsed) = vector_sql::parse_create_index(sql) else {
+            return Ok(sql.to_owned());
+        };
+        let c = parsed.map_err(Error::Misuse)?;
+        let mapping = self.current_mapping(sh)?;
+        // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
+        // name is taken
+        if !c.if_not_exists && mapping.search_index(&c.name).is_some() {
+            return Err(Error::Misuse(format!(
+                "CREATE VECTOR INDEX: an index named {0} already exists: write CREATE VECTOR \
+                 INDEX IF NOT EXISTS {0} ..., or run DROP INDEX {0} first",
+                c.name
+            )));
+        }
+        // the SQL table and column name what the statement indexes: the table must be one the
+        // mapping has (a label of another table is not a table), and the column is resolved to
+        // the property that maps it, which is what Cypher names
+        let node = mapping
+            .nodes
+            .iter()
+            .find(|n| n.table.eq_ignore_ascii_case(&c.table))
+            .ok_or_else(|| {
+                Error::Misuse(format!(
+                    "CREATE VECTOR INDEX {}: there is no table named {}: name a table of this \
+                     database",
+                    c.name, c.table
+                ))
+            })?;
+        let property = node
+            .properties
+            .iter()
+            .find(|p| p.column.eq_ignore_ascii_case(&c.column))
+            .ok_or_else(|| {
+                Error::Misuse(format!(
+                    "CREATE VECTOR INDEX {}: the table {} has no column named {}: name a column \
+                     of the table",
+                    c.name, c.table, c.column
+                ))
+            })?;
+        let label = node
+            .labels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| node.table.clone());
+        let (table, column) = (node.table.clone(), property.column.clone());
+        let dimensions = match c.dimensions {
+            Some(d) => d,
+            None => {
+                let (t, col) = (
+                    vector_sql::quote_ident(&table),
+                    vector_sql::quote_ident(&column),
+                );
+                let bytes: Option<i64> = self
+                    .conn
+                    .query_row(
+                        &format!(
+                            "SELECT length({col}) FROM {t} WHERE typeof({col}) = 'blob' LIMIT 1"
+                        ),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map(Some)
+                    .or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        e => Err(self.sql_error(e)),
+                    })?;
+                match bytes {
+                    Some(b) if b > 0 && b % 4 == 0 => b / 4,
+                    _ => {
+                        return Err(Error::Misuse(format!(
+                            "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none:                              add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
+                            c.name, table, column, c.name, table, column
+                        )));
+                    }
+                }
+            }
+        };
+        Ok(vector_sql::cypher_of(
+            &c,
+            &label,
+            &property.name,
+            dimensions,
+        ))
+    }
+
+    /// `sql` rewritten to answer a vector search from the index of its column (#480), or `None`
+    /// for a statement that is not that shape, or whose column has no index of the metric.
+    fn vector_search(&self, sh: &Shared, sql: &str) -> Result<Option<String>> {
+        // The shape is recognised first, and the mapping is read only for a statement that has it:
+        // a text that merely mentions the function runs as written, whatever state the graph
+        // metadata is in. Only "the declared tables no longer fit" (a `Misuse`) leaves such a
+        // statement exact, which gives the same rows; an interrupt of the `Progress` check, or any
+        // other error, is the call's error.
+        let failure: std::cell::RefCell<Option<Error>> = std::cell::RefCell::new(None);
+        let found = vector_sql::rewrite(sql, |table, column, cosine| {
+            use humemdb_cypher::mapping::{SearchKind, Similarity};
+            let mapping = match self.current_mapping(sh) {
+                Ok(m) => m,
+                Err(Error::Misuse(_)) => return None,
+                Err(e) => {
+                    *failure.borrow_mut() = Some(e);
+                    return None;
+                }
+            };
+            // a temp table or view of the name shadows the main one, which the rewritten text
+            // would filter by the main index's keys: such a statement is the exact scan
+            match self.shadowed_by_temp(table) {
+                Ok(false) => {}
+                Ok(true) => return None,
+                Err(e) => {
+                    *failure.borrow_mut() = Some(e);
+                    return None;
+                }
+            }
+            let want = if cosine {
+                Similarity::Cosine
+            } else {
+                Similarity::Euclidean
+            };
+            let found = mapping.search.iter().find(|s| {
+                s.kind == SearchKind::Vector(want)
+                    && s.table.eq_ignore_ascii_case(table)
+                    && s.node_column
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(column))
+            })?;
+            let node = mapping
+                .nodes
+                .iter()
+                .find(|n| n.table.eq_ignore_ascii_case(table) && n.key.len() == 1)?;
+            Some(vector_sql::Index {
+                search_table: found.search_table.clone(),
+                key_table: found.key_table.clone(),
+                key_column: node.key[0].clone(),
+                dimensions: mapping
+                    .vector_dimensions(&found.table, found.node_column.as_deref()?)
+                    .flatten(),
+            })
+        });
+        match failure.take() {
+            Some(e) => Err(e),
+            None => Ok(found),
+        }
+    }
+
+    /// Whether a temp table or view has the name, so that an unqualified `table` is not `main`'s.
+    fn shadowed_by_temp(&self, table: &str) -> Result<bool> {
+        match self.conn.query_row(
+            "SELECT 1 FROM temp.sqlite_master WHERE type IN ('table', 'view') AND lower(name) = lower(?1)",
+            [table],
+            |_| Ok(()),
+        ) {
+            Ok(()) => Ok(true),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(e) => Err(self.sql_error(e)),
         }
     }
 
@@ -1966,7 +2192,8 @@ impl Connection {
             return Ok(0);
         }
         if self.is_graph_schema(sql) {
-            self.internally(|| self.cypher(sh, sql, &[], false, None))?;
+            let text = self.schema_text(sh, sql)?;
+            self.internally(|| self.cypher(sh, &text, &[], false, None))?;
             return Ok(0);
         }
         self.execute(sql, params)
@@ -1980,9 +2207,16 @@ impl Connection {
             return Ok(Rows::with_columns(Arc::from(Vec::new())));
         }
         if kind == Kind::Other && self.is_graph_schema(sql) {
+            let text = self.schema_text(sh, sql)?;
             return self
-                .internally(|| self.cypher(sh, sql, &[], false, None))?
+                .internally(|| self.cypher(sh, &text, &[], false, None))?
                 .rows();
+        }
+        if kind == Kind::Read
+            && vector_sql::mentions(sql)
+            && let Some(asked) = self.vector_search(sh, sql)?
+        {
+            return self.query_as(&asked, kind, params);
         }
         self.query_as(sql, kind, params)
     }
@@ -2020,7 +2254,8 @@ impl Connection {
                 if graph_ddl::is_graph_statement(part) {
                     self.property_graph(sh, part)?;
                 } else if self.is_graph_schema(part) {
-                    self.internally(|| self.cypher(sh, part, &[], false, None))?;
+                    let text = self.schema_text(sh, part)?;
+                    self.internally(|| self.cypher(sh, &text, &[], false, None))?;
                 } else {
                     self.execute_batch(part)?;
                 }
@@ -2296,6 +2531,39 @@ impl Connection {
             out.last_insert_rowid = Some(self.conn.last_insert_rowid());
         }
         Ok(out)
+    }
+
+    /// A change statement run for each of `batch` on one prepared statement: the rows changed,
+    /// summed, and the last rowid. A statement that returns columns runs item by item through
+    /// [`Connection::query_as`], as a loop of calls would. The run stops after the item that
+    /// ended the transaction (SQLite rolled it back by itself): the block wrapper reports that.
+    fn change_many(&self, sql: &str, batch: &[Vec<Value>]) -> Result<(Option<u64>, Option<i64>)> {
+        let mut st = self.prepare_as(sql, Kind::Change)?;
+        let (mut changes, mut last) = (None, None);
+        if st.column_count() != 0 {
+            drop(st);
+            for params in batch {
+                let rows = self.query_as(sql, Kind::Change, params)?;
+                changes = Some(changes.unwrap_or(0) + rows.changes.unwrap_or(0));
+                last = rows.last_insert_rowid.or(last);
+                if !self.in_transaction() {
+                    break;
+                }
+            }
+            return Ok((changes, last));
+        }
+        for params in batch {
+            check_sql_params(params)?;
+            let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
+            while found.next()?.is_some() {}
+            drop(found);
+            changes = Some(changes.unwrap_or(0) + self.conn.changes());
+            last = Some(self.conn.last_insert_rowid());
+            if !self.in_transaction() {
+                break;
+            }
+        }
+        Ok((changes, last))
     }
 
     /// The declared type of each column of a statement in its table (SQLite's
@@ -3062,6 +3330,10 @@ impl Connection {
                 }
                 Step::Hold { columns } => {
                     write::hold(&mut WriteHost(&self.conn), columns)
+                        .map_err(|e| schema_error(e, program.access))?;
+                }
+                Step::Gone { columns } => {
+                    write::hold_gone(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
                 }
                 Step::Create(create) => {

@@ -537,6 +537,19 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 `vectors` is a keyword-only argument of `cypher()`, so a query parameter of that name goes in the `parameters` dict.
 
+### Upgrading from 0.2.0: vectors are stored as float32 blobs
+
+Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats in `vec1`'s format ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a Cypher write to that vector, on `CREATE VECTOR INDEX`, and on a Cypher vector search of that index ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. SQL through `execute()` is not checked: a blob written with SQL to that column drops the row from the old index, so migrate before any SQL write too. To migrate, check the column, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
+
+1. `SELECT id, embedding FROM note WHERE typeof(embedding) = 'text' AND NOT (CASE WHEN json_valid(embedding) THEN json_type(embedding) = 'array' AND json_array_length(embedding) = 3 ELSE 0 END)` (SQL, `execute()`): text that is not a JSON array of 3 values, which the old index skipped. Correct each row or set it to `NULL` before you go on, because the new index refuses text and a blob of the wrong length.
+2. `DROP INDEX note_embedding` (Cypher, `cypher()`)
+3. `UPDATE note SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text' AND json_valid(embedding) AND json_type(embedding) = 'array'` (SQL, `execute()`)
+4. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
+
+A `STRICT` table whose vector column is declared `TEXT` refuses a blob in step 3, and its text cannot be copied into a `STRICT` `BLOB` column either, so there the conversion rebuilds the table ([SQLite's procedure](https://www.sqlite.org/lang_altertable.html#otheralter)). A rebuild removes every index and trigger on the table, HumemDB's included, so after step 1: list HumemDB's indexes on the table with `SELECT DISTINCT name, kind FROM humemdb_objects WHERE tbl = 'note'` and drop each with `DROP INDEX` (Cypher); save your own indexes and triggers with `SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') AND sql IS NOT NULL AND name NOT LIKE 'humemdb%'`; then, in one transaction, `CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, embedding BLOB) STRICT` with the columns of `note`, `INSERT INTO note_new SELECT id, text, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note`, `DROP TABLE note`, `ALTER TABLE note_new RENAME TO note`, and the saved statements (SQL, `execute()`); last, make HumemDB's indexes again with their `CREATE ... INDEX` statements, step 4 for the vector index.
+
+The check and the conversion were run on the code of this release with a column that held a JSON array of 3 values, a JSON array of 2, the text `unknown`, and `NULL`: the check returned the `unknown` row and the array of 2, and the conversion turned only the array of 3 into a blob once those two were set to `NULL`. The `STRICT` rebuild was run the same way on a table that also had a full-text index and a plain SQLite index: after it, the plain index was back, and a row inserted afterwards was found by both the full-text and the vector search. The drop and the index steps were run on a file made by `0.2.0`.
+
 ### A filter inside a vector search
 
 A search that filters after it ranks loses most of its hits when the filter is selective: `db.index.vector.queryNodes` returns the `k` nearest rows of the whole table, and a `WHERE` after `YIELD` then drops those of other owners. Neo4j's `SEARCH` subclause (Cypher 25) puts the filter inside the search, so the `k` hits are the nearest of the rows that pass it:
@@ -782,3 +795,77 @@ n1 0.8896
 error
 error
 ```
+
+## Vector search in SQL
+
+`vector_distance(a, b, metric)` is the function to rank by, and `CREATE VECTOR INDEX` is the statement that makes the index it uses, so a SQL user and an agent that writes SQL never need Cypher for a nearest-rows search. Neither name belongs to one backend: the SQL stays the same when the engine under the index changes.
+
+| Statement | What it does |
+|---|---|
+| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, the same `vec1` table with the same triggers, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
+| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'` (the number of `vec1_cos_distance`), and the Euclidean distance for `'l2'` (the square root of `vec1_l2_distance`). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
+| `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: the `k` nearest rows are asked of the index and ranked with the same function. Otherwise it is an exact scan of the table, with the same rows and the same distances |
+
+```python
+import humemdb
+
+db = humemdb.connect(":memory:")
+db.executescript(
+    """
+    CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, body TEXT, embedding BLOB);
+    INSERT INTO memory VALUES
+        (1, 'ada', 'apple pie', vec1_from_json('[1, 0, 0]')),
+        (2, 'bob', 'pear tart', vec1_from_json('[0, 1, 0]')),
+        (3, 'ada', 'plum jam', vec1_from_json('[0.7, 0.7, 0]'));
+    CREATE VECTOR INDEX memory_embedding ON memory(embedding) WITH (metric = 'cosine');
+    """
+)
+query = "[0.1, 0.9, 0.0]"
+for row in db.execute(
+    """
+    SELECT id, round(vector_distance(embedding, ?1, 'cosine'), 4) AS distance
+    FROM memory
+    ORDER BY vector_distance(embedding, ?1, 'cosine')
+    LIMIT 2
+    """,
+    (query,),
+):
+    print(row)
+print(
+    db.execute(
+        "SELECT id FROM memory WHERE owner = 'ada' ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 1",
+        (query,),
+    ).fetchall()
+)
+try:
+    db.execute("SELECT vector_distance(embedding, '[1, 0]', 'cosine') FROM memory").fetchall()
+except humemdb.Error as e:
+    print(e)
+```
+
+```text
+(2, 0.0061)
+(3, 0.2191)
+[(3,)]
+SQLite: vector_distance: the vectors differ in length (3 and 2 floats): the query vector must have the dimensions of the column
+```
+
+What the index changes and what it does not:
+
+- The result is the same with and without the index (the test that guards it compares ids and distances on 200 rows, for integer and text keys, and both metrics). The index changes the time, not the answer. The statement is recognised by its shape and nothing more: one `SELECT` over one table (an alias is fine), `ORDER BY vector_distance(...)` as the only sort key with `ASC` or no direction, and a `LIMIT` that is a number or a parameter. A query vector may be a parameter, a JSON text, or a call such as `vec1_from_json(?)`, but not a column. Any other statement runs as SQLite runs it, which is the exact scan.
+- A `WHERE` filter is applied inside the search: the result is the `k` nearest of the rows that pass it, never the `k` nearest of the table with some of them removed. A statement with a `WHERE` is an exact scan of the rows that pass the filter, not an index search (the index would hand back the nearest rows of the whole table, which a selective filter removes; the same choice between the two plans that a filtered Cypher search makes is not built for SQL yet).
+- A row whose vector is null has no distance. SQLite sorts null first, so the exact scan puts such rows first; the index holds none of them, so the search answered from it leaves them out. Add `WHERE embedding IS NOT NULL` to leave them out in both.
+- `DESC`, a second sort key, `OFFSET`, a join, a `GROUP BY`, and `ORDER BY` of the function in a subquery are exact scans. The metric of the statement must be the one of the index: an index of `'cosine'` does not answer `'l2'`.
+
+What is refused, with the fix in the error:
+
+| Statement | Error says |
+|---|---|
+| vectors of different lengths | the query vector must have the dimensions of the column |
+| text that is not a JSON array of numbers | pass a JSON array, a float32 blob, or `vec1_from_json('[...]')` |
+| a metric other than `'cosine'` and `'l2'` | use `'cosine'` or `'l2'` |
+| a number, or a blob that is not a multiple of 4 bytes | bind the query vector as a blob or as `'[...]'` text |
+| `CREATE VECTOR INDEX` of an empty column | add `WITH (dimensions = N)` |
+| `CREATE VECTOR INDEX` of a name that exists | write `IF NOT EXISTS`, or drop the index first |
+
+pgvector's `<=>` is not accepted: SQLite cannot parse it, and HumemDB has no SQL parser yet ([#566](https://github.com/humemai/humemdb/issues/566)). `vec1`'s own table-valued search stays usable as [the Cypher index above](#keyword-and-vector-search) creates it, but this is the form to write.

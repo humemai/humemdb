@@ -414,9 +414,9 @@ dependencies = [
 
 [[package]]
 name = "decypher"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29517062670db678a73304d9372ff84ece52d72775e493d09cef12d69192fbf3"
+checksum = "962236055e5916f33423fec0fc38e462b54d4d3d884dd42b7045b5dfa8d23fff"
 dependencies = [
  "rowan",
  "unicode-ident",
@@ -648,7 +648,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "humemdb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
  "humemdb-cypher",
@@ -660,14 +660,14 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "decypher",
 ]
 
 [[package]]
 name = "humemdb-duckdb-rebuild"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "duckdb",
  "humemdb",

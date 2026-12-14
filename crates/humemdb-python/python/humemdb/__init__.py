@@ -35,7 +35,7 @@ from ._humemdb import (
 )
 
 __version__ = _version("humemdb")
-"""The version of the installed package, the one in its metadata (PEP 440: `0.2.0.dev0`)."""
+"""The version of the installed package, the one in its metadata (PEP 440: `0.3.0`)."""
 
 __all__ = [
     "Connection",

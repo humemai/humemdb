@@ -1,0 +1,6 @@
+fk 0 {'cypher_create_us': 59.9, 'sqlite3_insert_cached_us': 2.3, 'sqlite3_insert_prepare_each_us': 6.5, 'sqlite3_fk_pragma_scan_us': 10.4}
+fk 100 {'cypher_create_us': 126.0, 'sqlite3_insert_cached_us': 1.9, 'sqlite3_insert_prepare_each_us': 5.4, 'sqlite3_fk_pragma_scan_us': 244.2}
+fk 1000 {'cypher_create_us': 10384.4, 'sqlite3_insert_cached_us': 2.2, 'sqlite3_insert_prepare_each_us': 13.9, 'sqlite3_fk_pragma_scan_us': 2472.2}
+nofk 0 {'cypher_create_us': 35.2, 'sqlite3_insert_cached_us': 1.8, 'sqlite3_insert_prepare_each_us': 4.2, 'sqlite3_fk_pragma_scan_us': 7.5}
+nofk 100 {'cypher_create_us': 75.0, 'sqlite3_insert_cached_us': 1.8, 'sqlite3_insert_prepare_each_us': 4.6, 'sqlite3_fk_pragma_scan_us': 184.5}
+nofk 1000 {'cypher_create_us': 678.5, 'sqlite3_insert_cached_us': 1.8, 'sqlite3_insert_prepare_each_us': 5.0, 'sqlite3_fk_pragma_scan_us': 1802.1}

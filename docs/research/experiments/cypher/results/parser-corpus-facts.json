@@ -1,11 +1,11 @@
 {
  "decypher": {
   "repo": "sunsided/decypher",
-  "crates": 9,
+  "crates": 8,
   "created": "2026-05-04",
-  "top_author_commits": 174,
-  "human_commits": 193,
-  "stars": 2
+  "top_author_commits": 294,
+  "human_commits": 319,
+  "stars": 3
  },
  "open-cypher": {
   "repo": "a-poor/open-cypher",
@@ -25,10 +25,10 @@
  },
  "relate-parser": {
   "repo": "relatedb/relate",
-  "crates": 25,
+  "crates": 26,
   "created": "2026-11-04",
-  "top_author_commits": 726,
-  "human_commits": 932,
-  "stars": 516
+  "top_author_commits": 1196,
+  "human_commits": 1690,
+  "stars": 833
  }
 }

@@ -24,24 +24,10 @@ import tempfile
 from collections import Counter, defaultdict
 
 F = re.I | re.S | re.M
-# name, pattern on the statement, minimal example (must fail to parse)
-FEATURES = [
-    ("CREATE VECTOR INDEX ... WITH [properties]", r"CREATE\s+VECTOR\s+INDEX[^;]*\bWITH\s*\[",
-     "CREATE VECTOR INDEX i FOR (n:A) ON n.e WITH [n.p]"),
-    ("Query annotations `@Name(...)`", r"^\s*@\w+\s*\(", '@Description("x") MATCH (n) RETURN n'),
-    ("Chronological predicates IS [NOT] BEFORE, AFTER, SAME INSTANT", r"\bIS\s+(NOT\s+)?(BEFORE|AFTER|SAME)\b",
-     "RETURN 1 IS BEFORE 2"),
-    ("SHOW FUNCTIONS, PROCEDURES EXECUTABLE BY", r"\bSHOW\s+(FUNCTIONS|PROCEDURES)\s+EXECUTABLE\b",
-     "SHOW FUNCTIONS EXECUTABLE BY CURRENT USER"),
-    ("SHOW INDEXES, CONSTRAINTS WHERE", r"^\s*SHOW\s+(\w+\s+)*(INDEXES|CONSTRAINTS)\s+WHERE\b",
-     "SHOW INDEXES WHERE name = 'x'"),
-    ("SHOW ... YIELD as a query part (ORDER BY, UNION, no RETURN)", r"^\s*SHOW\b[^;]*\b(ORDER\s+BY|UNION)\b",
-     "SHOW CONSTRAINTS YIELD name ORDER BY name"),
-    ("count(ALL x)", r"\bcount\s*\(\s*ALL\b", "MATCH (n) RETURN count(ALL n)"),
-    ("SHORTEST with a parenthesised path pattern that has WHERE or a path variable", r"\bSHORTEST\b[^)]*\(\s*\w+\s*=|\bSHORTEST\b.*\bWHERE\b",
-     "MATCH SHORTEST 1 (p = (a)--+(b) WHERE length(p) > 1) RETURN b"),
-    ("Keyword `order` as a variable", r"\bAS\s+order\b", "WITH 1 AS order RETURN order"),
-]
+# name, pattern on the statement, minimal example (must fail to parse). Empty on decypher 0.6.0:
+# every example the nine features of 0.5.0 listed parses now. Add a feature here when a release
+# leaves a gap that a minimal example shows; what no feature names is `unclassified`.
+FEATURES = []
 
 
 def run(binary, cases):

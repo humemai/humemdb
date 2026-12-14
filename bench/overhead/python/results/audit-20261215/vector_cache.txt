@@ -1,0 +1,4 @@
+reader pool, default cache: 129.6 ms
+writer in a block, cache 32 MiB: 135.3 ms
+writer in a block, cache 400 MB: 63.3 ms
+pages  410.656768 MB file

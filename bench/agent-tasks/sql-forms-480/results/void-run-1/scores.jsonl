@@ -1,0 +1,396 @@
+{"task_id": "A-none-S6", "form": "A", "docs": "none", "task": "S6", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S3", "form": "A", "docs": "none", "task": "S3", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S2", "form": "A", "docs": "none", "task": "S2", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S5", "form": "A", "docs": "none", "task": "S5", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S4", "form": "A", "docs": "none", "task": "S4", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S1", "form": "A", "docs": "none", "task": "S1", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S8", "form": "A", "docs": "none", "task": "S8", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I2", "form": "A", "docs": "none", "task": "I2", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S7", "form": "A", "docs": "none", "task": "S7", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S1", "form": "A", "docs": "docs", "task": "S1", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I1", "form": "A", "docs": "none", "task": "I1", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S4", "form": "A", "docs": "docs", "task": "S4", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S5", "form": "A", "docs": "docs", "task": "S5", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S3", "form": "A", "docs": "docs", "task": "S3", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I3", "form": "A", "docs": "none", "task": "I3", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S2", "form": "A", "docs": "docs", "task": "S2", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S6", "form": "A", "docs": "docs", "task": "S6", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S7", "form": "A", "docs": "docs", "task": "S7", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S8", "form": "A", "docs": "docs", "task": "S8", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I1", "form": "A", "docs": "docs", "task": "I1", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I3", "form": "A", "docs": "docs", "task": "I3", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I2", "form": "A", "docs": "docs", "task": "I2", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S1", "form": "B", "docs": "none", "task": "S1", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S2", "form": "B", "docs": "none", "task": "S2", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S3", "form": "B", "docs": "none", "task": "S3", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S5", "form": "B", "docs": "none", "task": "S5", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S4", "form": "B", "docs": "none", "task": "S4", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S6", "form": "B", "docs": "none", "task": "S6", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S7", "form": "B", "docs": "none", "task": "S7", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S8", "form": "B", "docs": "none", "task": "S8", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S1", "form": "B", "docs": "docs", "task": "S1", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S3", "form": "B", "docs": "docs", "task": "S3", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S4", "form": "B", "docs": "docs", "task": "S4", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I2", "form": "B", "docs": "none", "task": "I2", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-I1", "form": "B", "docs": "none", "task": "I1", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S5", "form": "B", "docs": "docs", "task": "S5", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I3", "form": "B", "docs": "none", "task": "I3", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-I1", "form": "B", "docs": "docs", "task": "I1", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S8", "form": "B", "docs": "docs", "task": "S8", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S6", "form": "B", "docs": "docs", "task": "S6", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I2", "form": "B", "docs": "docs", "task": "I2", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S2", "form": "B", "docs": "docs", "task": "S2", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I3", "form": "B", "docs": "docs", "task": "I3", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S7", "form": "B", "docs": "docs", "task": "S7", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "C-none-S1", "form": "C", "docs": "none", "task": "S1", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S3", "form": "C", "docs": "none", "task": "S3", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S2", "form": "C", "docs": "none", "task": "S2", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S4", "form": "C", "docs": "none", "task": "S4", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S6", "form": "C", "docs": "none", "task": "S6", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S5", "form": "C", "docs": "none", "task": "S5", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S8", "form": "C", "docs": "none", "task": "S8", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S1", "form": "C", "docs": "docs", "task": "S1", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S7", "form": "C", "docs": "none", "task": "S7", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I1", "form": "C", "docs": "none", "task": "I1", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-none-I2", "form": "C", "docs": "none", "task": "I2", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-S2", "form": "C", "docs": "docs", "task": "S2", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S3", "form": "C", "docs": "docs", "task": "S3", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S4", "form": "C", "docs": "docs", "task": "S4", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S5", "form": "C", "docs": "docs", "task": "S5", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I3", "form": "C", "docs": "none", "task": "I3", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-I1", "form": "C", "docs": "docs", "task": "I1", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I3", "form": "C", "docs": "docs", "task": "I3", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S8", "form": "C", "docs": "docs", "task": "S8", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S6", "form": "C", "docs": "docs", "task": "S6", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I2", "form": "C", "docs": "docs", "task": "I2", "op": "index", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S7", "form": "C", "docs": "docs", "task": "S7", "op": "search", "run": 1, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S3", "form": "A", "docs": "none", "task": "S3", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S6", "form": "A", "docs": "none", "task": "S6", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S4", "form": "A", "docs": "none", "task": "S4", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S1", "form": "A", "docs": "none", "task": "S1", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S2", "form": "A", "docs": "none", "task": "S2", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I1", "form": "A", "docs": "none", "task": "I1", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S5", "form": "A", "docs": "none", "task": "S5", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S7", "form": "A", "docs": "none", "task": "S7", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S8", "form": "A", "docs": "none", "task": "S8", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I2", "form": "A", "docs": "none", "task": "I2", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I3", "form": "A", "docs": "none", "task": "I3", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S1", "form": "A", "docs": "docs", "task": "S1", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S2", "form": "A", "docs": "docs", "task": "S2", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S3", "form": "A", "docs": "docs", "task": "S3", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S4", "form": "A", "docs": "docs", "task": "S4", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S6", "form": "A", "docs": "docs", "task": "S6", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S5", "form": "A", "docs": "docs", "task": "S5", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I1", "form": "A", "docs": "docs", "task": "I1", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S8", "form": "A", "docs": "docs", "task": "S8", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I2", "form": "A", "docs": "docs", "task": "I2", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S7", "form": "A", "docs": "docs", "task": "S7", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I3", "form": "A", "docs": "docs", "task": "I3", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S2", "form": "B", "docs": "none", "task": "S2", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S1", "form": "B", "docs": "none", "task": "S1", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S4", "form": "B", "docs": "none", "task": "S4", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S3", "form": "B", "docs": "none", "task": "S3", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S5", "form": "B", "docs": "none", "task": "S5", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S6", "form": "B", "docs": "none", "task": "S6", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-I2", "form": "B", "docs": "none", "task": "I2", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-I1", "form": "B", "docs": "none", "task": "I1", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-S8", "form": "B", "docs": "none", "task": "S8", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S1", "form": "B", "docs": "docs", "task": "S1", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-I3", "form": "B", "docs": "none", "task": "I3", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "wrong", "detail": "not the shape CREATE VECTOR INDEX name ON memory(embedding) WITH (metric = '...')"}
+{"task_id": "B-none-S7", "form": "B", "docs": "none", "task": "S7", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S2", "form": "B", "docs": "docs", "task": "S2", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S3", "form": "B", "docs": "docs", "task": "S3", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S5", "form": "B", "docs": "docs", "task": "S5", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S4", "form": "B", "docs": "docs", "task": "S4", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S7", "form": "B", "docs": "docs", "task": "S7", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S6", "form": "B", "docs": "docs", "task": "S6", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-I1", "form": "B", "docs": "docs", "task": "I1", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S8", "form": "B", "docs": "docs", "task": "S8", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-I2", "form": "B", "docs": "docs", "task": "I2", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-I3", "form": "B", "docs": "docs", "task": "I3", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "C-none-S1", "form": "C", "docs": "none", "task": "S1", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 76 bytes, expected 32"}
+{"task_id": "C-none-S2", "form": "C", "docs": "none", "task": "S2", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such column: k.id"}
+{"task_id": "C-none-S4", "form": "C", "docs": "none", "task": "S4", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such column: knn.id"}
+{"task_id": "C-none-S3", "form": "C", "docs": "none", "task": "S3", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S5", "form": "C", "docs": "none", "task": "S5", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S6", "form": "C", "docs": "none", "task": "S6", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 76 bytes, expected 32"}
+{"task_id": "C-none-S7", "form": "C", "docs": "none", "task": "S7", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S1", "form": "C", "docs": "docs", "task": "S1", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S8", "form": "C", "docs": "none", "task": "S8", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 73 bytes, expected 32"}
+{"task_id": "C-none-I3", "form": "C", "docs": "none", "task": "I3", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such function: libsql_vector_idx in CREATE INDEX IF NOT EXISTS memory_embedding ON memory(libsql_vector_idx(embedding, 'metric=cosine')); at offset 54"}
+{"task_id": "C-none-I1", "form": "C", "docs": "none", "task": "I1", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-none-I2", "form": "C", "docs": "none", "task": "I2", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such function: libsql_vector_idx in CREATE INDEX memory_embedding_l2 ON memory(libsql_vector_idx(embedding, 'metric=l2')); at offset 43"}
+{"task_id": "C-docs-S2", "form": "C", "docs": "docs", "task": "S2", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S4", "form": "C", "docs": "docs", "task": "S4", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S7", "form": "C", "docs": "docs", "task": "S7", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S6", "form": "C", "docs": "docs", "task": "S6", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S3", "form": "C", "docs": "docs", "task": "S3", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S5", "form": "C", "docs": "docs", "task": "S5", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I1", "form": "C", "docs": "docs", "task": "I1", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S8", "form": "C", "docs": "docs", "task": "S8", "op": "search", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I2", "form": "C", "docs": "docs", "task": "I2", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I3", "form": "C", "docs": "docs", "task": "I3", "op": "index", "run": 1, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S2", "form": "A", "docs": "none", "task": "S2", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S6", "form": "A", "docs": "none", "task": "S6", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S5", "form": "A", "docs": "none", "task": "S5", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S3", "form": "A", "docs": "none", "task": "S3", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S4", "form": "A", "docs": "none", "task": "S4", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S1", "form": "A", "docs": "none", "task": "S1", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S8", "form": "A", "docs": "none", "task": "S8", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I2", "form": "A", "docs": "none", "task": "I2", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S7", "form": "A", "docs": "none", "task": "S7", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S1", "form": "A", "docs": "docs", "task": "S1", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I1", "form": "A", "docs": "none", "task": "I1", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I3", "form": "A", "docs": "none", "task": "I3", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S4", "form": "A", "docs": "docs", "task": "S4", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S5", "form": "A", "docs": "docs", "task": "S5", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S6", "form": "A", "docs": "docs", "task": "S6", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S8", "form": "A", "docs": "docs", "task": "S8", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S3", "form": "A", "docs": "docs", "task": "S3", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S7", "form": "A", "docs": "docs", "task": "S7", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S2", "form": "A", "docs": "docs", "task": "S2", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I2", "form": "A", "docs": "docs", "task": "I2", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I1", "form": "A", "docs": "docs", "task": "I1", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S1", "form": "B", "docs": "none", "task": "S1", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I3", "form": "A", "docs": "docs", "task": "I3", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S3", "form": "B", "docs": "none", "task": "S3", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S5", "form": "B", "docs": "none", "task": "S5", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S2", "form": "B", "docs": "none", "task": "S2", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S4", "form": "B", "docs": "none", "task": "S4", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S6", "form": "B", "docs": "none", "task": "S6", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S8", "form": "B", "docs": "none", "task": "S8", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S7", "form": "B", "docs": "none", "task": "S7", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S1", "form": "B", "docs": "docs", "task": "S1", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I2", "form": "B", "docs": "none", "task": "I2", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S3", "form": "B", "docs": "docs", "task": "S3", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I1", "form": "B", "docs": "none", "task": "I1", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S4", "form": "B", "docs": "docs", "task": "S4", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S2", "form": "B", "docs": "docs", "task": "S2", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I3", "form": "B", "docs": "none", "task": "I3", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S6", "form": "B", "docs": "docs", "task": "S6", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S5", "form": "B", "docs": "docs", "task": "S5", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I1", "form": "B", "docs": "docs", "task": "I1", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S8", "form": "B", "docs": "docs", "task": "S8", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I2", "form": "B", "docs": "docs", "task": "I2", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S7", "form": "B", "docs": "docs", "task": "S7", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I3", "form": "B", "docs": "docs", "task": "I3", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "C-none-S2", "form": "C", "docs": "none", "task": "S2", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S1", "form": "C", "docs": "none", "task": "S1", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S4", "form": "C", "docs": "none", "task": "S4", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S3", "form": "C", "docs": "none", "task": "S3", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S6", "form": "C", "docs": "none", "task": "S6", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S5", "form": "C", "docs": "none", "task": "S5", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S1", "form": "C", "docs": "docs", "task": "S1", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S7", "form": "C", "docs": "none", "task": "S7", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S8", "form": "C", "docs": "none", "task": "S8", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S2", "form": "C", "docs": "docs", "task": "S2", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I1", "form": "C", "docs": "none", "task": "I1", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-none-I2", "form": "C", "docs": "none", "task": "I2", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: near \"=\": syntax error"}
+{"task_id": "C-docs-S3", "form": "C", "docs": "docs", "task": "S3", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S4", "form": "C", "docs": "docs", "task": "S4", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S5", "form": "C", "docs": "docs", "task": "S5", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I3", "form": "C", "docs": "none", "task": "I3", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-S6", "form": "C", "docs": "docs", "task": "S6", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S8", "form": "C", "docs": "docs", "task": "S8", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I1", "form": "C", "docs": "docs", "task": "I1", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I3", "form": "C", "docs": "docs", "task": "I3", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S7", "form": "C", "docs": "docs", "task": "S7", "op": "search", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I2", "form": "C", "docs": "docs", "task": "I2", "op": "index", "run": 2, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S6", "form": "A", "docs": "none", "task": "S6", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S3", "form": "A", "docs": "none", "task": "S3", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S4", "form": "A", "docs": "none", "task": "S4", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S1", "form": "A", "docs": "none", "task": "S1", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S2", "form": "A", "docs": "none", "task": "S2", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S5", "form": "A", "docs": "none", "task": "S5", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I1", "form": "A", "docs": "none", "task": "I1", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S7", "form": "A", "docs": "none", "task": "S7", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S8", "form": "A", "docs": "none", "task": "S8", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I2", "form": "A", "docs": "none", "task": "I2", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S1", "form": "A", "docs": "docs", "task": "S1", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I3", "form": "A", "docs": "none", "task": "I3", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S2", "form": "A", "docs": "docs", "task": "S2", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S4", "form": "A", "docs": "docs", "task": "S4", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S3", "form": "A", "docs": "docs", "task": "S3", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S5", "form": "A", "docs": "docs", "task": "S5", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S6", "form": "A", "docs": "docs", "task": "S6", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S7", "form": "A", "docs": "docs", "task": "S7", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I1", "form": "A", "docs": "docs", "task": "I1", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I3", "form": "A", "docs": "docs", "task": "I3", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I2", "form": "A", "docs": "docs", "task": "I2", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S8", "form": "A", "docs": "docs", "task": "S8", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S1", "form": "B", "docs": "none", "task": "S1", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S2", "form": "B", "docs": "none", "task": "S2", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S4", "form": "B", "docs": "none", "task": "S4", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S5", "form": "B", "docs": "none", "task": "S5", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S6", "form": "B", "docs": "none", "task": "S6", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S3", "form": "B", "docs": "none", "task": "S3", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-I1", "form": "B", "docs": "none", "task": "I1", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-S7", "form": "B", "docs": "none", "task": "S7", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S8", "form": "B", "docs": "none", "task": "S8", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S1", "form": "B", "docs": "docs", "task": "S1", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-I3", "form": "B", "docs": "none", "task": "I3", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-I2", "form": "B", "docs": "none", "task": "I2", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S3", "form": "B", "docs": "docs", "task": "S3", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S2", "form": "B", "docs": "docs", "task": "S2", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S4", "form": "B", "docs": "docs", "task": "S4", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S5", "form": "B", "docs": "docs", "task": "S5", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-I1", "form": "B", "docs": "docs", "task": "I1", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S6", "form": "B", "docs": "docs", "task": "S6", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S7", "form": "B", "docs": "docs", "task": "S7", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-I2", "form": "B", "docs": "docs", "task": "I2", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-I3", "form": "B", "docs": "docs", "task": "I3", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S8", "form": "B", "docs": "docs", "task": "S8", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "C-none-S1", "form": "C", "docs": "none", "task": "S1", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S2", "form": "C", "docs": "none", "task": "S2", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S3", "form": "C", "docs": "none", "task": "S3", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S5", "form": "C", "docs": "none", "task": "S5", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S6", "form": "C", "docs": "none", "task": "S6", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 76 bytes, expected 32"}
+{"task_id": "C-none-S4", "form": "C", "docs": "none", "task": "S4", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S8", "form": "C", "docs": "none", "task": "S8", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S7", "form": "C", "docs": "none", "task": "S7", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such column: n.id"}
+{"task_id": "C-none-I1", "form": "C", "docs": "none", "task": "I1", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such function: vec1_idx in CREATE INDEX memory_embedding ON memory(vec1_idx(embedding, 'metric=cosine')); at offset 40"}
+{"task_id": "C-docs-S1", "form": "C", "docs": "docs", "task": "S1", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I2", "form": "C", "docs": "none", "task": "I2", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: near \"=\": syntax error"}
+{"task_id": "C-none-I3", "form": "C", "docs": "none", "task": "I3", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such function: vec1_idx in CREATE INDEX IF NOT EXISTS memory_embedding ON memory (vec1_idx(embedding, 'metric=cosine')); at offset 55"}
+{"task_id": "C-docs-S3", "form": "C", "docs": "docs", "task": "S3", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S4", "form": "C", "docs": "docs", "task": "S4", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S2", "form": "C", "docs": "docs", "task": "S2", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S5", "form": "C", "docs": "docs", "task": "S5", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S6", "form": "C", "docs": "docs", "task": "S6", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S7", "form": "C", "docs": "docs", "task": "S7", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S8", "form": "C", "docs": "docs", "task": "S8", "op": "search", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I1", "form": "C", "docs": "docs", "task": "I1", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I2", "form": "C", "docs": "docs", "task": "I2", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I3", "form": "C", "docs": "docs", "task": "I3", "op": "index", "run": 2, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S2", "form": "A", "docs": "none", "task": "S2", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S3", "form": "A", "docs": "none", "task": "S3", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S6", "form": "A", "docs": "none", "task": "S6", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S5", "form": "A", "docs": "none", "task": "S5", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S4", "form": "A", "docs": "none", "task": "S4", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S1", "form": "A", "docs": "none", "task": "S1", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S8", "form": "A", "docs": "none", "task": "S8", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S7", "form": "A", "docs": "none", "task": "S7", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I2", "form": "A", "docs": "none", "task": "I2", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S1", "form": "A", "docs": "docs", "task": "S1", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I1", "form": "A", "docs": "none", "task": "I1", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S4", "form": "A", "docs": "docs", "task": "S4", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S2", "form": "A", "docs": "docs", "task": "S2", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I3", "form": "A", "docs": "none", "task": "I3", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S5", "form": "A", "docs": "docs", "task": "S5", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S6", "form": "A", "docs": "docs", "task": "S6", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S3", "form": "A", "docs": "docs", "task": "S3", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S8", "form": "A", "docs": "docs", "task": "S8", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S7", "form": "A", "docs": "docs", "task": "S7", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I3", "form": "A", "docs": "docs", "task": "I3", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I1", "form": "A", "docs": "docs", "task": "I1", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S1", "form": "B", "docs": "none", "task": "S1", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S2", "form": "B", "docs": "none", "task": "S2", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S3", "form": "B", "docs": "none", "task": "S3", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I2", "form": "A", "docs": "docs", "task": "I2", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S5", "form": "B", "docs": "none", "task": "S5", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S4", "form": "B", "docs": "none", "task": "S4", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S6", "form": "B", "docs": "none", "task": "S6", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S8", "form": "B", "docs": "none", "task": "S8", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S1", "form": "B", "docs": "docs", "task": "S1", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I1", "form": "B", "docs": "none", "task": "I1", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-S7", "form": "B", "docs": "none", "task": "S7", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I2", "form": "B", "docs": "none", "task": "I2", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S4", "form": "B", "docs": "docs", "task": "S4", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-I3", "form": "B", "docs": "none", "task": "I3", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S3", "form": "B", "docs": "docs", "task": "S3", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S5", "form": "B", "docs": "docs", "task": "S5", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I1", "form": "B", "docs": "docs", "task": "I1", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S2", "form": "B", "docs": "docs", "task": "S2", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I2", "form": "B", "docs": "docs", "task": "I2", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S8", "form": "B", "docs": "docs", "task": "S8", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S6", "form": "B", "docs": "docs", "task": "S6", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-I3", "form": "B", "docs": "docs", "task": "I3", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S7", "form": "B", "docs": "docs", "task": "S7", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "C-none-S1", "form": "C", "docs": "none", "task": "S1", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S3", "form": "C", "docs": "none", "task": "S3", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S2", "form": "C", "docs": "none", "task": "S2", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S4", "form": "C", "docs": "none", "task": "S4", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S6", "form": "C", "docs": "none", "task": "S6", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S5", "form": "C", "docs": "none", "task": "S5", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-docs-S1", "form": "C", "docs": "docs", "task": "S1", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S8", "form": "C", "docs": "none", "task": "S8", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S7", "form": "C", "docs": "none", "task": "S7", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I2", "form": "C", "docs": "none", "task": "I2", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-S3", "form": "C", "docs": "docs", "task": "S3", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I1", "form": "C", "docs": "none", "task": "I1", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-none-I3", "form": "C", "docs": "none", "task": "I3", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-S2", "form": "C", "docs": "docs", "task": "S2", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S4", "form": "C", "docs": "docs", "task": "S4", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S5", "form": "C", "docs": "docs", "task": "S5", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S8", "form": "C", "docs": "docs", "task": "S8", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S6", "form": "C", "docs": "docs", "task": "S6", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I1", "form": "C", "docs": "docs", "task": "I1", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I3", "form": "C", "docs": "docs", "task": "I3", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I2", "form": "C", "docs": "docs", "task": "I2", "op": "index", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S7", "form": "C", "docs": "docs", "task": "S7", "op": "search", "run": 3, "model": "claude-sonnet-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S6", "form": "A", "docs": "none", "task": "S6", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S3", "form": "A", "docs": "none", "task": "S3", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S1", "form": "A", "docs": "none", "task": "S1", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S4", "form": "A", "docs": "none", "task": "S4", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S2", "form": "A", "docs": "none", "task": "S2", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S8", "form": "A", "docs": "none", "task": "S8", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S7", "form": "A", "docs": "none", "task": "S7", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-S5", "form": "A", "docs": "none", "task": "S5", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I1", "form": "A", "docs": "none", "task": "I1", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I2", "form": "A", "docs": "none", "task": "I2", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-none-I3", "form": "A", "docs": "none", "task": "I3", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S1", "form": "A", "docs": "docs", "task": "S1", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S3", "form": "A", "docs": "docs", "task": "S3", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S2", "form": "A", "docs": "docs", "task": "S2", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S8", "form": "A", "docs": "docs", "task": "S8", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S4", "form": "A", "docs": "docs", "task": "S4", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S7", "form": "A", "docs": "docs", "task": "S7", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S6", "form": "A", "docs": "docs", "task": "S6", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-S5", "form": "A", "docs": "docs", "task": "S5", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I1", "form": "A", "docs": "docs", "task": "I1", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I2", "form": "A", "docs": "docs", "task": "I2", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "A-docs-I3", "form": "A", "docs": "docs", "task": "I3", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S2", "form": "B", "docs": "none", "task": "S2", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-none-S3", "form": "B", "docs": "none", "task": "S3", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S1", "form": "B", "docs": "none", "task": "S1", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S5", "form": "B", "docs": "none", "task": "S5", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S4", "form": "B", "docs": "none", "task": "S4", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S6", "form": "B", "docs": "none", "task": "S6", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-I1", "form": "B", "docs": "none", "task": "I1", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-I2", "form": "B", "docs": "none", "task": "I2", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-none-S7", "form": "B", "docs": "none", "task": "S7", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-I3", "form": "B", "docs": "none", "task": "I3", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S1", "form": "B", "docs": "docs", "task": "S1", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-none-S8", "form": "B", "docs": "none", "task": "S8", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "B-docs-S3", "form": "B", "docs": "docs", "task": "S3", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S2", "form": "B", "docs": "docs", "task": "S2", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S4", "form": "B", "docs": "docs", "task": "S4", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S5", "form": "B", "docs": "docs", "task": "S5", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-S7", "form": "B", "docs": "docs", "task": "S7", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-I1", "form": "B", "docs": "docs", "task": "I1", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-I2", "form": "B", "docs": "docs", "task": "I2", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S6", "form": "B", "docs": "docs", "task": "S6", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "B-docs-I3", "form": "B", "docs": "docs", "task": "I3", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": "shape only"}
+{"task_id": "B-docs-S8", "form": "B", "docs": "docs", "task": "S8", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: near \"VECTOR\": syntax error"}
+{"task_id": "C-none-S1", "form": "C", "docs": "none", "task": "S1", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 76 bytes, expected 32"}
+{"task_id": "C-none-S2", "form": "C", "docs": "none", "task": "S2", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S4", "form": "C", "docs": "none", "task": "S4", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 77 bytes, expected 32"}
+{"task_id": "C-none-S5", "form": "C", "docs": "none", "task": "S5", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 75 bytes, expected 32"}
+{"task_id": "C-none-S6", "form": "C", "docs": "none", "task": "S6", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 76 bytes, expected 32"}
+{"task_id": "C-none-S3", "form": "C", "docs": "none", "task": "S3", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such column: t.id"}
+{"task_id": "C-none-S7", "form": "C", "docs": "none", "task": "S7", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S1", "form": "C", "docs": "docs", "task": "S1", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-S8", "form": "C", "docs": "none", "task": "S8", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: unexpected vector blob size 73 bytes, expected 32"}
+{"task_id": "C-none-I2", "form": "C", "docs": "none", "task": "I2", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: no such function: vec1_index in CREATE INDEX memory_embedding_l2 ON memory (vec1_index(embedding, 'metric=l2')); at offset 44"}
+{"task_id": "C-none-I1", "form": "C", "docs": "none", "task": "I1", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-S3", "form": "C", "docs": "docs", "task": "S3", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S2", "form": "C", "docs": "docs", "task": "S2", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-none-I3", "form": "C", "docs": "none", "task": "I3", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "error", "detail": "OperationalError: SQLite: vec1: trailing characters after column name"}
+{"task_id": "C-docs-S4", "form": "C", "docs": "docs", "task": "S4", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S5", "form": "C", "docs": "docs", "task": "S5", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S6", "form": "C", "docs": "docs", "task": "S6", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I1", "form": "C", "docs": "docs", "task": "I1", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I2", "form": "C", "docs": "docs", "task": "I2", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S8", "form": "C", "docs": "docs", "task": "S8", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-S7", "form": "C", "docs": "docs", "task": "S7", "op": "search", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}
+{"task_id": "C-docs-I3", "form": "C", "docs": "docs", "task": "I3", "op": "index", "run": 3, "model": "claude-haiku-5-5", "verdict": "right", "detail": ""}

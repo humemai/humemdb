@@ -168,9 +168,9 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "decypher"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29517062670db678a73304d9372ff84ece52d72775e493d09cef12d69192fbf3"
+checksum = "962236055e5916f33423fec0fc38e462b54d4d3d884dd42b7045b5dfa8d23fff"
 dependencies = [
  "rowan",
  "unicode-ident",
@@ -281,7 +281,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "humemdb"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
  "humemdb-conformance",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-conformance"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "humemdb-cypher",
  "libsqlite3-sys",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-crash"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "humemdb",
  "libsqlite3-sys",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "decypher",
  "serde_json",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-fuzz"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "humemdb-conformance",
  "serde_json",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-overhead"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "humemdb",
  "humemdb-conformance",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-python"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",

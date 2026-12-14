@@ -3,7 +3,7 @@
 ## Status
 
 - HumemDB is an early release. The Python and Rust APIs are unstable and will change.
-- The Python package is on PyPI as `humemdb` `0.2.0` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
+- The Python package is on PyPI as `humemdb` `0.3.0` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
 - DuckDB, query routing, and tiervec are not built. Everything runs on SQLite.
 
 ## Cypher

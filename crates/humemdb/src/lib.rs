@@ -2223,8 +2223,17 @@ impl Connection {
         }
         let mapping = self.current_mapping(sh)?;
         // triggers have a namespace of their own, so only tables, views and indexes take a name
+        let generated = c.generated_name;
         let name_taken = |name: &str| -> Result<bool> {
-            if mapping.search_index(name).is_some() {
+            // a generated name compares as PostgreSQL's does, whatever the case, so that
+            // `MEMORY_EMBEDDING_IDX1` holds `memory_embedding_idx1` for the next unnamed index
+            if mapping.search_index(name).is_some()
+                || (generated
+                    && mapping
+                        .search
+                        .iter()
+                        .any(|s| s.name.eq_ignore_ascii_case(name)))
+            {
                 return Ok(true);
             }
             self.conn
@@ -2514,9 +2523,9 @@ impl Connection {
                 if graph_ddl::is_graph_statement(part) {
                     self.property_graph(sh, part)?;
                 } else if self.is_graph_schema(part) {
-                    if let Some(text) = self.schema_text(sh, part)? {
-                        self.internally(|| self.cypher(sh, &text, &[], false, None))?;
-                    }
+                    // the same path as a single statement: the name of an unnamed index is
+                    // picked where the statement runs, in the transaction that holds the write
+                    self.schema_statement(sh, part)?;
                 } else {
                     self.execute_batch(part)?;
                 }

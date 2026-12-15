@@ -1137,8 +1137,9 @@ impl Connection {
 
     /// What a Cypher statement would do, without running it: a dict with `access` (`read`,
     /// `write`, or `schema`), `parameters`, `columns` (each a dict with `name` and `type`),
-    /// `steps` (each a dict with `kind`, `tables`, `sql`, and `parameters`), and `notices`,
-    /// among them the `ON DELETE` actions of tables outside the graph that a delete may start.
+    /// `steps` (each a dict with `kind`, `tables`, `sql`, and `parameters`), `notices`,
+    /// among them the `ON DELETE` actions of tables outside the graph that a delete may start,
+    /// and `searches`, one line per full-text index searched, with its tokenizer.
     /// Nothing is written, and the values of the parameters are used for their types only.
     #[pyo3(signature = (query, parameters=None, **kwparameters))]
     fn explain<'py>(
@@ -1176,6 +1177,7 @@ impl Connection {
         }
         out.set_item("steps", steps)?;
         out.set_item("notices", &found.notices)?;
+        out.set_item("searches", &found.searches)?;
         Ok(out)
     }
 }

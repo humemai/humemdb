@@ -283,6 +283,10 @@ pub struct Explain {
     /// properties, and the `ON DELETE` actions of tables outside the graph that a delete may
     /// start (their work is not part of the statement).
     pub notices: Vec<String>,
+    /// The full-text indexes the statement searches, one line each, such as `fulltext index
+    /// notes_text (tokenizer porter unicode61)`: the tokenizer, read from the catalog, decides
+    /// which words match (`porter` stems `running` to `run`, `trigram` does not).
+    pub searches: Vec<String>,
 }
 
 /// One step of an [`Explain`].
@@ -3328,6 +3332,7 @@ impl Connection {
                 .collect(),
             steps,
             notices,
+            searches: program.searches.clone(),
         })
     }
 

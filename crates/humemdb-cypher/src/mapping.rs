@@ -445,6 +445,10 @@ pub struct SearchIndex {
     /// vector back from `search_table` by rowid, which walks the chunk index (#525). `None` for
     /// full-text.
     pub node_column: Option<String>,
+    /// For a full-text index, the FTS5 tokenizer it was created with (`porter unicode61`,
+    /// `trigram`, or what an older index has), read from the record. `None` for a vector index
+    /// and for an index the mapping declares, whose table the record does not describe.
+    pub tokenizer: Option<String>,
 }
 
 /// What inference reports so that a person can check it.
@@ -962,6 +966,7 @@ impl Mapping {
                 key_table,
                 columns,
                 node_column,
+                tokenizer: r.tokenizer.clone(),
             });
         }
         for r in rows

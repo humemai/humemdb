@@ -128,3 +128,44 @@ fn explain_runs_in_a_block_and_sees_what_the_block_wrote() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_full_text_search_names_each_index_and_its_tokenizer() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE note(id INTEGER PRIMARY KEY, text TEXT);
+         INSERT INTO note VALUES (1, 'running')",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX notes_text IF NOT EXISTS FOR (n:note) ON EACH [n.text]",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX notes_cjk IF NOT EXISTS FOR (n:note) ON EACH [n.text] OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
+        &[],
+    )
+    .unwrap();
+    let searches = |index: &str| {
+        db.explain(
+            &format!(
+                "CALL db.index.fulltext.queryNodes('{index}', 'run') YIELD node RETURN node.id AS id"
+            ),
+            &[],
+        )
+        .unwrap()
+        .searches
+    };
+    assert_eq!(
+        searches("notes_text"),
+        ["fulltext index notes_text (tokenizer porter unicode61)"]
+    );
+    assert_eq!(
+        searches("notes_cjk"),
+        ["fulltext index notes_cjk (tokenizer trigram)"]
+    );
+    // a statement with no search says nothing of it
+    let plain = db.explain("MATCH (n:note) RETURN n.id AS id", &[]).unwrap();
+    assert!(plain.searches.is_empty());
+}

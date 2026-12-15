@@ -2211,7 +2211,7 @@ impl Connection {
         let Some(parsed) = vector_sql::parse_create_index(sql) else {
             return Ok(Some(sql.to_owned()));
         };
-        let c = parsed.map_err(Error::Misuse)?;
+        let mut c = parsed.map_err(Error::Misuse)?;
         // the backfill and the triggers name the table unqualified, which a temp table of the name
         // would take: the index is of `main`'s table, so the statement is refused (#583)
         if self.shadowed_by_temp(&c.table)? {
@@ -2222,28 +2222,49 @@ impl Connection {
             )));
         }
         let mapping = self.current_mapping(sh)?;
+        // triggers have a namespace of their own, so only tables, views and indexes take a name
+        let generated = c.generated_name;
+        let name_taken = |name: &str| -> Result<bool> {
+            // a generated name compares as PostgreSQL's does, whatever the case, so that
+            // `MEMORY_EMBEDDING_IDX1` holds `memory_embedding_idx1` for the next unnamed index
+            if mapping.search_index(name).is_some()
+                || (generated
+                    && mapping
+                        .search
+                        .iter()
+                        .any(|s| s.name.eq_ignore_ascii_case(name)))
+            {
+                return Ok(true);
+            }
+            self.conn
+                .query_row(
+                    "SELECT 1 FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE \
+                     AND type IN ('table', 'view', 'index')",
+                    [name],
+                    |_| Ok(()),
+                )
+                .map(|()| true)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                    e => Err(self.sql_error(e)),
+                })
+        };
+        // an unnamed pgvector declaration takes the first free name, as PostgreSQL does: this runs
+        // inside the schema write, so two declarations cannot pick the same one (#630)
+        if c.generated_name {
+            let base = c.name.clone();
+            let mut n = 0u32;
+            while name_taken(&c.name)? {
+                n += 1;
+                c.name = format!("{base}{n}");
+            }
+        }
         // as in PostgreSQL, IF NOT EXISTS with a name that is taken is a no-op whatever the table
         // and column of the statement: nothing is written, not even a key table (a request of
         // other keys would otherwise register an empty one under the live index)
         // triggers have a namespace of their own, so only tables, views and indexes take a name
-        if c.if_not_exists {
-            let taken = mapping.search_index(&c.name).is_some()
-                || self
-                    .conn
-                    .query_row(
-                        "SELECT 1 FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE \
-                         AND type IN ('table', 'view', 'index')",
-                        [&c.name],
-                        |_| Ok(()),
-                    )
-                    .map(|()| true)
-                    .or_else(|e| match e {
-                        rusqlite::Error::QueryReturnedNoRows => Ok(false),
-                        e => Err(self.sql_error(e)),
-                    })?;
-            if taken {
-                return Ok(None);
-            }
+        if c.if_not_exists && name_taken(&c.name)? {
+            return Ok(None);
         }
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
         // name is taken
@@ -2502,9 +2523,9 @@ impl Connection {
                 if graph_ddl::is_graph_statement(part) {
                     self.property_graph(sh, part)?;
                 } else if self.is_graph_schema(part) {
-                    if let Some(text) = self.schema_text(sh, part)? {
-                        self.internally(|| self.cypher(sh, &text, &[], false, None))?;
-                    }
+                    // the same path as a single statement: the name of an unnamed index is
+                    // picked where the statement runs, in the transaction that holds the write
+                    self.schema_statement(sh, part)?;
                 } else {
                     self.execute_batch(part)?;
                 }

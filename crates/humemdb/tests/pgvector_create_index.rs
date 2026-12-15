@@ -226,13 +226,61 @@ fn an_unnamed_declaration_is_named_table_column_idx() {
         .unwrap()
         .to_values();
     assert!(n[0][0] != Value::from(0i64), "{n:?}");
-    // a second one fails as PostgreSQL's would, and IF NOT EXISTS needs a name
-    assert!(err(&db, sql).contains("already exists"));
+    // IF NOT EXISTS needs a name
     let e = err(
         &db,
         "CREATE INDEX IF NOT EXISTS ON memory USING hnsw (embedding vector_cosine_ops)",
     );
     assert!(e.contains("needs an index name"), "{e}");
+}
+
+/// What PostgreSQL+pgvector does: a second unnamed `CREATE INDEX ON t USING hnsw (col ...)` takes
+/// the next free name (`t_col_idx`, `t_col_idx1`, `t_col_idx2`), while an explicit name that is
+/// taken is the duplicate-relation error.
+#[test]
+fn a_second_unnamed_declaration_takes_the_next_free_name_as_postgresql_does() {
+    let db = db();
+    for ops in ["vector_cosine_ops", "vector_l2_ops", "vector_cosine_ops"] {
+        db.execute(
+            &format!("CREATE INDEX ON memory USING hnsw (embedding {ops})"),
+            &[],
+        )
+        .unwrap();
+    }
+    let names = |db: &Database| -> Vec<String> {
+        db.query(
+            "SELECT name FROM humemdb_objects WHERE kind = 'VECTOR' AND tbl = 'memory' ORDER BY name",
+            &[],
+        )
+        .unwrap()
+        .to_values()
+        .into_iter()
+        .map(|r| format!("{:?}", r[0]))
+        .collect()
+    };
+    let got = names(&db).join(",");
+    for want in [
+        "memory_embedding_idx",
+        "memory_embedding_idx1",
+        "memory_embedding_idx2",
+    ] {
+        assert!(got.contains(want), "{want} missing in {got}");
+    }
+    // an explicit name that is taken keeps the duplicate error, even a generated-looking one
+    let e = err(
+        &db,
+        "CREATE INDEX memory_embedding_idx ON memory USING hnsw (embedding vector_l2_ops)",
+    );
+    assert!(e.contains("already exists"), "{e}");
+    // a name that an ordinary table or index holds is skipped too
+    db.execute_batch("CREATE INDEX memory_embedding_idx3 ON memory(id)")
+        .unwrap();
+    db.execute(
+        "CREATE INDEX ON memory USING hnsw (embedding vector_l2_ops)",
+        &[],
+    )
+    .unwrap();
+    assert!(names(&db).join(",").contains("memory_embedding_idx4"));
 }
 
 #[test]
@@ -357,4 +405,73 @@ fn a_trigger_of_the_same_name_does_not_make_if_not_exists_a_no_op() {
             .unwrap_or(Value::from(0i64));
         assert_ne!(found, Value::from(0i64), "{stmt}: no index was created");
     }
+}
+
+/// PostgreSQL folds an unquoted index name to lower case, so `MEMORY_EMBEDDING_IDX1` holds
+/// `memory_embedding_idx1`: the next unnamed index of the column takes `_idx2`, not a collision.
+#[test]
+fn a_generated_name_skips_a_taken_name_whatever_its_case() {
+    let db = db();
+    db.execute(
+        "CREATE INDEX ON memory USING hnsw (embedding vector_cosine_ops)",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE INDEX MEMORY_EMBEDDING_IDX1 ON memory USING hnsw (embedding vector_l2_ops)",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE INDEX ON memory USING hnsw (embedding vector_cosine_ops)",
+        &[],
+    )
+    .unwrap();
+    let n = db
+        .query(
+            "SELECT count(DISTINCT lower(name)) FROM humemdb_objects WHERE kind = 'VECTOR' AND tbl = 'memory' \
+             AND lower(name) = 'memory_embedding_idx2'",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(n[0][0], Value::from(1i64), "{n:?}");
+}
+
+/// A batch that brackets itself (`BEGIN ... COMMIT`) takes the path of a single statement, and two
+/// handles on one file never both pick `_idx1`: the second gets the next free name, or an error,
+/// never a silent no-op, as PostgreSQL gives two sessions distinct names.
+#[test]
+fn two_handles_with_bracketed_batches_never_pick_the_same_name() {
+    let dir = std::env::temp_dir().join(format!("hdb630-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two.db");
+    {
+        let a = Database::open(&path).unwrap();
+        a.execute_batch("CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        a.execute("INSERT INTO memory VALUES (1, ?1)", &[blob(&[1.0, 2.0])])
+            .unwrap();
+    }
+    let (a, b) = (
+        Database::open(&path).unwrap(),
+        Database::open(&path).unwrap(),
+    );
+    let sql = "BEGIN; CREATE INDEX ON memory USING hnsw (embedding vector_cosine_ops); COMMIT;";
+    a.execute_batch(sql).unwrap();
+    let second = b.execute_batch(sql);
+    if let Err(e) = &second {
+        let _ = b.execute_batch("ROLLBACK");
+        panic!("the second handle sees the first one's commit and takes the next name: {e}");
+    }
+    let n = a
+        .query(
+            "SELECT count(DISTINCT lower(name)) FROM humemdb_objects WHERE kind = 'VECTOR' AND tbl = 'memory' \
+             AND name IN ('memory_embedding_idx', 'memory_embedding_idx1')",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(n[0][0], Value::from(2i64), "{n:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

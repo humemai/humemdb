@@ -113,8 +113,9 @@ class Pg:
     def answer(self):
         """One answer's own role and database (a copy of the fixture), both made by the administrator before the
         answer and dropped after it. The role is not a superuser, has no memberships (so no COPY ... PROGRAM, no
-        server files), cannot create databases or roles, and owns only its copy and the table in it (CREATE INDEX
-        needs ownership). The deadline is the administrator's: after ANSWER_SECONDS it terminates the answer's
+        server files), cannot create databases or roles, and owns only the table in its copy (CREATE INDEX needs ownership) and
+        may create in its public schema. It does not own the database, so it cannot alter it (IS_TEMPLATE would make
+        the drop fail). The deadline is the administrator's: after ANSWER_SECONDS it terminates the answer's
         backend, whatever the answer set (a role setting, a transaction boundary)."""
         self.count += 1
         name = f"answer480_{self.count}_{secrets.token_hex(4)}"
@@ -125,9 +126,10 @@ class Pg:
         conn = None
         timer = None
         try:
-            self.admin.execute(f"CREATE DATABASE {name} TEMPLATE {TEMPLATE_DB} OWNER {name}")
+            self.admin.execute(f"CREATE DATABASE {name} TEMPLATE {TEMPLATE_DB}")
             with self.connect(name, user="postgres", password=PG_PASSWORD) as c:
                 c.execute(f"ALTER TABLE memory OWNER TO {name}")
+                c.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {name}")
             conn = self.connect(name, user=name, password=password)
             timer = threading.Timer(ANSWER_SECONDS, self.terminate, args=(name,))
             timer.start()

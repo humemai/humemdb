@@ -226,6 +226,17 @@ def test_a_answer_cannot_lift_the_time_limit_or_keep_a_role_change(pg):
     assert score.score_one(row("A", SEARCH, *reference_answer(SEARCH)), pg)["verdict"] == "right"
 
 
+def test_a_answer_cannot_alter_its_database_and_the_database_is_dropped(pg):
+    for stmt in (
+        "ALTER DATABASE CURRENT_DATABASE() IS_TEMPLATE true",
+        "ALTER DATABASE answer480 ALLOW_CONNECTIONS false",
+    ):
+        r = score.score_one(row("A", SEARCH, stmt), pg)
+        assert r["verdict"] == "error", r
+    assert pg.admin.execute("SELECT count(*) FROM pg_database WHERE datname LIKE 'answer480%'").fetchone() == (0,)
+    assert pg.admin.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'answer480%'").fetchone() == (0,)
+
+
 def test_a_answer_cannot_drop_the_fixture_database(pg):
     r = score.score_one(row("A", SEARCH, f"DROP DATABASE {score.TEMPLATE_DB}"), pg)
     assert r["verdict"] == "error", r

@@ -477,11 +477,14 @@ fn main() -> R<()> {
             let arm = |f: &dyn Fn() -> R<(f64, Engine)>| -> R<(f64, Engine)> {
                 let (mut best, mut engine) = (f64::INFINITY, None);
                 for _ in 0..reps.max(1) {
-                    du(&db, probe)?;
+                    // preparation must really sync the copy: a fallback would leave k pending and
+                    // write(k) would then make 2k
+                    duck_only(&db, probe)?;
                     write(&db, k)?;
                     let (t, e) = f()?;
-                    best = best.min(t);
-                    engine.get_or_insert(e);
+                    if t < best {
+                        (best, engine) = (t, Some(e));
+                    }
                 }
                 Ok((best, engine.expect("at least one sample")))
             };

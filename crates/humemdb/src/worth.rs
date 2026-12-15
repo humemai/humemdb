@@ -187,7 +187,7 @@ fn resolve(name: &str, tables: &HashSet<String>, words: &[String]) -> Option<Str
 fn rowid_alias(c: &Connection, table: &str) -> Result<Option<&'static str>> {
     let mut st = c
         .conn
-        .prepare("SELECT lower(name) FROM pragma_table_info(?1, 'main')")?;
+        .prepare("SELECT lower(name) FROM pragma_table_xinfo(?1, 'main')")?;
     let mut names = HashSet::new();
     let mut rows = st.query([table])?;
     while let Some(r) = rows.next()? {

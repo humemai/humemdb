@@ -47,16 +47,6 @@ const RIDS: &str = "humemdb_analytics_rids";
 /// Rows read from SQLite and appended to DuckDB at a time.
 const PAGE: i64 = 50_000;
 
-/// Pages copied and builds abandoned, in this process (the tests read them through
-/// [`Database::copy_build_probe`]).
-static BUILD_PROBE: (
-    std::sync::atomic::AtomicUsize,
-    std::sync::atomic::AtomicUsize,
-) = (
-    std::sync::atomic::AtomicUsize::new(0),
-    std::sync::atomic::AtomicUsize::new(0),
-);
-
 /// Rowids in one `INSERT` into the temporary table of rowids to delete.
 const CHUNK: usize = 2_000;
 const FIRST_WORDS: [&str; 12] = [
@@ -98,7 +88,28 @@ pub(crate) struct State(
     Mutex<Build>,
     /// How many background builds were started (the tests read it).
     std::sync::atomic::AtomicUsize,
+    /// Page starts and abandonments of this database's background builds.
+    std::sync::Arc<BuildProbe>,
 );
+
+/// What the builds of one database did, for the tests: `checks` counts the page starts of the
+/// background build (each asks whether to go on, so more than one means a page was copied), and
+/// `abandoned` the builds that stopped because the last handle was dropped.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BuildProbe {
+    checks: std::sync::atomic::AtomicUsize,
+    abandoned: std::sync::atomic::AtomicUsize,
+}
+
+impl BuildProbe {
+    pub fn page_starts(&self) -> usize {
+        self.checks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn abandoned(&self) -> usize {
+        self.abandoned.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 /// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
 /// failure none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
@@ -425,14 +436,10 @@ impl Database {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// `(pages copied, builds abandoned)` by every build of this process (for the tests): a build is
-    /// abandoned when the last handle of its database was dropped, seen at the next page.
+    /// The counts of this database's background builds (for the tests); it outlives the database.
     #[doc(hidden)]
-    pub fn copy_build_probe() -> (usize, usize) {
-        (
-            BUILD_PROBE.0.load(std::sync::atomic::Ordering::Relaxed),
-            BUILD_PROBE.1.load(std::sync::atomic::Ordering::Relaxed),
-        )
+    pub fn copy_build_probe(&self) -> std::sync::Arc<BuildProbe> {
+        self.shared.analytics.4.clone()
     }
 
     /// Start building the copy on a thread of its own, unless one runs or the last one failed at this
@@ -483,7 +490,17 @@ impl Database {
         self.sync(
             &path,
             &mut slot,
-            &|| std::sync::Arc::strong_count(&self.shared) == 1,
+            &|| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let probe = &self.shared.analytics.4;
+                probe.checks.fetch_add(1, Relaxed);
+                // the thread's own handle is one; any other means the database is still in use
+                let gone = std::sync::Arc::strong_count(&self.shared) == 1;
+                if gone {
+                    probe.abandoned.fetch_add(1, Relaxed);
+                }
+                gone
+            },
             None,
         )
         .map(|_| ())
@@ -862,7 +879,11 @@ fn step(
         }
     }
     if gate.is_some() {
-        // the catch-up left the copy and SQLite disagreeing: a rebuild is due, and a read never waits for one
+        // the catch-up left the copy and SQLite disagreeing: a rebuild is due, and a read never waits
+        // for one. Mark the copy so that `copy_pending` reports `Rebuild` and the router starts a build.
+        if let Some(side) = slot.as_mut() {
+            side.schema_version = -1;
+        }
         return Ok(Step::Refused(NEEDS_WORK.into()));
     }
     rebuild(
@@ -1066,9 +1087,6 @@ fn copy_rows(
     let (mut next, mut n) = (Some(i64::MIN), 0u64);
     while let Some(from) = next {
         if abandon() {
-            BUILD_PROBE
-                .1
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Err(analytics_error(
                 "the build of the copy was abandoned: the database was closed",
             ));
@@ -1088,9 +1106,6 @@ fn copy_rows(
             page += 1;
         }
         n += page as u64;
-        BUILD_PROBE
-            .0
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         next = if page < PAGE {
             None
         } else {
@@ -1353,6 +1368,34 @@ mod tests {
             CopyState::Rebuild { .. } => panic!("the copy is due for a rebuild"),
             CopyState::Busy => panic!("the copy is busy"),
         }
+    }
+
+    #[test]
+    fn a_refused_catch_up_that_leaves_the_counts_apart_marks_the_copy_for_a_rebuild() {
+        let dir = std::env::temp_dir().join(format!("humemdb-gate-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("g.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, u INTEGER UNIQUE, x INTEGER);
+             INSERT INTO t VALUES (1, 10, 1), (2, 20, 2)",
+        )
+        .unwrap();
+        let sql = "SELECT count(*) FROM t";
+        db.analytical(sql, &[]).unwrap();
+        // a change that the log lost: the catch-up has nothing to apply, and the counts differ
+        db.execute("INSERT INTO t VALUES (3, 30, 3)", &[]).unwrap();
+        db.execute(&format!("DELETE FROM main.{}", super::LOG), &[])
+            .unwrap();
+        match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
+            Gated::Refused(_) => {}
+            Gated::Rows(..) => panic!("the counts differ, so a gated call must refuse"),
+        }
+        assert!(matches!(
+            db.copy_pending().unwrap(),
+            CopyState::Rebuild { .. }
+        ));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

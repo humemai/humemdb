@@ -325,7 +325,8 @@ impl Database {
                 .conn
                 .query_row(
                     "SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat4' \
-                     OR (type = 'index' AND instr(lower(sql), ' where ') > 0) LIMIT 1",
+                     UNION ALL SELECT 1 FROM main.sqlite_schema s, pragma_index_list(s.name, 'main') l \
+                     WHERE s.type = 'table' AND l.partial = 1 LIMIT 1",
                     [],
                     |_| Ok(()),
                 )

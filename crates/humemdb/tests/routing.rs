@@ -780,14 +780,13 @@ fn a_point_lookup_never_starts_a_build() {
 #[test]
 fn closing_during_a_build_neither_hangs_nor_leaks() {
     let (db, dir) = unbuilt("auto-build-close", 600_000);
-    let (copied_before, abandoned_before) = Database::copy_build_probe();
+    let probe = db.copy_build_probe();
     let first = db.query_routed(AGG, &[]).unwrap();
     assert!(first.reason.contains("copy building"), "{}", first.reason);
     // the checkpoint: the worker has copied a page, so the guard is what stops it at the next one
-    // (builds of other tests only add to the counts, so the abandonment is read as "at least one more")
     let mut copied = false;
     for _ in 0..2000 {
-        if Database::copy_build_probe().0 > copied_before {
+        if probe.page_starts() > 1 {
             copied = true;
             break;
         }
@@ -799,7 +798,7 @@ fn closing_during_a_build_neither_hangs_nor_leaks() {
     assert!(t.elapsed().as_secs() < 2, "the close waited for the build");
     let mut abandoned = false;
     for _ in 0..600 {
-        if Database::copy_build_probe().1 > abandoned_before {
+        if probe.abandoned() == 1 {
             abandoned = true;
             break;
         }
@@ -1061,5 +1060,55 @@ fn a_column_named_rowid_does_not_size_the_table() {
     let got = db.query_routed("SELECT sum(amount) FROM t", &[]).unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
     assert!(got.reason.contains("about 200 rows"), "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_generated_column_named_like_a_rowid_alias_does_not_size_the_table() {
+    let dir = scratch("auto-rowid-gen");
+    let db = Database::open(dir.join("g.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, rowid INTEGER, amount REAL, \
+         _rowid_ INTEGER GENERATED ALWAYS AS (50000000 + id) VIRTUAL)",
+    )
+    .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 200) \
+         INSERT INTO t (rowid, amount) SELECT n, n * 0.5 FROM c",
+        &[],
+    )
+    .unwrap();
+    let built = db
+        .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
+    let got = db.query_routed("SELECT sum(amount) FROM t", &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    assert!(got.reason.contains("about 200 rows"), "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_partial_index_over_two_lines_is_still_found() {
+    let dir = scratch("auto-binding-nl");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER, a INTEGER);\n\
+         CREATE INDEX ti ON t (a)\nWHERE x = 1;",
+    )
+    .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 200000) \
+         INSERT INTO t (x, a) SELECT 1 + n % 2, n FROM c",
+        &[],
+    )
+    .unwrap();
+    db.query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
+        .unwrap();
+    let sql = "SELECT count(a) FROM t WHERE x = ?";
+    let first = db.query_routed(sql, &[Value::Integer(1)]).unwrap();
+    let second = db.query_routed(sql, &[Value::Integer(2)]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite, "{}", first.reason);
+    assert_eq!(second.engine, Engine::DuckDb, "{}", second.reason);
     let _ = std::fs::remove_dir_all(dir);
 }

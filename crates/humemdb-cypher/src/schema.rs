@@ -440,7 +440,7 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
 }
 
 const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` ('cjk' becomes \
-     FTS5's trigram tokenizer, 'standard-no-stop-words' and 'standard' its unicode61 tokenizer) \
+     FTS5's trigram tokenizer, 'standard-no-stop-words' and 'standard' its porter unicode61 tokenizer) \
      and `fulltext.eventually_consistent`; send the command without the other options";
 
 const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096) and \
@@ -560,13 +560,13 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     }
     let mut similarity = Similarity::Cosine;
     let mut dimensions = None;
-    let mut tokenizer = "unicode61";
+    let mut tokenizer = "porter unicode61";
     for (k, v) in &s.options {
         let ok = match (fulltext, k.text.as_str(), v) {
             (true, "fulltext.analyzer", SchemaValue::String(a)) => {
                 match a.to_ascii_lowercase().as_str() {
                     "cjk" => tokenizer = "trigram",
-                    "standard-no-stop-words" | "standard" => tokenizer = "unicode61",
+                    "standard-no-stop-words" | "standard" => tokenizer = "porter unicode61",
                     _ => return Err(refuse(query, SEARCH_ROW, k.span, FULLTEXT_OPTIONS_FIX)),
                 }
                 true

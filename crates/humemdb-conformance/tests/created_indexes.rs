@@ -69,6 +69,12 @@ fn reference_ft(db: &Connection, m: &Value, q: &str) -> Vec<Vec<Value>> {
 #[test]
 fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
     let (db, m) = fixture();
+    // the reference table takes the tokenizer a created index has by default (#620)
+    db.execute_batch(
+        "DROP TABLE memory_text;
+         CREATE VIRTUAL TABLE memory_text USING fts5(text, content='memory', content_rowid='id', tokenize='porter unicode61');",
+    )
+    .unwrap();
     ok(run(&db, &m, CREATE_FT, json!({})));
     let ft = FT.replace("$i", "'created_text'");
     for q in ["database", "sqlite", "train"] {
@@ -111,6 +117,36 @@ fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
         .into_iter()
         .collect();
     assert_eq!(got, BTreeSet::from([8, 9]));
+}
+
+#[test]
+fn a_created_full_text_index_stems_by_default_and_records_its_tokenizer() {
+    let (db, m) = fixture();
+    db.execute_batch(
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (50, 'she was running home', 'fact', 1, vec1_from_json('[0, 0, 0, 1]'));",
+    )
+    .unwrap();
+    ok(run(&db, &m, CREATE_FT, json!({})));
+    let ft = FT.replace("$i", "'created_text'");
+    // `run` matches `running` (and `runs`) only when the tokenizer stems
+    assert!(ids(&run(&db, &m, &ft, json!({"q": "run"}))).contains(&50));
+    // the catalog names the tokenizer in use
+    let tokenizer: String = db
+        .query_row(
+            "SELECT tokenizer FROM humemdb_objects WHERE name = 'created_text' AND type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tokenizer, "porter unicode61");
+    let sql: String = db
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'humemdb_fts_created_text'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("tokenize='porter unicode61'"), "{sql}");
 }
 
 #[test]

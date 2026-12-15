@@ -11,7 +11,8 @@ const CONSTRAINT: &str = "CREATE CONSTRAINT note_text_cat IF NOT EXISTS FOR (n:n
 const RANGE: &str = "CREATE INDEX note_category_idx IF NOT EXISTS FOR (n:note) ON (n.category)";
 /// The recipe's snapshot of the user's own indexes and triggers: nothing HumemDB registered.
 const OWN: &str = "SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') \
-    AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND name NOT IN (SELECT object FROM humemdb_objects)";
+    AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' \
+    AND NOT ((type, name) IN (SELECT type, object FROM humemdb_objects))";
 const FULLTEXT: &str = "CREATE FULLTEXT INDEX note_ft IF NOT EXISTS FOR (n:note) ON EACH [n.body]";
 const WORDS: &str = "CALL db.index.fulltext.queryNodes('note_ft', 'banana') YIELD node, score \
     RETURN node.id AS id";
@@ -22,7 +23,9 @@ fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE note (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
-         CREATE PROPERTY GRAPH g VERTEX TABLES (note PROPERTIES (id, text AS body, category, embedding) LABEL note);",
+         CREATE TABLE other (id INTEGER PRIMARY KEY, label TEXT);
+         CREATE TABLE log (id INTEGER);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (note PROPERTIES (id, text AS body, category, embedding) LABEL note, other LABEL other);",
     )
     .unwrap();
     db.cypher(INDEX, &[]).unwrap();
@@ -41,6 +44,18 @@ fn db() -> Database {
     db.cypher(FULLTEXT, &[]).unwrap();
     db.execute("CREATE INDEX note_mine ON note(category, id)", &[])
         .unwrap();
+    // a HumemDB index on another table, and a user trigger on `note` with the same name:
+    // SQLite keeps index and trigger names apart, so the snapshot must match on the type too
+    db.cypher(
+        "CREATE INDEX other_label IF NOT EXISTS FOR (n:other) ON (n.label)",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE TRIGGER other_label AFTER INSERT ON note BEGIN INSERT INTO log VALUES (new.id); END",
+        &[],
+    )
+    .unwrap();
     db
 }
 
@@ -76,7 +91,7 @@ fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
     // the old filter alone would keep the constraint's and the range index's backing indexes
     assert_eq!(all, vec![vec![Value::from(3)]]);
     let own = tx.query(OWN, &[])?.to_values();
-    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(own.len(), 2, "{own:?}");
     tx.cypher("DROP INDEX note_embedding", &[])?;
     tx.cypher("DROP CONSTRAINT note_text_cat", &[])?;
     tx.cypher("DROP INDEX note_category_idx", &[])?;
@@ -112,6 +127,16 @@ fn the_recipe_commits_in_one_transaction() {
     assert_eq!(
         db.cypher(WORDS, &[]).unwrap().to_values(),
         vec![vec![Value::from(2)]]
+    );
+    // the user's trigger is back and fires
+    db.execute(
+        "INSERT INTO note (id, text, category) VALUES (9, 'cherry', 'z')",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query("SELECT id FROM log", &[]).unwrap().to_values(),
+        vec![vec![Value::from(9)]]
     );
     // the constraint holds: ('a', 'x') is taken, ('a', 'y') is new
     assert!(

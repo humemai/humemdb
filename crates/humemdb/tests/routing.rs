@@ -345,6 +345,22 @@ fn the_copy_cannot_answer_so_sqlite_does() {
 
 /// Run on both engines: the answers are equal, and the routed one ran on SQLite with a reason that
 /// names `why`.
+#[test]
+fn a_comparison_with_no_right_operand_is_sqlite_s_error_not_a_panic() {
+    let dir = scratch("trailing");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(5), 40);
+    for sql in [
+        "SELECT 1 =",
+        "SELECT 1 <>",
+        "SELECT count(*) FROM memories WHERE hits >=",
+        "SELECT agent FROM memories WHERE importance <",
+    ] {
+        assert!(db.query(sql, &[]).is_err(), "{sql}: SQLite rejects it");
+    }
+}
+
 fn stays_on_sqlite(db: &Database, sql: &str, params: &[Value], why: &str) -> humemdb::Rows {
     let want = db.query(sql, params).unwrap();
     let got = db.query_on(sql, params, Engine::DuckDb).unwrap();

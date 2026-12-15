@@ -694,6 +694,10 @@ fn compare_ok(
     for (i, t) in toks.iter().enumerate() {
         match t {
             Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") if i > 0 => {
+                // a comparison with no right operand is not a statement: SQLite reports the error
+                if i + 1 >= toks.len() {
+                    return Err("a comparison has no right operand".into());
+                }
                 // text against a number: SQLite compares by affinity, DuckDB casts the text (`'5.5'`
                 // becomes 6 beside an integer column)
                 if (is_text(i + 1) && ends_numeric(i - 1))

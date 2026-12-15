@@ -1,6 +1,6 @@
 # HumemDB
 
-HumemDB is an embedded database for agent memory. One file, two languages (SQL and Cypher), and two engines: SQLite runs transactions, DuckDB runs analytics, and HumemDB routes each query to the right one. Keyword and vector search are built in.
+HumemDB is an embedded database for agent memory. One file, two languages (SQL and Cypher), and one engine so far: SQLite runs transactions and every query. DuckDB for analytics and routing each query to the right engine are not built yet ([limits](docs/limits.md)). Keyword and vector search are built in.
 
 Documentation: <https://docs.humem.ai/humemdb/>, for what works today and how to build it from source.
 

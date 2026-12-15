@@ -100,6 +100,15 @@ pub(crate) struct State(
 pub struct BuildProbe {
     checks: std::sync::atomic::AtomicUsize,
     abandoned: std::sync::atomic::AtomicUsize,
+    /// The handshake of a test that holds the build at its second page start.
+    hold: Mutex<Hold>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Hold {
+    armed: bool,
+    parked: bool,
 }
 
 impl BuildProbe {
@@ -108,6 +117,65 @@ impl BuildProbe {
     }
     pub fn abandoned(&self) -> usize {
         self.abandoned.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// Test only: the build parks at its next page start after the first (a page has been copied)
+    /// and stays there until [`BuildProbe::release`], so that a test closes the database while the
+    /// build is known to be running.
+    pub fn hold_at_second_page(&self) {
+        lock(&self.hold).armed = true;
+    }
+    /// Test only: block until the build is parked by [`BuildProbe::hold_at_second_page`]. Fails
+    /// after 60 s: a build that fails or ends before its second page never parks.
+    pub fn wait_parked(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut h = lock(&self.hold);
+        while !h.parked {
+            // a guard against a hang when the build never parks, not a timing the test relies on
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !left.is_zero(),
+                "the build never reached its second page start (it failed or ended first)"
+            );
+            h = self
+                .changed
+                .wait_timeout(h, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+    /// Test only: let a parked build go on.
+    pub fn release(&self) {
+        let mut h = lock(&self.hold);
+        h.armed = false;
+        self.changed.notify_all();
+    }
+    /// Test only: block until the build has stopped because the database was closed.
+    pub fn wait_abandoned(&self) {
+        let mut h = lock(&self.hold);
+        while self.abandoned() == 0 {
+            // a guard against a hang when the build never stops, not a timing the test relies on
+            let (g, timeout) = self
+                .changed
+                .wait_timeout(h, std::time::Duration::from_secs(60))
+                .unwrap_or_else(|e| e.into_inner());
+            h = g;
+            assert!(
+                !timeout.timed_out() || self.abandoned() != 0,
+                "the build ran on after the last handle was dropped"
+            );
+        }
+    }
+    /// The page start of the build: parks when a test holds it there.
+    fn park_if_held(&self, starts: usize) {
+        let mut h = lock(&self.hold);
+        if starts < 2 || !h.armed {
+            return;
+        }
+        h.parked = true;
+        self.changed.notify_all();
+        while h.armed {
+            h = self.changed.wait(h).unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 
@@ -493,11 +561,14 @@ impl Database {
             &|| {
                 use std::sync::atomic::Ordering::Relaxed;
                 let probe = &self.shared.analytics.4;
-                probe.checks.fetch_add(1, Relaxed);
+                let starts = probe.checks.fetch_add(1, Relaxed) + 1;
+                probe.park_if_held(starts);
                 // the thread's own handle is one; any other means the database is still in use
                 let gone = std::sync::Arc::strong_count(&self.shared) == 1;
                 if gone {
                     probe.abandoned.fetch_add(1, Relaxed);
+                    let _h = lock(&probe.hold);
+                    probe.changed.notify_all();
                 }
                 gone
             },
@@ -1410,10 +1481,22 @@ mod tests {
         .unwrap();
         let sql = "SELECT count(*) FROM t";
         db.analytical(sql, &[]).unwrap();
-        // a change that the log lost: the catch-up has nothing to apply, and the counts differ
+        // a change that the log keeps: it is pending, and the copy is usable
         db.execute("INSERT INTO t VALUES (3, 30, 3)", &[]).unwrap();
-        db.execute(&format!("DELETE FROM main.{}", super::LOG), &[])
-            .unwrap();
+        drop(db);
+        // the copy loses a row that the log does not know of: its catch-up applies the pending
+        // change, and then it has two rows where SQLite has three
+        {
+            let duck = super::open_duck(&super::sidecar_path(&dir.join("g.db"))).unwrap();
+            duck.execute_batch("DELETE FROM hdb.t WHERE id = 1; CHECKPOINT")
+                .unwrap();
+        }
+        let db = Database::open(dir.join("g.db")).unwrap();
+        assert_eq!(
+            ready_pending(&db),
+            1,
+            "the copy must be usable before the gated call"
+        );
         match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
             Gated::Refused(_) => {}
             Gated::Rows(..) => panic!("the counts differ, so a gated call must refuse"),

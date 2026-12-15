@@ -959,7 +959,9 @@ fn cast_inner(sql: &str, toks: &[Tok], cast: usize, close: usize) -> Option<(usi
 /// loses a cast (so a subquery, a list or a plain `(a + b)` keeps them). A trailing cast that
 /// follows a distance operator of the same level belongs to that operator's operand, so it stays.
 /// A cast to another type is refused, as it is anywhere in an operand. Iterative, and refused
-/// past `MAX_NESTING` groups, so a deep text is an error, never a stack overflow.
+/// past `MAX_NESTING` groups, so a deep text is an error, never a stack overflow. Every scan over
+/// the operand (the operator check, the match of a `CAST(` or a group) is charged to one budget
+/// of `MAX_NESTING` passes over it, so many casts are refused, not rescanned quadratically (#638).
 fn strip_casts(
     sql: &str,
     toks: &[Tok],
@@ -970,11 +972,19 @@ fn strip_casts(
     // when a cast was found under them
     let mut kept = (a, b);
     let mut groups = 0usize;
+    let mut budget = MAX_NESTING * (b - a + 1);
     loop {
         // an operator at this level: the cast at the end is its operand's, not this operand's
         let has_operator = || {
             (a..=b).any(|i| toks[i].depth == toks[a].depth && vector_operator(toks, i).is_some())
         };
+        // a scan over `a..=b` is charged before it runs
+        let cost = b - a + 1;
+        if (b >= a + 2 && cast_name(sql, toks, b).is_some()) || toks[b].kind == K::Punct(b')') {
+            budget = budget
+                .checked_sub(cost)
+                .ok_or_else(|| too_much(MAX_NESTING))?;
+        }
         if b >= a + 2
             && let Some(name) = cast_name(sql, toks, b)
             && !has_operator()
@@ -1009,16 +1019,20 @@ fn strip_casts(
         {
             groups += 1;
             if groups > MAX_NESTING {
-                return Err(format!(
-                    "an operand of a distance operator is wrapped in more than {MAX_NESTING} \
-                     parentheses: drop the extra parentheses"
-                ));
+                return Err(too_much(MAX_NESTING));
             }
             (a, b) = (a + 1, b - 1);
         } else {
             return Ok(kept);
         }
     }
+}
+
+fn too_much(limit: usize) -> String {
+    format!(
+        "an operand of a distance operator is wrapped in too many casts or parentheses (more than \
+         {limit} levels, or more work than that): drop the extra casts and parentheses"
+    )
 }
 
 /// The operand that ends just before the operator at token `op`.
@@ -1826,6 +1840,29 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("parentheses"), "{e}");
         assert!(r(&deep(20_000)).is_ok() || r(&deep(20_000)).is_err());
+    }
+
+    /// Peeling casts costs work bounded by the size of the operand, not its square (#638): many
+    /// trailing casts in a group and many nested `CAST` wrappers are normalized or refused fast.
+    #[test]
+    fn adversarial_cast_peeling_is_bounded() {
+        let n = 8_000;
+        let casts = format!("SELECT ('[1]'{}) <-> '[1]'", "::vector".repeat(n));
+        let nested = format!(
+            "SELECT {}'[1]'{} <-> '[1]'",
+            "CAST(".repeat(n),
+            " AS vector)".repeat(n)
+        );
+        for sql in [casts, nested] {
+            let t = std::time::Instant::now();
+            let out = pgvector_operators(&sql);
+            eprintln!("cast peel n={n}: {:?}", t.elapsed());
+            match out {
+                Ok(o) => assert_eq!(o, "SELECT vector_distance('[1]', '[1]', 'l2')"),
+                Err(e) => assert!(e.contains("too many"), "{e}"),
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        }
     }
 
     #[test]

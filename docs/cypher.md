@@ -892,6 +892,7 @@ misuse: `::halfvec` is not supported: HumemDB vectors are float32, pgvector's `v
 ```
 
 - Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vec1_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.
+- PostgreSQL's `::type` cast of a value that is not a vector (`created::date`, `id::text`) is not read: HumemDB's SQL is SQLite's, which has no such cast. A statement that fails on it is refused with the SQLite form: `date(x)`, `datetime(x)`, `CAST(x AS INTEGER)`, `CAST(x AS REAL)` or `CAST(x AS TEXT)` (#618).
 - The operators have no precedence of their own: the statement is rewritten before SQLite reads it, so each operand is one name, parameter, literal, function call, or parenthesised expression. An operand beside `+`, `-`, `*`, `/`, `||`, or beside another distance operator (`a <=> b <=> c`) is refused with the fix: wrap it in parentheses. A distance compares like a number: `WHERE a <=> ? < 0.5`.
 - One difference from pgvector: the cosine distance of a zero vector is 1 here (pgvector gives NaN), so a zero vector ranks as far from every query without breaking the sort. A vector of the wrong length is an error in both.
 - `CREATE INDEX ... USING hnsw (embedding vector_cosine_ops)` is not read: the index statement is `CREATE VECTOR INDEX` above.

@@ -878,6 +878,37 @@ fn cast_name<'a>(sql: &'a str, toks: &[Tok], j: usize) -> Option<&'a str> {
         .then(|| &sql[t.s + 1..t.e])
 }
 
+/// The fix for a statement that SQLite could not parse and that holds PostgreSQL's `x::type` cast
+/// of something that is not a vector (#618): SQLite has no such cast (its SQL is SQLite's, #11),
+/// so the error names the form SQLite reads. `None` when the text holds no such cast.
+pub(crate) fn cast_hint(sql: &str) -> Option<String> {
+    if !sql.contains("::") {
+        return None;
+    }
+    let toks = tokens_in(sql, true)?;
+    let name = (0..toks.len()).find_map(|j| {
+        let name = cast_name(sql, &toks, j)?;
+        (!name.eq_ignore_ascii_case("vector")).then_some(name)
+    })?;
+    let form = match name.to_ascii_lowercase().as_str() {
+        "date" => "date(x)".to_owned(),
+        "timestamp" | "timestamptz" | "datetime" => "datetime(x)".to_owned(),
+        "int" | "int2" | "int4" | "int8" | "integer" | "smallint" | "bigint" | "bool"
+        | "boolean" => "CAST(x AS INTEGER)".to_owned(),
+        "float" | "float4" | "float8" | "real" | "double" | "numeric" | "decimal" => {
+            "CAST(x AS REAL)".to_owned()
+        }
+        "text" | "varchar" | "char" | "uuid" | "json" | "jsonb" => "CAST(x AS TEXT)".to_owned(),
+        _ => "CAST(x AS INTEGER), CAST(x AS REAL) or CAST(x AS TEXT)".to_owned(),
+    };
+    Some(format!(
+        "`::{name}` is PostgreSQL's cast, and HumemDB's SQL is SQLite's, which has no `::` cast \
+         (only `::vector` on a vector is read): write {form} for `x::{name}` (date(x) and \
+         datetime(x) read a date or time text; CAST(x AS INTEGER), CAST(x AS REAL) and CAST(x AS \
+         TEXT) convert), and the same around a parameter, as in date(?)"
+    ))
+}
+
 fn check_cast(name: &str) -> Result<(), String> {
     if name.eq_ignore_ascii_case("vector") {
         Ok(())

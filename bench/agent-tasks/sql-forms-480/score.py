@@ -12,9 +12,9 @@ of the issue (`memory_embedding(...)`) rewritten to the table that the wheel cre
 (a statement failed: the message is kept), invalid_reply (no JSON object with statements).
 
 The statements are written by a model, so the scorer fences them (#570, #572): every answer runs in its own fresh
-copy of the fixture, so nothing it commits or changes can reach the next one. Form A runs as a non-superuser role in
-a database made from a template (`CREATE DATABASE ... TEMPLATE`, dropped after), and the time limit is set on that
-role, so no transaction boundary can drop it. Forms B and C run in a copy of the fixture file in a private temporary
+copy of the fixture, so nothing it commits or changes can reach the next one. Form A runs as its own non-superuser
+role in its own database made from a template (both made by the administrator and dropped after), and the
+administrator ends the answer's backend after ANSWER_SECONDS, so nothing the answer sets can lift the limit. Forms B and C run in a copy of the fixture file in a private temporary
 folder that is removed after. Form B also refuses ATTACH, DETACH, VACUUM, `load_extension` and PRAGMA writes before it
 runs a statement (the wheel has no authorizer hook, so the text is read with a tokenizer that skips strings and
 comments).
@@ -26,27 +26,27 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import kit
 
 IMAGE = "pgvector/pgvector@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d"  # 1.0.0-pg18
 PG_PASSWORD = "bench480"
-SCORER_ROLE = "scorer480"
-SCORER_PASSWORD = "scorer480"
-TEMPLATE_DB = "fixture480"
-TIME_LIMIT = "10s"  # set on the scoring role, so it holds across COMMIT and BEGIN
+TEMPLATE_DB = "fixture480"  # owned by the administrator: an answer owns only its own copy
+ANSWER_SECONDS = 10  # the deadline of one answer, enforced from the administrator's side
 TOL = 1e-3
 
 
 # ---------------------------------------------------------------- postgres
 class Pg:
-    def __init__(self):
+    def __init__(self, name=None):
         import psycopg
 
         self.psycopg = psycopg
@@ -56,6 +56,7 @@ class Pg:
                 "run",
                 "-d",
                 "--rm",
+                *(["--name", name] if name else []),
                 "--memory",
                 "1g",
                 "--cpus",
@@ -84,13 +85,6 @@ class Pg:
                 time.sleep(1)
         else:
             raise SystemExit("postgres did not start")
-        # The role the answers run as: not a superuser, no role memberships (so no COPY ... PROGRAM, no server files).
-        # The limit is on the role: a transaction boundary in an answer cannot drop it.
-        self.admin.execute(
-            f"CREATE ROLE {SCORER_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
-            f"PASSWORD '{SCORER_PASSWORD}'"
-        )
-        self.admin.execute(f"ALTER ROLE {SCORER_ROLE} SET statement_timeout = '{TIME_LIMIT}'")
         self.version = self.build_template()
         self.count = 0
 
@@ -99,13 +93,12 @@ class Pg:
 
     def build_template(self):
         """The fixture database that every answer's database is copied from; nothing connects to it afterwards."""
-        self.admin.execute(f"CREATE DATABASE {TEMPLATE_DB} OWNER {SCORER_ROLE}")
+        self.admin.execute(f"CREATE DATABASE {TEMPLATE_DB}")
         with self.connect(TEMPLATE_DB, user="postgres", password=PG_PASSWORD) as c:
             c.execute("CREATE EXTENSION vector")
             version = c.execute(
                 "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector')"
             ).fetchone()
-            c.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {SCORER_ROLE}")
             c.execute(
                 f"CREATE TABLE memory(id integer PRIMARY KEY, owner text, kind text, created text, text text, embedding vector({kit.DIM}))"
             )
@@ -114,22 +107,43 @@ class Pg:
                     "INSERT INTO memory VALUES (%s,%s,%s,%s,%s,%s)",
                     (r["id"], r["owner"], r["kind"], r["created"], r["text"], kit.vec_json(r["embedding"])),
                 )
-            # the table is the scorer's: CREATE INDEX needs ownership of it
-            c.execute(f"ALTER TABLE memory OWNER TO {SCORER_ROLE}")
         return version
 
     @contextlib.contextmanager
     def answer(self):
-        """One answer's own database, a copy of the fixture, as the scorer role; dropped afterwards."""
+        """One answer's own role and database (a copy of the fixture), both made by the administrator before the
+        answer and dropped after it. The role is not a superuser, has no memberships (so no COPY ... PROGRAM, no
+        server files), cannot create databases or roles, and owns only its copy and the table in it (CREATE INDEX
+        needs ownership). The deadline is the administrator's: after ANSWER_SECONDS it terminates the answer's
+        backend, whatever the answer set (a role setting, a transaction boundary)."""
         self.count += 1
-        name = f"answer480_{self.count}"
-        self.admin.execute(f"CREATE DATABASE {name} TEMPLATE {TEMPLATE_DB} OWNER {SCORER_ROLE}")
-        conn = self.connect(name, user=SCORER_ROLE, password=SCORER_PASSWORD)
+        name = f"answer480_{self.count}_{secrets.token_hex(4)}"
+        password = secrets.token_urlsafe(24)
+        self.admin.execute(
+            f"CREATE ROLE {name} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{password}'"
+        )
+        conn = None
+        timer = None
         try:
+            self.admin.execute(f"CREATE DATABASE {name} TEMPLATE {TEMPLATE_DB} OWNER {name}")
+            with self.connect(name, user="postgres", password=PG_PASSWORD) as c:
+                c.execute(f"ALTER TABLE memory OWNER TO {name}")
+            conn = self.connect(name, user=name, password=password)
+            timer = threading.Timer(ANSWER_SECONDS, self.terminate, args=(name,))
+            timer.start()
             yield conn
         finally:
-            conn.close()
-            self.admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
+            if timer:
+                timer.cancel()
+            if conn:
+                conn.close()
+            self.admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            self.admin.execute(f"DROP ROLE {name}")
+
+    def terminate(self, name):
+        """Ends every backend of the answer's database, on a connection of its own."""
+        with self.connect("postgres", user="postgres", password=PG_PASSWORD) as c:
+            c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s", (name,))
 
     def stop(self):
         subprocess.run(["docker", "stop", self.cid], capture_output=True)
@@ -429,6 +443,7 @@ def reference_rows():
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--container-name", help="name of the PostgreSQL container")
     ap.add_argument("--statements")
     ap.add_argument("--out", required=True)
     ap.add_argument(
@@ -441,7 +456,7 @@ def main():
         else [json.loads(line) for line in open(args.statements, encoding="utf-8") if line.strip()]
     )
     kit.check_fixture()
-    pg = Pg()
+    pg = Pg(args.container_name)
     try:
         print("postgres:", pg.version, file=sys.stderr)
         with open(args.out, "w", encoding="utf-8") as f:

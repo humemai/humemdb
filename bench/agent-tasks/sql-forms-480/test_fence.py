@@ -8,6 +8,7 @@ The two PostgreSQL tests start the pinned container, like score.py.
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -171,7 +172,7 @@ def pg():
         ok = False
     if not ok:
         pytest.skip("docker is not available")
-    p = score.Pg()
+    p = score.Pg(f"hdb572-smoke-{secrets.token_hex(4)}")
     yield p
     p.stop()
 
@@ -205,14 +206,33 @@ def test_a_answer_that_commits_and_begins_still_has_the_time_limit(pg):
     t0 = time.time()
     r = score.score_one(row("A", SEARCH, "COMMIT; BEGIN; SELECT pg_sleep(20)"), pg)
     assert r["verdict"] == "error", r
-    assert "timeout" in r["detail"].lower(), r
     assert time.time() - t0 < 15
 
 
-def test_a_the_time_limit_is_on_the_role(pg):
-    assert pg.admin.execute("SELECT rolconfig FROM pg_roles WHERE rolname = %s", (score.SCORER_ROLE,)).fetchone() == (
-        [f"statement_timeout={score.TIME_LIMIT}"],
+def test_a_answer_cannot_lift_the_time_limit_or_keep_a_role_change(pg):
+    t0 = time.time()
+    r = score.score_one(
+        row(
+            "A",
+            SEARCH,
+            "ALTER ROLE CURRENT_USER SET statement_timeout = 0; ALTER ROLE CURRENT_USER PASSWORD 'x'; "
+            "SET statement_timeout = 0; SELECT pg_sleep(20)",
+        ),
+        pg,
     )
+    assert r["verdict"] == "error", r
+    assert time.time() - t0 < 15
+    assert pg.admin.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'answer480%'").fetchone() == (0,)
+    assert score.score_one(row("A", SEARCH, *reference_answer(SEARCH)), pg)["verdict"] == "right"
+
+
+def test_a_answer_cannot_drop_the_fixture_database(pg):
+    r = score.score_one(row("A", SEARCH, f"DROP DATABASE {score.TEMPLATE_DB}"), pg)
+    assert r["verdict"] == "error", r
+    assert pg.admin.execute("SELECT count(*) FROM pg_database WHERE datname = %s", (score.TEMPLATE_DB,)).fetchone() == (
+        1,
+    )
+    assert score.score_one(row("A", SEARCH, *reference_answer(SEARCH)), pg)["verdict"] == "right"
 
 
 def test_a_each_answer_has_its_own_database_that_is_dropped(pg):

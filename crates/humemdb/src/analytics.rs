@@ -568,7 +568,7 @@ impl Database {
                 return Ok(rebuild);
             }
             if slot.is_none() {
-                *slot = open_existing(&path)?;
+                *slot = open_existing(&path, false)?;
             }
             Ok(slot
                 .as_ref()
@@ -847,7 +847,7 @@ fn step(
         *slot = None;
     }
     if slot.is_none() {
-        *slot = open_existing(path)?;
+        *slot = open_existing(path, false)?;
     }
     let usable = slot.as_ref().is_some_and(|s| {
         s.epoch == epoch
@@ -912,7 +912,12 @@ fn not_ours(path: &Path, why: &str) -> Error {
 /// with another format, which is deleted (it is derived). A file that is not shown to be a copy of
 /// this code (it does not open as DuckDB, or has no format row in `humemdb_analytics.meta`) is an
 /// error and stays untouched, as does a copy that another process holds ([`Error::Busy`]).
-fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
+///
+/// `locked` says that the caller holds the lock file of the copy. A copy with another format is
+/// removed only under that lock, and its format is read again under it: another process may have
+/// published the new copy between the first look and the removal, and that file must stay. Without
+/// the lock, the call takes it without waiting ([`Error::Busy`] when another process holds it).
+fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -971,8 +976,14 @@ fn open_existing(path: &Path) -> Result<Option<Sidecar>> {
         None => {
             // its own, by the format row: another version, or one that did not finish
             drop(duck);
-            remove_copy(path);
-            Ok(None)
+            #[cfg(test)]
+            tests::before_stale_removal(path);
+            if locked {
+                remove_copy(path);
+                return Ok(None);
+            }
+            let _lock = lock_file(path)?;
+            open_existing(path, true)
         }
     }
 }
@@ -1193,7 +1204,7 @@ fn rebuild(
     // under the lock a staging file is left over from a build that died: it goes if it is a copy of
     // this code, and anything else stops the call
     let staged_wal = with_suffix(&new, ".wal");
-    if open_existing(&new)?.is_none() && staged_wal.exists() {
+    if open_existing(&new, true)?.is_none() && staged_wal.exists() {
         // a log beside a staging file that is not there is not shown to be ours
         return Err(not_ours(
             &staged_wal,
@@ -1238,7 +1249,7 @@ fn rebuild(
         duck.execute_batch("CHECKPOINT").map_err(duck_error)?;
     }
     // an old copy of this code goes; a file that is not ours stops the call
-    if let Some(old) = open_existing(path)? {
+    if let Some(old) = open_existing(path, true)? {
         drop(old);
         remove_copy(path);
     }
@@ -1361,6 +1372,22 @@ fn civil(days: i64) -> String {
 mod tests {
     use super::{CopyState, Gated, civil};
     use crate::Database;
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnOnce(&Path)>;
+
+    thread_local! {
+        static BEFORE_STALE_REMOVAL: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Runs once, on the thread that set it, where `open_existing` has seen a copy with another
+    /// format and not yet taken the lock: the place where another process can publish the new copy.
+    pub(super) fn before_stale_removal(path: &Path) {
+        if let Some(hook) = BEFORE_STALE_REMOVAL.with(|h| h.borrow_mut().take()) {
+            hook(path);
+        }
+    }
 
     fn ready_pending(db: &Database) -> i64 {
         match db.copy_pending().unwrap() {
@@ -1395,6 +1422,72 @@ mod tests {
             db.copy_pending().unwrap(),
             CopyState::Rebuild { .. }
         ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_published_during_the_upgrade_of_a_format_2_copy_is_not_removed() {
+        let dir = std::env::temp_dir().join(format!("humemdb-upgrade-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("g.db");
+        let copy = super::sidecar_path(&file);
+        let sql = "SELECT count(*) FROM t";
+        {
+            let db = Database::open(&file).unwrap();
+            db.execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (2)",
+            )
+            .unwrap();
+            db.analytical(sql, &[]).unwrap();
+        }
+        // the copy as the other process publishes it, and the copy as it was before the bump
+        let published = dir.join("published");
+        std::fs::copy(&copy, &published).unwrap();
+        {
+            // a mark that only this file has: a copy that is built again does not carry it
+            let duck = super::open_duck(&published).unwrap();
+            duck.execute_batch(&format!(
+                "INSERT INTO {} VALUES ('marker', 'published'); CHECKPOINT",
+                super::META
+            ))
+            .unwrap();
+        }
+        {
+            let duck = super::open_duck(&copy).unwrap();
+            duck.execute_batch(&format!(
+                "UPDATE {} SET v = '2' WHERE k = 'format'",
+                super::META
+            ))
+            .unwrap();
+            duck.execute_batch("CHECKPOINT").unwrap();
+        }
+        // between this process's look at the old copy and its removal, the other one publishes
+        let (from, to) = (published.clone(), copy.clone());
+        BEFORE_STALE_REMOVAL.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |_| {
+                let _ = std::fs::remove_file(&to);
+                std::fs::rename(&from, &to).unwrap();
+            }));
+        });
+        let db = Database::open(&file).unwrap();
+        let (rows, _) = db.analytical_at(sql, &[]).unwrap();
+        assert_eq!(rows.len(), 1);
+        drop(db);
+        let duck = super::open_duck(&copy).unwrap();
+        let marker: String = duck
+            .query_row(
+                &format!("SELECT v FROM {} WHERE k = 'marker'", super::META),
+                [],
+                |r| r.get(0),
+            )
+            .expect("the published copy was removed, and the copy was built again");
+        assert_eq!(marker, "published");
+        drop(duck);
+        assert!(
+            BEFORE_STALE_REMOVAL.with(|h| h.borrow().is_none()),
+            "the hook did not run: the test did not reach the removal"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

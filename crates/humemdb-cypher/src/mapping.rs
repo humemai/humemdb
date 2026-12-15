@@ -317,7 +317,7 @@ pub struct Recorded {
     pub similarity: Option<String>,
     /// The declared dimensions of a vector index.
     pub dimensions: Option<i64>,
-    /// `trigram` or `unicode61`, for a full-text index.
+    /// `trigram` or `porter unicode61` (or the tokenizer an older index was created with), for a full-text index.
     pub tokenizer: Option<String>,
     /// The object's type in `sqlite_schema`: `index`, `table`, or `trigger`.
     pub object_type: String,

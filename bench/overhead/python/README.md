@@ -101,6 +101,6 @@ Values read from a file the 0.3.0 wheel created (`meta.json`). The reasons and t
 | page cache | 32 MiB per connection | PocketBase -32000 (about 32 MB), Rails 2000 pages (about 8 MiB); too small for vectors, see the issue |
 | `mmap_size` | 0 | Rails 128 MiB; kept off because of the checksum VFS (`docs/research/concurrency-and-durability.md`) |
 | in-memory page cache | 128 MiB | an in-memory database copies pages into the cache (#161) |
-| full-text tokenizer | `unicode61` (`standard`), `trigram` for `cjk` | the SQLite default of FTS5 is `unicode61` ([FTS5](https://sqlite.org/fts5.html#unicode61_tokenizer)); no stemmer, no stop words, as Neo4j's `standard-no-stop-words` |
+| full-text tokenizer | `porter unicode61` (`standard`), `trigram` for `cjk` | the default of `CREATE FULLTEXT INDEX` since #620 ([FTS5](https://sqlite.org/fts5.html#porter_tokenizer)); Porter stemming, no stop words (Neo4j's `standard-no-stop-words` does not stem) |
 | vector index | `flat` (exact scan), cosine or L2 | no approximate index, so a query reads every vector; sqlite-vec is the same (brute force, [sqlite-vec](https://github.com/asg017/sqlite-vec)); 100k vectors of 384 floats: 142 ms |
 | batch size of `executemany` | one transaction for all rows | as sqlite3 with an explicit transaction |

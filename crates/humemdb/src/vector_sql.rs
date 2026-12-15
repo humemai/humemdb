@@ -934,7 +934,7 @@ fn opening(toks: &[Tok], close: usize) -> Option<usize> {
 }
 
 /// For `CAST(expr AS vector)` or `CAST(expr AS vector(N))`, with `cast` the index of the `CAST`
-/// word and `close` that of its `)`: the span of `expr`. pgvector's other spelling of `::vector`.
+/// word and `close` that of its `)`: the first and last token of `expr`. pgvector's other spelling of `::vector`.
 fn cast_inner(sql: &str, toks: &[Tok], cast: usize, close: usize) -> Option<(usize, usize)> {
     if !is_word(sql, toks.get(cast)?, "cast")
         || toks.get(cast + 1)?.kind != K::Punct(b'(')
@@ -950,7 +950,75 @@ fn cast_inner(sql: &str, toks: &[Tok], cast: usize, close: usize) -> Option<(usi
         }
     }
     (k >= cast + 4 && is_word(sql, &toks[k], "vector") && is_word(sql, &toks[k - 1], "as"))
-        .then(|| (toks[cast + 2].s, toks[k - 2].e))
+        .then(|| (cast + 2, k - 2))
+}
+
+/// The tokens `a..=b` of an operand without the wrappers that change nothing here (#623): a
+/// trailing `::vector` or `::vector(N)`, `CAST(expr AS vector)` and `CAST(expr AS vector(N))`,
+/// and parentheses around a cast, to any depth. Parentheses are dropped only when what they hold
+/// loses a cast (so a subquery, a list or a plain `(a + b)` keeps them). A trailing cast that
+/// follows a distance operator of the same level belongs to that operator's operand, so it stays.
+/// A cast to another type is refused, as it is anywhere in an operand. Iterative, and refused
+/// past `MAX_NESTING` groups, so a deep text is an error, never a stack overflow.
+fn strip_casts(
+    sql: &str,
+    toks: &[Tok],
+    mut a: usize,
+    mut b: usize,
+) -> Result<(usize, usize), String> {
+    // the last state that lost a cast (or the operand itself): groups above it are dropped only
+    // when a cast was found under them
+    let mut kept = (a, b);
+    let mut groups = 0usize;
+    loop {
+        // an operator at this level: the cast at the end is its operand's, not this operand's
+        let has_operator = || {
+            (a..=b).any(|i| toks[i].depth == toks[a].depth && vector_operator(toks, i).is_some())
+        };
+        if b >= a + 2
+            && let Some(name) = cast_name(sql, toks, b)
+            && !has_operator()
+        {
+            check_cast(name)?;
+            b -= 2;
+            kept = (a, b);
+        } else if b >= a + 5
+            && toks[b].kind == K::Punct(b')')
+            && toks[b - 1].kind == K::Num
+            && toks[b - 2].kind == K::Punct(b'(')
+            && let Some(name) = cast_name(sql, toks, b - 3)
+            && !has_operator()
+        {
+            check_cast(name)?;
+            b -= 5;
+            kept = (a, b);
+        } else if toks[b].kind == K::Punct(b')')
+            && let Some((x, y)) = cast_inner(sql, toks, a, b)
+        {
+            (a, b) = (x, y);
+            kept = (a, b);
+        } else if toks[a].kind == K::Punct(b'(')
+            && b > a + 1
+            && closing(toks, a) == Some(b)
+            && !is_word(sql, &toks[a + 1], "select")
+            && !is_word(sql, &toks[a + 1], "with")
+            && !is_word(sql, &toks[a + 1], "values")
+            && toks[a + 1..b]
+                .iter()
+                .all(|t| t.kind != K::Punct(b',') || t.depth != toks[a].depth + 1)
+        {
+            groups += 1;
+            if groups > MAX_NESTING {
+                return Err(format!(
+                    "an operand of a distance operator is wrapped in more than {MAX_NESTING} \
+                     parentheses: drop the extra parentheses"
+                ));
+            }
+            (a, b) = (a + 1, b - 1);
+        } else {
+            return Ok(kept);
+        }
+    }
 }
 
 /// The operand that ends just before the operator at token `op`.
@@ -977,7 +1045,6 @@ fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Op
             break;
         }
     }
-    let atom_end = toks[j].e;
     let t = toks[j];
     let start = match t.kind {
         K::Param | K::Num | K::Str => {
@@ -1023,13 +1090,9 @@ fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Op
             return Err(chain(symbol));
         }
     }
-    let atom = if toks[j].kind == K::Punct(b')') {
-        cast_inner(sql, toks, start, j)
-    } else {
-        None
-    };
+    let (a, b) = strip_casts(sql, toks, start, j)?;
     Ok(Operand {
-        atom: atom.unwrap_or((toks[start].s, atom_end)),
+        atom: (toks[a].s, toks[b].e),
         whole: (toks[start].s, whole_end),
     })
 }
@@ -1064,12 +1127,7 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
         K::Punct(b'(') => j = closing(toks, j).ok_or_else(missing)?,
         _ => return Err(missing()),
     }
-    let atom_end = toks[j].e;
-    let atom = if j > from && toks[j].kind == K::Punct(b')') {
-        cast_inner(sql, toks, from, j)
-    } else {
-        None
-    };
+    let atom_end = j;
     while toks.get(j + 1).is_some_and(|c| c.kind == K::Punct(b':'))
         && let Some(name) = cast_name(sql, toks, j + 2)
     {
@@ -1092,8 +1150,9 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
             return Err(chain(symbol));
         }
     }
+    let (a, b) = strip_casts(sql, toks, from, atom_end)?;
     Ok(Operand {
-        atom: atom.unwrap_or((t.s, atom_end)),
+        atom: (toks[a].s, toks[b].e),
         whole: (t.s, toks[j].e),
     })
 }
@@ -1164,6 +1223,12 @@ fn emit(
             return Err(format!(
                 "distance operators are nested more than {MAX_NESTING} deep: write the inner \
                  distance as a subquery or a CTE, or call vector_distance(a, b, metric) yourself"
+            ));
+        }
+        // an operator whose operand runs past the span that holds it cannot be written inside it
+        if f.right.whole.1 > to || f.left.whole.0 < pos {
+            return Err(format!(
+                "a distance operator is nested in a way that cannot be read: {NEST}"
             ));
         }
         *at += 1;
@@ -1662,6 +1727,105 @@ mod tests {
             "SELECT CAST(a AS vector), vector_distance(e, CAST(:v AS text), 'cosine')"
         );
         assert!(pgvector_operators("SELECT e <=> CAST(:v AS halfvec)").is_ok());
+    }
+
+    /// PostgreSQL with pgvector accepts a cast inside a grouping and a cast of a cast, and a cast to
+    /// `vector` changes nothing: all of these stand for the plain operand (#623).
+    #[test]
+    fn casts_inside_parentheses_and_nested_casts_are_dropped_as_pgvector_reads_them() {
+        let r = |s: &str| pgvector_operators(s).unwrap().into_owned();
+        // the two inputs of the issue
+        assert_eq!(
+            r("SELECT CAST('[1]'::vector AS vector) <-> '[1]'"),
+            "SELECT vector_distance('[1]', '[1]', 'l2')"
+        );
+        assert_eq!(
+            r("SELECT (CAST('[1]' AS vector)) <-> '[1]'"),
+            "SELECT vector_distance('[1]', '[1]', 'l2')"
+        );
+        // the right side, deeper nesting, sizes, and a cast inside a group
+        assert_eq!(
+            r("SELECT e <=> (CAST(:v AS vector(3))) FROM t"),
+            "SELECT vector_distance(e, :v, 'cosine') FROM t"
+        );
+        assert_eq!(
+            r("SELECT e <#> ((CAST(CAST(:v::vector AS vector(3)) AS vector))::vector)"),
+            "SELECT vector_distance(e, :v, 'ip')"
+        );
+        assert_eq!(
+            r("SELECT (e::vector) <-> ((:v)::vector(3))"),
+            "SELECT vector_distance(e, (:v), 'l2')"
+        );
+        // groups that hold no cast stay as written, so do a subquery and a list
+        assert_eq!(
+            r("SELECT (e) <-> (:v)"),
+            "SELECT vector_distance((e), (:v), 'l2')"
+        );
+        assert_eq!(
+            r("SELECT (SELECT e FROM t LIMIT 1)::vector <-> :v"),
+            "SELECT vector_distance((SELECT e FROM t LIMIT 1), :v, 'l2')"
+        );
+        // another type inside the wrapper is still refused
+        assert!(pgvector_operators("SELECT CAST('[1]'::int AS vector) <-> e").is_err());
+        assert!(pgvector_operators("SELECT e <-> ('[1]'::text)::vector").is_err());
+    }
+
+    /// Casts around operators inside a group, a malformed `CAST`, and a deep group are a rewrite or a
+    /// normal error, never a panic or a stack overflow (#623).
+    #[test]
+    fn wrappers_around_nested_operators_and_malformed_casts_never_panic() {
+        let r = |s: &str| pgvector_operators(s).map(|c| c.into_owned());
+        // the operator inside the group owns the trailing cast
+        for q in [
+            "SELECT (a <-> b::vector) <-> c",
+            "SELECT (a <-> b::vector(3)) <-> c",
+            "SELECT c <-> (a <-> b::vector)",
+            "SELECT c <-> (a <-> b::vector(3))",
+            "SELECT CAST(a <-> b::vector AS vector) <-> c",
+            "SELECT CAST(a <-> b::vector(3) AS vector(3)) <-> c",
+            "SELECT c <-> CAST(a <-> b::vector AS vector)",
+            "SELECT ((a <-> b::vector)) <-> (c <=> d::vector(2))",
+            "SELECT (CAST(a AS vector) <-> CAST(b AS vector)) <-> c",
+        ] {
+            assert!(r(q).is_ok(), "{q}: {r:?}", r = r(q));
+        }
+        assert_eq!(
+            r("SELECT (a <-> b::vector) <-> c").unwrap(),
+            "SELECT vector_distance((vector_distance(a, b, 'l2')), c, 'l2')"
+        );
+        // a malformed CAST, with and without a SELECT before it
+        for q in [
+            "CAST()  x <-> y",
+            "SELECT CAST()  x <-> y",
+            "SELECT CAST() <-> y",
+            "SELECT y <-> CAST()",
+            "SELECT y <-> CAST(",
+            "SELECT CAST(AS vector) <-> y",
+            "SELECT CAST( AS vector(3)) <-> y",
+            "SELECT y <-> CAST(x AS vector(",
+            "SELECT y <-> (CAST())",
+        ] {
+            let _ = r(q);
+        }
+        // every prefix and suffix of a statement with wrappers is a result, not a panic
+        let text = "SELECT ((CAST(a::vector(3) AS vector(3)))) <-> (b <=> CAST(c AS vector)::vector) ORDER BY x";
+        for i in 0..=text.len() {
+            if text.is_char_boundary(i) {
+                let _ = r(&text[..i]);
+                let _ = r(&text[i..]);
+            }
+        }
+        // a group deeper than the limit is refused, not recursed into
+        let deep = |n: usize| format!("SELECT {}'[1]'{} <-> '[1]'", "(".repeat(n), ")".repeat(n));
+        assert!(r(&deep(5)).is_ok());
+        let e = r(&format!(
+            "SELECT {}'[1]'::vector{} <-> '[1]'",
+            "(".repeat(MAX_NESTING + 5),
+            ")".repeat(MAX_NESTING + 5)
+        ))
+        .unwrap_err();
+        assert!(e.contains("parentheses"), "{e}");
+        assert!(r(&deep(20_000)).is_ok() || r(&deep(20_000)).is_err());
     }
 
     #[test]

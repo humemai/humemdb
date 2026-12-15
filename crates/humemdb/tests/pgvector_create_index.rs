@@ -249,3 +249,78 @@ fn if_not_exists_is_a_no_op_after_the_table_is_emptied() {
     )
     .unwrap();
 }
+
+#[test]
+fn if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table() {
+    let path = std::env::temp_dir().join(format!("humemdb-617-taken-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let ids = |db: &Database| -> Vec<Value> {
+        db.query(
+            "SELECT id FROM memory ORDER BY embedding <=> ?1 LIMIT 5",
+            &[blob(&[3.0, 18.0, 1.0])],
+        )
+        .unwrap()
+        .to_values()
+        .into_iter()
+        .map(|mut r| r.remove(0))
+        .collect()
+    };
+    let catalog = |db: &Database| -> String {
+        format!(
+            "{:?}",
+            db.query(
+                "SELECT name, type, sql FROM sqlite_schema ORDER BY name, type",
+                &[]
+            )
+            .unwrap()
+            .to_values()
+        ) + &format!(
+            "{:?}",
+            db.query(
+                "SELECT name, tbl, object FROM humemdb_objects ORDER BY name, object",
+                &[]
+            )
+            .unwrap()
+            .to_values()
+        )
+    };
+    let (before, want) = {
+        let db = Database::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        for i in 1..=20i64 {
+            let f = i as f32;
+            db.execute(
+                "INSERT INTO memory VALUES (?1, ?2)",
+                &[Value::from(i), blob(&[f, 21.0 - f, 1.0])],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "CREATE INDEX ix ON memory USING hnsw (embedding vector_cosine_ops)",
+            &[],
+        )
+        .unwrap();
+        db.execute_batch("CREATE TABLE other(k TEXT PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO other VALUES ('a', ?1)",
+            &[blob(&[1.0, 2.0, 3.0])],
+        )
+        .unwrap();
+        let before = catalog(&db);
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS ix ON other USING hnsw (embedding vector_cosine_ops)",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(catalog(&db), before);
+        (before, ids(&db))
+    };
+    let db = Database::open(&path).unwrap();
+    assert_eq!(catalog(&db), before);
+    assert_eq!(ids(&db), want);
+    assert_eq!(want.len(), 5);
+    drop(db);
+    let _ = std::fs::remove_file(&path);
+}

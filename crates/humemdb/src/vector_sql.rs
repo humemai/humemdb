@@ -1197,6 +1197,9 @@ const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON tabl
 pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, String>> {
     let toks = tokens(sql)?;
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
+    if w(0, "create") && w(1, "index") {
+        return parse_pgvector_index(sql, &toks);
+    }
     if !(w(0, "create") && w(1, "vector") && w(2, "index")) {
         return None;
     }
@@ -1213,6 +1216,90 @@ pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, String
     }
     i += 1;
     Some(parse_create_rest(sql, &toks, i, name, if_not_exists))
+}
+
+const PGVECTOR_FIX: &str = "write CREATE INDEX name ON table USING hnsw (column \
+    vector_cosine_ops) with no WITH clause (HumemDB picks its own parameters; vector_l2_ops for \
+    Euclidean), or CREATE VECTOR INDEX name ON table(column) WITH (metric = 'cosine' or 'l2')";
+
+/// pgvector's `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw|ivfflat (column
+/// vector_cosine_ops|vector_l2_ops)` (#617), read as `CREATE VECTOR INDEX name ON table(column)
+/// WITH (metric = ...)`. SQLite's `CREATE INDEX` has no `USING`, so only a statement that SQLite
+/// cannot parse is read: the method word is an alias and chooses no algorithm, the operator class
+/// sets the metric, and a `WITH (...)` list is refused, never ignored. `None` for a `CREATE INDEX`
+/// without `USING` after the table name (SQLite's own statement).
+fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, String>> {
+    let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
+    let p = |i: usize, c: u8| toks.get(i).is_some_and(|t| t.kind == K::Punct(c));
+    let mut i = 2;
+    let if_not_exists = w(i, "if") && w(i + 1, "not") && w(i + 2, "exists");
+    if if_not_exists {
+        i += 3;
+    }
+    let name = ident(sql, toks.get(i)?)?;
+    if !w(i + 1, "on") {
+        return None;
+    }
+    let table = ident(sql, toks.get(i + 2)?)?;
+    if !w(i + 3, "using") {
+        return None;
+    }
+    i += 4;
+    let bad = |what: &str| Err(format!("CREATE INDEX ... USING: {what}: {PGVECTOR_FIX}"));
+    let Some(method) = toks.get(i).and_then(|t| ident(sql, t)) else {
+        return Some(bad("expected hnsw or ivfflat after USING"));
+    };
+    if !matches!(method.to_ascii_lowercase().as_str(), "hnsw" | "ivfflat") {
+        return Some(bad(&format!(
+            "the index method {method} is not read, only hnsw and ivfflat are"
+        )));
+    }
+    if !p(i + 1, b'(') {
+        return Some(bad("expected (column vector_cosine_ops) after the method"));
+    }
+    let Some(column) = toks.get(i + 2).and_then(|t| ident(sql, t)) else {
+        return Some(bad("expected the column name"));
+    };
+    let Some(class) = toks.get(i + 3).and_then(|t| ident(sql, t)) else {
+        return Some(bad(
+            "expected an operator class: vector_cosine_ops or vector_l2_ops",
+        ));
+    };
+    let cosine = match class.to_ascii_lowercase().as_str() {
+        "vector_cosine_ops" => true,
+        "vector_l2_ops" => false,
+        "vector_ip_ops" => {
+            return Some(bad(
+                "no index ranks by the inner product, so vector_ip_ops is not read: ORDER BY a <#> b \
+                 runs as an exact scan without an index",
+            ));
+        }
+        _ => {
+            return Some(bad(&format!(
+                "the operator class {class} is not read: use vector_cosine_ops or vector_l2_ops"
+            )));
+        }
+    };
+    if !p(i + 4, b')') {
+        return Some(bad("an index covers one column"));
+    }
+    i += 5;
+    if w(i, "with") {
+        return Some(bad(
+            "the WITH options (m, ef_construction, lists) are refused, not ignored: drop the WITH clause",
+        ));
+    }
+    if !(toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len())) {
+        return Some(bad("nothing may follow the column list"));
+    }
+    Some(Ok(CreateIndex {
+        name,
+        table,
+        column,
+        if_not_exists,
+        cosine,
+        dimensions: None,
+    }))
 }
 
 fn parse_create_rest(

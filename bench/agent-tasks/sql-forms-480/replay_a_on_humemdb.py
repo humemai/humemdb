@@ -6,8 +6,8 @@
 The statements are the ones the models wrote in the counted run (results/2026-12-15, form A only). Each answer
 runs in its own copy of the fixture with the cosine vector index, as form B is scored (score.py), and a search is
 right by the same check (`score.check_rows`: the exact nearest ids, the distance column, S8's two columns). An
-index task is run on a copy without the index: HumemDB's index statement is `CREATE VECTOR INDEX`, so pgvector's
-`CREATE INDEX ... USING hnsw` is expected to be refused, and the replay records what it says.
+index task is run on a copy without the index and is right when the index it makes answers the probe search of its
+metric with the nearest rows (pgvector's `CREATE INDEX ... USING hnsw` is read as `CREATE VECTOR INDEX` since #617).
 """
 
 import argparse
@@ -48,10 +48,27 @@ def replay(row):
             else:
                 verdict, detail = score.check_rows(task, [tuple(r) for r in rows])
         else:
+            # an index answer is right when the index it makes answers the probe search of its metric with the
+            # nearest rows, as score.score_index scores form B (pgvector's USING hnsw is read since #617)
             with score.scratch_c(index=False) as c:
-                for s in stmts:
-                    c.execute(s["text"])
-            verdict, detail = "wrong", "the statement ran, but HumemDB's index statement is CREATE VECTOR INDEX"
+                for _ in range(2 if task["twice"] else 1):
+                    for s in stmts:
+                        c.execute(s["text"])
+                rows = None
+                for table in (f"humemdb_vec_{task['name']}", task["name"]):
+                    try:
+                        rows = c.execute(
+                            f"SELECT rowid FROM {table}(vec1_from_json(?), 10)", (kit.PROBE_VECTOR,)
+                        ).fetchall()
+                        break
+                    except Exception:  # the table is not there
+                        pass
+            if rows is None:
+                verdict, detail = "wrong", f"no vec1 table for {task['name']} to search"
+            elif [r[0] for r in rows] != kit.reference_index_probe(task["metric"]):
+                verdict, detail = "wrong", "the table-valued search does not return the nearest rows of that metric"
+            else:
+                verdict, detail = "right", ""
     except Exception as e:
         verdict, detail = "error", f"{type(e).__name__}: {e}"[:400]
     return {**out, "verdict": verdict, "detail": detail}

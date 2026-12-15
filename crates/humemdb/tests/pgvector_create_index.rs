@@ -1,0 +1,199 @@
+//! pgvector's `CREATE INDEX ... USING hnsw|ivfflat (col vector_*_ops)` (#617) is read as HumemDB's
+//! own `CREATE VECTOR INDEX`: the method word is an alias, the operator class sets the metric, a
+//! `WITH (...)` list is refused with the fix, and the record names the real index.
+
+use humemdb::{Database, Value};
+
+fn blob(v: &[f32]) -> Value {
+    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+}
+
+fn db() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB)")
+        .unwrap();
+    for i in 1..=20i64 {
+        let f = i as f32;
+        db.execute(
+            "INSERT INTO memory VALUES (?1, ?2)",
+            &[Value::from(i), blob(&[f, 21.0 - f, 1.0])],
+        )
+        .unwrap();
+    }
+    db
+}
+
+fn err(db: &Database, sql: &str) -> String {
+    db.execute(sql, &[]).unwrap_err().to_string()
+}
+
+/// What the index left in the catalog: the SQLite objects it made (names and SQL), as one text.
+fn record(db: &Database) -> String {
+    db.query(
+        "SELECT name, sql FROM sqlite_master WHERE name LIKE '%memory_v%' OR sql LIKE '%memory_v%' \
+         ORDER BY name",
+        &[],
+    )
+    .unwrap()
+    .to_values()
+    .iter()
+    .map(|r| format!("{r:?}"))
+    .collect::<Vec<_>>()
+    .join(";")
+}
+
+/// The ids of a search of metric `op`, nearest first.
+fn search(db: &Database, op: &str) -> Vec<Value> {
+    db.query(
+        &format!("SELECT id FROM memory ORDER BY embedding {op} ?1 LIMIT 5"),
+        &[blob(&[3.0, 18.0, 1.0])],
+    )
+    .unwrap()
+    .to_values()
+    .into_iter()
+    .map(|mut r| r.remove(0))
+    .collect()
+}
+
+#[test]
+fn each_method_word_with_each_operator_class_makes_the_index_of_that_metric() {
+    for method in ["hnsw", "ivfflat", "HNSW", "IvfFlat"] {
+        for (class, op, metric) in [
+            ("vector_cosine_ops", "<=>", "cosine"),
+            ("vector_l2_ops", "<->", "l2"),
+        ] {
+            let pg = db();
+            pg.execute(
+                &format!("CREATE INDEX memory_v ON memory USING {method} (embedding {class})"),
+                &[],
+            )
+            .unwrap();
+            let own = db();
+            own.execute(
+                &format!(
+                    "CREATE VECTOR INDEX memory_v ON memory(embedding) WITH (metric = '{metric}')"
+                ),
+                &[],
+            )
+            .unwrap();
+            // the same record and the same answers as HumemDB's own statement
+            assert_eq!(record(&pg), record(&own), "{method} {class}");
+            assert_eq!(search(&pg, op), search(&own, op), "{method} {class}");
+            assert!(
+                !record(&pg).to_lowercase().contains("hnsw"),
+                "{}",
+                record(&pg)
+            );
+            assert!(
+                !record(&pg).to_lowercase().contains("ivfflat"),
+                "{}",
+                record(&pg)
+            );
+        }
+    }
+}
+
+#[test]
+fn if_not_exists_and_a_trailing_semicolon_are_read() {
+    let db = db();
+    let sql =
+        "CREATE INDEX IF NOT EXISTS memory_v ON memory USING hnsw (embedding vector_cosine_ops);";
+    db.execute(sql, &[]).unwrap();
+    db.execute(sql, &[]).unwrap();
+    let again = err(
+        &db,
+        "CREATE INDEX memory_v ON memory USING hnsw (embedding vector_cosine_ops)",
+    );
+    assert!(again.contains("already exists"), "{again}");
+}
+
+#[test]
+fn the_catalog_and_explain_name_the_real_method_never_hnsw() {
+    let db = db();
+    db.execute(
+        "CREATE INDEX memory_v ON memory USING hnsw (embedding vector_cosine_ops)",
+        &[],
+    )
+    .unwrap();
+    let rec = record(&db);
+    assert!(rec.contains("vec1"), "{rec}");
+    let sql = "SELECT id FROM memory ORDER BY embedding <=> ?1 LIMIT 5";
+    let plan = format!(
+        "{:?}",
+        db.query(
+            &format!("EXPLAIN QUERY PLAN {sql}"),
+            &[blob(&[3.0, 18.0, 1.0])]
+        )
+        .unwrap()
+        .to_values()
+    );
+    assert!(!plan.to_lowercase().contains("hnsw"), "{plan}");
+}
+
+#[test]
+fn a_with_list_is_refused_with_the_fix() {
+    for with in ["WITH (m = 16, ef_construction = 64)", "WITH (lists = 100)"] {
+        let db = db();
+        let e = err(
+            &db,
+            &format!(
+                "CREATE INDEX memory_v ON memory USING hnsw (embedding vector_cosine_ops) {with}"
+            ),
+        );
+        assert!(e.contains("drop the WITH clause"), "{e}");
+        assert!(e.contains("CREATE VECTOR INDEX"), "{e}");
+        // nothing was made
+        assert_eq!(record(&db), "");
+    }
+}
+
+#[test]
+fn an_unknown_class_method_or_the_inner_product_is_refused_with_the_fix() {
+    let db = db();
+    for (sql, says) in [
+        (
+            "CREATE INDEX v ON memory USING hnsw (embedding vector_foo_ops)",
+            "vector_foo_ops is not read",
+        ),
+        (
+            "CREATE INDEX v ON memory USING hnsw (embedding vector_ip_ops)",
+            "vector_ip_ops is not read",
+        ),
+        (
+            "CREATE INDEX v ON memory USING hnsw (embedding)",
+            "expected an operator class",
+        ),
+        (
+            "CREATE INDEX v ON memory USING gin (embedding vector_cosine_ops)",
+            "gin is not read",
+        ),
+    ] {
+        let e = err(&db, sql);
+        assert!(e.contains(says), "{sql}: {e}");
+        assert!(
+            e.contains("CREATE VECTOR INDEX name ON table(column)"),
+            "{e}"
+        );
+    }
+    assert_eq!(record(&db), "");
+}
+
+#[test]
+fn sqlites_own_create_index_is_left_to_sqlite() {
+    let db = db();
+    db.execute("CREATE INDEX memory_id ON memory(id)", &[])
+        .unwrap();
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS u ON memory(id, embedding)",
+        &[],
+    )
+    .unwrap();
+    let n = db
+        .query(
+            "SELECT count(*) FROM sqlite_master WHERE name IN ('memory_id', 'u')",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(n[0][0], Value::from(2i64));
+}

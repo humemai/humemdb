@@ -6,8 +6,12 @@ use humemdb::{Database, Error, Value};
 
 const INDEX: &str = "CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding \
     OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}";
-const CONSTRAINT: &str = "CREATE CONSTRAINT note_body_category IF NOT EXISTS FOR (n:note) \
+const CONSTRAINT: &str = "CREATE CONSTRAINT note_text_cat IF NOT EXISTS FOR (n:note) \
     REQUIRE (n.body, n.category) IS UNIQUE";
+const RANGE: &str = "CREATE INDEX note_category_idx IF NOT EXISTS FOR (n:note) ON (n.category)";
+/// The recipe's snapshot of the user's own indexes and triggers: nothing HumemDB registered.
+const OWN: &str = "SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') \
+    AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND name NOT IN (SELECT object FROM humemdb_objects)";
 const SEARCH: &str = "CALL db.index.vector.queryNodes('note_embedding', 3, [1.0, 0.0, 0.0]) \
     YIELD node, score RETURN node.id AS id ORDER BY score DESC, id";
 
@@ -30,13 +34,16 @@ fn db() -> Database {
     )
     .unwrap();
     db.cypher(CONSTRAINT, &[]).unwrap();
+    db.cypher(RANGE, &[]).unwrap();
+    db.execute("CREATE INDEX note_mine ON note(category, id)", &[])
+        .unwrap();
     db
 }
 
 /// Everything the recipe touches, as values: the catalog rows, the schema, and the data.
 fn state(db: &Database) -> Vec<Vec<Vec<Value>>> {
     [
-        "SELECT name, kind, tbl, entity, columns FROM humemdb_objects WHERE tbl = 'note' ORDER BY name, kind, columns",
+        "SELECT name, kind, tbl, entity, columns, object FROM humemdb_objects WHERE tbl = 'note' ORDER BY name, kind, columns",
         "SELECT type, name FROM sqlite_schema WHERE tbl_name LIKE 'note%' ORDER BY type, name",
         "SELECT strict FROM pragma_table_list WHERE name = 'note'",
         "SELECT id, text, category, length(embedding) FROM note ORDER BY id",
@@ -48,16 +55,33 @@ fn state(db: &Database) -> Vec<Vec<Vec<Value>>> {
 
 /// The recipe: drop, rebuild, make again, all on the transaction.
 fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
+    // the snapshot comes before the drops, so the backing indexes of HumemDB's own objects are
+    // still in `sqlite_schema` and must not be in it
+    let all = tx
+        .query("SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'note' AND type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'humemdb%'", &[])?
+        .to_values();
+    // the old filter alone would keep the constraint's and the range index's backing indexes
+    assert_eq!(all, vec![vec![Value::from(3)]]);
+    let own = tx.query(OWN, &[])?.to_values();
+    assert_eq!(own.len(), 1, "{own:?}");
     tx.cypher("DROP INDEX note_embedding", &[])?;
-    tx.cypher("DROP CONSTRAINT note_body_category", &[])?;
+    tx.cypher("DROP CONSTRAINT note_text_cat", &[])?;
+    tx.cypher("DROP INDEX note_category_idx", &[])?;
     tx.execute_batch(
         "CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
          INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note;
          DROP TABLE note;
          ALTER TABLE note_new RENAME TO note;",
     )?;
+    for row in &own {
+        let Value::Text(sql) = &row[0] else {
+            unreachable!()
+        };
+        tx.execute(sql, &[])?;
+    }
     tx.cypher(INDEX, &[])?;
     tx.cypher(CONSTRAINT, &[])?;
+    tx.cypher(RANGE, &[])?;
     Ok(())
 }
 

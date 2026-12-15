@@ -506,7 +506,7 @@ pub(crate) fn meaning_kept(
             }
             Tok::Punct("*") if !unfaithful.is_empty() => {
                 let star = matches!(i.checked_sub(1).map(|j| &toks[j]),
-                    Some(Tok::Word(w)) if w == "select" || w == "distinct")
+                    Some(Tok::Word(w)) if w == "select" || w == "distinct" || w == "all")
                     || matches!(
                         i.checked_sub(1).map(|j| &toks[j]),
                         Some(Tok::Punct("," | "."))
@@ -521,7 +521,7 @@ pub(crate) fn meaning_kept(
         }
     }
     concat_ok(&toks, params)?;
-    compare_ok(&toks, params, &facts.numeric)
+    compare_ok(&toks, params, &facts.numeric, &facts.real)
 }
 
 /// SQLite has no Boolean type: `(hits > 2) || ''` is the text `'0'` or `'1'`, where DuckDB's
@@ -614,6 +614,7 @@ fn compare_ok(
     toks: &[Tok],
     params: &[Value],
     numeric: &HashSet<String>,
+    real: &HashSet<String>,
 ) -> std::result::Result<(), String> {
     let mut k = 0;
     let num_param: Vec<bool> = toks
@@ -665,6 +666,14 @@ fn compare_ok(
     };
     // the operand that starts at `i` (after an operator), by the same test: a number or a name
     let starts_numeric = |i: usize| match toks.get(i) {
+        Some(Tok::Punct("(")) => {
+            matches!(toks.get(i + 1), Some(Tok::Word(s)) if s == "select")
+                && matches!(toks.get(i + 2), Some(Tok::Word(f)) if f == "count" || f == "sum" || f == "avg")
+        }
+        // a qualified name: the column is what follows the dot
+        Some(Tok::Word(_)) if toks.get(i + 1) == Some(&Tok::Punct(".")) => {
+            matches!(toks.get(i + 2), Some(Tok::Word(c)) if numeric.contains(c))
+        }
         Some(Tok::Word(w)) => numeric.contains(w) && toks.get(i + 1) != Some(&Tok::Punct("(")),
         _ => is_num(i),
     };
@@ -693,6 +702,33 @@ fn compare_ok(
                     return Err(
                         "a comparison of text with a number differs between SQLite's affinity and DuckDB's cast".into(),
                     );
+                }
+                // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
+                // integer beyond 2^53, which SQLite compares exactly
+                let column = |j: usize| match toks.get(j) {
+                    Some(Tok::Word(w)) => Some(w.clone()),
+                    Some(Tok::Quoted(q)) => Some(q.to_lowercase()),
+                    _ => None,
+                };
+                if let (Some(a), Some(b)) = (column(i - 1), column(i + 1))
+                    && ((real.contains(&a) && numeric.contains(&b) && !real.contains(&b))
+                        || (real.contains(&b) && numeric.contains(&a) && !real.contains(&a)))
+                {
+                    return Err(
+                        "an INTEGER column against a REAL column is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
+                    );
+                }
+                // the whole operand decides the affinity, not the token beside the operator: a
+                // parenthesized value, or a number against something that may be text
+                if (toks.get(i + 1) == Some(&Tok::Punct("("))
+                    && !starts_numeric(i + 1)
+                    && !matches!(toks.get(i + 2), Some(Tok::Word(s)) if s == "select"))
+                    // (a parameter is typed by its value, which the rules above and below read)
+                    || (toks[i - 1] != Tok::Param
+                        && toks[i + 1] != Tok::Param
+                        && ends_numeric(i - 1) != starts_numeric(i + 1))
+                {
+                    return fail("a comparison");
                 }
                 let left_num = matches!(toks.get(i - 1), Some(Tok::Num(_))) || num_param[i - 1];
                 let right_num = is_num(i + 1);

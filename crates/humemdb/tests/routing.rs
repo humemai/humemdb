@@ -899,3 +899,48 @@ fn a_pool_without_readers_starts_no_background_build_a_forced_read_still_builds(
     assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_sqlite() {
+    let dir = scratch("review-wrong-answers");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (v);
+         INSERT INTO t VALUES (1), (2);
+         CREATE TABLE pairs (a INTEGER, b REAL);
+         INSERT INTO pairs VALUES (9007199254740993, 9007199254740992.0), (1, 1.0);
+         CREATE TABLE words (code TEXT, hits INTEGER);
+         INSERT INTO words VALUES ('05', 4), ('5', 4), ('x', 1);",
+    )
+    .unwrap();
+    for (sql, why) in [
+        ("SELECT ALL * FROM t ORDER BY 1", "`*`"),
+        ("SELECT count(*) FROM pairs WHERE a = b", "REAL column"),
+        ("SELECT count(*) FROM pairs WHERE b <= a", "REAL column"),
+        ("SELECT count(*) FROM words WHERE code = (5)", "comparison"),
+        (
+            "SELECT count(*) FROM words WHERE code = hits + 1",
+            "comparison",
+        ),
+        (
+            "SELECT count(*) FROM words WHERE hits + 1 = code",
+            "comparison",
+        ),
+    ] {
+        let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        assert!(got.reason.contains(why), "{sql}: {}", got.reason);
+        same(sql, &want.rows, &got.rows);
+    }
+    // what is still routed
+    for sql in [
+        "SELECT count(*) FROM words WHERE hits > (SELECT avg(hits) FROM words)",
+        "SELECT count(*) FROM words WHERE code = 'x'",
+        "SELECT count(*) FROM pairs WHERE a > 0",
+    ] {
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

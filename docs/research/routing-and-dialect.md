@@ -53,23 +53,22 @@ From the [analytics note](analytics-path.md) (TPC-H scale factor 1 and one milli
 |---|---|---|
 | write, schema change, `PRAGMA`, transaction control | SQLite | error |
 | any statement inside an open write transaction | SQLite (it must see its own writes) | error; asking for another engine here is an error |
-| read, no engine named | SQLite | error |
-| read, `engine = "sqlite"` | SQLite | error |
-| read, `engine = "analytics"` | DuckDB on the derived copy, after it has caught up | error, no fallback |
+| read, with the feature `analytics` | chosen by `query` per read: DuckDB on the derived copy when the statement is on the closed list and the predicted time saved exceeds the predicted catch-up wait, else SQLite (decided 2026-12-15, #616) | SQLite, with the reason in `Routed` |
+| read, forced engine | `query_on`, for tests and benchmarks only | SQLite, with the reason |
 | Cypher write | `humemdb-cypher`, SQLite output | error |
 | Cypher read | `humemdb-cypher` for the engine chosen by the rows above | error |
 | vector search | the vector path of [#14](https://github.com/humemai/humemdb/issues/14) | error |
 
-The hint is an argument of the call, not a comment inside the SQL text: it is typed, it cannot be lost by a query builder, and the SQL stays valid in other tools. The name `analytics` rather than `duckdb` leaves room to change what stands behind it.
+Users never name an engine (decided 2026-12-15, #616; it replaces the engine argument of the table above, decided earlier): `query` chooses, and `query_routed` says which engine ran and why. The choice is the closed list, then the rows SQLite's plan touches, then the break-even rule of W2 (`crates/humemdb/src/worth.rs`, constants from the calibration study in `bench/route-calibration/`). A copy that is missing or due for a rebuild is never waited for: the read runs on SQLite, and when the break-even passes as if a fresh copy existed, the router starts ONE background build of the copy (single-flight: never two at once; none after a failed build until the schema changes or a forced read runs, and the failure is kept in the `reason`). The build runs on a thread of its own, on its own read transaction of a reader connection, holding the copy's lock; the writer is not held, so writes wait for nothing beyond the catch-up they already cost. Reads that arrive meanwhile run on SQLite with the reason "copy building"; later reads use the copy once it is ready and caught up. The thread holds a handle of the database: when every other handle is dropped it stops at the next page and ends, so closing never hangs and nothing is left running. The copy syncs lazily: triggers log each change, and a catch-up runs only when a routed read needs it, with no background thread; the catch-up is charged wholly to the read that triggers it, although later reads then find the copy fresh (conservative on purpose). Catch-up in idle time is added only if the calibration shows that catch-up keeps sending reads that DuckDB would win to SQLite.
 
 ## How others do it
 
 [pg_duckdb](https://github.com/duckdb/pg_duckdb/blob/main/docs/settings.md) leaves `duckdb.force_execution` off by default and uses DuckDB automatically only when a query uses something only DuckDB has, such as its tables or functions. That is routing by what the query names, not by guessing its shape.
 
-## Later: an `auto` mode
+## The automatic mode
 
-Only after a published list of constructs that are verified equal in both engines, with a differential test in CI; anything outside the list stays in SQLite. `auto` would be opt-in and would still report the engine used.
+Built with #616 behind the feature `analytics`: a published list of constructs that are verified equal in both engines, with a differential test in CI; anything outside the list stays in SQLite. It always reports the engine used.
 
 ## Test
 
-A table of example statements with the expected engine and expected error, run in CI: every row of the decision table, plus each differing case above asserting that SQLite's answer comes back when no engine is named.
+A table of example statements with the expected engine and expected error, run in CI: every row of the decision table, plus each differing case above asserting that SQLite's answer comes back whichever engine `query` chose.

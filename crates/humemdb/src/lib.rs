@@ -65,6 +65,8 @@ mod rows;
 mod statements;
 mod value;
 mod vector_sql;
+#[cfg(feature = "analytics")]
+mod worth;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -576,7 +578,25 @@ impl Database {
     /// statement calls `last_insert_rowid()`, `changes()`, or `total_changes()`. So a read
     /// answers on a file as it does in memory, where every call runs on the writer. From the
     /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
+    ///
+    /// With the cargo feature `analytics` a read may run on the DuckDB copy instead, when its
+    /// answer is certain to be SQLite's and the predicted saving is larger than the wait to catch
+    /// up with the changes pending; the caller never names an engine. `Database::query_routed`
+    /// says which engine ran and why.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        #[cfg(feature = "analytics")]
+        {
+            Ok(self.query_routed(sql, params)?.rows)
+        }
+        #[cfg(not(feature = "analytics"))]
+        {
+            self.query_sqlite(sql, params)
+        }
+    }
+
+    /// [`Database::query`] on SQLite, whatever the features.
+    pub(crate) fn query_sqlite(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        // PostgreSQL's vector operators become SQLite's form on every SQLite path (#611)
         let sql = &*pgvector(sql)?;
         let kind = sql_kind(sql);
         // a statement that may be a vector search is answered from an index by the writer, which

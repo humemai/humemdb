@@ -9,7 +9,7 @@
    597
   ],
   "manual/accept": [
-   1630,
+   1631,
    1650
   ],
   "manual/reject": [
@@ -25,7 +25,7 @@
   {
    "feature": "unclassified",
    "failing_tck": 0,
-   "failing_manual": 20,
+   "failing_manual": 19,
    "example": null,
    "agent_statements": 0,
    "agent_failing": 0,
@@ -42,7 +42,6 @@
     "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#83",
     "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#84",
     "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#90",
-    "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#93",
     "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#94",
     "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#95",
     "modules/ROOT/pages/deprecations-additions-removals-compatibility.adoc#96",

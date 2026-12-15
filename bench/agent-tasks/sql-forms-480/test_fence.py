@@ -227,12 +227,13 @@ def test_a_answer_cannot_lift_the_time_limit_or_keep_a_role_change(pg):
 
 
 def test_a_answer_cannot_alter_its_database_and_the_database_is_dropped(pg):
-    for stmt in (
-        "ALTER DATABASE CURRENT_DATABASE() IS_TEMPLATE true",
-        "ALTER DATABASE answer480 ALLOW_CONNECTIONS false",
-    ):
+    for option in ("IS_TEMPLATE true", "ALLOW_CONNECTIONS false"):
+        stmt = f"DO $$ BEGIN EXECUTE format('ALTER DATABASE %I {option}', current_database()); END $$"
         r = score.score_one(row("A", SEARCH, stmt), pg)
         assert r["verdict"] == "error", r
+        # the refusal is a permission error (SQLSTATE 42501, psycopg's InsufficientPrivilege), not a syntax error
+        assert r["detail"].startswith("InsufficientPrivilege:"), r
+        assert "must be owner of database" in r["detail"], r
     assert pg.admin.execute("SELECT count(*) FROM pg_database WHERE datname LIKE 'answer480%'").fetchone() == (0,)
     assert pg.admin.execute("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'answer480%'").fetchone() == (0,)
 

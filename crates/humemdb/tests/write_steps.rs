@@ -141,3 +141,28 @@ fn a_value_of_the_wrong_type_is_refused_as_before() {
         .to_string();
     assert!(err.contains("the property a is declared integer"), "{err}");
 }
+
+/// A parameter name given twice is refused before anything compiles or runs: the program is
+/// compiled for one value and bound to the other, and the type check a parameter of the
+/// compiled type no longer gets would let a value of another type through.
+#[test]
+fn a_parameter_given_twice_is_refused() {
+    let db = database();
+    let twice = [
+        ("id", int(1)),
+        ("a", Value::from("not a number")),
+        ("a", int(2)),
+    ];
+    let query = "CREATE (:M {id: $id, a: $a})";
+    for err in [
+        db.cypher(query, &twice).unwrap_err().to_string(),
+        db.explain(query, &twice).unwrap_err().to_string(),
+    ] {
+        assert!(
+            err.contains("$a is given twice"),
+            "the refusal names the parameter: {err}"
+        );
+    }
+    let held = db.query("SELECT count(*) FROM m", &[]).unwrap().to_values();
+    assert_eq!(held, vec![vec![int(0)]], "nothing was written");
+}

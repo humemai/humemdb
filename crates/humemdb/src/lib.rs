@@ -2826,6 +2826,7 @@ impl Connection {
         reads_only: bool,
         prior: Option<(MappingVersion, Arc<Program>)>,
     ) -> Result<Ran> {
+        unique_params(params)?;
         let mut ran = self.cypher_run(sh, query, params, reads_only, prior)?;
         if sh.traversal_pending.load(Ordering::Relaxed)
             && let Ran::Rows(rows) = &mut ran
@@ -3078,6 +3079,7 @@ impl Connection {
     /// Compile `query` for the types of `params` and describe the program; the steps of kind
     /// `notice` read the catalog only, so they are run to name what they find.
     fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
+        unique_params(params)?;
         let version = self.mapping_version()?;
         let types: BTreeMap<String, Type> = params
             .iter()
@@ -3774,6 +3776,25 @@ fn value_type(v: &Value) -> Type {
     }
 }
 
+/// A parameter name given twice is refused: the program would be compiled and cached for one
+/// of its values and bound to the other, and a write whose declared-type check was left out for
+/// a parameter of the compiled type (#575) could then store a value of another type.
+fn unique_params(params: &[(&str, Value)]) -> Result<()> {
+    // names in order and all different (one parameter always is): what almost every call passes
+    if params.windows(2).all(|w| w[0].0 < w[1].0) {
+        return Ok(());
+    }
+    let mut names: Vec<&str> = params.iter().map(|(n, _)| *n).collect();
+    names.sort_unstable();
+    match names.windows(2).find(|w| w[0] == w[1]) {
+        Some(w) => Err(Error::Misuse(format!(
+            "the parameter ${} is given twice; pass each name once",
+            w[0]
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The key of a compiled program in the cache: the statement, and the types of its values.
 ///
 /// The key is the statement itself when there are no parameters, and otherwise it is written
@@ -3784,9 +3805,10 @@ fn cache_key<'a>(query: &'a str, params: &[(&str, Value)], buf: &'a mut String) 
     }
     buf.clear();
     buf.push_str(query);
-    // by name, as the map of types the program is compiled for: a name given twice counts once,
-    // with its last value. Names that are already in order and all different (one parameter
-    // always is) are written as they come, which is what almost every call passes.
+    // by name, as the map of types the program is compiled for: a name given twice (refused before,
+    // by `unique_params`) counts once, with its last value. Names that are already in order
+    // and all different (one parameter always is) are written as they come, which is what
+    // almost every call passes.
     if params.windows(2).all(|w| w[0].0 < w[1].0) {
         for (name, v) in params {
             push_key_part(buf, name, v);

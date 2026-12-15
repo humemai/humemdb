@@ -781,33 +781,17 @@ fn a_point_lookup_never_starts_a_build() {
 fn closing_during_a_build_neither_hangs_nor_leaks() {
     let (db, dir) = unbuilt("auto-build-close", 600_000);
     let probe = db.copy_build_probe();
+    probe.hold_at_second_page();
     let first = db.query_routed(AGG, &[]).unwrap();
     assert!(first.reason.contains("copy building"), "{}", first.reason);
-    // the checkpoint: the worker has copied a page, so the guard is what stops it at the next one
-    let mut copied = false;
-    for _ in 0..2000 {
-        if probe.page_starts() > 1 {
-            copied = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(copied, "the build never copied a page");
-    let t = std::time::Instant::now();
+    // the worker parks at its second page start: a page is copied and the build is still running
+    probe.wait_parked();
     drop(db);
-    assert!(t.elapsed().as_secs() < 2, "the close waited for the build");
-    let mut abandoned = false;
-    for _ in 0..600 {
-        if probe.abandoned() == 1 {
-            abandoned = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    assert!(
-        abandoned,
-        "the build ran on after the last handle was dropped"
-    );
+    // the close returned while the build was parked, so it does not wait for it; released, its next check sees
+    // that the last handle is gone and stops
+    probe.release();
+    probe.wait_abandoned();
+    assert_eq!(probe.abandoned(), 1);
     // the build stops at its next page and frees the file: it opens again and a forced read builds
     let mut ok = false;
     for _ in 0..300 {

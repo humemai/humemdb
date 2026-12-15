@@ -402,3 +402,32 @@ fn sqlite_parameter_names_are_read_whole() {
         want
     );
 }
+
+#[test]
+fn cast_as_vector_gives_the_rows_of_vector_distance() {
+    let db = table(Some("cosine"));
+    let q = serde_json_like(&vector(500));
+    let want = rows(
+        &db,
+        "SELECT id FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 10",
+        &[Value::from(q.clone())],
+    );
+    assert_eq!(want.len(), 10);
+    for sql in [
+        "SELECT id FROM memory ORDER BY embedding <=> CAST(?1 AS vector) LIMIT 10",
+        "SELECT id FROM memory ORDER BY CAST(embedding AS vector(8)) <=> cast(?1 as VECTOR(8)) LIMIT 10",
+    ] {
+        assert_eq!(rows(&db, sql, &[Value::from(q.clone())]), want, "{sql}");
+    }
+}
+
+/// A vector as JSON text, `[a,b,...]`.
+fn serde_json_like(v: &[f32]) -> String {
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|f| f.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}

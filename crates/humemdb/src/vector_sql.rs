@@ -902,6 +902,26 @@ fn opening(toks: &[Tok], close: usize) -> Option<usize> {
         .find(|&i| toks[i].kind == K::Punct(b'(') && toks[i].depth == toks[close].depth)
 }
 
+/// For `CAST(expr AS vector)` or `CAST(expr AS vector(N))`, with `cast` the index of the `CAST`
+/// word and `close` that of its `)`: the span of `expr`. pgvector's other spelling of `::vector`.
+fn cast_inner(sql: &str, toks: &[Tok], cast: usize, close: usize) -> Option<(usize, usize)> {
+    if !is_word(sql, toks.get(cast)?, "cast")
+        || toks.get(cast + 1)?.kind != K::Punct(b'(')
+        || closing(toks, cast + 1) != Some(close)
+    {
+        return None;
+    }
+    let mut k = close.checked_sub(1)?;
+    if toks[k].kind == K::Punct(b')') {
+        k = k.checked_sub(3)?;
+        if toks[k + 1].kind != K::Punct(b'(') || toks[k + 2].kind != K::Num {
+            return None;
+        }
+    }
+    (k >= cast + 3 && is_word(sql, &toks[k], "vector") && is_word(sql, &toks[k - 1], "as"))
+        .then(|| (toks[cast + 2].s, toks[k - 2].e))
+}
+
 /// The operand that ends just before the operator at token `op`.
 fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Operand, String> {
     let missing = || format!("`{symbol}` has no vector on its left: write `column {symbol} query`");
@@ -972,8 +992,13 @@ fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Op
             return Err(chain(symbol));
         }
     }
+    let atom = if toks[j].kind == K::Punct(b')') {
+        cast_inner(sql, toks, start, j)
+    } else {
+        None
+    };
     Ok(Operand {
-        atom: (toks[start].s, atom_end),
+        atom: atom.unwrap_or((toks[start].s, atom_end)),
         whole: (toks[start].s, whole_end),
     })
 }
@@ -1009,6 +1034,11 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
         _ => return Err(missing()),
     }
     let atom_end = toks[j].e;
+    let atom = if j > from && toks[j].kind == K::Punct(b')') {
+        cast_inner(sql, toks, from, j)
+    } else {
+        None
+    };
     while toks.get(j + 1).is_some_and(|c| c.kind == K::Punct(b':'))
         && let Some(name) = cast_name(sql, toks, j + 2)
     {
@@ -1032,7 +1062,7 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
         }
     }
     Ok(Operand {
-        atom: (t.s, atom_end),
+        atom: atom.unwrap_or((t.s, atom_end)),
         whole: (t.s, toks[j].e),
     })
 }
@@ -1467,6 +1497,31 @@ mod tests {
             ok = format!("({ok} <-> v{i})");
         }
         assert!(pgvector_operators(&format!("SELECT {ok}")).is_ok());
+    }
+
+    #[test]
+    fn a_cast_as_vector_is_dropped_like_the_double_colon_cast() {
+        let r = |s: &str| pgvector_operators(s).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT x FROM t ORDER BY e <=> CAST(:v AS vector) LIMIT 10"),
+            "SELECT x FROM t ORDER BY vector_distance(e, :v, 'cosine') LIMIT 10"
+        );
+        assert_eq!(
+            r("SELECT cast( e  as VECTOR ( 3 ) ) <-> Cast(?1 AS vector(3))::vector"),
+            "SELECT vector_distance(e, ?1, 'l2')"
+        );
+        // another type, or a cast that is no operand, stays as written
+        assert_eq!(
+            r(
+                "SELECT CAST(a AS text), e <=> CAST(:v AS vector) FROM t WHERE CAST(k AS integer) = 1"
+            ),
+            "SELECT CAST(a AS text), vector_distance(e, :v, 'cosine') FROM t WHERE CAST(k AS integer) = 1"
+        );
+        assert_eq!(
+            r("SELECT CAST(a AS vector), e <=> CAST(CAST(:v AS text) AS vector)"),
+            "SELECT CAST(a AS vector), vector_distance(e, CAST(:v AS text), 'cosine')"
+        );
+        assert!(pgvector_operators("SELECT e <=> CAST(:v AS halfvec)").is_ok());
     }
 
     #[test]

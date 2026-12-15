@@ -1105,11 +1105,12 @@ fn refusal(feature: &str, fix: &str, rest: &str) -> String {
 const FOLDED: usize = 100;
 
 /// The fewest checks in a row that [`fold_checks`] folds.
-const FOLD_FROM: usize = 16;
+const FOLD_FROM: usize = 2;
 
-/// Run each long row of checks that take no values as a few statements instead of one each: a
-/// table with a foreign key from a thousand tables has a check per foreign key, and each is a
-/// statement to look up and run (#577). The checks are `UNION ALL`ed in order and a check stops
+/// Run each row of checks that take no values as one statement (a few, past [`FOLDED`]) instead of one
+/// each: a table with a foreign key from a thousand tables has a check per foreign key, and each is
+/// a statement to look up and run (#577), and a `CREATE` has one per property and two after the
+/// insert (#575). The checks are `UNION ALL`ed in order and a check stops
 /// at the first row, so the refusal that comes is the one the first failing check gave. A check
 /// that can fail to prepare is not folded: see the arm below.
 fn fold_checks(steps: Vec<Step>) -> Vec<Step> {
@@ -1432,6 +1433,34 @@ impl<'a> Typer<'a> {
             },
             _ => None,
         }
+    }
+
+    /// [`rule`] for the value `e`. A literal, or a parameter whose type the program was compiled
+    /// for, holds the very type it is declared as on every row, so nothing is left to check
+    /// (#575); any other expression can differ on a row, as an integer sum that overflows into
+    /// a float does.
+    fn rule(
+        &self,
+        declared: ValueType,
+        e: &'a Expr,
+        certain: &Certain,
+        held: &str,
+        name: &str,
+    ) -> Result<Rule, String> {
+        let exact = match e {
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) => true,
+            _ => self.parameter_of(e).is_some_and(|(_, t)| {
+                matches!(t, Type::Integer | Type::Float | Type::String | Type::Bytes)
+            }),
+        };
+        let same = matches!(
+            declared,
+            ValueType::Integer | ValueType::Float | ValueType::String | ValueType::Bytes
+        ) && *certain == Certain::Is(Type::of(declared));
+        if exact && same {
+            return Ok(Rule::None);
+        }
+        rule(declared, certain, held, name)
     }
 
     fn element(&self, list: &Expr) -> Option<Certain> {
@@ -1999,7 +2028,9 @@ impl<'a> Writer<'a> {
                             format!("the statement does not fix one type for the value of {} on every row, so a boolean, a list, or a date could be written as another type: pass the value as a parameter of its own, read it from a mapped property, or read it under one key of a parameter's map, as row.id after UNWIND $rows AS row", p.name),
                         ));
                     };
-                    rule(p.value_type, &certain, &held, &p.name).map(|r| vec![r])
+                    self.typer
+                        .rule(p.value_type, value, &certain, &held, &p.name)
+                        .map(|r| vec![r])
                 }
             }
             .map_err(|fix| self.refuse(span, fix))?;
@@ -3081,7 +3112,8 @@ impl<'a> Writer<'a> {
                         rules
                     } else {
                         vec![
-                            rule(p.value_type, &certain, &held, &p.name)
+                            self.typer
+                                .rule(p.value_type, e, &certain, &held, &p.name)
                                 .map_err(|fix| self.refuse(op.span, fix))?,
                         ]
                     };

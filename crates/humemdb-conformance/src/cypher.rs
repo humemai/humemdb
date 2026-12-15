@@ -166,6 +166,7 @@ pub fn adapt(m: &Value) -> Adapted {
             key_table: s["key_table"].as_str().map(str::to_owned),
             columns: strings(&s["columns"]),
             node_column: s["node_column"].as_str().map(str::to_owned),
+            tokenizer: s["tokenizer"].as_str().map(str::to_owned),
         });
     }
     out

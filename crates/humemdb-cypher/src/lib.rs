@@ -383,6 +383,10 @@ pub struct Program {
     pub access: Access,
     /// Labels, types, and properties the mapping does not have, as Neo4j notifies them.
     pub notes: Vec<resolve::Notice>,
+    /// The full-text indexes the statement searches, one plain line each (`fulltext index
+    /// notes_text (tokenizer porter unicode61)`), for `EXPLAIN`: the tokenizer decides which
+    /// words match, and an index made before the default changed keeps its own.
+    pub searches: Vec<String>,
 }
 
 impl Program {
@@ -402,6 +406,7 @@ impl Program {
             columns,
             access,
             notes,
+            searches: Vec::new(),
         }
     }
 }
@@ -448,7 +453,9 @@ pub fn compile_with_types(
                 | syntax::ast::Clause::Delete(_)
         )
     }) {
-        return write::compile(query, &bound, mapping, dialect);
+        let mut program = write::compile(query, &bound, mapping, dialect)?;
+        program.searches = searches(&bound, mapping);
+        return Ok(program);
     }
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
     let probe = plan::search_probe(query, &bound, mapping)?;
@@ -499,7 +506,7 @@ pub fn compile_with_types(
             binds: planned.binds,
         }),
     }
-    Ok(Program::new(
+    let mut program = Program::new(
         steps,
         parameters,
         {
@@ -515,8 +522,33 @@ pub fn compile_with_types(
                 .collect()
         },
         Access::ReadOnly,
-        bound.notices,
-    ))
+        bound.notices.clone(),
+    );
+    program.searches = searches(&bound, mapping);
+    Ok(program)
+}
+
+/// The full-text indexes that `bound` searches, each once, as [`Program::searches`] has them.
+fn searches(bound: &resolve::Bound, mapping: &mapping::Mapping) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for clause in &bound.clauses {
+        let resolve::Clause::Search(s) = clause else {
+            continue;
+        };
+        let index = &mapping.search[s.index];
+        if index.kind != mapping::SearchKind::FullText {
+            continue;
+        }
+        let line = format!(
+            "fulltext index {} (tokenizer {})",
+            index.name,
+            index.tokenizer.as_deref().unwrap_or("unknown")
+        );
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

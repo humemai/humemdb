@@ -127,8 +127,9 @@ class Connection:
         **kwparameters: Param,
     ) -> dict[str, Any]:
         """What a Cypher statement would do, without running it: access, parameters, columns,
-        steps (kind, tables, sql, parameters), and notices (among them the ON DELETE actions of
-        tables outside the graph that a delete may start)."""
+        steps (kind, tables, sql, parameters), notices (among them the ON DELETE actions of
+        tables outside the graph that a delete may start), and searches (one line per full-text
+        index searched, with its tokenizer)."""
     @property
     def checksums(self) -> bool:
         """Whether the file keeps and verifies a checksum on each page (a file that HumemDB

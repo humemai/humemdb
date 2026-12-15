@@ -346,3 +346,28 @@ fn a_vector_indexed_table_without_a_trigger_of_the_caller_keeps_the_batched_inse
     let row_by_row = changes_of_create(&make(true), rows);
     assert!(row_by_row - batched >= rows - 1, "{batched} {row_by_row}");
 }
+
+#[test]
+fn a_temp_trigger_on_the_table_is_inserted_row_by_row() {
+    let db = db();
+    // a TEMP trigger of the connection fires on the main table too: the same decision as the
+    // trigger of the main schema above
+    db.execute_batch(
+        "CREATE TEMP TRIGGER skip BEFORE INSERT ON main.n WHEN new.a = 2 AND changes() = 1 \
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    match db.cypher(
+        "UNWIND $a AS x CREATE (:n {id: x.id, a: x.a})",
+        &[("a", given)],
+    ) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node");
+            assert!(fix.contains("did not keep the row"), "{fix}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}

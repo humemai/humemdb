@@ -545,7 +545,7 @@ fn insert_rows<H: Host>(
             let triggers = host
             .rows(
                 &format!(
-                    "SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = {} COLLATE NOCASE AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' LIMIT 1",
+                    "SELECT 1 FROM (SELECT type, name, tbl_name FROM main.sqlite_schema UNION ALL SELECT type, name, tbl_name FROM temp.sqlite_schema) WHERE type = 'trigger' AND tbl_name = {} COLLATE NOCASE AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' LIMIT 1",
                     text(&node.table)
                 ),
                 &[],

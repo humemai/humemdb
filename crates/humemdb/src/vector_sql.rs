@@ -1195,7 +1195,8 @@ const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON tabl
 /// `None` when the statement is not `CREATE VECTOR INDEX name ON ...`; `Some(Err)` when it is but
 /// is malformed.
 pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, String>> {
-    let toks = tokens(sql)?;
+    // comments are skipped: `CREATE INDEX ... USING hnsw (...) /* note */` is the same statement
+    let toks = tokens_in(sql, true)?;
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
     if w(0, "create") && w(1, "index") {
         return parse_pgvector_index(sql, &toks);
@@ -1236,15 +1237,23 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
     if if_not_exists {
         i += 3;
     }
-    let name = ident(sql, toks.get(i)?)?;
-    if !w(i + 1, "on") {
+    // PostgreSQL's unnamed `CREATE INDEX ON table USING ...` is named `<table>_<column>_idx`
+    let unnamed = w(i, "on");
+    let name = if unnamed {
+        None
+    } else {
+        let name = ident(sql, toks.get(i)?)?;
+        i += 1;
+        if !w(i, "on") {
+            return None;
+        }
+        Some(name)
+    };
+    let table = ident(sql, toks.get(i + 1)?)?;
+    if !w(i + 2, "using") {
         return None;
     }
-    let table = ident(sql, toks.get(i + 2)?)?;
-    if !w(i + 3, "using") {
-        return None;
-    }
-    i += 4;
+    i += 3;
     let bad = |what: &str| Err(format!("CREATE INDEX ... USING: {what}: {PGVECTOR_FIX}"));
     let Some(method) = toks.get(i).and_then(|t| ident(sql, t)) else {
         return Some(bad("expected hnsw or ivfflat after USING"));
@@ -1292,6 +1301,13 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
     if !(toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len())) {
         return Some(bad("nothing may follow the column list"));
     }
+    let name = match name {
+        Some(n) => n,
+        None if if_not_exists => {
+            return Some(bad("IF NOT EXISTS needs an index name, as in PostgreSQL"));
+        }
+        None => format!("{table}_{column}_idx"),
+    };
     Some(Ok(CreateIndex {
         name,
         table,

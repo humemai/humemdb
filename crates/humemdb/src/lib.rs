@@ -2221,7 +2221,12 @@ impl Connection {
             .cloned()
             .unwrap_or_else(|| node.table.clone());
         let (table, column) = (node.table.clone(), property.column.clone());
-        let dimensions = match c.dimensions {
+        // an index of the name that IF NOT EXISTS finds is a no-op, so its own dimensions stand in
+        // for inference: the table may be empty by now
+        let existing = (c.if_not_exists && mapping.search_index(&c.name).is_some())
+            .then(|| mapping.vector_dimensions(&table, &column).flatten())
+            .flatten();
+        let dimensions = match c.dimensions.or(existing) {
             Some(d) => d,
             None => {
                 let (t, col) = (

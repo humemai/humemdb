@@ -54,17 +54,23 @@ def replay(row):
                 for _ in range(2 if task["twice"] else 1):
                     for s in stmts:
                         c.execute(s["text"])
+                # a registered index on memory.embedding (a name in the catalog, which the triggers that keep
+                # it current hang on), not a vec1 table made by hand that merely answers the probe
+                try:
+                    registered = c.execute(
+                        "SELECT 1 FROM humemdb_objects WHERE name = ? AND kind = 'VECTOR' AND tbl = 'memory' "
+                        "AND columns LIKE '%\"embedding\"%' LIMIT 1",
+                        (task["name"],),
+                    ).fetchall()
+                except Exception:  # no catalog table: no index was made through HumemDB
+                    registered = []
                 rows = None
-                for table in (f"humemdb_vec_{task['name']}", task["name"]):
-                    try:
-                        rows = c.execute(
-                            f"SELECT rowid FROM {table}(vec1_from_json(?), 10)", (kit.PROBE_VECTOR,)
-                        ).fetchall()
-                        break
-                    except Exception:  # the table is not there
-                        pass
+                if registered:
+                    rows = c.execute(
+                        f"SELECT rowid FROM humemdb_vec_{task['name']}(vec1_from_json(?), 10)", (kit.PROBE_VECTOR,)
+                    ).fetchall()
             if rows is None:
-                verdict, detail = "wrong", f"no vec1 table for {task['name']} to search"
+                verdict, detail = "wrong", f"no index named {task['name']} registered on memory.embedding"
             elif [r[0] for r in rows] != kit.reference_index_probe(task["metric"]):
                 verdict, detail = "wrong", "the table-valued search does not return the nearest rows of that metric"
             else:

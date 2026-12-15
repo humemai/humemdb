@@ -197,3 +197,55 @@ fn sqlites_own_create_index_is_left_to_sqlite() {
         .to_values();
     assert_eq!(n[0][0], Value::from(2i64));
 }
+
+#[test]
+fn comments_around_the_declaration_are_skipped() {
+    let db = db();
+    db.execute(
+        "/* a */ CREATE INDEX memory_v ON memory USING hnsw (embedding vector_cosine_ops) /*comment*/ -- end",
+        &[],
+    )
+    .unwrap();
+    assert!(record(&db).contains("vec1"), "{}", record(&db));
+    // an ordinary index with a comment is still SQLite's
+    db.execute("CREATE INDEX memory_id ON memory(id) /* plain */", &[])
+        .unwrap();
+}
+
+#[test]
+fn an_unnamed_declaration_is_named_table_column_idx() {
+    let db = db();
+    let sql = "CREATE INDEX ON memory USING hnsw (embedding vector_cosine_ops)";
+    db.execute(sql, &[]).unwrap();
+    let n = db
+        .query(
+            "SELECT count(*) FROM humemdb_objects WHERE name = 'memory_embedding_idx' AND kind = 'VECTOR' \
+             AND tbl = 'memory' AND columns LIKE '%\"embedding\"%'",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert!(n[0][0] != Value::from(0i64), "{n:?}");
+    // a second one fails as PostgreSQL's would, and IF NOT EXISTS needs a name
+    assert!(err(&db, sql).contains("already exists"));
+    let e = err(
+        &db,
+        "CREATE INDEX IF NOT EXISTS ON memory USING hnsw (embedding vector_cosine_ops)",
+    );
+    assert!(e.contains("needs an index name"), "{e}");
+}
+
+#[test]
+fn if_not_exists_is_a_no_op_after_the_table_is_emptied() {
+    let db = db();
+    let sql =
+        "CREATE INDEX IF NOT EXISTS memory_v ON memory USING hnsw (embedding vector_cosine_ops)";
+    db.execute(sql, &[]).unwrap();
+    db.execute("DELETE FROM memory", &[]).unwrap();
+    db.execute(sql, &[]).unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX IF NOT EXISTS memory_v ON memory(embedding)",
+        &[],
+    )
+    .unwrap();
+}

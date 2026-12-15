@@ -431,3 +431,78 @@ fn serde_json_like(v: &[f32]) -> String {
             .join(",")
     )
 }
+
+#[test]
+fn a_cast_of_a_value_that_is_not_a_vector_names_the_sqlite_form() {
+    // the two recorded answers of #480's task S5 (#618), and each common type
+    let db = table(None);
+    for (sql, form) in [
+        (
+            "SELECT id FROM memory WHERE owner = :owner AND created::date >= :since::date \
+             ORDER BY embedding <=> (:v)::vector LIMIT 10",
+            "date(x)",
+        ),
+        ("SELECT id::text FROM memory", "CAST(x AS TEXT)"),
+        (
+            "SELECT id FROM memory WHERE id::int > 3",
+            "CAST(x AS INTEGER)",
+        ),
+        (
+            "SELECT id FROM memory WHERE id::BIGINT > 3",
+            "CAST(x AS INTEGER)",
+        ),
+        ("SELECT id::float8 FROM memory", "CAST(x AS REAL)"),
+        ("SELECT id::numeric FROM memory", "CAST(x AS REAL)"),
+        ("SELECT owner::timestamp FROM memory", "datetime(x)"),
+        ("SELECT ?1::date", "date(x)"),
+    ] {
+        for how in ["query", "execute", "batch"] {
+            let e = match how {
+                "query" => db.query(sql, &[]).unwrap_err().to_string(),
+                "execute" => db.execute(sql, &[]).unwrap_err().to_string(),
+                _ => db.execute_batch(sql).unwrap_err().to_string(),
+            };
+            assert!(e.contains("PostgreSQL's cast"), "{how} {sql}: {e}");
+            // the clause picked for this type, not the shared explanation that names every form
+            assert!(e.contains(&format!("write {form} for")), "{how} {sql}: {e}");
+        }
+    }
+}
+
+#[test]
+fn another_rejected_token_keeps_sqlites_error_even_beside_a_cast() {
+    let db = table(None);
+    for how in ["query", "batch"] {
+        let e = match how {
+            "query" => db.query("SELECT !, 1::date", &[]).unwrap_err().to_string(),
+            _ => db
+                .execute_batch("SELECT !, 1::date")
+                .unwrap_err()
+                .to_string(),
+        };
+        assert!(!e.contains("PostgreSQL's cast"), "{how}: {e}");
+        assert!(e.contains('!'), "{how}: {e}");
+    }
+}
+
+#[test]
+fn a_double_colon_that_is_not_a_cast_keeps_sqlites_own_answer() {
+    let db = table(None);
+    // inside a string and a comment it is text, and a statement that fails for another reason
+    // is not given the cast hint
+    assert!(db.query("SELECT 'a::date'", &[]).is_ok());
+    assert!(db.query("SELECT 1 -- x::date", &[]).is_ok());
+    let e = db
+        .query("SELECT nope FROM memory", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(!e.contains("cast"), "{e}");
+    // a vector cast is still read
+    assert!(
+        db.query(
+            "SELECT id FROM memory ORDER BY embedding <=> ?1::vector LIMIT 1",
+            &[blob(&vector(1))]
+        )
+        .is_ok()
+    );
+}

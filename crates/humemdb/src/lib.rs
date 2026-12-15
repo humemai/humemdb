@@ -2115,6 +2115,23 @@ impl Connection {
         }
     }
 
+    /// [`Connection::sql_error`] for the failure of `sql`: SQLite's tokenizer error for
+    /// PostgreSQL's `x::date` cast of a value that is not a vector says the SQLite form (#618).
+    fn sql_error_of(&self, sql: &str, e: rusqlite::Error) -> Error {
+        let tokenizer = match &e {
+            rusqlite::Error::SqliteFailure(_, Some(m))
+            | rusqlite::Error::SqlInputError { msg: m, .. } => {
+                // only the cast's own colon: another rejected token keeps SQLite's error
+                m.starts_with("unrecognized token: \":")
+            }
+            _ => false,
+        };
+        match (tokenizer, vector_sql::cast_hint(sql)) {
+            (true, Some(fix)) => Error::Misuse(fix),
+            _ => self.sql_error(e),
+        }
+    }
+
     /// SQLite's error, or [`Error::Misuse`] with the fix for a statement the authorizer
     /// refused.
     fn sql_error(&self, e: rusqlite::Error) -> Error {
@@ -2620,7 +2637,7 @@ impl Connection {
         check_sql_params(params)?;
         self.conn
             .execute(sql, rusqlite::params_from_iter(params.iter()))
-            .map_err(|e| self.sql_error(e))
+            .map_err(|e| self.sql_error_of(sql, e))
     }
 
     /// Run the statements of `sql`. Outside a transaction, a text of several statements is one
@@ -2636,7 +2653,10 @@ impl Connection {
             Vec::new()
         };
         if parts.len() < 2 {
-            return self.conn.execute_batch(sql).map_err(|e| self.sql_error(e));
+            return self
+                .conn
+                .execute_batch(sql)
+                .map_err(|e| self.sql_error_of(sql, e));
         }
         let mut open = false;
         let mut run = || -> rusqlite::Result<()> {
@@ -2663,7 +2683,7 @@ impl Connection {
                 // SQLite rolls some failures back by itself; the rollback of the rest is ours
                 let _ = self.conn.execute_batch("ROLLBACK");
             }
-            self.sql_error(e)
+            self.sql_error_of(sql, e)
         })
     }
 
@@ -2686,7 +2706,7 @@ impl Connection {
         let mut st = self
             .statements
             .take(&self.conn, sql)
-            .map_err(|e| self.sql_error(e))?;
+            .map_err(|e| self.sql_error_of(sql, e))?;
         if self.seen.touched.load(Ordering::Relaxed) || kind == Kind::Other {
             st.discard();
         }

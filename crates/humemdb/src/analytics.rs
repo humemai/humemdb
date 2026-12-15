@@ -102,6 +102,8 @@ pub(crate) enum Started {
     Building,
     /// The last build failed at this schema version; none is tried again.
     Failed(String),
+    /// The pool has no reader connection (`Options.readers` is 0) for the build to use.
+    NoReader,
 }
 
 struct Sidecar {
@@ -367,6 +369,10 @@ impl Database {
     /// `rebuild` does. When every other handle is dropped it stops at the next page and ends,
     /// freeing the database; it never blocks a close.
     pub(crate) fn start_build(&self, schema_version: i64) -> Started {
+        if self.shared.readers.max == 0 {
+            // the build and the read that asks for it would both need the one writer
+            return Started::NoReader;
+        }
         let mut build = lock(&self.shared.analytics.2);
         match &*build {
             Build::Running => return Started::Building,
@@ -495,10 +501,7 @@ impl Database {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
-                        let _ = self.execute(
-                            &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
-                            &[Value::Integer(watermark)],
-                        );
+                        let _ = self.trim_log(watermark);
                     }
                     return Ok(());
                 }
@@ -508,6 +511,20 @@ impl Database {
         Err(analytics_error(
             "the schema of the database kept changing while the analytical copy was set up: call again",
         ))
+    }
+
+    /// Delete the log entries up to `watermark`. The writer's lease is held, so no write runs
+    /// beside it, but the DELETE runs on a connection of its own: `changes()` and
+    /// `total_changes()` are counted per connection, and the caller reads them on the writer's.
+    fn trim_log(&self, watermark: i64) -> Result<()> {
+        let sh = &*self.shared;
+        let _lease = self.writer()?;
+        let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
+        conn.execute(
+            &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
+            [watermark],
+        )?;
+        Ok(())
     }
 
     /// Run `f` in one read transaction: on a reader, else (no readers) on the writer.

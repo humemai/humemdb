@@ -784,3 +784,118 @@ fn closing_during_a_build_neither_hangs_nor_leaks() {
     assert!(ok, "the file could not be used again after the close");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_log_trim_of_a_routed_read_leaves_the_callers_change_counts() {
+    let dir = scratch("trim-counts");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch("CREATE TABLE k (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    // the copy and its triggers exist; an update of the key logs two entries
+    db.query_on("SELECT count(*) FROM k", &[], Engine::DuckDb)
+        .unwrap();
+    db.execute("INSERT INTO k VALUES (1, 1, 1.5), (2, 1, 2.5)", &[])
+        .unwrap();
+    db.execute("UPDATE k SET id = 10 WHERE id = 1", &[])
+        .unwrap();
+    let counts = || {
+        db.query("SELECT changes(), total_changes()", &[])
+            .unwrap()
+            .to_values()
+    };
+    let before = counts();
+    assert_eq!(before[0][0], Value::Integer(1));
+    // a read that catches the copy up trims the log the update wrote to
+    let got = db
+        .query_on("SELECT count(*), sum(amount) FROM k", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    assert_eq!(counts(), before, "the trim changed the caller's counts");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_boolean_beside_concatenation_stays_on_sqlite_text_concatenation_stays_eligible() {
+    let (db, dir) = sized("auto-concat", 20_000);
+    for (sql, params) in [
+        (
+            "SELECT grp, (grp > 2) || '' FROM big GROUP BY grp ORDER BY grp",
+            vec![],
+        ),
+        (
+            "SELECT grp, '' || (grp > 2) FROM big GROUP BY grp ORDER BY grp",
+            vec![],
+        ),
+        (
+            "SELECT grp, (grp IS NULL) || 'x' FROM big GROUP BY grp ORDER BY grp",
+            vec![],
+        ),
+        (
+            "SELECT grp, ? || 'x' FROM big GROUP BY grp ORDER BY grp",
+            vec![Value::Boolean(true)],
+        ),
+    ] {
+        let want = db.query_on(sql, &params, Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &params, Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        assert!(got.reason.contains("||"), "{}", got.reason);
+        same(sql, &want.rows, &got.rows);
+    }
+    let ok = db
+        .query_on(
+            "SELECT grp, (grp) || '-' || 'x' FROM big GROUP BY grp ORDER BY grp",
+            &[],
+            Engine::DuckDb,
+        )
+        .unwrap();
+    assert_eq!(ok.engine, Engine::DuckDb, "{}", ok.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_progress_check_keeps_automatic_reads_on_sqlite() {
+    let dir = scratch("progress");
+    let mut o = humemdb::Options::default();
+    o.progress = Some(humemdb::Progress {
+        every: 1000,
+        check: std::sync::Arc::new(|| false),
+    });
+    let db = Database::open_with(dir.join("p.db"), o).unwrap();
+    db.execute_batch("CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) \
+         INSERT INTO big (grp, amount) SELECT x % 7, x * 0.5 FROM c",
+        &[],
+    )
+    .unwrap();
+    let built = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.reason.contains("progress"), "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pool_without_readers_starts_no_background_build_a_forced_read_still_builds() {
+    let dir = scratch("no-readers");
+    let mut o = humemdb::Options::default();
+    o.readers = 0;
+    let db = Database::open_with(dir.join("n.db"), o).unwrap();
+    db.execute_batch("CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) \
+         INSERT INTO big (grp, amount) SELECT x % 7, x * 0.5 FROM c",
+        &[],
+    )
+    .unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.reason.contains("no reader"), "{}", got.reason);
+    assert_eq!(db.copy_builds_started(), 0);
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}

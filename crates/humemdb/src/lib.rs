@@ -155,6 +155,10 @@ pub struct Options {
     pub mapping: Option<Mapping>,
     /// The most read-only connections that run reads beside the writer, opened when first
     /// needed (#13). 0 runs every read on the writer. A database in memory has none.
+    /// With the cargo feature `analytics`, a background build of the DuckDB copy reads on one
+    /// reader connection for its whole length: with 0 readers no automatic build starts (reads stay
+    /// on SQLite; a forced read builds the copy on the call), and with 1 reader that reader is
+    /// lent to the build, so reads that need a reader wait for it or run on the writer.
     pub readers: usize,
     /// A check made while statements run, which can stop them ([`Progress`]).
     pub progress: Option<Progress>,

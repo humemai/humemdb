@@ -132,6 +132,12 @@ impl Database {
         if automatic && crate::sql_kind(sql) != crate::Kind::Read {
             return Err("not a read".into());
         }
+        // DuckDB's scan cannot call the check, so the caller could not stop the read
+        if automatic && self.shared.writer.progress.is_some() {
+            return Err(
+                "Options.progress is set, and a read on DuckDB cannot call its check".into(),
+            );
+        }
         if self.path().is_none() {
             return Err("a database in memory has no copy".into());
         }
@@ -235,6 +241,7 @@ impl Database {
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                     verdict.reason
                 ),
+                Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".to_string(),
                 Started::Failed(why) => format!(
                     "SQLite: the last build of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
                 ),
@@ -513,7 +520,89 @@ pub(crate) fn meaning_kept(
             _ => {}
         }
     }
+    concat_ok(&toks, params)?;
     compare_ok(&toks, params, &facts.numeric)
+}
+
+/// SQLite has no Boolean type: `(hits > 2) || ''` is the text `'0'` or `'1'`, where DuckDB's
+/// concatenation turns a Boolean into `'false'` or `'true'`. So an operand of `||` that is a
+/// Boolean (a parenthesized comparison or `IN`, `BETWEEN`, `IS`, `EXISTS`, `AND`, `OR`, `NOT`, or a
+/// Boolean parameter) keeps the statement on SQLite; concatenation of text stays eligible.
+fn concat_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> {
+    let boolean_group = |inner: &[Tok]| {
+        inner.iter().any(|t| {
+            matches!(t, Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">="))
+                || matches!(t, Tok::Word(w) if matches!(
+                    w.as_str(),
+                    "and" | "or" | "not" | "in" | "between" | "is" | "isnull" | "notnull" | "exists"
+                ))
+        })
+    };
+    let boolean_param = |i: usize| {
+        matches!(
+            params.get(toks[..i].iter().filter(|t| **t == Tok::Param).count()),
+            Some(Value::Boolean(_))
+        )
+    };
+    let refuse = || {
+        Err("a Boolean beside `||` is the text 'false' or 'true' in DuckDB and '0' or '1' in SQLite"
+            .to_string())
+    };
+    for (i, t) in toks.iter().enumerate() {
+        if *t != Tok::Punct("||") {
+            continue;
+        }
+        // the operand before: a group that ends at `i - 1`, or a parameter
+        match i.checked_sub(1).map(|j| &toks[j]) {
+            Some(Tok::Punct(")")) => {
+                let mut depth = 0;
+                for j in (0..i).rev() {
+                    match &toks[j] {
+                        Tok::Punct(")") => depth += 1,
+                        Tok::Punct("(") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                let exists =
+                                    j > 0 && matches!(&toks[j - 1], Tok::Word(w) if w == "exists");
+                                if exists || boolean_group(&toks[j + 1..i - 1]) {
+                                    return refuse();
+                                }
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(Tok::Param) if boolean_param(i - 1) => return refuse(),
+            _ => {}
+        }
+        // the operand after: a group that starts at `i + 1`, a parameter, or `NOT`
+        match toks.get(i + 1) {
+            Some(Tok::Punct("(")) => {
+                let mut depth = 0;
+                for j in i + 1..toks.len() {
+                    match &toks[j] {
+                        Tok::Punct("(") => depth += 1,
+                        Tok::Punct(")") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                if boolean_group(&toks[i + 2..j]) {
+                                    return refuse();
+                                }
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(Tok::Param) if boolean_param(i + 1) => return refuse(),
+            Some(Tok::Word(w)) if w == "not" || w == "exists" => return refuse(),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Where SQLite compares a text column with a number, it turns the number into text; DuckDB turns the

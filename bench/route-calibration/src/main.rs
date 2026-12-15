@@ -125,7 +125,7 @@ fn statements(db: &Database, kind: &str) -> R<Vec<Stmt>> {
                 st(
                     "agg-large",
                     "q6-like",
-                    "SELECT sum(l_extendedprice * l_discount) FROM lineitem WHERE l_quantity < 24 AND l_discount >= 0.05",
+                    "SELECT count(*), sum(l_extendedprice) FROM lineitem WHERE l_quantity < 24",
                     vec![],
                 ),
                 st(
@@ -183,8 +183,8 @@ fn statements(db: &Database, kind: &str) -> R<Vec<Stmt>> {
                 st(
                     "agg-large",
                     "mem-important",
-                    "SELECT agent_id, count(*) FROM memories WHERE importance > 0.5 GROUP BY agent_id ORDER BY 1",
-                    vec![],
+                    "SELECT agent_id, count(*) FROM memories WHERE id > ? GROUP BY agent_id ORDER BY 1",
+                    vec![i(n / 2)],
                 ),
             ]
         }
@@ -344,6 +344,16 @@ fn main() -> R<()> {
     let du = |db: &Database, s: &Stmt| {
         ns(|| Ok(db.query_on(&s.sql, &s.params, Engine::DuckDb)?.rows.len()))
     };
+    // a measurement that is DuckDB's time: a statement that fell back to SQLite is an error, never a number
+    let duck_only = |db: &Database, s: &Stmt| {
+        ns(|| {
+            let r = db.query_on(&s.sql, &s.params, Engine::DuckDb)?;
+            if r.engine != Engine::DuckDb {
+                return Err(format!("`{}` ran on SQLite, not DuckDB: {}", s.name, r.reason).into());
+            }
+            Ok(r.rows.len())
+        })
+    };
     let med = |f: &dyn Fn() -> R<(f64, usize)>| -> R<f64> {
         let mut v = Vec::new();
         for _ in 0..reps.max(1) {
@@ -386,7 +396,7 @@ fn main() -> R<()> {
         "count(*) inside a covering index",
     )?;
     let duck_fixed = match tiny {
-        Some(s) => med(&|| du(&db, s))?,
+        Some(s) => med(&|| duck_only(&db, s))?,
         None => f64::NAN,
     };
     if duck_fixed.is_finite() {
@@ -397,11 +407,11 @@ fn main() -> R<()> {
             "count(*) of the 5-row table, copy fresh: prepare, connection, null order, rows back",
         )?;
     }
-    let big = med(&|| du(&db, scan))?;
+    let big = med(&|| duck_only(&db, scan))?;
     let fixed_for_rows = if duck_fixed.is_finite() {
         duck_fixed
     } else {
-        med(&|| du(&db, point))?
+        med(&|| duck_only(&db, point))?
     };
     out.constant(
         "duckdb_per_row",
@@ -416,7 +426,7 @@ fn main() -> R<()> {
         let mut t = Vec::new();
         for _ in 0..reps.clamp(1, 3) {
             write(&db, k)?;
-            t.push(du(&db, probe)?.0);
+            t.push(duck_only(&db, probe)?.0);
         }
         out.line(
             "catchup",

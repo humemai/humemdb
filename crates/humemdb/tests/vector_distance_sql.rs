@@ -788,3 +788,42 @@ fn a_float32_tie_wider_than_the_candidate_slack_still_gives_the_exact_rows() {
         assert_eq!(&rows(&db, sql, &[]), want, "{sql}");
     }
 }
+
+#[test]
+fn tables_named_like_the_rewrite_helpers_give_the_exact_rows() {
+    // the rewrite names its own CTEs `humemdb_cand` and `humemdb_gate`: tables `c` and `g` are
+    // not shadowed by them (#581)
+    for (name, json_tied) in [("c", false), ("g", true), ("c", true)] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE {name}(id INTEGER PRIMARY KEY, v BLOB, d REAL, r REAL, t REAL)"
+        ))
+        .unwrap();
+        for id in 1..=200i64 {
+            let json = if json_tied {
+                if id == 200 {
+                    "[1, 0]".to_owned()
+                } else {
+                    "[1, 0.0001]".to_owned()
+                }
+            } else {
+                format!("[1, {}]", id as f64 / 10.0)
+            };
+            db.execute(
+                &format!("INSERT INTO {name}(id, v) VALUES (?1, vec1_from_json(?2))"),
+                &[Value::from(id), Value::from(json)],
+            )
+            .unwrap();
+        }
+        let sql = format!(
+            "SELECT id FROM {name} ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1"
+        );
+        let exact = rows(&db, &sql, &[]);
+        db.execute(
+            &format!("CREATE VECTOR INDEX {name}_v ON {name}(v) WITH (dimensions = 2)"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(rows(&db, &sql, &[]), exact, "{name} tied={json_tied}");
+    }
+}

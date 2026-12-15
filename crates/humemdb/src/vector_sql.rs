@@ -647,9 +647,10 @@ pub(crate) fn rewrite(
     let ask = format!("{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || {want} || '}}')");
     let owner = quote_ident(shape.alias.as_deref().unwrap_or(&shape.table));
     let key = format!("{owner}.{}", quote_ident(&index.key_column));
-    let nth = format!("(SELECT \"d\" FROM \"c\" ORDER BY \"d\" LIMIT 1 OFFSET {wanted} - 1)");
+    let nth =
+        format!("(SELECT \"d\" FROM \"humemdb_cand\" ORDER BY \"d\" LIMIT 1 OFFSET {wanted} - 1)");
     let tied = format!(
-        "(SELECT count(*) = {want} AND max(\"d\") <= {nth} + {EPS} * (1.0 + abs({nth})) FROM \"c\")"
+        "(SELECT count(*) = {want} AND max(\"d\") <= {nth} + {EPS} * (1.0 + abs({nth})) FROM \"humemdb_cand\")"
     );
     let all = format!(
         "{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || min({MAX_K}, {every}) || '}}')"
@@ -657,9 +658,9 @@ pub(crate) fn rewrite(
     // the gate is read before the second search is opened: `CROSS JOIN` keeps its order, so the
     // search is not started (a flat index scans every vector even for K:1) when nothing is tied
     let rowids = format!(
-        "WITH \"c\"(\"r\", \"d\") AS MATERIALIZED (SELECT \"rowid\", \"distance\" FROM {ask}), \
-         \"g\"(\"t\") AS MATERIALIZED (SELECT {tied}) \
-         SELECT \"r\" FROM \"c\" UNION ALL SELECT \"rowid\" FROM \"g\" CROSS JOIN {all} WHERE \"g\".\"t\""
+        "WITH \"humemdb_cand\"(\"r\", \"d\") AS MATERIALIZED (SELECT \"rowid\", \"distance\" FROM {ask}), \
+         \"humemdb_gate\"(\"t\") AS MATERIALIZED (SELECT {tied}) \
+         SELECT \"r\" FROM \"humemdb_cand\" UNION ALL SELECT \"rowid\" FROM \"humemdb_gate\" CROSS JOIN {all} WHERE \"humemdb_gate\".\"t\""
     );
     let inner = match &index.key_table {
         None => rowids,

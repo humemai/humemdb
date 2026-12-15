@@ -124,11 +124,23 @@ impl BuildProbe {
     pub fn hold_at_second_page(&self) {
         lock(&self.hold).armed = true;
     }
-    /// Test only: block until the build is parked by [`BuildProbe::hold_at_second_page`].
+    /// Test only: block until the build is parked by [`BuildProbe::hold_at_second_page`]. Fails
+    /// after 60 s: a build that fails or ends before its second page never parks.
     pub fn wait_parked(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut h = lock(&self.hold);
         while !h.parked {
-            h = self.changed.wait(h).unwrap_or_else(|e| e.into_inner());
+            // a guard against a hang when the build never parks, not a timing the test relies on
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !left.is_zero(),
+                "the build never reached its second page start (it failed or ended first)"
+            );
+            h = self
+                .changed
+                .wait_timeout(h, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
     /// Test only: let a parked build go on.

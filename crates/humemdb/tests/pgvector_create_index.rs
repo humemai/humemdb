@@ -226,13 +226,61 @@ fn an_unnamed_declaration_is_named_table_column_idx() {
         .unwrap()
         .to_values();
     assert!(n[0][0] != Value::from(0i64), "{n:?}");
-    // a second one fails as PostgreSQL's would, and IF NOT EXISTS needs a name
-    assert!(err(&db, sql).contains("already exists"));
+    // IF NOT EXISTS needs a name
     let e = err(
         &db,
         "CREATE INDEX IF NOT EXISTS ON memory USING hnsw (embedding vector_cosine_ops)",
     );
     assert!(e.contains("needs an index name"), "{e}");
+}
+
+/// What PostgreSQL+pgvector does: a second unnamed `CREATE INDEX ON t USING hnsw (col ...)` takes
+/// the next free name (`t_col_idx`, `t_col_idx1`, `t_col_idx2`), while an explicit name that is
+/// taken is the duplicate-relation error.
+#[test]
+fn a_second_unnamed_declaration_takes_the_next_free_name_as_postgresql_does() {
+    let db = db();
+    for ops in ["vector_cosine_ops", "vector_l2_ops", "vector_cosine_ops"] {
+        db.execute(
+            &format!("CREATE INDEX ON memory USING hnsw (embedding {ops})"),
+            &[],
+        )
+        .unwrap();
+    }
+    let names = |db: &Database| -> Vec<String> {
+        db.query(
+            "SELECT name FROM humemdb_objects WHERE kind = 'VECTOR' AND tbl = 'memory' ORDER BY name",
+            &[],
+        )
+        .unwrap()
+        .to_values()
+        .into_iter()
+        .map(|r| format!("{:?}", r[0]))
+        .collect()
+    };
+    let got = names(&db).join(",");
+    for want in [
+        "memory_embedding_idx",
+        "memory_embedding_idx1",
+        "memory_embedding_idx2",
+    ] {
+        assert!(got.contains(want), "{want} missing in {got}");
+    }
+    // an explicit name that is taken keeps the duplicate error, even a generated-looking one
+    let e = err(
+        &db,
+        "CREATE INDEX memory_embedding_idx ON memory USING hnsw (embedding vector_l2_ops)",
+    );
+    assert!(e.contains("already exists"), "{e}");
+    // a name that an ordinary table or index holds is skipped too
+    db.execute_batch("CREATE INDEX memory_embedding_idx3 ON memory(id)")
+        .unwrap();
+    db.execute(
+        "CREATE INDEX ON memory USING hnsw (embedding vector_l2_ops)",
+        &[],
+    )
+    .unwrap();
+    assert!(names(&db).join(",").contains("memory_embedding_idx4"));
 }
 
 #[test]

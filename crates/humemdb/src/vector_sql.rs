@@ -1212,6 +1212,9 @@ pub(crate) struct CreateIndex {
     pub if_not_exists: bool,
     pub cosine: bool,
     pub dimensions: Option<i64>,
+    /// The name was not written: PostgreSQL's `<table>_<column>_idx`, or the next free one
+    /// (`..._idx1`, `..._idx2`), is picked inside the schema write (#630).
+    pub generated_name: bool,
 }
 
 /// Whether the statement is the SQL form of the index statement (not Cypher's `FOR (n:Label)`).
@@ -1332,6 +1335,7 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
     if !(toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len())) {
         return Some(bad("nothing may follow the column list"));
     }
+    let generated_name = name.is_none();
     let name = match name {
         Some(n) => n,
         None if if_not_exists => {
@@ -1346,6 +1350,7 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
         if_not_exists,
         cosine,
         dimensions: None,
+        generated_name,
     }))
 }
 
@@ -1381,6 +1386,7 @@ fn parse_create_rest(
         if_not_exists,
         cosine: true,
         dimensions: None,
+        generated_name: false,
     };
     if toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len()) {
         return Ok(out);

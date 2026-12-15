@@ -64,7 +64,10 @@ const FIRST_WORDS: [&str; 11] = [
 
 /// The copy that this process has open, if any.
 #[derive(Default)]
-pub(crate) struct State(Mutex<Option<Sidecar>>);
+pub(crate) struct State(
+    Mutex<Option<Sidecar>>,
+    pub(crate) Mutex<Option<(i64, std::sync::Arc<crate::routing::Facts>)>>,
+);
 
 struct Sidecar {
     duck: duckdb::Connection,
@@ -75,7 +78,7 @@ struct Sidecar {
 
 /// The type a SQLite column has in the copy, by SQLite's rules for the declared type.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Ty {
+pub(crate) enum Ty {
     Int,
     Real,
     Date,
@@ -84,7 +87,7 @@ enum Ty {
 }
 
 impl Ty {
-    fn of(declared: &str) -> Ty {
+    pub(crate) fn of(declared: &str) -> Ty {
         let d = declared.to_ascii_uppercase();
         if d.contains("INT") {
             Ty::Int
@@ -105,6 +108,22 @@ impl Ty {
             // no declared type, or one SQLite gives no affinity to: any value, kept as text
             Ty::Text
         }
+    }
+
+    /// Whether SQLite's values in a column of this declared type are the values the copy holds, with
+    /// the same type: false for no declared type (any value, kept as text in the copy) and for the
+    /// types that fall to NUMERIC affinity (an integer stays an integer in SQLite, a double in the copy).
+    pub(crate) fn faithful(declared: &str) -> bool {
+        let d = declared.to_ascii_uppercase();
+        d.contains("INT")
+            || d.contains("CHAR")
+            || d.contains("CLOB")
+            || d.contains("TEXT")
+            || d.contains("BLOB")
+            || d == "DATE"
+            || d.contains("REAL")
+            || d.contains("FLOA")
+            || d.contains("DOUB")
     }
 
     fn duck(self) -> &'static str {
@@ -308,7 +327,7 @@ impl Database {
     }
 
     /// Run `f` in one read transaction: on a reader, else (no readers) on the writer.
-    fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let run = |c: &Connection| -> Result<T> {
             c.conn.execute_batch("BEGIN")?;
             let out = f(c);
@@ -902,6 +921,9 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // SQLite sorts NULL as the smallest value (first in ASC, last in DESC); DuckDB puts it last by default
+    duck.execute_batch("SET default_null_order = 'nulls_first_on_asc_last_on_desc'")
+        .map_err(duck_error)?;
     // a read only transaction: the one statement cannot write the copy, whatever it says
     duck.execute_batch("BEGIN TRANSACTION READ ONLY")
         .map_err(duck_error)?;

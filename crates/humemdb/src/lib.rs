@@ -59,6 +59,8 @@ mod error;
 pub mod failpoints;
 #[cfg(not(feature = "failpoints"))]
 mod failpoints;
+#[cfg(feature = "analytics")]
+mod routing;
 mod rows;
 mod statements;
 mod value;
@@ -90,6 +92,8 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
+#[cfg(feature = "analytics")]
+pub use routing::{Engine, Routed};
 pub use rows::{CellRef, Row, Rows};
 pub use value::{Entity, Value};
 

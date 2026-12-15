@@ -5,6 +5,9 @@
 version=3540100
 year=2026
 src_sha256=387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b
-vec1_sha256=a38c62274093bec34631831371ad433703d6dde7fa9ecd6088da4ed33d4a61f9
+# vec1.c is the upstream file with underflow.patch applied (humemdb #601): upstream's float32 cosine
+# gives a vector like [1e-23, 0] the distance 1. vec1_upstream_sha256 is the file in the release.
+vec1_upstream_sha256=a38c62274093bec34631831371ad433703d6dde7fa9ecd6088da4ed33d4a61f9
+vec1_sha256=89253be3ead1a31fa13cf0d69dca244202f55c6f10ae75a6f7c8de9a85b7f477
 # ../cksumvfs/cksumvfs.c is ext/misc/cksumvfs.c of the same release, the page checksum VFS (#343).
 cksumvfs_sha256=8eb06cacc9ac88b6365a5f3d5aeee3cea56ea75c9484579ae039949cc8b1c481

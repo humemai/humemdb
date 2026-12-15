@@ -106,21 +106,35 @@ impl Database {
                     .into(),
             );
         }
-        let facts = self
-            .facts()
-            .map_err(|e| format!("the schema could not be read: {e}"))?;
-        if facts.collation {
-            return Err("the schema declares a collation, which DuckDB does not share".into());
-        }
-        meaning_kept(sql, params, &facts)?;
-        // SQLite names the columns and says whether it takes the statement as one read
-        let names = self
-            .sqlite_columns(sql)
-            .map_err(|e| format!("SQLite does not take the statement: {e}"))?
-            .ok_or("SQLite does not take the statement as a read")?;
-        let rows = self
-            .analytical(sql, params)
-            .map_err(|e| format!("the copy could not answer: {e}"))?;
+        // the first call sets up the copy's log and triggers, which is a schema change of its own:
+        // a change seen between the facts and the answer is tried once more
+        let mut attempt = 0;
+        let (rows, names) = loop {
+            attempt += 1;
+            let (version, facts) = self
+                .facts()
+                .map_err(|e| format!("the schema could not be read: {e}"))?;
+            if facts.collation {
+                return Err("the schema declares a collation, which DuckDB does not share".into());
+            }
+            meaning_kept(sql, params, &facts)?;
+            // SQLite names the columns and says whether it takes the statement as one read
+            let names = self
+                .sqlite_columns(sql)
+                .map_err(|e| format!("SQLite does not take the statement: {e}"))?
+                .ok_or("SQLite does not take the statement as a read")?;
+            let (rows, answered_at) = self
+                .analytical_at(sql, params)
+                .map_err(|e| format!("the copy could not answer: {e}"))?;
+            // the schema facts, the column names and the copy must come from one schema (the version
+            // only grows, so equal at both ends means no change between)
+            if answered_at == version {
+                break (rows, names);
+            }
+            if attempt == 2 {
+                return Err("the schema changed while the statement was checked".into());
+            }
+        };
         same_shape(rows, names)
     }
 
@@ -138,19 +152,19 @@ impl Database {
         }
     }
 
-    fn facts(&self) -> Result<Arc<Facts>> {
+    fn facts(&self) -> Result<(i64, Arc<Facts>)> {
         self.snapshot(|c| {
             let version: i64 = c.conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
             let mut slot = lock(&self.shared.analytics.1);
             if let Some((v, facts)) = slot.as_ref()
                 && *v == version
             {
-                return Ok(facts.clone());
+                return Ok((version, facts.clone()));
             }
             let collation = c
                 .conn
                 .query_row(
-                    "SELECT 1 FROM main.sqlite_schema WHERE sql LIKE '%collate%' LIMIT 1",
+                    "SELECT 1 FROM main.sqlite_schema WHERE instr(lower(sql), 'collate') > 0 LIMIT 1",
                     [],
                     |_| Ok(()),
                 )
@@ -178,7 +192,7 @@ impl Database {
             numeric.retain(|n| !other.contains(n));
             let facts = Arc::new(Facts { collation, unfaithful, numeric });
             *slot = Some((version, facts.clone()));
-            Ok(facts)
+            Ok((version, facts))
         })
     }
 }
@@ -212,7 +226,8 @@ enum Tok {
     Word(String),
     Quoted(String),
     Text,
-    Num,
+    /// A number; `true` when written with a point or an exponent (a REAL in SQLite, a DECIMAL in DuckDB).
+    Num(bool),
     Param,
     Punct(&'static str),
 }
@@ -294,7 +309,16 @@ pub(crate) fn meaning_kept(
     facts: &Facts,
 ) -> std::result::Result<(), String> {
     let unfaithful = &facts.unfaithful;
+    if params
+        .iter()
+        .any(|p| matches!(p, Value::Real(f) if !f.is_finite()))
+    {
+        return Err(
+            "a parameter is NaN or infinite, which SQLite binds as NULL or differently".into(),
+        );
+    }
     let toks = tokens(sql)?;
+    decimals_ok(&toks, &facts.numeric)?;
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
         _ => return Err("the statement does not begin with SELECT".into()),
@@ -382,16 +406,16 @@ fn compare_ok(
         .collect();
     // a number, with an optional sign, starting at `i`
     let is_num = |i: usize| match toks.get(i) {
-        Some(Tok::Num) => true,
+        Some(Tok::Num(_)) => true,
         Some(Tok::Param) => num_param[i],
         Some(Tok::Punct("-" | "+")) => {
-            matches!(toks.get(i + 1), Some(Tok::Num)) || num_param.get(i + 1) == Some(&true)
+            matches!(toks.get(i + 1), Some(Tok::Num(_))) || num_param.get(i + 1) == Some(&true)
         }
         _ => false,
     };
     // the operand that ends at `i` is a number, a numeric column, or a numeric aggregate
     let ends_numeric = |i: usize| match toks.get(i) {
-        Some(Tok::Num) => true,
+        Some(Tok::Num(_)) => true,
         Some(Tok::Param) => num_param[i],
         Some(Tok::Word(w)) => numeric.contains(w),
         Some(Tok::Quoted(q)) => numeric.contains(&q.to_lowercase()),
@@ -427,7 +451,7 @@ fn compare_ok(
     for (i, t) in toks.iter().enumerate() {
         match t {
             Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") if i > 0 => {
-                let left_num = matches!(toks.get(i - 1), Some(Tok::Num)) || num_param[i - 1];
+                let left_num = matches!(toks.get(i - 1), Some(Tok::Num(_))) || num_param[i - 1];
                 let right_num = is_num(i + 1);
                 if (right_num && !ends_numeric(i - 1))
                     || (left_num && !right_num && !starts_numeric(i + 1))
@@ -451,7 +475,7 @@ fn compare_ok(
                                 break;
                             }
                         }
-                        Tok::Num => numbers = true,
+                        Tok::Num(_) => numbers = true,
                         Tok::Param if num_param[j] => numbers = true,
                         _ => {}
                     }
@@ -468,6 +492,37 @@ fn compare_ok(
                 return fail("BETWEEN");
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A literal with a point or an exponent is a REAL in SQLite and a DECIMAL in DuckDB: `0.1 + 0.2 = 0.3`
+/// is false in SQLite and true in DuckDB. It is kept only as the right side of a comparison with a
+/// numeric column, with no arithmetic after it; anywhere else the statement stays on SQLite.
+fn decimals_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Result<(), String> {
+    for (i, t) in toks.iter().enumerate() {
+        if *t != Tok::Num(true) {
+            continue;
+        }
+        let after_compare = i >= 2
+            && matches!(
+                toks[i - 1],
+                Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=")
+            )
+            && match &toks[i - 2] {
+                Tok::Word(w) => numeric.contains(w),
+                Tok::Quoted(q) => numeric.contains(&q.to_lowercase()),
+                _ => false,
+            };
+        let plain_after = !matches!(
+            toks.get(i + 1),
+            Some(Tok::Punct("+" | "-" | "*" | "(" | "||")) | Some(Tok::Num(_))
+        );
+        if !(after_compare && plain_after) {
+            return Err(
+                "a decimal literal is a REAL in SQLite and an exact DECIMAL in DuckDB".into(),
+            );
         }
     }
     Ok(())
@@ -564,7 +619,7 @@ fn tokens(sql: &str) -> std::result::Result<Vec<Tok>, String> {
             if lit.chars().all(|d| d.is_ascii_digit()) && lit.len() >= 19 {
                 return Err("an integer literal that may not fit 64 bits".into());
             }
-            out.push(Tok::Num);
+            out.push(Tok::Num(lit.contains(['.', 'e', 'E'])));
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
             while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '$') {
@@ -645,7 +700,7 @@ mod tests {
             "select max(a) from t where s = 'it''s a ; -- not a comment'",
             "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
             "SELECT a FROM t WHERE a > ? AND b IS NOT NULL",
-            "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2e-3",
+            "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2",
         ] {
             assert!(kept(ok), "{ok}");
         }
@@ -666,6 +721,10 @@ mod tests {
             "SELECT rowid FROM t",
             "SELECT true",
             "SELECT 9223372036854775808",
+            "SELECT 0.1 + 0.2 = 0.3",
+            "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",
+            "SELECT a FROM t WHERE a = 0.1 * 3",
+            "SELECT a FROM t WHERE 0.5 < a",
             "SELECT 0x10",
             "SELECT x'00'",
             "SELECT a FROM t WHERE a == 1",
@@ -718,5 +777,26 @@ mod tests {
         assert!(meaning_kept("SELECT * FROM t", &[], &u).is_err());
         assert!(meaning_kept("SELECT t.* FROM t", &[], &u).is_err());
         assert!(meaning_kept("SELECT count(*), a * 2 FROM t", &[], &u).is_ok());
+    }
+
+    #[test]
+    fn a_schema_change_after_the_facts_is_seen() {
+        let dir = std::env::temp_dir().join(format!("humemdb-routing-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("v.db")).unwrap();
+        db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+            .unwrap();
+        // the first call sets up the log and triggers, a schema change of its own
+        db.analytical_at("SELECT count(*) FROM t", &[]).unwrap();
+        let (version, _) = db.facts().unwrap();
+        let (_, at) = db.analytical_at("SELECT count(*) FROM t", &[]).unwrap();
+        assert_eq!(version, at);
+        // a DDL between the facts and the copy's answer: the two versions differ
+        db.execute_batch("CREATE TABLE u (b TEXT COLLATE NOCASE)")
+            .unwrap();
+        let (_, at) = db.analytical_at("SELECT count(*) FROM t", &[]).unwrap();
+        assert_ne!(version, at);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

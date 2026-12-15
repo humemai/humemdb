@@ -36,8 +36,8 @@ const SCHEMA: &str = "
 ";
 
 /// Statements that DuckDB answers as SQLite does, with an order where the order matters.
-const ELIGIBLE: [&str; 16] = [
-    "SELECT count(*), sum(hits), min(importance), max(importance), max(created) FROM memories",
+const ELIGIBLE: [&str; 14] = [
+    "SELECT count(*), sum(hits), min(importance), max(importance) FROM memories",
     "SELECT agent, kind, count(*) AS c, sum(hits), avg(importance) FROM memories GROUP BY agent, kind ORDER BY agent, kind",
     "SELECT agent, count(*) FROM memories WHERE importance > 0.5 GROUP BY agent HAVING count(*) > 1 ORDER BY 2 DESC, 1",
     // NULL sorts first ascending and last descending in SQLite
@@ -45,12 +45,10 @@ const ELIGIBLE: [&str; 16] = [
     "SELECT kind, hits FROM memories ORDER BY kind DESC, hits DESC, id",
     "SELECT DISTINCT agent FROM memories ORDER BY agent LIMIT 3 OFFSET 1",
     "SELECT agent, hits > 2, importance IS NULL FROM memories ORDER BY id LIMIT 20",
-    "SELECT created, count(*) FROM memories GROUP BY created ORDER BY created",
     "SELECT count(*), max(agent) FROM notes WHERE score >= 10",
     "SELECT agent, sum(score) FROM notes GROUP BY agent ORDER BY agent",
     "SELECT m.agent, count(*) FROM memories m JOIN notes n ON n.agent = m.agent GROUP BY m.agent ORDER BY m.agent",
     "SELECT agent FROM memories WHERE hits > (SELECT avg(hits) FROM memories) ORDER BY id LIMIT 10",
-    "SELECT count(*) FROM memories WHERE created >= '2026-03-01' AND created < '2026-06-01'",
     "SELECT hits + 1, hits * 2, -hits, importance * 2 FROM memories ORDER BY id LIMIT 10",
     "SELECT agent || '-' || kind FROM memories WHERE kind IS NOT NULL ORDER BY id LIMIT 10",
     "SELECT count(*) FROM memories WHERE agent IN ('ada', 'bo') OR kind = 'plan' ORDER BY 1",
@@ -344,5 +342,116 @@ fn the_copy_cannot_answer_so_sqlite_does() {
         (got.engine, got.rows.to_values()),
         (Engine::DuckDb, vec![vec![Value::Integer(7)]])
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Run on both engines: the answers are equal, and the routed one ran on SQLite with a reason that
+/// names `why`.
+fn stays_on_sqlite(db: &Database, sql: &str, params: &[Value], why: &str) -> humemdb::Rows {
+    let want = db.query(sql, params).unwrap();
+    let got = db.query_on(sql, params, Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    let reason = got.fallback.expect(sql);
+    assert!(
+        reason.to_lowercase().contains(&why.to_lowercase()),
+        "{sql}: {reason}"
+    );
+    same(sql, &want, &got.rows);
+    want
+}
+
+#[test]
+fn a_nan_parameter_stays_on_sqlite() {
+    let dir = scratch("nan");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(5), 30);
+    // SQLite binds NaN as NULL, so nothing is less than it; DuckDB orders NaN above every number
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM memories WHERE importance < ?",
+        &[Value::Real(f64::NAN)],
+        "NaN",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_decimal_literal_in_arithmetic_stays_on_sqlite() {
+    let dir = scratch("decimal");
+    let db = Database::open(dir.join("d.db")).unwrap();
+    db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (1), (3), (3)")
+        .unwrap();
+    // SQLite adds doubles (0.30000000000000004 = 0.3 is false); DuckDB adds exact decimals
+    let want = stays_on_sqlite(&db, "SELECT 0.1 + 0.2 = 0.3", &[], "decimal");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
+    stays_on_sqlite(&db, "SELECT 0.1 + 0.2", &[], "decimal");
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE hits * 0.1 = 0.3",
+        &[],
+        "decimal",
+    );
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE hits > 0.5 + 0.5",
+        &[],
+        "decimal",
+    );
+    // a plain comparison of a column with a decimal is still routed
+    let got = db
+        .query_on(
+            "SELECT count(*) FROM m WHERE hits > 0.5",
+            &[],
+            Engine::DuckDb,
+        )
+        .unwrap();
+    assert_eq!((got.engine, got.fallback), (Engine::DuckDb, None));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_date_column_and_a_blob_in_a_text_column_stay_on_sqlite() {
+    let dir = scratch("faithful");
+    let db = Database::open(dir.join("f.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE d (created DATE); INSERT INTO d VALUES ('2026-1-2'), ('2026-01-02');
+         CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('a'), (x'61');",
+    )
+    .unwrap();
+    // two groups in SQLite; the copy's date parser would read both as 2026-01-02
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT created, count(*) FROM d GROUP BY created ORDER BY created",
+        &[],
+        "created",
+    );
+    assert_eq!(want.to_values().len(), 2);
+    // 'a' and x'61' are two values in SQLite; as text in the copy they would be one
+    let want = stays_on_sqlite(&db, "SELECT count(DISTINCT v) FROM t", &[], "copy");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_collation_is_seen_with_case_sensitive_like_on() {
+    let dir = scratch("csl");
+    let mut o = humemdb::Options::default();
+    o.readers = 0; // the facts are read on the writer, which holds the pragma
+    let db = Database::open_with(dir.join("c.db"), o).unwrap();
+    db.execute_batch(
+        "CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT COLLATE NOCASE);
+         INSERT INTO tagged (tag) VALUES ('work'), ('Work'), ('home')",
+    )
+    .unwrap();
+    db.execute_batch("PRAGMA case_sensitive_like = ON").unwrap();
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM tagged WHERE tag = 'work'",
+        &[],
+        "collation",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
     let _ = std::fs::remove_dir_all(dir);
 }

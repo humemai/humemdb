@@ -120,7 +120,6 @@ impl Ty {
             || d.contains("CLOB")
             || d.contains("TEXT")
             || d.contains("BLOB")
-            || d == "DATE"
             || d.contains("REAL")
             || d.contains("FLOA")
             || d.contains("DOUB")
@@ -262,6 +261,11 @@ enum Step {
 
 impl Database {
     pub(crate) fn analytical(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.analytical_at(sql, params).map(|(rows, _)| rows)
+    }
+
+    /// The rows, and the `schema_version` of the SQLite snapshot the copy answered from.
+    pub(crate) fn analytical_at(&self, sql: &str, params: &[Value]) -> Result<(Rows, i64)> {
         let word: String = sql
             .trim_start()
             .chars()
@@ -301,7 +305,7 @@ impl Database {
         let mut slot = lock(&self.shared.analytics.0);
         self.sync(&path, &mut slot)?;
         let side = slot.as_ref().expect("sync leaves a copy");
-        run_duck(&side.duck, sql, params)
+        Ok((run_duck(&side.duck, sql, params)?, side.schema_version))
     }
 
     /// Bring the copy up to date, setting up the triggers and building the copy when it must.
@@ -792,11 +796,14 @@ fn convert(v: ValueRef<'_>, ty: Ty, table: &str, column: &str) -> Result<D> {
         (ValueRef::Integer(i), Ty::Text) => D::Text(i.to_string()),
         (ValueRef::Real(f), Ty::Real) => D::Double(f),
         (ValueRef::Real(f), Ty::Text) => D::Text(f.to_string()),
-        (ValueRef::Text(t), Ty::Text | Ty::Date) => {
-            D::Text(String::from_utf8_lossy(t).into_owned())
-        }
+        (ValueRef::Text(t), Ty::Text | Ty::Date) => match std::str::from_utf8(t) {
+            Ok(t) => D::Text(t.to_owned()),
+            // lossy conversion would make two different values equal
+            Err(_) => return Err(wrong("text that is not valid UTF-8")),
+        },
         (ValueRef::Blob(b), Ty::Blob) => D::Blob(b.to_vec()),
-        (ValueRef::Blob(b), Ty::Text) => D::Text(String::from_utf8_lossy(b).into_owned()),
+        // SQLite keeps a blob in a TEXT column as a blob: as text it would equal the text 'a' for x'61'
+        (ValueRef::Blob(_), Ty::Text) => return Err(wrong("a blob in a text column")),
         (ValueRef::Integer(_), _) => return Err(wrong("an integer")),
         (ValueRef::Real(_), _) => return Err(wrong("a real number")),
         (ValueRef::Text(_), _) => return Err(wrong("text")),

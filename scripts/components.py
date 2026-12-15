@@ -254,7 +254,7 @@ def main():
             "`vec1`",
             f"bundled, from SQLite {release}",
             "public domain",
-            f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_sha256'][:12]}`, both in `{rel(VEC1_PIN)}`). "
+            f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_upstream_sha256'][:12]}`) with `vec1/underflow.patch` applied (#601: upstream gives a vector whose float32 squared norm underflows the cosine distance 1; the patched file is `{pin['vec1_sha256'][:12]}`), all in `{rel(VEC1_PIN)}`). "
             "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. "
             f"The tests of `humemdb-conformance` load the extension that `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release; this page fails to generate when either release differs from the bundled SQLite",
         ]

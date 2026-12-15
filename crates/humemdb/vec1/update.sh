@@ -15,6 +15,7 @@ version=$(pin version)
 year=$(pin year)
 src_sha=$(pin src_sha256)
 vec1_sha=$(pin vec1_sha256)
+vec1_up_sha=$(pin vec1_upstream_sha256)
 cksum_sha=$(pin cksumvfs_sha256)
 
 work=$(mktemp -d)
@@ -25,14 +26,19 @@ printf '%s  %s\n' "$src_sha" "sqlite-src-$version.zip" | sha256sum -c --quiet
 unzip -q "sqlite-src-$version.zip" "sqlite-src-$version/ext/vec1/vec1.c" "sqlite-src-$version/ext/misc/cksumvfs.c"
 fetched="sqlite-src-$version/ext/vec1/vec1.c"
 cksum="sqlite-src-$version/ext/misc/cksumvfs.c"
+printf '%s  %s\n' "$vec1_up_sha" "$fetched" | sha256sum -c --quiet
+# vec1.c is the release file with underflow.patch applied (humemdb #601)
+patched="$work/vec1.patched.c"
+cp "$fetched" "$patched"
+patch -s "$patched" "$here/underflow.patch"
 if [ "${1:-}" = "--write" ]; then
-  cp "$fetched" "$here/vec1.c"
+  cp "$patched" "$here/vec1.c"
   cp "$cksum" "$here/../cksumvfs/cksumvfs.c"
   echo "vec1_sha256=$(sha256sum "$here/vec1.c" | cut -d' ' -f1)"
   echo "cksumvfs_sha256=$(sha256sum "$here/../cksumvfs/cksumvfs.c" | cut -d' ' -f1)"
   exit 0
 fi
-cmp "$fetched" "$here/vec1.c"
+cmp "$patched" "$here/vec1.c"
 printf '%s  %s\n' "$vec1_sha" "$here/vec1.c" | sha256sum -c --quiet
 cmp "$cksum" "$here/../cksumvfs/cksumvfs.c"
 printf '%s  %s\n' "$cksum_sha" "$here/../cksumvfs/cksumvfs.c" | sha256sum -c --quiet

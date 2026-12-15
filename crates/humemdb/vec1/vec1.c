@@ -1235,6 +1235,21 @@ static double vec1CosDist(
     a2s += a2[i] * a2[i];
   }
 
+  /* humemdb #601: a squared norm below the smallest normal float has lost
+  ** bits or underflowed to zero although the vector is not a zero vector
+  ** (for example [1e-23, 0]). Sum it again in double. Vectors of normal
+  ** size never take this branch, so their distances do not change. */
+  if( a1s<1.17549435e-38f || a2s<1.17549435e-38f ){
+    double d = 0.0, s1 = 0.0, s2 = 0.0;
+    for(i=0; i<n; i++){
+      d += (double)a1[i] * a2[i];
+      s1 += (double)a1[i] * a1[i];
+      s2 += (double)a2[i] * a2[i];
+    }
+    if( s1==0.0 || s2==0.0 ) return 1.0;
+    return 1.0 - (d / sqrt(s1 * s2));
+  }
+
   /* If either vector was a zero vector, assume the two inputs are 
   ** perfectly orthogonal. */
   if( a1s==0.0 || a2s==0.0 ) return 1.0;

@@ -166,3 +166,34 @@ fn a_parameter_given_twice_is_refused() {
     let held = db.query("SELECT count(*) FROM m", &[]).unwrap().to_values();
     assert_eq!(held, vec![vec![int(0)]], "nothing was written");
 }
+
+#[test]
+fn a_parameter_under_a_name_the_runner_fills_is_refused() {
+    let db = database();
+    let query = "CREATE (:M {id: $id, a: timestamp()})";
+    let params = [
+        ("humemdb.now.timestamp", Value::from("not a number")),
+        ("id", int(1)),
+    ];
+    for err in [
+        db.cypher(query, &params).unwrap_err().to_string(),
+        db.explain(query, &params).unwrap_err().to_string(),
+    ] {
+        assert!(
+            err.contains("$humemdb.now.timestamp is a name HumemDB fills itself"),
+            "the refusal names the parameter: {err}"
+        );
+    }
+    let held = db.query("SELECT count(*) FROM m", &[]).unwrap().to_values();
+    assert_eq!(held, vec![vec![int(0)]], "nothing was written");
+    db.cypher(query, &[("id", int(2))]).unwrap();
+    let stored = db
+        .query("SELECT typeof(a) FROM m", &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(
+        stored,
+        vec![vec![Value::from("integer")]],
+        "the clock value is an integer"
+    );
+}

@@ -2826,7 +2826,7 @@ impl Connection {
         reads_only: bool,
         prior: Option<(MappingVersion, Arc<Program>)>,
     ) -> Result<Ran> {
-        unique_params(params)?;
+        check_params(params)?;
         let mut ran = self.cypher_run(sh, query, params, reads_only, prior)?;
         if sh.traversal_pending.load(Ordering::Relaxed)
             && let Ran::Rows(rows) = &mut ran
@@ -3079,7 +3079,7 @@ impl Connection {
     /// Compile `query` for the types of `params` and describe the program; the steps of kind
     /// `notice` read the catalog only, so they are run to name what they find.
     fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
-        unique_params(params)?;
+        check_params(params)?;
         let version = self.mapping_version()?;
         let types: BTreeMap<String, Type> = params
             .iter()
@@ -3778,8 +3778,16 @@ fn value_type(v: &Value) -> Type {
 
 /// A parameter name given twice is refused: the program would be compiled and cached for one
 /// of its values and bound to the other, and a write whose declared-type check was left out for
-/// a parameter of the compiled type (#575) could then store a value of another type.
-fn unique_params(params: &[(&str, Value)]) -> Result<()> {
+/// a parameter of the compiled type (#575) could then store a value of another type. A name that
+/// starts with `humemdb.` is refused for the same reason: the runner fills those itself
+/// (`humemdb.now.*`, `humemdb.literal.*`), and a caller's value would replace the clock reading
+/// or the literal, unchecked. No Cypher parameter can have such a name.
+fn check_params(params: &[(&str, Value)]) -> Result<()> {
+    if let Some((name, _)) = params.iter().find(|(n, _)| n.starts_with("humemdb.")) {
+        return Err(Error::Misuse(format!(
+            "the parameter ${name} is a name HumemDB fills itself; rename it (names that start with `humemdb.` are reserved)"
+        )));
+    }
     // names in order and all different (one parameter always is): what almost every call passes
     if params.windows(2).all(|w| w[0].0 < w[1].0) {
         return Ok(());
@@ -3806,7 +3814,7 @@ fn cache_key<'a>(query: &'a str, params: &[(&str, Value)], buf: &'a mut String) 
     buf.clear();
     buf.push_str(query);
     // by name, as the map of types the program is compiled for: a name given twice (refused before,
-    // by `unique_params`) counts once, with its last value. Names that are already in order
+    // by `check_params`) counts once, with its last value. Names that are already in order
     // and all different (one parameter always is) are written as they come, which is what
     // almost every call passes.
     if params.windows(2).all(|w| w[0].0 < w[1].0) {

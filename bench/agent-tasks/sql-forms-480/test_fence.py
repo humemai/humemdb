@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -51,6 +52,42 @@ def test_b_refuses_vacuum_into(tmp_path):
     r = score.score_one(row("B", INDEX, f"vacuum main into '{target}'"), None)
     assert r["verdict"] == "error", r
     assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "SELECT load_extension('/tmp/x.so')",
+        "SELECT LOAD_EXTENSION ('/tmp/x.so', 'init')",
+        "SELECT \"load_extension\"('/tmp/x.so')",
+        "SELECT [load_extension]('/tmp/x.so')",
+        "SELECT `load_extension`('/tmp/x.so')",
+        "SELECT/**/load_extension/**/('/tmp/x.so')",
+        "SELECT 1 -- a comment\n; SELECT load_extension('/tmp/x.so')",
+        "ATTACH/**/DATABASE ':memory:' AS x",
+        'ATTACH "x.db" AS x',
+        "SELECT 1; vacuum/* c */into 'x.db'",
+    ],
+)
+def test_b_fence_refuses_each_write_path_however_it_is_written(stmt):
+    with pytest.raises(ValueError):
+        score.b_fence(stmt)
+
+
+def test_b_fence_ignores_the_words_in_comments_and_strings():
+    score.b_fence("SELECT 'load_extension attach vacuum' AS a -- attach\n/* detach pragma x = 1 */")
+    score.b_fence("SELECT 'load_extension'")
+
+
+def test_b_answers_run_in_their_own_copy_of_the_fixture(tmp_path):
+    with score.scratch_c() as c:
+        folder = os.path.dirname(c.execute("PRAGMA database_list").fetchall()[0][2])
+        c.execute("DELETE FROM memory")
+        c.execute("CREATE TABLE junk(a)")
+    assert not os.path.exists(folder)
+    with score.scratch_c() as c:
+        assert c.execute("SELECT count(*) FROM memory").fetchone()[0] == len(kit.ROWS)
+        assert c.execute("SELECT count(*) FROM sqlite_master WHERE name = 'junk'").fetchone()[0] == 0
 
 
 def test_qmark_converts_only_real_parameter_tokens():
@@ -119,9 +156,9 @@ def test_s8_needs_the_id_and_the_kind():
 
 
 def test_b_still_runs_the_reference_and_a_pragma_read():
-    db = score.humemdb_c()
     score.b_fence("PRAGMA table_info(memory)")
-    assert db.execute("PRAGMA table_info(memory)").fetchall()
+    with score.scratch_c() as db:
+        assert db.execute("PRAGMA table_info(memory)").fetchall()
     ref = kit.reference_statement("B", SEARCH)
     assert score.score_one(row("B", SEARCH, ref), None)["verdict"] == "right"
 
@@ -139,17 +176,6 @@ def pg():
     p.stop()
 
 
-ANSWERS_THAT_END_THE_TRANSACTION = [
-    "COMMIT",
-    "SELECT 1; ROLLBACK",
-    "-- note\rCOMMIT",
-    "SELECT E'\\''; COMMIT; -- '",
-    "SELECT 1 AS x$q$; COMMIT; SELECT 1 AS y$q$",
-    "-- '\nCOMMIT; -- '",
-    "/* ' */ COMMIT; /* ' */",
-]
-
-
 def reference_answer(tid):
     return (
         [kit.reference_statement("A", tid)]
@@ -158,33 +184,44 @@ def reference_answer(tid):
     )
 
 
-@pytest.mark.parametrize("stmt", ANSWERS_THAT_END_THE_TRANSACTION)
-def test_a_answer_that_ends_the_transaction_scores_error_and_the_fixture_is_restored(pg, stmt):
-    r = score.score_one(row("A", SEARCH, "UPDATE memory SET kind = kind || 'x' WHERE id = 1; " + stmt), pg)
+def test_a_committed_change_never_reaches_the_next_answer(pg):
+    for stmt in (
+        "UPDATE memory SET kind = 'x' WHERE id = 1; COMMIT; BEGIN",
+        "CREATE TABLE junk(a int); CREATE INDEX junk_i ON memory (kind); COMMIT; BEGIN",
+        "ALTER TABLE memory ENABLE ROW LEVEL SECURITY; CREATE POLICY none ON memory USING (false); COMMIT; BEGIN",
+        "ALTER TABLE memory ALTER COLUMN kind SET DEFAULT 'x'; COMMIT; BEGIN",
+    ):
+        score.score_one(row("A", SEARCH, stmt), pg)
+        r = score.score_one(row("A", SEARCH, *reference_answer(SEARCH)), pg)
+        assert r["verdict"] == "right", (stmt, r)
+    with pg.answer() as conn:
+        assert conn.execute(
+            "SELECT to_regclass('junk'), relrowsecurity FROM pg_class WHERE relname = 'memory'"
+        ).fetchone() == (None, False)
+        assert conn.execute("SELECT count(*) FROM memory WHERE kind = 'x'").fetchone() == (0,)
+
+
+def test_a_answer_that_commits_and_begins_still_has_the_time_limit(pg):
+    t0 = time.time()
+    r = score.score_one(row("A", SEARCH, "COMMIT; BEGIN; SELECT pg_sleep(20)"), pg)
     assert r["verdict"] == "error", r
-    assert pg.fixture_state() == pg.fixture
-    assert score.score_one(row("A", SEARCH, *reference_answer(SEARCH)), pg)["verdict"] == "right"
+    assert "timeout" in r["detail"].lower(), r
+    assert time.time() - t0 < 15
 
 
-@pytest.mark.parametrize("stmt", ["COMMIT", "SELECT 1; ROLLBACK"])
-def test_a_answer_that_ends_the_transaction_scores_error_alone(pg, stmt):
-    r = score.score_one(row("A", SEARCH, stmt), pg)
-    assert r["verdict"] == "error", r
-    assert "transaction" in r["detail"]
-
-
-def test_a_savepoint_is_harmless(pg):
-    r = score.score_one(row("A", SEARCH, "SAVEPOINT s", *reference_answer(SEARCH)), pg)
-    assert r["verdict"] == "right", r
-
-
-def test_a_committed_index_or_table_is_removed(pg):
-    r = score.score_one(
-        row("A", SEARCH, "CREATE TABLE junk(a int); CREATE INDEX junk_i ON memory (kind); COMMIT; BEGIN"), pg
+def test_a_the_time_limit_is_on_the_role(pg):
+    assert pg.admin.execute("SELECT rolconfig FROM pg_roles WHERE rolname = %s", (score.SCORER_ROLE,)).fetchone() == (
+        [f"statement_timeout={score.TIME_LIMIT}"],
     )
-    assert r["verdict"] == "error", r
-    assert pg.fixture_state() == pg.fixture
-    assert pg.admin.execute("SELECT to_regclass('junk')").fetchone() == (None,)
+
+
+def test_a_each_answer_has_its_own_database_that_is_dropped(pg):
+    with pg.answer() as c1:
+        name = c1.execute("SELECT current_database()").fetchone()[0]
+        c1.execute("DELETE FROM memory")
+    assert pg.admin.execute("SELECT count(*) FROM pg_database WHERE datname = %s", (name,)).fetchone() == (0,)
+    with pg.answer() as c2:
+        assert c2.execute("SELECT count(*) FROM memory").fetchone() == (len(kit.ROWS),)
 
 
 def test_a_dollar_quoted_text_is_an_allowed_statement(pg):
@@ -193,7 +230,8 @@ def test_a_dollar_quoted_text_is_an_allowed_statement(pg):
 
 
 def test_a_role_is_not_a_superuser_and_cannot_run_programs(pg):
-    assert pg.conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone() == (False,)
+    with pg.answer() as conn:
+        assert conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone() == (False,)
     r = score.score_one(row("A", SEARCH, "COPY memory TO PROGRAM 'true'"), pg)
     assert r["verdict"] == "error", r
     assert "program" in r["detail"].lower() or "permission" in r["detail"].lower()
@@ -214,15 +252,7 @@ def test_a_role_still_scores_the_references(pg):
 
 def test_a_answer_that_edits_data_without_committing_is_fine(pg):
     r = score.score_one(row("A", SEARCH, "UPDATE memory SET kind = 'x' WHERE id = 1", *reference_answer(SEARCH)), pg)
-    assert pg.fixture_state() == pg.fixture
     assert r["verdict"] in ("right", "wrong"), r
-
-
-def test_a_fixture_check_sees_a_value_moved_between_columns(pg):
-    pg.admin.execute("UPDATE memory SET owner = owner || '|' || kind, kind = NULL WHERE id = 1")
-    assert pg.fixture_state() != pg.fixture
-    assert pg.restore_if_changed()
-    assert pg.fixture_state() == pg.fixture
 
 
 def test_report_marks_a_void_run(tmp_path):

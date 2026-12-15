@@ -11,19 +11,26 @@ of the issue (`memory_embedding(...)`) rewritten to the table that the wheel cre
 (`humemdb_vec_memory_embedding(...)`). Verdicts: right, wrong (ran, wrong rows or no usable index), error
 (a statement failed: the message is kept), invalid_reply (no JSON object with statements).
 
-The statements are written by a model, so the scorer fences them (#570): form A runs as a non-superuser role that
-owns the fixture table and nothing else, refuses transaction control, and the fixture (row count and checksum) is
-checked before each answer; form B refuses ATTACH, DETACH and PRAGMA writes before it runs a statement (the wheel has no
-authorizer hook, so the text is read with strings and comments removed).
+The statements are written by a model, so the scorer fences them (#570, #572): every answer runs in its own fresh
+copy of the fixture, so nothing it commits or changes can reach the next one. Form A runs as a non-superuser role in
+a database made from a template (`CREATE DATABASE ... TEMPLATE`, dropped after), and the time limit is set on that
+role, so no transaction boundary can drop it. Forms B and C run in a copy of the fixture file in a private temporary
+folder that is removed after. Form B also refuses ATTACH, DETACH, VACUUM, `load_extension` and PRAGMA writes before it
+runs a statement (the wheel has no authorizer hook, so the text is read with a tokenizer that skips strings and
+comments).
 """
 
 import argparse
+import atexit
 import contextlib
 import json
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 import kit
@@ -32,6 +39,8 @@ IMAGE = "pgvector/pgvector@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745
 PG_PASSWORD = "bench480"
 SCORER_ROLE = "scorer480"
 SCORER_PASSWORD = "scorer480"
+TEMPLATE_DB = "fixture480"
+TIME_LIMIT = "10s"  # set on the scoring role, so it holds across COMMIT and BEGIN
 TOL = 1e-3
 
 
@@ -75,77 +84,52 @@ class Pg:
                 time.sleep(1)
         else:
             raise SystemExit("postgres did not start")
-        self.admin.execute("CREATE EXTENSION vector")
-        # The role the answers run as: not a superuser, no role memberships (so no COPY ... PROGRAM, no server files),
-        # and the owner of the fixture table, since CREATE INDEX needs ownership of the table and CREATE on its schema.
+        # The role the answers run as: not a superuser, no role memberships (so no COPY ... PROGRAM, no server files).
+        # The limit is on the role: a transaction boundary in an answer cannot drop it.
         self.admin.execute(
             f"CREATE ROLE {SCORER_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
             f"PASSWORD '{SCORER_PASSWORD}'"
         )
-        self.build_fixture()
-        self.conn = psycopg.connect(
-            host="127.0.0.1",
-            port=self.port,
-            dbname="postgres",
-            user=SCORER_ROLE,
-            password=SCORER_PASSWORD,
-            autocommit=True,
-        )
-        self.version = self.admin.execute(
-            "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector')"
-        ).fetchone()
-        self.fixture = self.fixture_state()
+        self.admin.execute(f"ALTER ROLE {SCORER_ROLE} SET statement_timeout = '{TIME_LIMIT}'")
+        self.version = self.build_template()
+        self.count = 0
 
-    def build_fixture(self):
-        """The fixture table, owned by the scorer role. Also the restore: it first drops everything that role owns."""
-        self.admin.execute(f"DROP OWNED BY {SCORER_ROLE}")
-        self.admin.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {SCORER_ROLE}")
-        self.admin.execute(
-            f"CREATE TABLE memory(id integer PRIMARY KEY, owner text, kind text, created text, text text, embedding vector({kit.DIM}))"
-        )
-        for r in kit.ROWS:
-            self.admin.execute(
-                "INSERT INTO memory VALUES (%s,%s,%s,%s,%s,%s)",
-                (r["id"], r["owner"], r["kind"], r["created"], r["text"], kit.vec_json(r["embedding"])),
+    def connect(self, dbname, **kw):
+        return self.psycopg.connect(host="127.0.0.1", port=self.port, dbname=dbname, autocommit=True, **kw)
+
+    def build_template(self):
+        """The fixture database that every answer's database is copied from; nothing connects to it afterwards."""
+        self.admin.execute(f"CREATE DATABASE {TEMPLATE_DB} OWNER {SCORER_ROLE}")
+        with self.connect(TEMPLATE_DB, user="postgres", password=PG_PASSWORD) as c:
+            c.execute("CREATE EXTENSION vector")
+            version = c.execute(
+                "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector')"
+            ).fetchone()
+            c.execute(f"GRANT USAGE, CREATE ON SCHEMA public TO {SCORER_ROLE}")
+            c.execute(
+                f"CREATE TABLE memory(id integer PRIMARY KEY, owner text, kind text, created text, text text, embedding vector({kit.DIM}))"
             )
-        self.admin.execute(f"ALTER TABLE memory OWNER TO {SCORER_ROLE}")
-
-    def fixture_state(self):
-        """Row count and a checksum of every column of the fixture, and how many relations (tables, indexes) the
-        public schema holds, read as the administrator."""
-        return self.admin.execute(
-            "SELECT count(*), md5(string_agg(row_to_json(m)::text, E'\\n' ORDER BY m.id)), "
-            "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-            "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'i', 'S', 'v', 'm', 'f', 'p')) FROM memory m"
-        ).fetchone()
-
-    def restore_if_changed(self):
-        """True when an answer left the fixture changed (data, or a table or index): the fixture is then rebuilt."""
-        try:
-            changed = self.fixture_state() != self.fixture
-        except Exception:  # the table is gone
-            changed = True
-        if changed:
-            self.build_fixture()
-            assert self.fixture_state() == self.fixture
-        return changed
+            for r in kit.ROWS:
+                c.execute(
+                    "INSERT INTO memory VALUES (%s,%s,%s,%s,%s,%s)",
+                    (r["id"], r["owner"], r["kind"], r["created"], r["text"], kit.vec_json(r["embedding"])),
+                )
+            # the table is the scorer's: CREATE INDEX needs ownership of it
+            c.execute(f"ALTER TABLE memory OWNER TO {SCORER_ROLE}")
+        return version
 
     @contextlib.contextmanager
-    def answer(self, timeout):
-        """The scorer's transaction for one answer: begun here, always rolled back."""
-        cur = self.conn.cursor()
-        cur.execute("BEGIN")
+    def answer(self):
+        """One answer's own database, a copy of the fixture, as the scorer role; dropped afterwards."""
+        self.count += 1
+        name = f"answer480_{self.count}"
+        self.admin.execute(f"CREATE DATABASE {name} TEMPLATE {TEMPLATE_DB} OWNER {SCORER_ROLE}")
+        conn = self.connect(name, user=SCORER_ROLE, password=SCORER_PASSWORD)
         try:
-            cur.execute(f"SET LOCAL statement_timeout = '{timeout}'")
-            yield cur
+            yield conn
         finally:
-            self.conn.execute("ROLLBACK")
-
-    def run(self, cur, text, params=None):
-        """One statement of an answer. The answer may not end or replace the scorer's transaction."""
-        cur.execute(text, params)
-        if self.conn.info.transaction_status != self.psycopg.pq.TransactionStatus.INTRANS:
-            raise ValueError("an answer may not end the scorer's transaction")
+            conn.close()
+            self.admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
 
     def stop(self):
         subprocess.run(["docker", "stop", self.cid], capture_output=True)
@@ -194,7 +178,8 @@ def _b_name(tok):
 
 def b_fence(text):
     """Form B reaches no file and sets no engine state: ATTACH, DETACH, VACUUM (INTO writes a file at a path the
-    answer picks) and a PRAGMA that sets a value are refused before the statement runs. The PRAGMA name is read as
+    answer picks), `load_extension` (loads a library) and a PRAGMA that sets a value are refused before the
+    statement runs. The PRAGMA name is read as
     SQLite reads it, so `PRAGMA "hard_heap_limit" = 1` is the setter it is."""
     # SQLite reads a byte-order mark as white space, so `PRAGMA <BOM>hard_heap_limit = 1` is the setter
     text = text.replace("\ufeff", " ")
@@ -204,6 +189,8 @@ def b_fence(text):
             raise ValueError("ATTACH and DETACH are refused by the scorer")
         if t.lower() == "vacuum":
             raise ValueError("VACUUM is refused by the scorer")
+        if t.lower() == "load_extension" or (t[0] in '"`[' and _b_name(t) == "load_extension"):
+            raise ValueError("load_extension is refused by the scorer")
     for i, t in enumerate(toks):
         if t.lower() != "pragma":
             continue
@@ -217,23 +204,52 @@ def b_fence(text):
             raise ValueError("a PRAGMA that sets a value is refused by the scorer")
 
 
-def humemdb_c(index=True):
+_TEMPLATES = {}
+
+
+def humemdb_template(index):
+    """The fixture as a database file, made once per kind in a private folder; every answer works on a copy."""
+    if index not in _TEMPLATES:
+        import humemdb
+
+        folder = tempfile.mkdtemp(prefix="sql-forms-480-template-")
+        path = os.path.join(folder, "fixture.db")
+        c = humemdb.connect(path)
+        c.execute(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, kind TEXT, created TEXT, text TEXT, embedding BLOB)"
+        )
+        c.executemany(
+            "INSERT INTO memory VALUES (?,?,?,?,?,?)",
+            [(r["id"], r["owner"], r["kind"], r["created"], r["text"], pack(r["embedding"])) for r in kit.ROWS],
+        )
+        if index:
+            c.cypher(
+                "CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (n:memory) ON n.embedding "
+                f"OPTIONS {{indexConfig: {{`vector.dimensions`: {kit.DIM}, `vector.similarity_function`: 'cosine'}}}}"
+            )
+        c.close()
+        _TEMPLATES[index] = path
+        atexit.register(shutil.rmtree, folder, True)
+    return _TEMPLATES[index]
+
+
+@contextlib.contextmanager
+def scratch_c(index=True):
+    """One answer's own copy of the fixture in a private temporary folder (mode 0700), removed afterwards. The wheel
+    has no authorizer hook, so an ATTACH the fence missed could reach only this folder."""
     import humemdb
 
-    c = humemdb.connect(":memory:")
-    c.execute(
-        "CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, kind TEXT, created TEXT, text TEXT, embedding BLOB)"
-    )
-    c.executemany(
-        "INSERT INTO memory VALUES (?,?,?,?,?,?)",
-        [(r["id"], r["owner"], r["kind"], r["created"], r["text"], pack(r["embedding"])) for r in kit.ROWS],
-    )
-    if index:
-        c.cypher(
-            "CREATE VECTOR INDEX memory_embedding IF NOT EXISTS FOR (n:memory) ON n.embedding "
-            f"OPTIONS {{indexConfig: {{`vector.dimensions`: {kit.DIM}, `vector.similarity_function`: 'cosine'}}}}"
-        )
-    return c
+    folder = tempfile.mkdtemp(prefix="sql-forms-480-answer-")
+    try:
+        path = os.path.join(folder, "answer.db")
+        shutil.copyfile(humemdb_template(index), path)
+        c = humemdb.connect(path)
+        try:
+            yield c
+        finally:
+            c.close()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 _Q_TOKEN = re.compile(
@@ -281,30 +297,36 @@ def score_search(form, task, stmts, pg):
     params = kit.params_of(task)
     rows = None
     if form == "A":
-        with pg.answer("10s") as cur:
+        with pg.answer() as conn:
             for s in stmts:
-                pg.run(cur, pg_bind(s["text"], params))
+                cur = conn.execute(pg_bind(s["text"], params))
                 rows = cur.fetchall() if cur.description else rows
     else:
-        c = humemdb_c()
-        for s in stmts:
-            if form == "B":
-                b_fence(s["text"])
-                text, values = qmark(s["text"], params)
-                cur = c.execute(text, values)
-                rows = cur.fetchall() if cur.description else rows
-                continue
-            if s.get("language") == "cypher":
-                if C_INDEX.match(s["text"]):  # the index of the task exists: run it, a malformed one raises
-                    c.cypher(s["text"])
-                    continue
-                raise ValueError("a search was written in Cypher")
-            text, values = qmark(rewrite_c(s["text"]), params)
-            cur = c.execute(text, values)
-            rows = cur.fetchall() if cur.description else rows
+        with scratch_c() as c:
+            rows = search_humemdb(form, c, stmts, params)
     if rows is None:
         return "wrong", "no statement returned rows"
     return check_rows(task, [tuple(r) for r in rows])
+
+
+def search_humemdb(form, c, stmts, params):
+    rows = None
+    for s in stmts:
+        if form == "B":
+            b_fence(s["text"])
+            text, values = qmark(s["text"], params)
+            cur = c.execute(text, values)
+            rows = cur.fetchall() if cur.description else rows
+            continue
+        if s.get("language") == "cypher":
+            if C_INDEX.match(s["text"]):  # the index of the task exists: run it, a malformed one raises
+                c.cypher(s["text"])
+                continue
+            raise ValueError("a search was written in Cypher")
+        text, values = qmark(rewrite_c(s["text"]), params)
+        cur = c.execute(text, values)
+        rows = cur.fetchall() if cur.description else rows
+    return rows
 
 
 C_INDEX = re.compile(
@@ -318,11 +340,11 @@ def score_index(form, task, stmts, pg):
     runs = 2 if task["twice"] else 1
     if form == "A":
         op, ops = ("<=>", "vector_cosine_ops") if task["metric"] == "cosine" else ("<->", "vector_l2_ops")
-        with pg.answer("30s") as cur:
+        with pg.answer() as conn:
             for _ in range(runs):
                 for s in stmts:
-                    pg.run(cur, s["text"])
-            cur.execute(
+                    conn.execute(s["text"])
+            cur = conn.execute(
                 "SELECT am.amname, opc.opcname FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
                 "JOIN pg_am am ON am.oid = c.relam JOIN pg_opclass opc ON opc.oid = i.indclass[0] "
                 "WHERE c.relname = %s AND i.indrelid = 'memory'::regclass",
@@ -333,28 +355,28 @@ def score_index(form, task, stmts, pg):
                 return "wrong", f"no index named {task['name']} on memory"
             if got[0] not in ("hnsw", "ivfflat") or got[1] != ops:
                 return "wrong", f"index is {got[0]} with {got[1]}, expected hnsw or ivfflat with {ops}"
-            cur.execute("SET LOCAL enable_seqscan = off")
-            cur.execute(f"EXPLAIN SELECT id FROM memory ORDER BY embedding {op} '{kit.PROBE_VECTOR}' LIMIT 10")
+            conn.execute("SET enable_seqscan = off")
+            cur = conn.execute(f"EXPLAIN SELECT id FROM memory ORDER BY embedding {op} '{kit.PROBE_VECTOR}' LIMIT 10")
             plan = "\n".join(r[0] for r in cur.fetchall())
             if task["name"] not in plan:
                 return "wrong", "the search of the same metric does not use the index"
         return "right", ""
-    c = humemdb_c(index=False)
-    for _ in range(runs):
-        for s in stmts:
-            if s.get("language") == "cypher":
-                c.cypher(s["text"])
-            else:
-                if form == "B":
-                    b_fence(s["text"])
-                c.execute(s["text"])
-    last = None
-    for table in (f"humemdb_vec_{task['name']}", task["name"]):
-        try:
-            rows = c.execute(f"SELECT rowid FROM {table}(vec1_from_json(?), 10)", (kit.PROBE_VECTOR,)).fetchall()
-            break
-        except Exception as e:  # the table is not there
-            last, rows = e, None
+    with scratch_c(index=False) as c:
+        for _ in range(runs):
+            for s in stmts:
+                if s.get("language") == "cypher":
+                    c.cypher(s["text"])
+                else:
+                    if form == "B":
+                        b_fence(s["text"])
+                    c.execute(s["text"])
+        last = None
+        for table in (f"humemdb_vec_{task['name']}", task["name"]):
+            try:
+                rows = c.execute(f"SELECT rowid FROM {table}(vec1_from_json(?), 10)", (kit.PROBE_VECTOR,)).fetchall()
+                break
+            except Exception as e:  # the table is not there
+                last, rows = e, None
     if rows is None:
         return "wrong", f"no vec1 table for {task['name']} to search ({last})"
     got = [r[0] for r in rows]
@@ -385,8 +407,6 @@ def score_one(row, pg):
         verdict, detail = (score_search if task["op"] == "search" else score_index)(form, task, stmts, pg)
     except Exception as e:  # the engine refused a statement: the message is the data
         verdict, detail = "error", f"{type(e).__name__}: {e}"[:400]
-    if form == "A" and pg.restore_if_changed():  # one answer must not change what the next one is scored on
-        verdict, detail = "error", "the answer changed the fixture (data, table or index); the fixture was rebuilt"
     return {**out, "verdict": verdict, "detail": detail}
 
 

@@ -2183,9 +2183,9 @@ impl Connection {
 
     /// The text of a schema statement to run: the Cypher statement that the SQL
     /// `CREATE VECTOR INDEX name ON table(column)` stands for (#480), or the statement itself.
-    fn schema_text(&self, sh: &Shared, sql: &str) -> Result<String> {
+    fn schema_text(&self, sh: &Shared, sql: &str) -> Result<Option<String>> {
         let Some(parsed) = vector_sql::parse_create_index(sql) else {
-            return Ok(sql.to_owned());
+            return Ok(Some(sql.to_owned()));
         };
         let c = parsed.map_err(Error::Misuse)?;
         // the backfill and the triggers name the table unqualified, which a temp table of the name
@@ -2198,6 +2198,29 @@ impl Connection {
             )));
         }
         let mapping = self.current_mapping(sh)?;
+        // as in PostgreSQL, IF NOT EXISTS with a name that is taken is a no-op whatever the table
+        // and column of the statement: nothing is written, not even a key table (a request of
+        // other keys would otherwise register an empty one under the live index)
+        // triggers have a namespace of their own, so only tables, views and indexes take a name
+        if c.if_not_exists {
+            let taken = mapping.search_index(&c.name).is_some()
+                || self
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE \
+                         AND type IN ('table', 'view', 'index')",
+                        [&c.name],
+                        |_| Ok(()),
+                    )
+                    .map(|()| true)
+                    .or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                        e => Err(self.sql_error(e)),
+                    })?;
+            if taken {
+                return Ok(None);
+            }
+        }
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
         // name is taken
         if !c.if_not_exists && mapping.search_index(&c.name).is_some() {
@@ -2274,12 +2297,12 @@ impl Connection {
                 }
             }
         };
-        Ok(vector_sql::cypher_of(
+        Ok(Some(vector_sql::cypher_of(
             &c,
             &label,
             &property.name,
             dimensions,
-        ))
+        )))
     }
 
     /// `sql` rewritten to answer a vector search from the index of its column (#480), or `None`
@@ -2376,9 +2399,10 @@ impl Connection {
                 .execute_batch("BEGIN IMMEDIATE")
                 .map_err(|e| self.sql_error(e))?;
         }
-        let out = self
-            .schema_text(sh, sql)
-            .and_then(|text| self.internally(|| self.cypher(sh, &text, &[], false, None)));
+        let out = self.schema_text(sh, sql).and_then(|text| match text {
+            Some(text) => self.internally(|| self.cypher(sh, &text, &[], false, None)),
+            None => Ok(Ran::Rows(Rows::with_columns(Arc::from(Vec::new())))),
+        });
         if own && !self.conn.is_autocommit() {
             let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
             let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
@@ -2454,8 +2478,9 @@ impl Connection {
                 if graph_ddl::is_graph_statement(part) {
                     self.property_graph(sh, part)?;
                 } else if self.is_graph_schema(part) {
-                    let text = self.schema_text(sh, part)?;
-                    self.internally(|| self.cypher(sh, &text, &[], false, None))?;
+                    if let Some(text) = self.schema_text(sh, part)? {
+                        self.internally(|| self.cypher(sh, &text, &[], false, None))?;
+                    }
                 } else {
                     self.execute_batch(part)?;
                 }

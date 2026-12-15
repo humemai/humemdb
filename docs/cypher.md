@@ -895,7 +895,7 @@ misuse: `::halfvec` is not supported: HumemDB vectors are float32, pgvector's `v
 - PostgreSQL's `::type` cast of a value that is not a vector (`created::date`, `id::text`) is not read: HumemDB's SQL is SQLite's, which has no such cast. A statement that fails on it is refused with the SQLite form: `date(x)`, `datetime(x)`, `CAST(x AS INTEGER)`, `CAST(x AS REAL)` or `CAST(x AS TEXT)` (#618).
 - The operators have no precedence of their own: the statement is rewritten before SQLite reads it, so each operand is one name, parameter, literal, function call, or parenthesised expression. An operand beside `+`, `-`, `*`, `/`, `||`, or beside another distance operator (`a <=> b <=> c`) is refused with the fix: wrap it in parentheses. A distance compares like a number: `WHERE a <=> ? < 0.5`.
 - One difference from pgvector: the cosine distance of a zero vector is 1 here (pgvector gives NaN), so a zero vector ranks as far from every query without breaking the sort. A vector of the wrong length is an error in both.
-- `CREATE INDEX ... USING hnsw (embedding vector_cosine_ops)` is not read: the index statement is `CREATE VECTOR INDEX` above.
+- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own (a `vec1` table today), which is what the catalog shows (`humemdb_vec_<name>`, declared `USING vec1`) and never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
 
 What the index changes and what it does not:
 
@@ -916,4 +916,4 @@ What is refused, with the fix in the error:
 | `CREATE VECTOR INDEX` of an empty column | add `WITH (dimensions = N)` |
 | `CREATE VECTOR INDEX` of a name that exists | write `IF NOT EXISTS`, or drop the index first |
 
-pgvector's `<=>` is not accepted: SQLite cannot parse it, and HumemDB has no SQL parser yet ([#566](https://github.com/humemai/humemdb/issues/566)). `vec1`'s own table-valued search stays usable as [the Cypher index above](#keyword-and-vector-search) creates it, but this is the form to write.
+`vec1`'s own table-valued search stays usable as [the Cypher index above](#keyword-and-vector-search) creates it, but this is the form to write.

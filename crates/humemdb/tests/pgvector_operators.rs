@@ -506,3 +506,26 @@ fn a_double_colon_that_is_not_a_cast_keeps_sqlites_own_answer() {
         .is_ok()
     );
 }
+
+/// pgvector accepts a cast in a grouping and a cast of a cast: `CAST('[3,4]'::vector AS vector) <->
+/// '[1,0]'` and `(CAST('[3,4]' AS vector)) <-> '[1,0]'` are both sqrt(20), the distance of the
+/// plain operands (#623).
+#[test]
+fn casts_in_parentheses_and_nested_casts_give_pgvectors_number() {
+    let db = Database::open_in_memory().unwrap();
+    let want = 20f64.sqrt();
+    for sql in [
+        "SELECT CAST('[3, 4]'::vector AS vector) <-> '[1, 0]'",
+        "SELECT (CAST('[3, 4]' AS vector)) <-> '[1, 0]'",
+        "SELECT '[3, 4]' <-> (CAST('[1, 0]'::vector AS vector(2)))",
+        "SELECT ((('[3, 4]'::vector))) <-> ((CAST(CAST('[1, 0]' AS vector) AS vector)))",
+    ] {
+        let got = one(&db, sql);
+        assert!((got - want).abs() < 1e-9, "{sql}: {got}");
+    }
+    // a cast to another type inside the wrapper is still refused
+    assert!(
+        db.query("SELECT CAST('[3, 4]'::int AS vector) <-> '[1, 0]'", &[])
+            .is_err()
+    );
+}

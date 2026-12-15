@@ -279,7 +279,10 @@ const SYNTAX: [&str; 22] = [
 const FUNCTIONS: [&str; 5] = ["count", "sum", "avg", "min", "max"];
 
 /// Words whose meaning differs, or that name something the copy does not have.
-const REFUSED: [&str; 27] = [
+const REFUSED: [&str; 28] = [
+    // DuckDB gives the branches one common type (`CASE WHEN 1 THEN '05' ELSE 5 END` is the integer 5
+    // there, the text '05' in SQLite)
+    "case",
     "union",
     "except",
     "intersect",
@@ -337,7 +340,7 @@ pub(crate) fn meaning_kept(
         );
     }
     let toks = tokens(sql)?;
-    decimals_ok(&toks)?;
+    decimals_ok(&toks, params)?;
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
         _ => return Err("the statement does not begin with SELECT".into()),
@@ -563,10 +566,16 @@ fn compare_ok(
 
 /// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:
 /// `0.1 + 0.2 = 0.3` is false in SQLite and true in DuckDB, and `hits = 9007199254740993.0` differs
-/// for an integer beyond 2^53. Whatever the position, such a statement stays on SQLite.
-fn decimals_ok(toks: &[Tok]) -> std::result::Result<(), String> {
+/// for an integer beyond 2^53. Whatever the position, such a statement stays on SQLite, and so does one
+/// with a REAL parameter.
+fn decimals_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> {
     if toks.contains(&Tok::Num(true)) {
         return Err("a decimal literal is a REAL in SQLite and an exact DECIMAL in DuckDB".into());
+    }
+    // a REAL parameter is the same: DuckDB turns an INTEGER column into DOUBLE beside it and loses
+    // an integer beyond 2^53, which SQLite compares exactly
+    if params.iter().any(|p| matches!(p, Value::Real(_))) {
+        return Err("a REAL parameter against an INTEGER column is compared exactly in SQLite and as DOUBLE in DuckDB".into());
     }
     Ok(())
 }

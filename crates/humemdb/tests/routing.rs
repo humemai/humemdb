@@ -551,3 +551,49 @@ fn a_copy_of_the_old_format_is_rebuilt() {
     assert_eq!(got.engine, Engine::Sqlite);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_case_is_never_routed_because_the_branches_get_one_type_in_duckdb() {
+    let dir = scratch("case");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (1)")
+        .unwrap();
+    // SQLite keeps the text '05'; DuckDB would return the integer 5
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT CASE WHEN 1 THEN '05' ELSE 5 END FROM m",
+        &[],
+        "case",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::from("05")]]);
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE CASE WHEN hits > 0 THEN 1 ELSE 0 END = 1",
+        &[],
+        "case",
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_real_parameter_against_an_integer_column_stays_on_sqlite_for_every_operator() {
+    let dir = scratch("realparam");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (9007199254740993)")
+        .unwrap();
+    let p = [Value::Real(9007199254740992.0)];
+    // SQLite compares the integer and the real exactly: 9007199254740993 > 9007199254740992.0
+    for (op, count) in [
+        ("=", 0),
+        ("<>", 1),
+        (">", 1),
+        (">=", 1),
+        ("<", 0),
+        ("<=", 0),
+    ] {
+        let sql = format!("SELECT count(*) FROM m WHERE hits {op} ?");
+        let want = stays_on_sqlite(&db, &sql, &p, "REAL parameter");
+        assert_eq!(want.to_values(), vec![vec![Value::Integer(count)]], "{op}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

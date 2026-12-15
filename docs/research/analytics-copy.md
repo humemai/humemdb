@@ -1,6 +1,6 @@
 # The maintained DuckDB copy (groundwork for routing)
 
-Status: built behind the cargo feature `analytics` (off by default), with no user call. This page is for people working on HumemDB. Users write one SQL dialect, SQLite's, plus Cypher, and never choose an engine ([#11](https://github.com/humemai/humemdb/issues/11)). The next slice of [#22](https://github.com/humemai/humemdb/issues/22) routes a query to this copy after translating it to DuckDB SQL that keeps SQLite's meaning ([#49](https://github.com/humemai/humemdb/issues/49)), and a statement whose meaning cannot be kept stays on SQLite. Until then the only caller is `Database::analytical_internal`, a `#[doc(hidden)]` method that exists with the feature, which runs DuckDB's dialect as it is (`5 / 2` is 2.5 there and 2 in SQLite) and is used by the tests and the smoke.
+Status: built behind the cargo feature `analytics` (off by default). The call is `Database::query_on` with a routing rule that keeps SQLite's meaning (below); `analytical_internal` stays for the tests and the smoke. This page is for people working on HumemDB. Users write one SQL dialect, SQLite's, plus Cypher, and never choose an engine ([#11](https://github.com/humemai/humemdb/issues/11)). The translation of [#49](https://github.com/humemai/humemdb/issues/49) will widen what is routed. `Database::analytical_internal`, a `#[doc(hidden)]` method that exists with the feature, runs DuckDB's dialect as it is (`5 / 2` is 2.5 there and 2 in SQLite) and is used by the tests and the smoke.
 
 ## What it keeps
 
@@ -27,6 +27,30 @@ HumemDB changes or deletes a file at those paths only when it can show it is its
 | the log | grows until a call catches up |
 | a restored SQLite backup | delete the copy |
 | the first call, and the first call after a schema change | builds the copy, about 4.8 s per million rows ([#22](https://github.com/humemai/humemdb/issues/22)) |
+
+## Routing a read to the copy
+
+`Database::query_on(sql, params, Engine::DuckDb)` (feature `analytics`) runs a read on the copy when it can show that DuckDB gives SQLite's answer, and otherwise on SQLite. The result is a `Routed`: the rows, the engine that ran them, and `fallback`, the reason when DuckDB was asked for and SQLite ran the statement. `Engine::Sqlite` is `query`. The caller names the engine it would like; nothing chooses for it yet (the automatic mode of [#11](https://github.com/humemai/humemdb/issues/11) is a later, opt-in step).
+
+No SQL is translated in this slice. The statement goes to DuckDB as written, so the rule is a closed list of what means the same in both, and everything else stays on SQLite. A refused statement costs speed and never an answer.
+
+| rule | what stays on SQLite |
+|---|---|
+| shape | anything but one `SELECT`; a comment; a named or numbered parameter (`?` is fine); a hex number, a blob literal, a backtick or bracket name; an integer literal beyond 18 digits |
+| operators | `/` and `%` (integer division and remainder), bit operators, `==`, `->`, `->>` |
+| words | `UNION`, `EXCEPT`, `INTERSECT` (SQLite keeps `1` and `'1'` apart), a quoted function name, `LIKE`, `GLOB`, `COLLATE`, `CAST`, `WITH`, `VALUES`, `NATURAL`, window functions, `true`, `false`, `rowid`, current date words |
+| functions | everything but `count`, `sum`, `avg`, `min`, `max` (one argument for the last two: with two they are scalar functions in SQLite); `LIMIT a, b` |
+| comparison | a comparison, `IN`, or `BETWEEN` with a number (a literal or a numeric parameter) unless the other side is a number, an INTEGER or REAL column, or `count`, `sum`, `avg` (SQLite turns the number into text for a text column, DuckDB the text into a number: `'05' = 5` is true there) |
+| schema | any collation in the schema (found by `instr(lower(sql), 'collate')`, not `LIKE`, which `PRAGMA case_sensitive_like` changes); a column with no declared type, NUMERIC affinity or DATE that the statement names (or `*` while one exists), since the copy holds those as text, double or a parsed date |
+| numbers | a `NaN` or infinite `Real` parameter (SQLite binds NaN as NULL); any decimal literal (a point or an exponent), since it is a REAL in SQLite and an exact DECIMAL in DuckDB (`0.1 + 0.2 = 0.3`, `hits = 9007199254740993.0` differ); `sum` of anything but a REAL column (SQLite raises `integer overflow`, DuckDB widens); text compared with a number or a numeric column (`hits = '5.5'`, `IN`, `BETWEEN`) |
+| the call | a database in memory; a transaction block on the thread; temp objects or attached databases on the connection; a statement that SQLite does not prepare as one read only |
+| the copy | a copy that cannot be brought up to date (another program's file at its path, a value that does not fit, `Busy`; a copy of an older format is rebuilt, format 3), and any error DuckDB raises on the statement |
+
+DuckDB sorts NULL as SQLite does (first ascending, last descending: `default_null_order` is set before every call). The columns of the result carry the names SQLite gives them, a comparison is `0` or `1`, and a date is the text SQLite holds. Two things differ and are not hidden: without `ORDER BY` the order of the rows is unspecified on both engines, and a floating-point sum may differ in its last digits because DuckDB adds in parallel. A blob or invalid UTF-8 text in a TEXT column makes the copy refuse the value (as one that does not fit), so reads stay on SQLite. The number-against-text check reads comparisons with a literal or a numeric parameter: a text column compared with another numeric expression (`code = hits + 1`, a numeric subquery) is not seen, and DuckDB would convert the text; closing it needs the types of expressions, which is the translation of #49.
+
+The schema facts (a collation, the columns with no faithful type) are read once per schema version. The copy reports the schema version it answered from; if it differs from the facts' version after one retry (the first call sets up the log and triggers, a schema change of its own), the read runs on SQLite.
+
+`crates/humemdb/tests/routing.rs` runs 14 statements (and one with parameters) on SQLite and on the copy after random writes, deletes and updates and compares columns and values; checks that statements whose meaning differs (`5 / 2`, `max(1, 2)`, `LIKE`, an untyped column, a collation) stay on SQLite with the reason and the answer SQLite gives; checks a `NaN` parameter, decimal arithmetic, a DATE column, a blob in a TEXT column and a collation under `case_sensitive_like` on both engines; and checks the fallbacks (memory, temp table, a file that is not the copy's, an error, a transaction block).
 
 ## Costs measured before the build
 

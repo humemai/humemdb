@@ -1,0 +1,599 @@
+//! Routing a read to the analytical copy (#22, feature `analytics`): `Database::query_on` runs a
+//! statement on DuckDB only when the answer is SQLite's, which these tests check by running every
+//! statement on both engines; a statement whose meaning differs, or a copy that cannot answer, runs on
+//! SQLite and says why.
+#![cfg(feature = "analytics")]
+
+use humemdb::{Database, Engine, Value};
+use std::path::PathBuf;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("humemdb-routing-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: u64) -> i64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % n) as i64
+    }
+}
+
+const SCHEMA: &str = "
+    CREATE TABLE memories (id INTEGER PRIMARY KEY, agent TEXT, kind TEXT, importance REAL, hits INTEGER, created DATE);
+    CREATE TABLE notes (agent TEXT, score INTEGER, body);
+    CREATE TABLE codes (code TEXT, n INTEGER);
+    CREATE TABLE codes2 (code TEXT);
+    INSERT INTO codes2 VALUES ('5'), ('05'), (' 5');
+    INSERT INTO codes VALUES ('5', 5), ('05', 5), ('x', 7), (NULL, NULL), ('10', 1);
+";
+
+/// Statements that DuckDB answers as SQLite does, with an order where the order matters.
+const ELIGIBLE: [&str; 14] = [
+    "SELECT count(*), sum(importance), min(importance), max(importance) FROM memories",
+    "SELECT agent, kind, count(*) AS c, sum(importance), avg(importance) FROM memories GROUP BY agent, kind ORDER BY agent, kind",
+    "SELECT agent, count(*) FROM memories WHERE importance > 5 GROUP BY agent HAVING count(*) > 1 ORDER BY 2 DESC, 1",
+    // NULL sorts first ascending and last descending in SQLite
+    "SELECT kind, hits FROM memories ORDER BY kind, hits, id",
+    "SELECT kind, hits FROM memories ORDER BY kind DESC, hits DESC, id",
+    "SELECT DISTINCT agent FROM memories ORDER BY agent LIMIT 3 OFFSET 1",
+    "SELECT agent, hits > 2, importance IS NULL FROM memories ORDER BY id LIMIT 20",
+    "SELECT count(*), max(agent) FROM notes WHERE score >= 10",
+    "SELECT agent, avg(score) FROM notes GROUP BY agent ORDER BY agent",
+    "SELECT m.agent, count(*) FROM memories m JOIN notes n ON n.agent = m.agent GROUP BY m.agent ORDER BY m.agent",
+    "SELECT agent FROM memories WHERE hits > (SELECT avg(hits) FROM memories) ORDER BY id LIMIT 10",
+    "SELECT hits + 1, hits * 2, -hits, importance * 2 FROM memories ORDER BY id LIMIT 10",
+    "SELECT agent || '-' || kind FROM memories WHERE kind IS NOT NULL ORDER BY id LIMIT 10",
+    "SELECT count(*) FROM memories WHERE agent IN ('ada', 'bo') OR kind = 'plan' ORDER BY 1",
+];
+
+fn fill(db: &Database, g: &mut Lcg, rows: usize) {
+    let agents = ["ada", "bo", "cy", "di"];
+    let kinds = ["fact", "plan", "chat"];
+    for _ in 0..rows {
+        let kind = if g.next(5) == 0 {
+            Value::Null
+        } else {
+            Value::from(kinds[g.next(3) as usize])
+        };
+        let importance = if g.next(6) == 0 {
+            Value::Null
+        } else {
+            Value::Real(g.next(100) as f64 / 8.0)
+        };
+        db.execute(
+            "INSERT INTO memories (agent, kind, importance, hits, created) VALUES (?1, ?2, ?3, ?4, ?5)",
+            &[
+                Value::from(agents[g.next(4) as usize]),
+                kind,
+                importance,
+                if g.next(7) == 0 { Value::Null } else { Value::Integer(g.next(6)) },
+                Value::from(format!("2026-0{}-1{}", 1 + g.next(9), g.next(9))),
+            ],
+        )
+        .unwrap();
+        if g.next(3) == 0 {
+            db.execute(
+                "INSERT INTO notes VALUES (?1, ?2, 'b')",
+                &[
+                    Value::from(agents[g.next(4) as usize]),
+                    Value::Integer(g.next(30)),
+                ],
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn plain(v: &Value) -> &Value {
+    v
+}
+
+/// The same answer: the same columns, the same rows, a real within rounding of the other.
+fn same(sql: &str, a: &humemdb::Rows, b: &humemdb::Rows) {
+    assert_eq!(a.columns, b.columns, "{sql}: column names");
+    let (x, y) = (a.to_values(), b.to_values());
+    assert_eq!(x.len(), y.len(), "{sql}: row counts");
+    for (ra, rb) in x.iter().zip(&y) {
+        for (p, q) in ra.iter().zip(rb) {
+            match (plain(p), plain(q)) {
+                (Value::Real(p), Value::Real(q)) => {
+                    assert!(
+                        (p - q).abs() <= 1e-9 * p.abs().max(1.0),
+                        "{sql}: {p} vs {q}"
+                    )
+                }
+                (p, q) => assert_eq!(p, q, "{sql}\n{x:?}\n{y:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_routed_read_answers_as_sqlite_does_and_names_its_engine() {
+    let dir = scratch("same");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let mut g = Lcg(11);
+    for round in 0..6 {
+        fill(&db, &mut g, 40);
+        if round % 2 == 1 {
+            db.execute("UPDATE memories SET hits = hits + 1 WHERE id % 5 = 0", &[])
+                .unwrap();
+            db.execute("DELETE FROM memories WHERE id % 7 = 3", &[])
+                .unwrap();
+        }
+        for sql in ELIGIBLE {
+            let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+            assert_eq!(
+                (want.engine, want.fallback.as_deref()),
+                (Engine::Sqlite, None)
+            );
+            let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+            assert_eq!(
+                (got.engine, got.fallback.as_deref()),
+                (Engine::DuckDb, None),
+                "round {round}: {sql}"
+            );
+            same(sql, &want.rows, &got.rows);
+        }
+        // a parameter
+        let sql = "SELECT agent, count(*) FROM memories WHERE hits > ? AND agent <> ? GROUP BY agent ORDER BY agent";
+        let params = [Value::Integer(2), Value::from("bo")];
+        let want = db.query_on(sql, &params, Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &params, Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb);
+        same(sql, &want.rows, &got.rows);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_statement_whose_meaning_differs_runs_on_sqlite_with_the_reason() {
+    let dir = scratch("differs");
+    let db = Database::open(dir.join("d.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(3), 30);
+    for (sql, why) in [
+        ("SELECT 5 / 2", "/"),
+        (
+            "SELECT hits % 2, count(*) FROM memories GROUP BY 1 ORDER BY 1",
+            "%",
+        ),
+        ("SELECT max(1, 2)", "several arguments"),
+        ("SELECT count(*) FROM memories WHERE kind LIKE 'F%'", "like"),
+        (
+            "SELECT upper(agent) FROM memories ORDER BY id LIMIT 3",
+            "upper",
+        ),
+        ("SELECT total(hits) FROM memories", "total"),
+        ("SELECT * FROM memories ORDER BY id LIMIT 3 OFFSET 2", "`*`"),
+        ("SELECT rowid FROM notes LIMIT 2", "rowid"),
+        ("SELECT count(body) FROM notes", "body"),
+        (
+            "SELECT agent, hits FROM memories ORDER BY id LIMIT 2, 3",
+            "LIMIT",
+        ),
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        let reason = got.fallback.expect(sql);
+        assert!(
+            reason.to_lowercase().contains(&why.to_lowercase()),
+            "{sql}: {reason}"
+        );
+        same(sql, &want, &got.rows);
+    }
+    // the first of these is the answer that the copy would have got wrong
+    let got = db.query_on("SELECT 5 / 2", &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(2)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_declared_collation_keeps_every_read_on_sqlite() {
+    let dir = scratch("collate");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT COLLATE NOCASE);
+         INSERT INTO tagged (tag) VALUES ('work'), ('Work'), ('home')",
+    )
+    .unwrap();
+    let sql = "SELECT count(*) FROM tagged WHERE tag = 'work'";
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.fallback.unwrap().contains("collation"));
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(2)]]);
+    // the schema changes: without the collation the copy answers again (a new schema version)
+    db.execute_batch("DROP TABLE tagged; CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT); INSERT INTO tagged (tag) VALUES ('work'), ('Work')")
+        .unwrap();
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!((got.engine, got.fallback), (Engine::DuckDb, None));
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(1)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_number_against_a_text_column_is_never_a_different_answer() {
+    let dir = scratch("affinity");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    // no text that is not a number: DuckDB converts and compares as numbers, SQLite as text
+    let sql = "SELECT count(*) FROM codes2 WHERE code = 5";
+    assert_eq!(
+        db.query(sql, &[]).unwrap().to_values(),
+        vec![vec![Value::Integer(1)]]
+    );
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.fallback.unwrap().contains("compares a number"));
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(1)]]);
+    for sql in [
+        "SELECT count(*) FROM codes WHERE code = 5",
+        "SELECT count(*) FROM codes WHERE code > 3",
+        "SELECT count(*) FROM codes WHERE n = '5'",
+        "SELECT count(*) FROM codes WHERE n = 'x'",
+        "SELECT code, n FROM codes WHERE code <= 5 ORDER BY code, n",
+        "SELECT code FROM codes ORDER BY code",
+        "SELECT count(*) FROM codes WHERE code = n",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        // whichever engine ran it, the answer is SQLite's
+        same(sql, &want, &got.rows);
+        eprintln!("{sql}: {:?} {:?}", got.engine, got.fallback);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_copy_cannot_answer_so_sqlite_does() {
+    let dir = scratch("fallback");
+    // a database in memory has no copy
+    let mem = Database::open_in_memory().unwrap();
+    mem.execute_batch(SCHEMA).unwrap();
+    let got = mem
+        .query_on("SELECT count(*) FROM codes", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.fallback.unwrap().contains("memory"));
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(5)]]);
+
+    let path = dir.join("f.db");
+    let db = Database::open(&path).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let sql = "SELECT count(*) FROM codes";
+    assert_eq!(
+        db.query_on(sql, &[], Engine::DuckDb).unwrap().engine,
+        Engine::DuckDb
+    );
+    // a write is seen by the next routed read
+    db.execute("INSERT INTO codes VALUES ('z', 9)", &[])
+        .unwrap();
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(
+        (got.engine, got.rows.to_values()),
+        (Engine::DuckDb, vec![vec![Value::Integer(6)]])
+    );
+
+    // a temp table is only on the connection that made it: the read stays on SQLite, which sees it
+    db.execute_batch("CREATE TEMP TABLE scratch (v INTEGER); INSERT INTO scratch VALUES (1), (2)")
+        .unwrap();
+    let got = db
+        .query_on("SELECT count(*) FROM scratch", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.fallback.unwrap().contains("temp"));
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(2)]]);
+    db.execute_batch("DROP TABLE scratch").unwrap();
+    assert_eq!(
+        db.query_on(sql, &[], Engine::DuckDb).unwrap().engine,
+        Engine::DuckDb
+    );
+
+    // a file at the copy's path that is not the copy's: SQLite answers, the file stays, and removing it
+    // brings the copy back
+    let copy = dir.join("f.db-duckdb");
+    drop(db);
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::write(&copy, b"not a database").unwrap();
+    let db = Database::open(&path).unwrap();
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.fallback.unwrap().contains("f.db-duckdb"));
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(6)]]);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"not a database");
+    std::fs::remove_file(&copy).unwrap();
+    assert_eq!(
+        db.query_on(sql, &[], Engine::DuckDb).unwrap().engine,
+        Engine::DuckDb
+    );
+
+    // an error is SQLite's
+    assert!(
+        db.query_on("SELECT nope FROM codes", &[], Engine::DuckDb)
+            .is_err()
+    );
+    assert!(
+        db.query_on("SELECT count(*) FROM missing", &[], Engine::DuckDb)
+            .is_err()
+    );
+    // a transaction block holds the thread: the copy has only committed data, so SQLite answers, as
+    // `query` does from that thread (the last commit)
+    db.transaction(|t| {
+        t.execute("INSERT INTO codes VALUES ('q', 1)", &[])?;
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite);
+        assert!(got.fallback.unwrap().contains("transaction block"));
+        assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(6)]]);
+        Ok(())
+    })
+    .unwrap();
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(
+        (got.engine, got.rows.to_values()),
+        (Engine::DuckDb, vec![vec![Value::Integer(7)]])
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Run on both engines: the answers are equal, and the routed one ran on SQLite with a reason that
+/// names `why`.
+fn stays_on_sqlite(db: &Database, sql: &str, params: &[Value], why: &str) -> humemdb::Rows {
+    let want = db.query(sql, params).unwrap();
+    let got = db.query_on(sql, params, Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    let reason = got.fallback.expect(sql);
+    assert!(
+        reason.to_lowercase().contains(&why.to_lowercase()),
+        "{sql}: {reason}"
+    );
+    same(sql, &want, &got.rows);
+    want
+}
+
+#[test]
+fn a_nan_parameter_stays_on_sqlite() {
+    let dir = scratch("nan");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(5), 30);
+    // SQLite binds NaN as NULL, so nothing is less than it; DuckDB orders NaN above every number
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM memories WHERE importance < ?",
+        &[Value::Real(f64::NAN)],
+        "NaN",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_decimal_literal_in_arithmetic_stays_on_sqlite() {
+    let dir = scratch("decimal");
+    let db = Database::open(dir.join("d.db")).unwrap();
+    db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (1), (3), (3)")
+        .unwrap();
+    // SQLite adds doubles (0.30000000000000004 = 0.3 is false); DuckDB adds exact decimals
+    let want = stays_on_sqlite(&db, "SELECT 0.1 + 0.2 = 0.3", &[], "decimal");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
+    stays_on_sqlite(&db, "SELECT 0.1 + 0.2", &[], "decimal");
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE hits * 0.1 = 0.3",
+        &[],
+        "decimal",
+    );
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE hits > 0.5 + 0.5",
+        &[],
+        "decimal",
+    );
+    // an integer beyond 2^53 against a decimal: SQLite 0 rows, DuckDB 1
+    db.execute("INSERT INTO m VALUES (9007199254740993)", &[])
+        .unwrap();
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE hits = 9007199254740993.0",
+        &[],
+        "decimal",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE hits > 0.5",
+        &[],
+        "decimal",
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_date_column_and_a_blob_in_a_text_column_stay_on_sqlite() {
+    let dir = scratch("faithful");
+    let db = Database::open(dir.join("f.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE d (created DATE); INSERT INTO d VALUES ('2026-1-2'), ('2026-01-02');
+         CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('a'), (x'61');",
+    )
+    .unwrap();
+    // two groups in SQLite; the copy's date parser would read both as 2026-01-02
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT created, count(*) FROM d GROUP BY created ORDER BY created",
+        &[],
+        "created",
+    );
+    assert_eq!(want.to_values().len(), 2);
+    // 'a' and x'61' are two values in SQLite; as text in the copy they would be one
+    let want = stays_on_sqlite(&db, "SELECT count(DISTINCT v) FROM t", &[], "copy");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_collation_is_seen_with_case_sensitive_like_on() {
+    let dir = scratch("csl");
+    let mut o = humemdb::Options::default();
+    o.readers = 0; // the facts are read on the writer, which holds the pragma
+    let db = Database::open_with(dir.join("c.db"), o).unwrap();
+    db.execute_batch(
+        "CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT COLLATE NOCASE);
+         INSERT INTO tagged (tag) VALUES ('work'), ('Work'), ('home')",
+    )
+    .unwrap();
+    db.execute_batch("PRAGMA case_sensitive_like = ON").unwrap();
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM tagged WHERE tag = 'work'",
+        &[],
+        "collation",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn compounds_quoted_functions_integer_sums_and_text_against_numbers_stay_on_sqlite() {
+    let dir = scratch("round2");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE h (hits INTEGER); INSERT INTO h VALUES (5), (6);
+         CREATE TABLE big (v INTEGER); INSERT INTO big VALUES (9223372036854775807), (1);",
+    )
+    .unwrap();
+    // SQLite keeps integer 1 and text '1' apart; DuckDB coerces to one row
+    let want = stays_on_sqlite(&db, "SELECT 1 UNION SELECT '1'", &[], "union");
+    assert_eq!(want.to_values().len(), 2);
+    stays_on_sqlite(&db, "SELECT hits FROM h EXCEPT SELECT '5'", &[], "except");
+    // a quoted name is a function call all the same: scalar 2 in SQLite, a list in DuckDB
+    let want = stays_on_sqlite(&db, "SELECT \"max\"(1, 2)", &[], "quoted function");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
+    // SQLite raises on the overflow, DuckDB widens: the routed read must raise too
+    assert!(db.query("SELECT sum(v) FROM big", &[]).is_err());
+    let got = db.query_on("SELECT sum(v) FROM big", &[], Engine::DuckDb);
+    assert!(got.is_err(), "{got:?}");
+    // '5.5' against an integer column: SQLite no rows, a cast copy would find 6
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM h WHERE hits = '5.5'",
+        &[],
+        "text",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM h WHERE hits IN ('5.5')",
+        &[],
+        "text",
+    );
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM h WHERE hits = ?",
+        &[Value::from("5.5")],
+        "text",
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_copy_of_the_old_format_is_rebuilt() {
+    let dir = scratch("format");
+    let path = dir.join("o.db");
+    let db = Database::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('a')")
+        .unwrap();
+    let sql = "SELECT count(DISTINCT v) FROM t";
+    assert_eq!(
+        db.query_on(sql, &[], Engine::DuckDb).unwrap().engine,
+        Engine::DuckDb
+    );
+    db.execute("INSERT INTO t VALUES (x'61')", &[]).unwrap();
+    let high = db
+        .query(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'humemdb_analytics_log'",
+            &[],
+        )
+        .unwrap()
+        .to_values()[0][0]
+        .clone();
+    let Value::Integer(high) = high else {
+        panic!("{high:?}")
+    };
+    drop(db);
+    // what a copy built before the conversion was strict looks like: x'61' held as the text 'a',
+    // the watermark past its log entry, the format of that time
+    let copy = dir.join("o.db-duckdb");
+    {
+        let d = duckdb::Connection::open(&copy).unwrap();
+        d.execute_batch(&format!(
+            "INSERT INTO hdb.t SELECT 99, 'a'; \
+             UPDATE humemdb_analytics.meta SET v = '{high}' WHERE k = 'watermark'; \
+             UPDATE humemdb_analytics.meta SET v = '2' WHERE k = 'format'; CHECKPOINT"
+        ))
+        .unwrap();
+    }
+    let db = Database::open(&path).unwrap();
+    let want = db.query(sql, &[]).unwrap();
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.rows.to_values(), want.to_values());
+    assert_eq!(got.engine, Engine::Sqlite);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_case_is_never_routed_because_the_branches_get_one_type_in_duckdb() {
+    let dir = scratch("case");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (1)")
+        .unwrap();
+    // SQLite keeps the text '05'; DuckDB would return the integer 5
+    let want = stays_on_sqlite(
+        &db,
+        "SELECT CASE WHEN 1 THEN '05' ELSE 5 END FROM m",
+        &[],
+        "case",
+    );
+    assert_eq!(want.to_values(), vec![vec![Value::from("05")]]);
+    stays_on_sqlite(
+        &db,
+        "SELECT count(*) FROM m WHERE CASE WHEN hits > 0 THEN 1 ELSE 0 END = 1",
+        &[],
+        "case",
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_real_parameter_against_an_integer_column_stays_on_sqlite_for_every_operator() {
+    let dir = scratch("realparam");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (9007199254740993)")
+        .unwrap();
+    let p = [Value::Real(9007199254740992.0)];
+    // SQLite compares the integer and the real exactly: 9007199254740993 > 9007199254740992.0
+    for (op, count) in [
+        ("=", 0),
+        ("<>", 1),
+        (">", 1),
+        (">=", 1),
+        ("<", 0),
+        ("<=", 0),
+    ] {
+        let sql = format!("SELECT count(*) FROM m WHERE hits {op} ?");
+        let want = stays_on_sqlite(&db, &sql, &p, "REAL parameter");
+        assert_eq!(want.to_values(), vec![vec![Value::Integer(count)]], "{op}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

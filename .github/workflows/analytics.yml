@@ -45,7 +45,7 @@ jobs:
         run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
       - name: Tests
         run: |
-          cargo test -p humemdb --features analytics --locked --test analytics
+          cargo test -p humemdb --features analytics --locked --test analytics --test routing --lib
       - name: Smoke, the entry point against DuckDB alone
         run: |
           cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt

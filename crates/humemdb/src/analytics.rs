@@ -40,7 +40,7 @@ use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
 const LOG: &str = "humemdb_analytics_log";
 const STATE: &str = "humemdb_analytics_state";
-const FORMAT: &str = "2";
+const FORMAT: &str = "3";
 /// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
 const META: &str = "humemdb_analytics.meta";
 const RIDS: &str = "humemdb_analytics_rids";
@@ -64,7 +64,10 @@ const FIRST_WORDS: [&str; 11] = [
 
 /// The copy that this process has open, if any.
 #[derive(Default)]
-pub(crate) struct State(Mutex<Option<Sidecar>>);
+pub(crate) struct State(
+    Mutex<Option<Sidecar>>,
+    pub(crate) Mutex<Option<(i64, std::sync::Arc<crate::routing::Facts>)>>,
+);
 
 struct Sidecar {
     duck: duckdb::Connection,
@@ -75,7 +78,7 @@ struct Sidecar {
 
 /// The type a SQLite column has in the copy, by SQLite's rules for the declared type.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Ty {
+pub(crate) enum Ty {
     Int,
     Real,
     Date,
@@ -84,7 +87,7 @@ enum Ty {
 }
 
 impl Ty {
-    fn of(declared: &str) -> Ty {
+    pub(crate) fn of(declared: &str) -> Ty {
         let d = declared.to_ascii_uppercase();
         if d.contains("INT") {
             Ty::Int
@@ -105,6 +108,21 @@ impl Ty {
             // no declared type, or one SQLite gives no affinity to: any value, kept as text
             Ty::Text
         }
+    }
+
+    /// Whether SQLite's values in a column of this declared type are the values the copy holds, with
+    /// the same type: false for no declared type (any value, kept as text in the copy) and for the
+    /// types that fall to NUMERIC affinity (an integer stays an integer in SQLite, a double in the copy).
+    pub(crate) fn faithful(declared: &str) -> bool {
+        let d = declared.to_ascii_uppercase();
+        d.contains("INT")
+            || d.contains("CHAR")
+            || d.contains("CLOB")
+            || d.contains("TEXT")
+            || d.contains("BLOB")
+            || d.contains("REAL")
+            || d.contains("FLOA")
+            || d.contains("DOUB")
     }
 
     fn duck(self) -> &'static str {
@@ -243,6 +261,11 @@ enum Step {
 
 impl Database {
     pub(crate) fn analytical(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.analytical_at(sql, params).map(|(rows, _)| rows)
+    }
+
+    /// The rows, and the `schema_version` of the SQLite snapshot the copy answered from.
+    pub(crate) fn analytical_at(&self, sql: &str, params: &[Value]) -> Result<(Rows, i64)> {
         let word: String = sql
             .trim_start()
             .chars()
@@ -282,7 +305,7 @@ impl Database {
         let mut slot = lock(&self.shared.analytics.0);
         self.sync(&path, &mut slot)?;
         let side = slot.as_ref().expect("sync leaves a copy");
-        run_duck(&side.duck, sql, params)
+        Ok((run_duck(&side.duck, sql, params)?, side.schema_version))
     }
 
     /// Bring the copy up to date, setting up the triggers and building the copy when it must.
@@ -308,7 +331,7 @@ impl Database {
     }
 
     /// Run `f` in one read transaction: on a reader, else (no readers) on the writer.
-    fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let run = |c: &Connection| -> Result<T> {
             c.conn.execute_batch("BEGIN")?;
             let out = f(c);
@@ -773,11 +796,14 @@ fn convert(v: ValueRef<'_>, ty: Ty, table: &str, column: &str) -> Result<D> {
         (ValueRef::Integer(i), Ty::Text) => D::Text(i.to_string()),
         (ValueRef::Real(f), Ty::Real) => D::Double(f),
         (ValueRef::Real(f), Ty::Text) => D::Text(f.to_string()),
-        (ValueRef::Text(t), Ty::Text | Ty::Date) => {
-            D::Text(String::from_utf8_lossy(t).into_owned())
-        }
+        (ValueRef::Text(t), Ty::Text | Ty::Date) => match std::str::from_utf8(t) {
+            Ok(t) => D::Text(t.to_owned()),
+            // lossy conversion would make two different values equal
+            Err(_) => return Err(wrong("text that is not valid UTF-8")),
+        },
         (ValueRef::Blob(b), Ty::Blob) => D::Blob(b.to_vec()),
-        (ValueRef::Blob(b), Ty::Text) => D::Text(String::from_utf8_lossy(b).into_owned()),
+        // SQLite keeps a blob in a TEXT column as a blob: as text it would equal the text 'a' for x'61'
+        (ValueRef::Blob(_), Ty::Text) => return Err(wrong("a blob in a text column")),
         (ValueRef::Integer(_), _) => return Err(wrong("an integer")),
         (ValueRef::Real(_), _) => return Err(wrong("a real number")),
         (ValueRef::Text(_), _) => return Err(wrong("text")),
@@ -902,6 +928,9 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // SQLite sorts NULL as the smallest value (first in ASC, last in DESC); DuckDB puts it last by default
+    duck.execute_batch("SET default_null_order = 'nulls_first_on_asc_last_on_desc'")
+        .map_err(duck_error)?;
     // a read only transaction: the one statement cannot write the copy, whatever it says
     duck.execute_batch("BEGIN TRANSACTION READ ONLY")
         .map_err(duck_error)?;

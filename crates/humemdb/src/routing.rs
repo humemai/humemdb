@@ -1,0 +1,859 @@
+//! Routing a read to the analytical copy (#22, #11): the caller names the engine it would like,
+//! HumemDB runs the statement there only when it can show that the answer is the one SQLite gives,
+//! and otherwise runs it on SQLite and says why.
+//!
+//! No SQL is translated in this slice. A statement goes to the copy as it is written (SQLite's
+//! dialect) when every token of it means the same in DuckDB, and the database holds nothing that
+//! changes the meaning of a name. The list of what keeps its meaning is short and closed: anything
+//! not on it stays on SQLite. The translation of #49 widens the list later; each widening is checked
+//! by running the statement on both engines in `tests/routing.rs`.
+//!
+//! The hard rules, each one a reason in [`Routed::fallback`]:
+//!
+//! * the database is in memory, or the thread holds a transaction block (the copy holds committed data);
+//! * the connection has temp objects or attached databases (the copy does not see them);
+//! * SQLite does not accept the statement as one read (the error then comes from SQLite);
+//! * the statement uses a token outside the closed list (see [`meaning_kept`]);
+//! * the schema declares a collation, or the statement names a column whose values the copy does not
+//!   hold as SQLite does (no declared type, NUMERIC affinity);
+//! * the copy cannot be brought up to date, or DuckDB fails on the statement.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use rusqlite::OptionalExtension;
+
+use crate::analytics::Ty;
+use crate::{Connection, Database, Result, Rows, Value, lock};
+
+/// An engine that can run a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// SQLite, the file itself: the engine of everything that writes, and the fallback of every read.
+    Sqlite,
+    /// DuckDB over the maintained copy (feature `analytics`): faster for aggregates and scans,
+    /// slower for lookups, as measured in `docs/research/duckdb-integration.md`.
+    DuckDb,
+}
+
+/// The result of [`Database::query_on`]: the rows, which engine produced them, and why the engine
+/// asked for did not run the statement.
+#[derive(Debug)]
+pub struct Routed {
+    pub rows: Rows,
+    /// The engine that ran the statement.
+    pub engine: Engine,
+    /// `Some(reason)` when [`Engine::DuckDb`] was asked for and SQLite ran the statement.
+    pub fallback: Option<String>,
+}
+
+/// What the schema says about the meaning of names, read once per schema version.
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    /// Some table or index declares a collation: an ordering or equality that DuckDB does not share.
+    collation: bool,
+    /// Lowercase names of columns whose values the copy does not hold as SQLite does.
+    unfaithful: HashSet<String>,
+    /// Lowercase names of columns that are INTEGER or REAL in every table that has one by that name.
+    numeric: HashSet<String>,
+    /// Lowercase names of columns that are REAL in every table that has one by that name: the only
+    /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
+    /// widens).
+    real: HashSet<String>,
+}
+
+impl Database {
+    /// Run one read on the engine asked for, when the answer is the same on both.
+    ///
+    /// With [`Engine::Sqlite`] this is [`Database::query`]. With [`Engine::DuckDb`] the statement
+    /// runs on the maintained copy (brought up to date with every committed transaction first) when
+    /// [`routing`](crate::routing) can show that DuckDB gives SQLite's answer; otherwise it runs on
+    /// SQLite, and [`Routed::fallback`] says why. The columns carry SQLite's names, booleans are
+    /// `0` and `1`, and dates are text, as SQLite returns them. Without `ORDER BY`, the order of
+    /// the rows is unspecified on both engines, and a floating-point sum may differ in its last
+    /// digits (DuckDB adds in parallel).
+    pub fn query_on(&self, sql: &str, params: &[Value], engine: Engine) -> Result<Routed> {
+        if engine == Engine::Sqlite {
+            return Ok(Routed {
+                rows: self.query(sql, params)?,
+                engine,
+                fallback: None,
+            });
+        }
+        match self.try_copy(sql, params) {
+            Ok(rows) => Ok(Routed {
+                rows,
+                engine: Engine::DuckDb,
+                fallback: None,
+            }),
+            Err(reason) => Ok(Routed {
+                rows: self.query(sql, params)?,
+                engine: Engine::Sqlite,
+                fallback: Some(reason),
+            }),
+        }
+    }
+
+    /// The rows from the copy, or the reason they come from SQLite.
+    fn try_copy(&self, sql: &str, params: &[Value]) -> std::result::Result<Rows, String> {
+        if self.path().is_none() {
+            return Err("a database in memory has no copy".into());
+        }
+        if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
+            return Err(
+                "the thread holds a transaction block, and the copy holds committed data".into(),
+            );
+        }
+        if self.writer_has_local() {
+            return Err(
+                "the connection has temp objects or attached databases that the copy does not see"
+                    .into(),
+            );
+        }
+        // the first call sets up the copy's log and triggers, which is a schema change of its own:
+        // a change seen between the facts and the answer is tried once more
+        let mut attempt = 0;
+        let (rows, names) = loop {
+            attempt += 1;
+            let (version, facts) = self
+                .facts()
+                .map_err(|e| format!("the schema could not be read: {e}"))?;
+            if facts.collation {
+                return Err("the schema declares a collation, which DuckDB does not share".into());
+            }
+            meaning_kept(sql, params, &facts)?;
+            // SQLite names the columns and says whether it takes the statement as one read
+            let names = self
+                .sqlite_columns(sql)
+                .map_err(|e| format!("SQLite does not take the statement: {e}"))?
+                .ok_or("SQLite does not take the statement as a read")?;
+            let (rows, answered_at) = self
+                .analytical_at(sql, params)
+                .map_err(|e| format!("the copy could not answer: {e}"))?;
+            // the schema facts, the column names and the copy must come from one schema (the version
+            // only grows, so equal at both ends means no change between)
+            if answered_at == version {
+                break (rows, names);
+            }
+            if attempt == 2 {
+                return Err("the schema changed while the statement was checked".into());
+            }
+        };
+        same_shape(rows, names)
+    }
+
+    /// The names SQLite gives the columns of a read, `None` when the statement is not read only.
+    fn sqlite_columns(&self, sql: &str) -> Result<Option<Vec<String>>> {
+        let names = |c: &Connection| -> Result<Option<Vec<String>>> {
+            let st = c.conn.prepare(sql)?;
+            Ok(st
+                .readonly()
+                .then(|| st.column_names().map(String::from).collect()))
+        };
+        match self.reader()? {
+            Some(lease) => names(&lease),
+            None => self.on_writer(names),
+        }
+    }
+
+    fn facts(&self) -> Result<(i64, Arc<Facts>)> {
+        self.snapshot(|c| {
+            let version: i64 = c.conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            let mut slot = lock(&self.shared.analytics.1);
+            if let Some((v, facts)) = slot.as_ref()
+                && *v == version
+            {
+                return Ok((version, facts.clone()));
+            }
+            let collation = c
+                .conn
+                .query_row(
+                    "SELECT 1 FROM main.sqlite_schema WHERE instr(lower(sql), 'collate') > 0 LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            let mut unfaithful = HashSet::new();
+            let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
+            let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
+            let mut st = c.conn.prepare(
+                "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
+                 JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                let (name, declared): (String, String) = (r.get(0)?, r.get(1)?);
+                let name = name.to_lowercase();
+                if !Ty::faithful(&declared) {
+                    unfaithful.insert(name.clone());
+                }
+                if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Real {
+                    real.insert(name.clone());
+                } else {
+                    not_real.insert(name.clone());
+                }
+                if Ty::faithful(&declared) && matches!(Ty::of(&declared), Ty::Int | Ty::Real) {
+                    numeric.insert(name);
+                } else {
+                    other.insert(name);
+                }
+            }
+            numeric.retain(|n| !other.contains(n));
+            real.retain(|n| !not_real.contains(n));
+            let facts = Arc::new(Facts {
+                collation,
+                unfaithful,
+                numeric,
+                real,
+            });
+            *slot = Some((version, facts.clone()));
+            Ok((version, facts))
+        })
+    }
+}
+
+/// The copy's rows under SQLite's column names, with values as SQLite returns them.
+fn same_shape(rows: Rows, names: Vec<String>) -> std::result::Result<Rows, String> {
+    let width = rows.columns.len();
+    if names.len() != width {
+        return Err(format!(
+            "SQLite has {} columns and the copy {width}",
+            names.len()
+        ));
+    }
+    let mut out = Rows::with_columns(names.into());
+    for row in rows.iter() {
+        for cell in row.iter() {
+            let v = match cell.to_value() {
+                Value::Boolean(b) => Value::Integer(i64::from(b)),
+                Value::Date(s) | Value::DateTime(s) => Value::Text(s),
+                other => other,
+            };
+            out.push_value(v).map_err(|e| e.to_string())?;
+        }
+        out.end_row().map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+#[derive(Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Quoted(String),
+    Text,
+    /// A number; `true` when written with a point or an exponent (a REAL in SQLite, a DECIMAL in DuckDB).
+    Num(bool),
+    Param,
+    Punct(&'static str),
+}
+
+/// Words that may stand before `(` without being a function.
+const SYNTAX: [&str; 22] = [
+    "select",
+    "from",
+    "where",
+    "and",
+    "or",
+    "not",
+    "in",
+    "exists",
+    "join",
+    "on",
+    "by",
+    "having",
+    "as",
+    "union",
+    "all",
+    "except",
+    "intersect",
+    "case",
+    "when",
+    "then",
+    "else",
+    "between",
+];
+
+/// The only functions: aggregates that mean the same in both engines (`min` and `max` with one
+/// argument; with two, SQLite's are scalar functions and DuckDB's are not).
+const FUNCTIONS: [&str; 5] = ["count", "sum", "avg", "min", "max"];
+
+/// Words whose meaning differs, or that name something the copy does not have.
+const REFUSED: [&str; 28] = [
+    // DuckDB gives the branches one common type (`CASE WHEN 1 THEN '05' ELSE 5 END` is the integer 5
+    // there, the text '05' in SQLite)
+    "case",
+    "union",
+    "except",
+    "intersect",
+    "collate",
+    "like",
+    "glob",
+    "regexp",
+    "match",
+    "escape",
+    "cast",
+    "rowid",
+    "_rowid_",
+    "oid",
+    "over",
+    "filter",
+    "window",
+    "true",
+    "false",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "with",
+    "natural",
+    "indexed",
+    "not_indexed",
+    "values",
+    "returning",
+];
+
+/// Whether the statement means the same on DuckDB as on SQLite, by the closed list. `Err` carries the
+/// reason that it runs on SQLite. `unfaithful` holds the lowercase names of columns that the copy does
+/// not hold as SQLite does (no declared type, NUMERIC affinity); a statement that names one, or
+/// selects `*` while one exists, stays on SQLite.
+///
+/// The list, with the reason for each exclusion:
+///
+/// * one `SELECT`, no comments, no named parameter (`?` only), no hex, blob or backtick or bracket quoting;
+/// * no `/` or `%` (integer division and remainder differ), no bit operators, no `==`, no `->`;
+/// * no `LIKE`, `GLOB`, `COLLATE`, `CAST`, window functions, `WITH`, `VALUES`, `NATURAL`, `true` or
+///   `false`, `rowid`, current date words (names, case, types, or hidden columns that differ);
+/// * functions only `count`, `sum`, `avg`, `min`, `max` (one argument for the last two);
+/// * `LIMIT a, b` is refused (SQLite's first number is the offset).
+pub(crate) fn meaning_kept(
+    sql: &str,
+    params: &[Value],
+    facts: &Facts,
+) -> std::result::Result<(), String> {
+    let unfaithful = &facts.unfaithful;
+    if params
+        .iter()
+        .any(|p| matches!(p, Value::Real(f) if !f.is_finite()))
+    {
+        return Err(
+            "a parameter is NaN or infinite, which SQLite binds as NULL or differently".into(),
+        );
+    }
+    let toks = tokens(sql)?;
+    decimals_ok(&toks, params)?;
+    match toks.first() {
+        Some(Tok::Word(w)) if w == "select" => {}
+        _ => return Err("the statement does not begin with SELECT".into()),
+    }
+    if let Some(i) = toks.iter().position(|t| *t == Tok::Punct(";"))
+        && i + 1 != toks.len()
+    {
+        return Err("more than one statement".into());
+    }
+    for (i, t) in toks.iter().enumerate() {
+        let next_is_paren = toks.get(i + 1) == Some(&Tok::Punct("("));
+        match t {
+            Tok::Word(w) => {
+                if REFUSED.contains(&w.as_str()) {
+                    return Err(format!("`{w}` does not mean the same in DuckDB"));
+                }
+                if unfaithful.contains(w) {
+                    return Err(format!(
+                        "column `{w}` is held in the copy with another type than SQLite's"
+                    ));
+                }
+                if next_is_paren && !SYNTAX.contains(&w.as_str()) {
+                    if !FUNCTIONS.contains(&w.as_str()) {
+                        return Err(format!(
+                            "function `{w}` is not on the list that keep SQLite's meaning"
+                        ));
+                    }
+                    if w == "sum"
+                        && !matches!(
+                            (toks.get(i + 2), toks.get(i + 3)),
+                            (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if facts.real.contains(c)
+                        )
+                    {
+                        return Err("`sum` of anything but a REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into());
+                    }
+                    if (w == "min" || w == "max") && top_level_comma(&toks, i + 1) {
+                        return Err(format!(
+                            "`{w}` with several arguments is a scalar function in SQLite"
+                        ));
+                    }
+                }
+                if w == "limit" && limit_comma(&toks, i) {
+                    return Err("`LIMIT a, b` has its offset first in SQLite".into());
+                }
+            }
+            Tok::Quoted(name) if next_is_paren => {
+                return Err(format!(
+                    "`\"{name}\"(` is a quoted function name, which is not checked against the list"
+                ));
+            }
+            Tok::Quoted(name) if unfaithful.contains(&name.to_lowercase()) => {
+                return Err(format!(
+                    "column `{name}` is held in the copy with another type than SQLite's"
+                ));
+            }
+            Tok::Punct("*") if !unfaithful.is_empty() => {
+                let star = matches!(i.checked_sub(1).map(|j| &toks[j]),
+                    Some(Tok::Word(w)) if w == "select" || w == "distinct")
+                    || matches!(
+                        i.checked_sub(1).map(|j| &toks[j]),
+                        Some(Tok::Punct("," | "."))
+                    );
+                if star {
+                    return Err(
+                        "`*` would include a column that the copy holds with another type".into(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    compare_ok(&toks, params, &facts.numeric)
+}
+
+/// Where SQLite compares a text column with a number, it turns the number into text; DuckDB turns the
+/// text into a number (`'05' = 5` is true there, false in SQLite) or fails on the first row that
+/// is not one. So a comparison with a number (a literal or a numeric parameter) is routed only when the
+/// other side is a number, a column that is INTEGER or REAL wherever it is declared, or `count`, `sum`,
+/// or `avg` of something. The same for `IN` and `BETWEEN`.
+fn compare_ok(
+    toks: &[Tok],
+    params: &[Value],
+    numeric: &HashSet<String>,
+) -> std::result::Result<(), String> {
+    let mut k = 0;
+    let num_param: Vec<bool> = toks
+        .iter()
+        .map(|t| {
+            if *t != Tok::Param {
+                return false;
+            }
+            k += 1;
+            matches!(
+                params.get(k - 1),
+                Some(Value::Integer(_) | Value::Real(_) | Value::Boolean(_))
+            )
+        })
+        .collect();
+    // a number, with an optional sign, starting at `i`
+    let is_num = |i: usize| match toks.get(i) {
+        Some(Tok::Num(_)) => true,
+        Some(Tok::Param) => num_param[i],
+        Some(Tok::Punct("-" | "+")) => {
+            matches!(toks.get(i + 1), Some(Tok::Num(_))) || num_param.get(i + 1) == Some(&true)
+        }
+        _ => false,
+    };
+    // the operand that ends at `i` is a number, a numeric column, or a numeric aggregate
+    let ends_numeric = |i: usize| match toks.get(i) {
+        Some(Tok::Num(_)) => true,
+        Some(Tok::Param) => num_param[i],
+        Some(Tok::Word(w)) => numeric.contains(w),
+        Some(Tok::Quoted(q)) => numeric.contains(&q.to_lowercase()),
+        Some(Tok::Punct(")")) => {
+            let mut depth = 0;
+            for j in (0..=i).rev() {
+                match &toks[j] {
+                    Tok::Punct(")") => depth += 1,
+                    Tok::Punct("(") => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return j > 0
+                                && matches!(&toks[j - 1], Tok::Word(w) if w == "count" || w == "sum" || w == "avg");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        _ => false,
+    };
+    // the operand that starts at `i` (after an operator), by the same test: a number or a name
+    let starts_numeric = |i: usize| match toks.get(i) {
+        Some(Tok::Word(w)) => numeric.contains(w) && toks.get(i + 1) != Some(&Tok::Punct("(")),
+        _ => is_num(i),
+    };
+    // a text literal or a text parameter
+    let is_text = |i: usize| match toks.get(i) {
+        Some(Tok::Text) => true,
+        Some(Tok::Param) => matches!(
+            params.get(toks[..i].iter().filter(|t| **t == Tok::Param).count()),
+            Some(Value::Text(_) | Value::Date(_) | Value::DateTime(_))
+        ),
+        _ => false,
+    };
+    let fail = |what: &str| {
+        Err(format!(
+            "{what} compares a number with something that may be text, which SQLite and DuckDB do differently"
+        ))
+    };
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") if i > 0 => {
+                // text against a number: SQLite compares by affinity, DuckDB casts the text (`'5.5'`
+                // becomes 6 beside an integer column)
+                if (is_text(i + 1) && ends_numeric(i - 1))
+                    || (is_text(i - 1) && starts_numeric(i + 1))
+                {
+                    return Err(
+                        "a comparison of text with a number differs between SQLite's affinity and DuckDB's cast".into(),
+                    );
+                }
+                let left_num = matches!(toks.get(i - 1), Some(Tok::Num(_))) || num_param[i - 1];
+                let right_num = is_num(i + 1);
+                if (right_num && !ends_numeric(i - 1))
+                    || (left_num && !right_num && !starts_numeric(i + 1))
+                {
+                    return fail("a comparison");
+                }
+            }
+            Tok::Word(w)
+                if w == "in"
+                    && toks.get(i + 1) == Some(&Tok::Punct("("))
+                    && !matches!(toks.get(i + 2), Some(Tok::Word(s)) if s == "select") =>
+            {
+                let mut depth = 0;
+                let mut numbers = false;
+                let mut texts = false;
+                for (j, u) in toks.iter().enumerate().skip(i + 1) {
+                    match u {
+                        Tok::Punct("(") => depth += 1,
+                        Tok::Punct(")") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        Tok::Num(_) => numbers = true,
+                        Tok::Text => texts = true,
+                        Tok::Param if is_text(j) => texts = true,
+                        Tok::Param if num_param[j] => numbers = true,
+                        _ => {}
+                    }
+                }
+                if texts && i > 0 && ends_numeric(i - 1) {
+                    return fail("an IN list of text");
+                }
+                if numbers && !(i > 0 && ends_numeric(i - 1)) {
+                    return fail("an IN list");
+                }
+            }
+            Tok::Word(w)
+                if w == "between"
+                    && (is_text(i + 1) || is_text(i + 3))
+                    && i > 0
+                    && ends_numeric(i - 1) =>
+            {
+                return fail("BETWEEN with text");
+            }
+            Tok::Word(w)
+                if w == "between"
+                    && (is_num(i + 1) || is_num(i + 3))
+                    && !(i > 0 && ends_numeric(i - 1)) =>
+            {
+                return fail("BETWEEN");
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:
+/// `0.1 + 0.2 = 0.3` is false in SQLite and true in DuckDB, and `hits = 9007199254740993.0` differs
+/// for an integer beyond 2^53. Whatever the position, such a statement stays on SQLite, and so does one
+/// with a REAL parameter.
+fn decimals_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> {
+    if toks.contains(&Tok::Num(true)) {
+        return Err("a decimal literal is a REAL in SQLite and an exact DECIMAL in DuckDB".into());
+    }
+    // a REAL parameter is the same: DuckDB turns an INTEGER column into DOUBLE beside it and loses
+    // an integer beyond 2^53, which SQLite compares exactly
+    if params.iter().any(|p| matches!(p, Value::Real(_))) {
+        return Err("a REAL parameter against an INTEGER column is compared exactly in SQLite and as DOUBLE in DuckDB".into());
+    }
+    Ok(())
+}
+
+/// Whether the parenthesis opened at `open` has a comma at its own depth.
+fn top_level_comma(toks: &[Tok], open: usize) -> bool {
+    let mut depth = 0;
+    for t in &toks[open..] {
+        match t {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            Tok::Punct(",") if depth == 1 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a comma follows `LIMIT` at its own depth before the statement or the subquery ends.
+fn limit_comma(toks: &[Tok], at: usize) -> bool {
+    let mut depth = 0;
+    for t in &toks[at + 1..] {
+        match t {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") if depth == 0 => return false,
+            Tok::Punct(")") => depth -= 1,
+            Tok::Punct(",") if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn tokens(sql: &str) -> std::result::Result<Vec<Tok>, String> {
+    let b: Vec<char> = sql.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let at = |j: usize| b.get(j).copied();
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '-' && at(i + 1) == Some('-') || c == '/' && at(i + 1) == Some('*') {
+            return Err("a comment".into());
+        } else if c == '\'' || c == '"' {
+            let mut text = String::new();
+            i += 1;
+            loop {
+                match b.get(i) {
+                    None => return Err("an unterminated quote".into()),
+                    Some(&q) if q == c && b.get(i + 1) == Some(&c) => {
+                        text.push(c);
+                        i += 2;
+                    }
+                    Some(&q) if q == c => {
+                        i += 1;
+                        break;
+                    }
+                    Some(&x) => {
+                        text.push(x);
+                        i += 1;
+                    }
+                }
+            }
+            out.push(if c == '\'' {
+                Tok::Text
+            } else {
+                Tok::Quoted(text)
+            });
+        } else if c == '`' || c == '[' {
+            return Err("an identifier quoted with backticks or brackets".into());
+        } else if c.is_ascii_digit() || c == '.' && at(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+            let start = i;
+            while i < b.len() {
+                let d = b[i];
+                if d.is_ascii_alphanumeric() || d == '.' || d == '_' {
+                    // an exponent sign belongs to the number
+                    let exp = (d == 'e' || d == 'E') && matches!(at(i + 1), Some('+' | '-'));
+                    i += if exp { 2 } else { 1 };
+                } else {
+                    break;
+                }
+            }
+            let lit: String = b[start..i].iter().collect();
+            if lit.contains(['x', 'X', '_']) {
+                return Err("a hex or underscored number".into());
+            }
+            if lit.chars().all(|d| d.is_ascii_digit()) && lit.len() >= 19 {
+                return Err("an integer literal that may not fit 64 bits".into());
+            }
+            out.push(Tok::Num(lit.contains(['.', 'e', 'E'])));
+        } else if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '$') {
+                i += 1;
+            }
+            let w: String = b[start..i].iter().collect::<String>().to_lowercase();
+            if w == "x" && b.get(i) == Some(&'\'') {
+                return Err("a blob literal".into());
+            }
+            out.push(Tok::Word(w));
+        } else if c == '?' {
+            if at(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                return Err("a numbered parameter".into());
+            }
+            out.push(Tok::Param);
+            i += 1;
+        } else {
+            let two: String = b[i..(i + 2).min(b.len())].iter().collect();
+            let three: String = b[i..(i + 3).min(b.len())].iter().collect();
+            if three == "->>" || matches!(two.as_str(), "==" | "<<" | ">>" | "->") {
+                return Err(format!("the operator `{two}`"));
+            }
+            let punct = match two.as_str() {
+                "||" => Some(("||", 2)),
+                "<=" => Some(("<=", 2)),
+                ">=" => Some((">=", 2)),
+                "<>" => Some(("<>", 2)),
+                "!=" => Some(("!=", 2)),
+                _ => None,
+            };
+            if let Some((p, n)) = punct {
+                out.push(Tok::Punct(p));
+                i += n;
+                continue;
+            }
+            let p = match c {
+                '(' => "(",
+                ')' => ")",
+                ',' => ",",
+                '.' => ".",
+                '*' => "*",
+                '+' => "+",
+                '-' => "-",
+                '=' => "=",
+                '<' => "<",
+                '>' => ">",
+                ';' => ";",
+                other => return Err(format!("the character `{other}`")),
+            };
+            out.push(Tok::Punct(p));
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(unfaithful: &[&str], numeric: &[&str]) -> Facts {
+        Facts {
+            collation: false,
+            unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
+            numeric: numeric.iter().map(|s| s.to_string()).collect(),
+            real: ["importance"].iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn kept(sql: &str) -> bool {
+        let numeric = ["a", "b", "c", "x", "id", "hits"];
+        meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok()
+    }
+
+    #[test]
+    fn closed_list() {
+        for ok in [
+            "SELECT count(*), max(a) FROM t WHERE b > 5 GROUP BY c HAVING count(*) > 1 ORDER BY 2 DESC, 1;",
+            "select max(a) from t where s = 'it''s a ; -- not a comment'",
+            "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
+            "SELECT a FROM t WHERE a > ? AND b IS NOT NULL",
+            "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2",
+        ] {
+            assert!(kept(ok), "{ok}");
+        }
+        for no in [
+            "SELECT 5 / 2",
+            "SELECT a % 2 FROM t",
+            "SELECT max(1, 2)",
+            "SELECT min(a, b) FROM t",
+            "SELECT a FROM t WHERE tag LIKE 'w%'",
+            "SELECT a FROM t ORDER BY a COLLATE NOCASE",
+            "SELECT a FROM t -- note",
+            "SELECT 1; SELECT 2",
+            "SELECT lower(a) FROM t",
+            "SELECT total(a) FROM t",
+            "SELECT a FROM t LIMIT 2, 3",
+            "SELECT a FROM t WHERE a = :x",
+            "SELECT a FROM t WHERE a = ?1",
+            "SELECT rowid FROM t",
+            "SELECT true",
+            "SELECT 9223372036854775808",
+            "SELECT 0.1 + 0.2 = 0.3",
+            "SELECT a FROM t UNION SELECT b FROM u",
+            "SELECT \"max\"(1, 2)",
+            "SELECT a FROM t WHERE a = '5.5'",
+            "SELECT sum(a) FROM t",
+            "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",
+            "SELECT a FROM t WHERE a = 0.1 * 3",
+            "SELECT a FROM t WHERE 0.5 < a",
+            "SELECT 0x10",
+            "SELECT x'00'",
+            "SELECT a FROM t WHERE a == 1",
+            "SELECT a & 1 FROM t",
+            "SELECT CAST(a AS TEXT) FROM t",
+            "WITH c AS (SELECT 1) SELECT * FROM c",
+            "DELETE FROM t",
+            "",
+        ] {
+            assert!(!kept(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_number_against_text() {
+        let f = facts(&[], &["hits", "importance"]);
+        let run = |sql: &str, p: &[Value]| meaning_kept(sql, p, &f).is_ok();
+        // numeric columns, aggregates, and numbers on both sides
+        assert!(run(
+            "SELECT a FROM t WHERE hits > 2 AND importance <= 5 AND -3 < hits AND 1 = 1",
+            &[]
+        ));
+        assert!(run(
+            "SELECT a FROM t GROUP BY a HAVING count(*) > 1 AND sum(importance) >= 10",
+            &[]
+        ));
+        assert!(run(
+            "SELECT a FROM t WHERE hits IN (1, 2) AND importance BETWEEN 0 AND 1",
+            &[]
+        ));
+        assert!(run("SELECT a FROM t WHERE hits > ?", &[Value::Integer(1)]));
+        // a text parameter is no number
+        assert!(run("SELECT a FROM t WHERE code = ?", &[Value::from("5")]));
+        // a column that may be text, an alias, an expression, a bounded function
+        assert!(!run("SELECT a FROM t WHERE code = 5", &[]));
+        assert!(!run("SELECT a FROM t WHERE 5 = code", &[]));
+        assert!(!run("SELECT a FROM t WHERE code > -5", &[]));
+        assert!(!run("SELECT a FROM t WHERE code = ?", &[Value::Integer(5)]));
+        assert!(!run("SELECT a FROM t WHERE code IN (1, 2)", &[]));
+        assert!(!run("SELECT a FROM t WHERE code BETWEEN 1 AND 2", &[]));
+        assert!(!run("SELECT a FROM t WHERE max(code) = 5", &[]));
+        assert!(!run("SELECT a FROM t WHERE (code) = 5", &[]));
+    }
+
+    #[test]
+    fn unfaithful_columns() {
+        let u = facts(&["body"], &[]);
+        assert!(meaning_kept("SELECT count(body) FROM t", &[], &u).is_err());
+        assert!(meaning_kept("SELECT \"Body\" FROM t", &[], &u).is_err());
+        assert!(meaning_kept("SELECT * FROM t", &[], &u).is_err());
+        assert!(meaning_kept("SELECT t.* FROM t", &[], &u).is_err());
+        assert!(meaning_kept("SELECT count(*), a * 2 FROM t", &[], &u).is_ok());
+    }
+
+    #[test]
+    fn a_schema_change_after_the_facts_is_seen() {
+        let dir = std::env::temp_dir().join(format!("humemdb-routing-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("v.db")).unwrap();
+        db.execute_batch("CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1)")
+            .unwrap();
+        // the first call sets up the log and triggers, a schema change of its own
+        db.analytical_at("SELECT count(*) FROM t", &[]).unwrap();
+        let (version, _) = db.facts().unwrap();
+        let (_, at) = db.analytical_at("SELECT count(*) FROM t", &[]).unwrap();
+        assert_eq!(version, at);
+        // a DDL between the facts and the copy's answer: the two versions differ
+        db.execute_batch("CREATE TABLE u (b TEXT COLLATE NOCASE)")
+            .unwrap();
+        let (_, at) = db.analytical_at("SELECT count(*) FROM t", &[]).unwrap();
+        assert_ne!(version, at);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -47,6 +47,10 @@ pub const HELD: &str = "humemdb_held";
 /// [`HELD`], named so that no table of another schema can stand in for it.
 const HELD_SQL: &str = "temp.\"humemdb_held\"";
 
+/// How many held rows [`insert_rows`] reads the flags of at a time, so that the flags in memory
+/// are one page and not every held row (#593).
+const BATCH: i64 = 1_000;
+
 /// What a statement changed, as Neo4j counts it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -99,7 +103,7 @@ pub struct Insert {
 /// The statements that [`insert_rows`] runs for one [`Insert`].
 #[derive(Debug, Clone, PartialEq)]
 struct InsertSql {
-    /// The flags of every held row ([`Insert::present_all`]).
+    /// The flags of a page of held rows ([`Insert::present_page`]).
     present: String,
     /// The insert where every column has a value, and whether it names the rows.
     whole: (String, bool),
@@ -190,9 +194,12 @@ impl Insert {
         s
     }
 
-    /// The flags of [`Insert::present`] for every held row, in order: one result row each.
-    fn present_all(&self) -> String {
-        format!("{} FROM {HELD_SQL} ORDER BY rowid", self.flags())
+    /// The flags of [`Insert::present`] for the held rows `?1` to `?2`, in order: one result row each.
+    fn present_page(&self) -> String {
+        format!(
+            "{} FROM {HELD_SQL} WHERE rowid BETWEEN ?1 AND ?2 ORDER BY rowid",
+            self.flags()
+        )
     }
 
     /// The insert for the held row `?1`, or for the held rows `?1` to `?2` in order where
@@ -529,68 +536,98 @@ fn insert_rows<H: Host>(
     };
     let opens = node.open.as_ref().map_or(0, |o| o.entries.len());
     let sql = node.sql();
-    let flags = host.rows(&sql.present, &[]).map_err(Stopped::Failed)?;
-    let wide = node.columns.len() + opens;
-    let flags: Vec<Vec<bool>> = flags
-        .iter()
-        .map(|r| {
-            r.iter()
-                .skip(1)
-                .map(|v| H::as_integer(v) == Some(1))
-                .collect()
-        })
-        .collect();
-    if flags.len() as i64 != count || flags.iter().any(|f| f.len() != wide) {
-        return Err(refused("a held row of the statement is gone"));
-    }
-    let mut first = 0;
-    while first < flags.len() {
-        let mut end = first + 1;
-        while end < flags.len() && flags[end] == flags[first] {
-            end += 1;
+    // Row by row where no run can be batched: the key is generated (`whole_keep` is `None` where
+    // a key column is not a written column), or the table has a trigger, whose view of the
+    // statement boundaries (`changes()`, `total_changes()`) a batch would change (#593). The
+    // flags are not read then.
+    let row_by_row = sql.whole_keep.is_none()
+        || {
+            let triggers = host
+            .rows(
+                &format!(
+                    "SELECT 1 FROM (SELECT type, name, tbl_name FROM main.sqlite_schema UNION ALL SELECT type, name, tbl_name FROM temp.sqlite_schema) WHERE type = 'trigger' AND tbl_name = {} COLLATE NOCASE AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' LIMIT 1",
+                    text(&node.table)
+                ),
+                &[],
+            )
+            .map_err(Stopped::Failed)?;
+            !triggers.is_empty()
+        };
+    if row_by_row {
+        for row in 1..=count {
+            insert_row(host, node, &[H::integer(row)], done)?;
         }
-        let present = &flags[first];
-        let rows = (end - first) as u64;
-        let (lo, hi) = (first as i64 + 1, end as i64);
-        let all = present.iter().all(|p| *p);
-        let own;
-        let (insert, named) = if all {
-            (&sql.whole.0, sql.whole.1)
-        } else {
-            own = node.insert(present, true);
-            (&own.0, own.1)
-        };
-        let own_keep;
-        let keep = if all {
-            sql.whole_keep.as_ref()
-        } else {
-            own_keep = node.keep_written(present);
-            own_keep.as_ref()
-        };
-        let Some(keep) = keep.filter(|_| named) else {
-            // Row by row where the keys cannot be told apart by what the statement wrote: a
-            // key that the table makes (a generated one) belongs to the held row only by the
-            // order of the insert, and `RETURNING` does not promise an order. `DEFAULT VALUES`
-            // inserts one row at a time.
-            for row in lo..=hi {
-                insert_row(host, node, &[H::integer(row)], done)?;
+        return Ok(());
+    }
+    let wide = node.columns.len() + opens;
+    // the flags of one page of held rows at a time; a run does not go over a page
+    let mut page = 1;
+    while page <= count {
+        let last = (page + BATCH - 1).min(count);
+        let flags = host
+            .rows(&sql.present, &[H::integer(page), H::integer(last)])
+            .map_err(Stopped::Failed)?;
+        let flags: Vec<Vec<bool>> = flags
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .skip(1)
+                    .map(|v| H::as_integer(v) == Some(1))
+                    .collect()
+            })
+            .collect();
+        if flags.len() as i64 != last - page + 1 || flags.iter().any(|f| f.len() != wide) {
+            return Err(refused("a held row of the statement is gone"));
+        }
+        let mut first = 0;
+        while first < flags.len() {
+            let mut end = first + 1;
+            while end < flags.len() && flags[end] == flags[first] {
+                end += 1;
+            }
+            let present = &flags[first];
+            let rows = (end - first) as u64;
+            let (lo, hi) = (page + first as i64, page + end as i64 - 1);
+            let all = present.iter().all(|p| *p);
+            let own;
+            let (insert, named) = if all {
+                (&sql.whole.0, sql.whole.1)
+            } else {
+                own = node.insert(present, true);
+                (&own.0, own.1)
+            };
+            let own_keep;
+            let keep = if all {
+                sql.whole_keep.as_ref()
+            } else {
+                own_keep = node.keep_written(present);
+                own_keep.as_ref()
+            };
+            let Some(keep) = keep.filter(|_| named) else {
+                // Row by row where a key column has no value on these rows: the key belongs to
+                // the held row only by the order of the insert, and `RETURNING` does not promise
+                // an order. `DEFAULT VALUES` inserts one row at a time.
+                for row in lo..=hi {
+                    insert_row(host, node, &[H::integer(row)], done)?;
+                }
+                first = end;
+                continue;
+            };
+            let inserted = host
+                .rows(insert, &[H::integer(lo), H::integer(hi)])
+                .map_err(failed)?;
+            let changed = host.changes();
+            let _ = node.inserted::<H>(&inserted, changed, rows)?;
+            // every key column was written from the held row, so the new row's key is that value
+            // (the read-back check refuses a row that holds anything else): no association by order
+            host.rows(keep, &[H::integer(lo), H::integer(hi)])
+                .map_err(Stopped::Failed)?;
+            for _ in 0..rows {
+                node.count(present, done);
             }
             first = end;
-            continue;
-        };
-        let inserted = host
-            .rows(insert, &[H::integer(lo), H::integer(hi)])
-            .map_err(failed)?;
-        let changed = host.changes();
-        let _ = node.inserted::<H>(&inserted, changed, rows)?;
-        // every key column was written from the held row, so the new row's key is that value
-        // (the read-back check refuses a row that holds anything else): no association by order
-        host.rows(keep, &[H::integer(lo), H::integer(hi)])
-            .map_err(Stopped::Failed)?;
-        for _ in 0..rows {
-            node.count(present, done);
         }
-        first = end;
+        page = last + 1;
     }
     Ok(())
 }
@@ -598,7 +635,7 @@ fn insert_rows<H: Host>(
 impl Insert {
     fn sql(&self) -> &InsertSql {
         self.sql.get_or_init(|| InsertSql {
-            present: self.present_all(),
+            present: self.present_page(),
             whole: self.insert(&vec![true; self.columns.len()], true),
             whole_keep: self.keep_written(&vec![true; self.columns.len()]),
         })

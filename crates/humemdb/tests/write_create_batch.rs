@@ -239,3 +239,135 @@ fn generated_keys_stay_with_their_own_rows() {
         assert_eq!(r, &vec![Value::from(i as i64 + 1), v]);
     }
 }
+
+#[test]
+fn a_table_with_a_trigger_is_inserted_row_by_row() {
+    let db = db();
+    // After the keep of row 1 (one row changed), `changes()` is 1 at row 2, so row by row this
+    // trigger skips row 2 and the statement is refused. A batch would see the held rows' own
+    // count at every row and admit it: the decision must not depend on how the rows are run.
+    db.execute_batch(
+        "CREATE TRIGGER skip BEFORE INSERT ON n WHEN new.a = 2 AND changes() = 1 \
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    match db.cypher(
+        "UNWIND $a AS x CREATE (:n {id: x.id, a: x.a})",
+        &[("a", given)],
+    ) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node");
+            assert!(fix.contains("did not keep the row"), "{fix}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
+#[test]
+fn a_table_without_a_trigger_beside_one_with_a_trigger_keeps_the_batched_insert() {
+    let db = db();
+    db.execute_batch("CREATE TRIGGER other BEFORE INSERT ON u BEGIN SELECT 1; END")
+        .unwrap();
+    // the trigger is on `u`, so `n` takes the same rows as a batch and all three are written
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    let out = db
+        .cypher(
+            "UNWIND $a AS x CREATE (m:n {id: x.id, a: x.a}) RETURN m.id AS id",
+            &[("a", given)],
+        )
+        .unwrap();
+    assert_eq!(out.to_values().len(), 3);
+}
+
+/// How many changes a `CREATE` of `rows` keyed rows made on the table `t` (`total_changes()`
+/// before and after, on the writer): a batched insert keeps the keys of a run with one update,
+/// and the row-by-row insert with one update for each row.
+fn changes_of_create(db: &Database, rows: i64) -> i64 {
+    let given = Value::List(
+        (0..rows)
+            .map(|i| {
+                Value::Map(
+                    [
+                        ("id".to_owned(), Value::from(i)),
+                        (
+                            "embedding".to_owned(),
+                            Value::List(vec![1.0.into(), 0.0.into(), 0.0.into()]),
+                        ),
+                    ]
+                    .into(),
+                )
+            })
+            .collect(),
+    );
+    db.transaction(|tx| {
+        let total = |tx: &humemdb::Transaction<'_>| -> Value {
+            tx.query("SELECT total_changes()", &[]).unwrap().to_values()[0][0].clone()
+        };
+        let Value::Integer(before) = total(tx) else {
+            panic!("total_changes is an integer")
+        };
+        tx.cypher(
+            "UNWIND $a AS x CREATE (:t {id: x.id, embedding: x.embedding})",
+            &[("a", given)],
+        )?;
+        let Value::Integer(after) = total(tx) else {
+            panic!("total_changes is an integer")
+        };
+        Ok(after - before)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_vector_indexed_table_without_a_trigger_of_the_caller_keeps_the_batched_insert() {
+    let make = |user_trigger: bool| {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX te IF NOT EXISTS FOR (n:t) ON n.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        if user_trigger {
+            db.execute_batch("CREATE TRIGGER mine AFTER INSERT ON t BEGIN SELECT 1; END")
+                .unwrap();
+        }
+        db
+    };
+    let rows = 20;
+    // the same table, with a trigger of the caller's, goes row by row: one keep update for each
+    // row, so at least 19 more changes than the one update of the batch
+    let batched = changes_of_create(&make(false), rows);
+    let row_by_row = changes_of_create(&make(true), rows);
+    assert!(row_by_row - batched >= rows - 1, "{batched} {row_by_row}");
+}
+
+#[test]
+fn a_temp_trigger_on_the_table_is_inserted_row_by_row() {
+    let db = db();
+    // a TEMP trigger of the connection fires on the main table too: the same decision as the
+    // trigger of the main schema above
+    db.execute_batch(
+        "CREATE TEMP TRIGGER skip BEFORE INSERT ON main.n WHEN new.a = 2 AND changes() = 1 \
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    match db.cypher(
+        "UNWIND $a AS x CREATE (:n {id: x.id, a: x.a})",
+        &[("a", given)],
+    ) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node");
+            assert!(fix.contains("did not keep the row"), "{fix}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}

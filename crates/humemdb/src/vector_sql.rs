@@ -171,9 +171,17 @@ fn vector_distance(ctx: &Context<'_>) -> FnResult<S> {
     Ok(S::Real(distance(&a, &b, metric)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times the query vector was read on this thread: once per search of an index.
+    static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `humemdb_query_vector(q, dimensions)`: the blob that a `vec1` table is asked about, from a blob
 /// or a JSON array, checked against the dimensions of the index (null: any).
 fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
+    #[cfg(test)]
+    CALLS.with(|c| c.set(c.get() + 1));
     // A NULL query ranks no row first, as `vector_distance` of it is NULL for every row, and the
     // exact scan returns any `k` of them. The index is asked about the zero vector, which
     // is as far from every row, so that the statement runs the same way and the outer ORDER BY
@@ -215,6 +223,9 @@ pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
 /// The most rows `vec1` is asked for (its K maximum), and the candidates asked for beyond the LIMIT.
 const MAX_K: i64 = 33_554_432;
 const SLACK: i64 = 64;
+/// How near the LIMIT-th candidate (relative to `1 + |d|`) a distance is when 32-bit arithmetic may
+/// have ranked the two the other way round: a dot product of a few thousand floats is off by less.
+const EPS: &str = "1e-4";
 
 // ---------------------------------------------------------------- tokens
 
@@ -624,17 +635,39 @@ pub(crate) fn rewrite(
     };
     // The index ranks in 32-bit floats and the outer ORDER BY in doubles, so two rows the index
     // ties or swaps can be told apart only by the outer ranking: ask for more candidates than the
-    // LIMIT, and never more than `vec1` accepts. The outer LIMIT is not changed.
+    // LIMIT, and never more than `vec1` accepts. The outer LIMIT is not changed (#581).
+    //
+    // More candidates do not help when the rows tied at the boundary are more than the slack:
+    // `vec1` keeps the first of a tie it meets, so the row the doubles rank first can be left out.
+    // So the candidates are checked: when they are all the K asked for and every one is within
+    // `EPS` of the LIMIT-th, the boundary is not separated and the index is asked for every row.
+    // The candidates are read once (a materialised CTE), so a separated search costs the one
+    // `vec1` call it always did.
     let want = format!("min({MAX_K}, 2 * {wanted} + {SLACK})");
     let ask = format!("{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || {want} || '}}')");
     let owner = quote_ident(shape.alias.as_deref().unwrap_or(&shape.table));
     let key = format!("{owner}.{}", quote_ident(&index.key_column));
+    let nth =
+        format!("(SELECT \"d\" FROM \"humemdb_cand\" ORDER BY \"d\" LIMIT 1 OFFSET {wanted} - 1)");
+    let tied = format!(
+        "(SELECT count(*) = {want} AND max(\"d\") <= {nth} + {EPS} * (1.0 + abs({nth})) FROM \"humemdb_cand\")"
+    );
+    let all = format!(
+        "{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || min({MAX_K}, {every}) || '}}')"
+    );
+    // the gate is read before the second search is opened: `CROSS JOIN` keeps its order, so the
+    // search is not started (a flat index scans every vector even for K:1) when nothing is tied
+    let rowids = format!(
+        "WITH \"humemdb_cand\"(\"r\", \"d\") AS MATERIALIZED (SELECT \"rowid\", \"distance\" FROM {ask}), \
+         \"humemdb_gate\"(\"t\") AS MATERIALIZED (SELECT {tied}) \
+         SELECT \"r\" FROM \"humemdb_cand\" UNION ALL SELECT \"rowid\" FROM \"humemdb_gate\" CROSS JOIN {all} WHERE \"humemdb_gate\".\"t\""
+    );
     let inner = match &index.key_table {
-        None => format!("SELECT \"rowid\" FROM {ask}"),
+        None => rowids,
         Some(kt) => {
             let kt = quote_ident(kt);
             format!(
-                "SELECT {kt}.\"key\" FROM {ask} AS \"v\" JOIN {kt} ON {kt}.\"rid\" = \"v\".\"rowid\""
+                "SELECT {kt}.\"key\" FROM ({rowids}) AS \"v\" JOIN {kt} ON {kt}.\"rid\" = \"v\".\"r\""
             )
         }
     };
@@ -850,5 +883,45 @@ mod tests {
         assert!(out.starts_with("SELECT ?1 FROM memory WHERE"), "{out}");
         assert!(out.contains("humemdb_query_vector(?2, 8)"), "{out}");
         assert!(out.ends_with("LIMIT ?3"), "{out}");
+    }
+
+    /// How many times the index is searched for `sql`, as the number of times the query vector
+    /// is read (once per search) on this thread.
+    fn searches(db: &crate::Database, sql: &str) -> usize {
+        let before = CALLS.with(|c| c.get());
+        db.query(sql, &[]).unwrap();
+        CALLS.with(|c| c.get()) - before
+    }
+
+    #[test]
+    fn the_second_search_runs_only_when_the_boundary_is_tied() {
+        use crate::Value;
+        let sql = "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1";
+        let make = |tie: bool| {
+            let db = crate::Database::open_in_memory().unwrap();
+            db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB)")
+                .unwrap();
+            for id in 1..=200i64 {
+                // a tie fills the candidates (66) when every row is the same; else they spread
+                let json = if tie {
+                    "[1, 0.0001]".to_owned()
+                } else {
+                    format!("[1, {}]", id as f64 / 10.0)
+                };
+                db.execute(
+                    "INSERT INTO note VALUES (?1, vec1_from_json(?2))",
+                    &[Value::from(id), Value::from(json)],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+                &[],
+            )
+            .unwrap();
+            db
+        };
+        assert_eq!(searches(&make(false), sql), 1, "separated: one search");
+        assert_eq!(searches(&make(true), sql), 2, "tied: the second search");
     }
 }

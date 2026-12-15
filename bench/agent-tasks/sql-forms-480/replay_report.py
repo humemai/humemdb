@@ -2,7 +2,6 @@
 
 import json
 import sys
-from collections import Counter
 
 rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
 print("| arm | all | search | index |\n|---|---|---|---|")

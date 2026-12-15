@@ -918,7 +918,7 @@ fn cast_inner(sql: &str, toks: &[Tok], cast: usize, close: usize) -> Option<(usi
             return None;
         }
     }
-    (k >= cast + 3 && is_word(sql, &toks[k], "vector") && is_word(sql, &toks[k - 1], "as"))
+    (k >= cast + 4 && is_word(sql, &toks[k], "vector") && is_word(sql, &toks[k - 1], "as"))
         .then(|| (toks[cast + 2].s, toks[k - 2].e))
 }
 
@@ -1522,6 +1522,26 @@ mod tests {
             "SELECT CAST(a AS vector), vector_distance(e, CAST(:v AS text), 'cosine')"
         );
         assert!(pgvector_operators("SELECT e <=> CAST(:v AS halfvec)").is_ok());
+    }
+
+    #[test]
+    fn a_malformed_cast_is_an_error_or_left_alone_never_a_panic() {
+        for sql in [
+            "SELECT CAST( AS vector) <-> '[1]'",
+            "SELECT '[1]' <-> CAST( AS vector)",
+            "SELECT CAST( AS vector(3)) <-> '[1]'",
+            "SELECT '[1]' <-> CAST( AS vector(3))",
+            "SELECT CAST(AS vector) <-> x",
+            "SELECT CAST() <-> x",
+            "SELECT x <-> CAST()",
+            "SELECT CAST(x) <-> y",
+            "SELECT x <-> CAST(AS)",
+        ] {
+            // Ok (left for SQLite to reject) or Err are both fine; a panic fails the test
+            if let Ok(out) = pgvector_operators(sql) {
+                assert!(out.contains("CAST"), "{sql} -> {out}");
+            }
+        }
     }
 
     #[test]

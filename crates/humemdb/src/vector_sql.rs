@@ -215,6 +215,9 @@ pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
 /// The most rows `vec1` is asked for (its K maximum), and the candidates asked for beyond the LIMIT.
 const MAX_K: i64 = 33_554_432;
 const SLACK: i64 = 64;
+/// How near the LIMIT-th candidate (relative to `1 + |d|`) a distance is when 32-bit arithmetic may
+/// have ranked the two the other way round: a dot product of a few thousand floats is off by less.
+const EPS: &str = "1e-4";
 
 // ---------------------------------------------------------------- tokens
 
@@ -624,17 +627,35 @@ pub(crate) fn rewrite(
     };
     // The index ranks in 32-bit floats and the outer ORDER BY in doubles, so two rows the index
     // ties or swaps can be told apart only by the outer ranking: ask for more candidates than the
-    // LIMIT, and never more than `vec1` accepts. The outer LIMIT is not changed.
+    // LIMIT, and never more than `vec1` accepts. The outer LIMIT is not changed (#581).
+    //
+    // More candidates do not help when the rows tied at the boundary are more than the slack:
+    // `vec1` keeps the first of a tie it meets, so the row the doubles rank first can be left out.
+    // So the candidates are checked: when they are all the K asked for and every one is within
+    // `EPS` of the LIMIT-th, the boundary is not separated and the index is asked for every row.
+    // The candidates are read once (a materialised CTE), so a separated search costs the one
+    // `vec1` call it always did.
     let want = format!("min({MAX_K}, 2 * {wanted} + {SLACK})");
     let ask = format!("{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || {want} || '}}')");
     let owner = quote_ident(shape.alias.as_deref().unwrap_or(&shape.table));
     let key = format!("{owner}.{}", quote_ident(&index.key_column));
+    let nth = format!("(SELECT \"d\" FROM \"c\" ORDER BY \"d\" LIMIT 1 OFFSET {wanted} - 1)");
+    let tied = format!(
+        "(SELECT count(*) = {want} AND max(\"d\") <= {nth} + {EPS} * (1.0 + abs({nth})) FROM \"c\")"
+    );
+    let all = format!(
+        "{vtab}(humemdb_query_vector({query}, {dims}), CASE WHEN {tied} THEN '{{K:' || min({MAX_K}, {every}) || '}}' ELSE '{{K:1}}' END)"
+    );
+    let rowids = format!(
+        "WITH \"c\"(\"r\", \"d\") AS MATERIALIZED (SELECT \"rowid\", \"distance\" FROM {ask}) \
+         SELECT \"r\" FROM \"c\" UNION ALL SELECT \"rowid\" FROM {all} WHERE {tied}"
+    );
     let inner = match &index.key_table {
-        None => format!("SELECT \"rowid\" FROM {ask}"),
+        None => rowids,
         Some(kt) => {
             let kt = quote_ident(kt);
             format!(
-                "SELECT {kt}.\"key\" FROM {ask} AS \"v\" JOIN {kt} ON {kt}.\"rid\" = \"v\".\"rowid\""
+                "SELECT {kt}.\"key\" FROM ({rowids}) AS \"v\" JOIN {kt} ON {kt}.\"rid\" = \"v\".\"r\""
             )
         }
     };

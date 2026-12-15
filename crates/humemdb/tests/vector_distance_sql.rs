@@ -748,3 +748,43 @@ fn the_index_statement_resolves_its_label_against_the_mapping_in_force() {
     drop((one, two));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- float32 near-tie beyond the candidate slack (#581) ----------------------------------------
+
+/// `n` rows `[1, 0.0001]` that `vec1` ties with the row `[1, 0]` in 32-bit floats, and the row
+/// that is nearest in doubles last (so the index keeps the first rows of the tie).
+fn tied(n: i64) -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    for id in 1..=n {
+        let json = if id == n { "[1, 0]" } else { "[1, 0.0001]" };
+        db.execute(
+            "INSERT INTO note VALUES (?1, vec1_from_json(?2))",
+            &[Value::from(id), Value::from(json)],
+        )
+        .unwrap();
+    }
+    db
+}
+
+#[test]
+fn a_float32_tie_wider_than_the_candidate_slack_still_gives_the_exact_rows() {
+    let db = tied(300);
+    let sqls: Vec<String> = [1, 3]
+        .iter()
+        .map(|l| {
+            format!("SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT {l}")
+        })
+        .collect();
+    let exact: Vec<_> = sqls.iter().map(|s| rows(&db, s, &[])).collect();
+    assert_eq!(exact[0], vec![vec![int(300)]]);
+    db.execute(
+        "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    for (sql, want) in sqls.iter().zip(&exact) {
+        assert_eq!(&rows(&db, sql, &[]), want, "{sql}");
+    }
+}

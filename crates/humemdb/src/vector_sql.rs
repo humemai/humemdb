@@ -256,6 +256,13 @@ struct Tok {
     depth: i32,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes this thread handed to the tokenizer, so that a test can see a rewrite read its
+    /// text once.
+    static TOKENIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The tokens of `sql`; `None` for a comment (`--`, `/* */`), which the shape check does not read.
 fn tokens(sql: &str) -> Option<Vec<Tok>> {
     tokens_in(sql, false)
@@ -263,6 +270,8 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
 
 /// The tokens of `sql`; a comment is `None` unless `skip_comments`, which leaves it out.
 fn tokens_in(sql: &str, skip_comments: bool) -> Option<Vec<Tok>> {
+    #[cfg(test)]
+    TOKENIZED.with(|n| n.set(n.get() + sql.len()));
     let b = sql.as_bytes();
     let (mut i, mut depth) = (0, 0i32);
     let mut out = Vec::new();
@@ -288,7 +297,16 @@ fn tokens_in(sql: &str, skip_comments: bool) -> Option<Vec<Tok>> {
                 i += sql[i + 2..].find("*/").map_or(sql.len() - i, |n| n + 4);
                 continue;
             }
-            b'\'' | b'"' | b'`' => {
+            // a BLOB literal, `X'00ff'`, is one token
+            b'\'' | b'"' | b'`' | b'x' | b'X'
+                if c.is_ascii_punctuation() || b.get(i + 1) == Some(&b'\'') =>
+            {
+                let c = if c == b'x' || c == b'X' {
+                    i += 1;
+                    b'\''
+                } else {
+                    c
+                };
                 i += 1;
                 loop {
                     match b.get(i) {
@@ -884,7 +902,9 @@ fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Op
         K::Punct(b')') => {
             let open = opening(toks, j).ok_or_else(missing)?;
             match open.checked_sub(1).map(|k| toks[k]) {
-                Some(f) if f.kind == K::Word && !is_clause_word(sql, &f) => open - 1,
+                Some(f) if matches!(f.kind, K::Word | K::Quoted) && !is_clause_word(sql, &f) => {
+                    open - 1
+                }
                 _ => open,
             }
         }
@@ -929,10 +949,7 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
             {
                 j += 2;
             }
-            if t.kind == K::Word
-                && j == from
-                && toks.get(j + 1).is_some_and(|n| n.kind == K::Punct(b'('))
-            {
+            if j == from && toks.get(j + 1).is_some_and(|n| n.kind == K::Punct(b'(')) {
                 j = closing(toks, j + 1).ok_or_else(missing)?;
             }
         }
@@ -980,34 +997,65 @@ pub(crate) fn pgvector_operators(sql: &str) -> Result<std::borrow::Cow<'_, str>,
     if !has_pgvector_operator(sql) {
         return Ok(Cow::Borrowed(sql));
     }
-    let mut text = sql.to_owned();
-    let mut done = false;
-    // each pass rewrites the first operator; one inside an operand is read on a later pass
-    loop {
-        // unbalanced or unterminated text: SQLite gives its own error
-        let found = tokens_in(&text, true).and_then(|toks| {
-            (0..toks.len())
-                .find_map(|i| vector_operator(&toks, i).map(|m| (i, m)))
-                .map(|m| (toks, m))
-        });
-        let Some((toks, (i, (metric, symbol)))) = found else {
-            return Ok(if done {
-                Cow::Owned(text)
-            } else {
-                Cow::Borrowed(sql)
+    // one tokenizer pass; unbalanced or unterminated text: SQLite gives its own error
+    let Some(toks) = tokens_in(sql, true) else {
+        return Ok(Cow::Borrowed(sql));
+    };
+    let mut found = Vec::new();
+    for i in 0..toks.len() {
+        if let Some((metric, symbol)) = vector_operator(&toks, i) {
+            let left = operand_before(sql, &toks, i, symbol)?;
+            let right = operand_after(sql, &toks, i + 3, symbol)?;
+            found.push(Found {
+                metric,
+                left,
+                right,
             });
-        };
-        let left = operand_before(&text, &toks, i, symbol)?;
-        let right = operand_after(&text, &toks, i + 3, symbol)?;
-        text = format!(
-            "{}vector_distance({}, {}, '{metric}'){}",
-            &text[..left.whole.0],
-            &text[left.atom.0..left.atom.1],
-            &text[right.atom.0..right.atom.1],
-            &text[right.whole.1..],
-        );
-        done = true;
+        }
     }
+    if found.is_empty() {
+        return Ok(Cow::Borrowed(sql));
+    }
+    // an operator inside an operand starts after the one that holds it, so by start the outer
+    // comes first and the spans nest or stand apart
+    found.sort_by_key(|f| f.left.whole.0);
+    let (mut out, mut at) = (String::with_capacity(sql.len() + 32 * found.len()), 0);
+    emit(sql, &found, &mut at, 0, sql.len(), &mut out);
+    Ok(Cow::Owned(out))
+}
+
+/// A distance operator read from the text: its metric and its two operands.
+struct Found {
+    metric: &'static str,
+    left: Operand,
+    right: Operand,
+}
+
+/// Write `sql[from..to]` to `out`, each operator that starts in it (`found[*at..]`, by start) as
+/// its `vector_distance` call, whose operands are written the same way.
+fn emit(sql: &str, found: &[Found], at: &mut usize, from: usize, to: usize, out: &mut String) {
+    let mut pos = from;
+    while let Some(f) = found.get(*at).filter(|f| f.left.whole.0 < to) {
+        *at += 1;
+        out.push_str(&sql[pos..f.left.whole.0]);
+        // the call may not run into the token before it (`SELECT(..) <-> ..`)
+        if out.as_bytes().last().is_some_and(|&c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, b'_' | b'$' | b'\'' | b'"' | b'`' | b']')
+                || c >= 0x80
+        }) {
+            out.push(' ');
+        }
+        out.push_str("vector_distance(");
+        emit(sql, found, at, f.left.atom.0, f.left.atom.1, out);
+        out.push_str(", ");
+        emit(sql, found, at, f.right.atom.0, f.right.atom.1, out);
+        out.push_str(", '");
+        out.push_str(f.metric);
+        out.push_str("')");
+        pos = f.right.whole.1;
+    }
+    out.push_str(&sql[pos..to]);
 }
 
 // ---------------------------------------------------------------- CREATE VECTOR INDEX
@@ -1265,6 +1313,54 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains("humemdb_vec_i"), "{out}");
+    }
+
+    #[test]
+    fn a_blob_literal_is_one_operand_on_either_side() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT X'00000000' <-> a, b <=> x'0000803f' FROM t"),
+            "SELECT vector_distance(X'00000000', a, 'l2'), vector_distance(b, x'0000803f', 'cosine') FROM t"
+        );
+    }
+
+    #[test]
+    fn a_quoted_function_name_stays_with_its_arguments() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r(r#"SELECT "json_array"(1) <-> a, a <=> "json_array"(1, 2) FROM t"#),
+            r#"SELECT vector_distance("json_array"(1), a, 'l2'), vector_distance(a, "json_array"(1, 2), 'cosine') FROM t"#
+        );
+    }
+
+    #[test]
+    fn the_call_does_not_run_into_the_token_before_it() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT('[1]') <-> '[1]'"),
+            "SELECT vector_distance(('[1]'), '[1]', 'l2')"
+        );
+        assert_eq!(
+            r("SELECT 1 WHERE'a'<->'b'"),
+            "SELECT 1 WHERE vector_distance('a', 'b', 'l2')"
+        );
+    }
+
+    #[test]
+    fn the_text_is_tokenized_once_however_many_operators_it_has() {
+        let one = "INSERT INTO s SELECT id, (a <-> (SELECT b <=> c FROM u)) FROM t;\n";
+        let before = |sql: &str| {
+            TOKENIZED.with(|n| n.set(0));
+            let out = pgvector_operators(sql).unwrap().into_owned();
+            (TOKENIZED.with(|n| n.get()), out)
+        };
+        for n in [1usize, 50, 400] {
+            let sql = one.repeat(n);
+            let (bytes, out) = before(&sql);
+            assert_eq!(bytes, sql.len(), "{n} statements are read in one pass");
+            assert_eq!(out.matches("vector_distance(").count(), 2 * n);
+            assert!(!out.contains("<->") && !out.contains("<=>"), "{out}");
+        }
     }
 
     #[test]

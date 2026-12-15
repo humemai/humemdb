@@ -375,3 +375,30 @@ fn an_index_is_not_asked_about_the_inner_product() {
     let q = [blob(&vector(1001))];
     assert_eq!(rows(&indexed, sql, &q), rows(&plain, sql, &q));
 }
+
+#[test]
+fn sqlite_parameter_names_are_read_whole() {
+    let db = table(None);
+    // a Tcl-style `$p()` is one parameter, with or without an operator beside it
+    assert_eq!(
+        rows(&db, "SELECT $p()", &[Value::from(7_i64)]),
+        vec![vec![Value::from(7_i64)]]
+    );
+    let (a, b) = (blob(&vector(1)), blob(&vector(2)));
+    let want = rows(
+        &db,
+        "SELECT vector_distance(?1, ?2, 'l2')",
+        &[a.clone(), b.clone()],
+    );
+    for sql in [
+        "SELECT :é <-> :f",
+        "SELECT @é <-> $é",
+        "SELECT $p() <-> $a::b(1,2)",
+    ] {
+        assert_eq!(rows(&db, sql, &[a.clone(), b.clone()]), want, "{sql}");
+    }
+    assert_eq!(
+        rows(&db, "SELECT :a::vector <-> :b::vector(8)", &[a, b]),
+        want
+    );
+}

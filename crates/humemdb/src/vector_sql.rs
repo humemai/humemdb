@@ -263,6 +263,50 @@ thread_local! {
     static TOKENIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The end of the variable that starts at `b[i]` (`?`, `:`, `@` or `$`), as SQLite reads it;
+/// `None` when it is not one. `cast` is a `:` that follows a `:` (`x::vector`): its name is plain.
+fn param_end(b: &[u8], i: usize, cast: bool) -> Option<usize> {
+    let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    if b[i] == b'?' {
+        let mut e = i + 1;
+        while b.get(e).is_some_and(u8::is_ascii_digit) {
+            e += 1;
+        }
+        return Some(e);
+    }
+    let (mut e, mut n) = (i + 1, 0);
+    while let Some(&c) = b.get(e) {
+        if id(c) {
+            n += 1;
+        } else if c == b'(' && n > 0 && !cast {
+            while b
+                .get(e)
+                .is_some_and(|&c| !c.is_ascii_whitespace() && c != b')')
+            {
+                e += 1;
+            }
+            if b.get(e) != Some(&b')') {
+                return None;
+            }
+            e += 1;
+            break;
+        } else if c == b':' && b.get(e + 1) == Some(&b':') && !cast {
+            // `$1::vector` is pgvector's cast of a parameter, not a Tcl name (SQLite would read
+            // one name); any other `::name` is part of the name, as in SQLite
+            let name = &b[e + 2..];
+            let len = name.iter().position(|&c| !id(c)).unwrap_or(name.len());
+            if name[..len].eq_ignore_ascii_case(b"vector") {
+                break;
+            }
+            e += 1;
+        } else {
+            break;
+        }
+        e += 1;
+    }
+    (n > 0).then_some(e)
+}
+
 /// The tokens of `sql`; `None` for a comment (`--`, `/* */`), which the shape check does not read.
 fn tokens(sql: &str) -> Option<Vec<Tok>> {
     tokens_in(sql, false)
@@ -328,17 +372,25 @@ fn tokens_in(sql: &str, skip_comments: bool) -> Option<Vec<Tok>> {
                 i = s + sql[s..].find(']')? + 1;
                 K::Quoted
             }
-            b'?' | b':' | b'$' | b'@'
-                if c == b'?'
-                    || b.get(i + 1)
-                        .is_some_and(|n| n.is_ascii_alphabetic() || *n == b'_') =>
-            {
-                i += 1;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                    i += 1;
+            // SQLite's variables (`sqlite3GetToken`): `?` and digits; `:`, `@` or `$` and name
+            // characters (letters, digits, `_`, `$`, any byte of 0x80 or more), with Tcl's `::`
+            // inside the name and a `(...)` suffix to the next space or `)`. The `:` of a
+            // `::cast` is the exception: it takes only the type name
+            b'?' | b':' | b'$' | b'@' => match param_end(
+                b,
+                i,
+                out.last()
+                    .is_some_and(|p: &Tok| p.kind == K::Punct(b':') && p.e == i),
+            ) {
+                Some(end) => {
+                    i = end;
+                    K::Param
                 }
-                K::Param
-            }
+                None => {
+                    i += 1;
+                    K::Punct(c)
+                }
+            },
             // a byte of 0x80 or more belongs to a multi-byte character, which SQLite takes as part
             // of a name: the token is whole characters, so slicing it cannot split one
             _ if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 => {
@@ -1020,7 +1072,7 @@ pub(crate) fn pgvector_operators(sql: &str) -> Result<std::borrow::Cow<'_, str>,
     // comes first and the spans nest or stand apart
     found.sort_by_key(|f| f.left.whole.0);
     let (mut out, mut at) = (String::with_capacity(sql.len() + 32 * found.len()), 0);
-    emit(sql, &found, &mut at, 0, sql.len(), &mut out);
+    emit(sql, &found, &mut at, 0, sql.len(), 0, &mut out)?;
     Ok(Cow::Owned(out))
 }
 
@@ -1033,9 +1085,26 @@ struct Found {
 
 /// Write `sql[from..to]` to `out`, each operator that starts in it (`found[*at..]`, by start) as
 /// its `vector_distance` call, whose operands are written the same way.
-fn emit(sql: &str, found: &[Found], at: &mut usize, from: usize, to: usize, out: &mut String) {
+///
+/// Each operator nested in an operand is one call deeper, so the depth is bounded, before the
+/// call: a statement nested past `MAX_NESTING` is refused, not left to overflow the thread's stack.
+fn emit(
+    sql: &str,
+    found: &[Found],
+    at: &mut usize,
+    from: usize,
+    to: usize,
+    depth: usize,
+    out: &mut String,
+) -> Result<(), String> {
     let mut pos = from;
     while let Some(f) = found.get(*at).filter(|f| f.left.whole.0 < to) {
+        if depth >= MAX_NESTING {
+            return Err(format!(
+                "distance operators are nested more than {MAX_NESTING} deep: write the inner \
+                 distance as a subquery or a CTE, or call vector_distance(a, b, metric) yourself"
+            ));
+        }
         *at += 1;
         out.push_str(&sql[pos..f.left.whole.0]);
         // the call may not run into the token before it (`SELECT(..) <-> ..`)
@@ -1047,16 +1116,29 @@ fn emit(sql: &str, found: &[Found], at: &mut usize, from: usize, to: usize, out:
             out.push(' ');
         }
         out.push_str("vector_distance(");
-        emit(sql, found, at, f.left.atom.0, f.left.atom.1, out);
+        emit(sql, found, at, f.left.atom.0, f.left.atom.1, depth + 1, out)?;
         out.push_str(", ");
-        emit(sql, found, at, f.right.atom.0, f.right.atom.1, out);
+        emit(
+            sql,
+            found,
+            at,
+            f.right.atom.0,
+            f.right.atom.1,
+            depth + 1,
+            out,
+        )?;
         out.push_str(", '");
         out.push_str(f.metric);
         out.push_str("')");
         pos = f.right.whole.1;
     }
     out.push_str(&sql[pos..to]);
+    Ok(())
 }
+
+/// How deep distance operators may nest in one another (one frame of `emit` each: far below any
+/// thread's stack).
+const MAX_NESTING: usize = 64;
 
 // ---------------------------------------------------------------- CREATE VECTOR INDEX
 
@@ -1361,6 +1443,45 @@ mod tests {
             assert_eq!(out.matches("vector_distance(").count(), 2 * n);
             assert!(!out.contains("<->") && !out.contains("<=>"), "{out}");
         }
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_before_it_can_overflow_the_stack() {
+        let mut sql = String::from("a");
+        for i in 0..3000 {
+            sql = format!("({sql} <-> v{i})");
+        }
+        let sql = format!("SELECT {sql} FROM t");
+        // a small stack: the unbounded recursion of one frame per level aborts the process
+        let out = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || pgvector_operators(&sql).map(|c| c.len()))
+            .unwrap()
+            .join()
+            .expect("the rewrite did not crash");
+        let err = out.unwrap_err();
+        assert!(err.contains("64") && err.contains("subquery"), "{err}");
+        // within the limit it still rewrites
+        let mut ok = String::from("a");
+        for i in 0..60 {
+            ok = format!("({ok} <-> v{i})");
+        }
+        assert!(pgvector_operators(&format!("SELECT {ok}")).is_ok());
+    }
+
+    #[test]
+    fn sqlite_parameter_names_stay_whole() {
+        let r = |s: &str| pgvector_operators(s).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT :é <-> :f, a <-> @é, $é <=> $a::b(1,2), $p() <#> :q"),
+            "SELECT vector_distance(:é, :f, 'l2'), vector_distance(a, @é, 'l2'), \
+             vector_distance($é, $a::b(1,2), 'cosine'), vector_distance($p(), :q, 'ip')"
+        );
+        // the casts still work, on columns and parameters
+        assert_eq!(
+            r("SELECT x::vector <=> $1::vector(3), y <-> :q::vector"),
+            "SELECT vector_distance(x, $1, 'cosine'), vector_distance(y, :q, 'l2')"
+        );
     }
 
     #[test]

@@ -176,7 +176,8 @@ impl Iterator for Tokens<'_> {
 
     fn next(&mut self) -> Option<Token> {
         loop {
-            let s = self.0.trim_start();
+            // SQLite's tokenizer skips space, \t, \n, \f and \r only (not \v, not U+00A0)
+            let s = self.0.trim_start_matches([' ', '\t', '\n', '\x0c', '\r']);
             if let Some(r) = s.strip_prefix("--") {
                 self.0 = r.split_once('\n').map_or("", |(_, tail)| tail);
             } else if let Some(r) = s.strip_prefix("/*") {
@@ -598,6 +599,10 @@ mod vec1_tests {
         assert!(is_vec1(
             "CREATE VIRTUAL TABLE notizen_für_später USING vec1(a)"
         ));
+        // U+00A0 is not white space to SQLite: a table named by one non-breaking space
+        assert!(is_vec1("CREATE VIRTUAL TABLE \u{a0} USING vec1(a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE \u{a0}\u{a0}x USING vec1(a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE \u{a0} USING fts5(a)"));
         assert!(!is_vec1("CREATE VIRTUAL TABLE v🚀 USING fts5(a)"));
     }
 }

@@ -10,7 +10,7 @@
 //! not on it stays on SQLite. The translation of #49 widens the list later; each widening is checked
 //! by running the statement on both engines in `tests/routing.rs`.
 //!
-//! The hard rules, each one a reason in [`Routed::fallback`]:
+//! The hard rules, each one a reason in [`Routed::reason`]:
 //!
 //! * the database is in memory, or the thread holds a transaction block (the copy holds committed data);
 //! * the connection has temp objects or attached databases (the copy does not see them);
@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
 
-use crate::analytics::{CopyState, Started, Ty};
+use crate::analytics::{CopyState, Gate, Gated, Started, Ty};
 use crate::worth::{self, Estimate};
 use crate::{Connection, Database, Result, Rows, Value, lock};
 
@@ -68,10 +68,15 @@ pub(crate) struct Facts {
     /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
     /// widens).
     real: HashSet<String>,
-    /// The size estimate of a statement, by its text and the last log entry in units of 1024 (the
-    /// plan and statistics are read once, not on every call). Facts live for one schema version, so
-    /// a new plan or `ANALYZE` empties it.
-    plans: std::sync::Mutex<std::collections::HashMap<(String, i64), Option<Estimate>>>,
+    /// Some index is partial, or the database has `sqlite_stat4`: SQLite's plan can then depend on
+    /// the bound values, so an estimate is kept per binding.
+    by_binding: bool,
+    /// The size estimate of a statement, by its text, a size signal (the last log entry in units of
+    /// 1024 while the copy is ready, the size of the file in pages on a log scale while it is
+    /// missing or due for a rebuild, so that a table that grew without DDL is sized again) and, when
+    /// the plan can depend on the bindings, the bindings. The plan and statistics are read once, not
+    /// on every call. Facts live for one schema version, so a new plan or `ANALYZE` empties it.
+    plans: std::sync::Mutex<std::collections::HashMap<(String, i64, String), Option<Estimate>>>,
 }
 
 impl Database {
@@ -169,14 +174,36 @@ impl Database {
                 .sqlite_columns(sql)
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
-            let reason = if automatic {
-                Cow::Owned(self.worth(sql, params, &facts)?)
+            // the break-even rule is checked once here, from the state the router read, and again
+            // inside the snapshot that the catch-up uses (the gate), where the pending count is
+            // the one the catch-up will pay
+            let (first, est) = if automatic {
+                let (r, e) = self.worth(sql, params, &facts)?;
+                (Cow::Owned(r), Some(e))
             } else {
-                Cow::Borrowed("DuckDB was asked for and its answer is certain to be SQLite's")
+                (
+                    Cow::Borrowed("DuckDB was asked for and its answer is certain to be SQLite's"),
+                    None,
+                )
             };
-            let (rows, answered_at) = self
-                .analytical_at(sql, params)
+            let verdict = std::cell::RefCell::new(None::<String>);
+            let gate = |pending: i64| {
+                let v = worth::decide(est.as_ref()?, pending);
+                if v.duckdb {
+                    *verdict.borrow_mut() = Some(v.reason);
+                    None
+                } else {
+                    Some(v.reason)
+                }
+            };
+            let gated = self
+                .analytical_gated(sql, params, est.as_ref().map(|_| &gate as Gate<'_>))
                 .map_err(|e| format!("the copy could not answer: {e}"))?;
+            let (rows, answered_at) = match gated {
+                Gated::Rows(rows, v) => (rows, v),
+                Gated::Refused(why) => return Err(why.into()),
+            };
+            let reason = verdict.into_inner().map_or(first, Cow::Owned);
             // the schema facts, the column names and the copy must come from one schema (the version
             // only grows, so equal at both ends means no change between)
             if answered_at == version {
@@ -197,23 +224,36 @@ impl Database {
         sql: &str,
         params: &[Value],
         facts: &Facts,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<(String, Estimate), String> {
         if self.copy_building() {
             return Err(
                 "SQLite: copy building (a build of the copy runs in the background)".into(),
             );
         }
-        let (pending, high, rebuild) = match self
+        let (pending, signal, rebuild) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high, None),
-            CopyState::Rebuild(version) => (0, 0, Some(version)),
+            CopyState::Ready { pending, high } => (pending, high >> 10, None),
+            CopyState::Rebuild { version, pages } => (
+                0,
+                // negative: never equal to a signal of the ready state
+                -1 - ((pages.max(0) as f64 + 1.0).log2() * 8.0) as i64,
+                Some(version),
+            ),
             CopyState::Busy => {
                 return Err("SQLite: copy building or catching up on another thread".into());
             }
         };
-        let key = (sql.to_string(), high >> 10);
+        let key = (
+            sql.to_string(),
+            signal,
+            if facts.by_binding {
+                format!("{params:?}")
+            } else {
+                String::new()
+            },
+        );
         let cached = crate::lock(&facts.plans).get(&key).cloned();
         let est = match cached {
             Some(e) => e,
@@ -235,7 +275,7 @@ impl Database {
             return Err(verdict.reason);
         }
         match rebuild {
-            None => Ok(verdict.reason),
+            None => Ok((verdict.reason, est)),
             Some(version) => Err(match self.start_build(version) {
                 Started::Building => format!(
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
@@ -281,6 +321,16 @@ impl Database {
                 )
                 .optional()?
                 .is_some();
+            let by_binding = c
+                .conn
+                .query_row(
+                    "SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat4' \
+                     OR (type = 'index' AND instr(lower(sql), ' where ') > 0) LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
             let mut unfaithful = HashSet::new();
             let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
             let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
@@ -310,6 +360,7 @@ impl Database {
             real.retain(|n| !not_real.contains(n));
             let facts = Arc::new(Facts {
                 collation,
+                by_binding,
                 unfaithful,
                 numeric,
                 real,
@@ -965,6 +1016,7 @@ mod tests {
     fn facts(unfaithful: &[&str], numeric: &[&str]) -> Facts {
         Facts {
             collation: false,
+            by_binding: false,
             unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
             numeric: numeric.iter().map(|s| s.to_string()).collect(),
             real: ["importance"].iter().map(|s| s.to_string()).collect(),

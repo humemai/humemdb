@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: analytics-lint
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/analytics-fast-tier' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint with the feature
         run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
 
@@ -62,7 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: analytics-test
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/analytics-fast-tier' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
         run: |
           cargo test -p humemdb --features analytics --locked --test analytics --test routing --lib

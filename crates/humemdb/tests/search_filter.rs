@@ -265,6 +265,12 @@ fn the_count_of_selected_rows_picks_the_plan() {
             );
         } else {
             assert!(sql.contains("max(1, count(*)) FROM \"humemdb_vec"), "{sql}");
+            // and takes only the rowid from it: the score comes from the node row (#525)
+            assert!(!sql.contains("\"v\".\"vector\""), "{sql}");
+            assert!(
+                sql.contains("vec1_cos_distance(\"f1\".\"embedding\""),
+                "{sql}"
+            );
         }
     }
 }

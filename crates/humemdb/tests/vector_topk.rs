@@ -402,3 +402,41 @@ fn a_tiny_vector_ranks_by_its_direction() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two tiny vectors whose float32 squared norms are normal but whose product underflows still rank
+/// by their direction (#606): the cosine distance was infinite, so the exact scan and the index
+/// both put the wrong row first.
+#[test]
+fn two_tiny_vectors_rank_by_their_direction() {
+    let dir = scratch("vtopk-tiny-product");
+    let db = Database::open(dir.join("v.db")).unwrap();
+    db.execute_batch("CREATE TABLE v(id INTEGER PRIMARY KEY, embedding BLOB);")
+        .unwrap();
+    let mut data: Vec<Vec<f32>> = (1..=66)
+        .map(|i| vec![1e-13, i as f32 / 10.0 * 1e-13])
+        .collect();
+    data.push(vec![1e-13, 0.0]);
+    db.transaction(|tx| {
+        for (i, v) in data.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO v VALUES (?1, ?2)",
+                &[(i as i64 + 1).into(), blob(v)],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let q = blob(&[1e-13, 0.0]);
+    let sql = "SELECT id FROM v ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 1";
+    let exact = db.query(sql, std::slice::from_ref(&q)).unwrap().to_values();
+    assert_eq!(exact, vec![vec![Value::Integer(67)]], "the exact scan");
+    db.execute(
+        "CREATE VECTOR INDEX ve ON v(embedding) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    let indexed = db.query(sql, &[q]).unwrap().to_values();
+    assert_eq!(indexed, exact, "the indexed search against the exact scan");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,10 +1,14 @@
 name: analytics
 
 # The analytical copy of #22 (`humemdb` with the cargo feature `analytics`): the DuckDB sidecar file, its
-# change log, and `analytical_internal`. The feature compiles DuckDB in (minutes), so it has a job of its
-# own and the other jobs of ci.yml build without it. This job lints the feature, runs the correctness
-# tests (random writes against SQLite, rebuild, crash, failed catch-up), and the smoke that prints how
-# the entry point compares with DuckDB alone. The smoke is a dev build on a shared runner: it checks the path, it is not a figure.
+# change log, and `analytical_internal`. The feature compiles DuckDB in (minutes), so it has a workflow of
+# its own and the other jobs of ci.yml build without it. Fast tier (#632): two jobs side by side, each with
+# its own Cargo cache (Swatinem/rust-cache; runs on main save it, pull requests only restore it), so that
+# the C++ of `duckdb-sys` is compiled on a cold cache only:
+#   lint: clippy with the feature (`--all-targets`, `-D warnings`)
+#   test: the correctness tests (random writes against SQLite, rebuild, crash, failed catch-up), and the
+#         smoke that prints how the entry point compares with DuckDB alone. The smoke is a dev build on a
+#         shared runner: it checks the path, it is not a figure.
 
 on:
   push:
@@ -34,15 +38,31 @@ defaults:
     shell: bash
 
 jobs:
-  analytics:
+  lint:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: analytics-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint with the feature
         run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: analytics-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
         run: |
           cargo test -p humemdb --features analytics --locked --test analytics --test routing --lib

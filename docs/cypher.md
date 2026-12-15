@@ -803,7 +803,7 @@ error
 | Statement | What it does |
 |---|---|
 | `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, the same `vec1` table with the same triggers, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
-| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'` (the number of `vec1_cos_distance`), and the Euclidean distance for `'l2'` (the square root of `vec1_l2_distance`). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
+| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'` (the number of `vec1_cos_distance`), and the Euclidean distance for `'l2'` (the square root of `vec1_l2_distance`). the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
 | `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: the `k` nearest rows are asked of the index and ranked with the same function. Otherwise it is an exact scan of the table, with the same rows and the same distances |
 
 ```python
@@ -849,6 +849,52 @@ except humemdb.Error as e:
 [(3,)]
 SQLite: vector_distance: the vectors differ in length (3 and 2 floats): the query vector must have the dimensions of the column
 ```
+
+### pgvector operators
+
+An agent or a user who writes pgvector's SQL gets the same answers. The three distance operators are read as `vector_distance` with pgvector's definitions, so `ORDER BY embedding <=> ? LIMIT 10` is answered from the index exactly as the `vector_distance` form is, and an operator works in a `SELECT` list and a `WHERE` too.
+
+| Operator | pgvector's meaning | Same as |
+|---|---|---|
+| `a <=> b` | cosine distance, `1 - cos` | `vector_distance(a, b, 'cosine')`, index-served |
+| `a <-> b` | Euclidean (L2) distance | `vector_distance(a, b, 'l2')`, index-served |
+| `a <#> b` | the negative inner product (a smaller number is a larger inner product, so an ascending `ORDER BY` ranks by the inner product, largest first) | `vector_distance(a, b, 'ip')`, an exact scan: no index ranks by it |
+
+```python
+import humemdb
+
+db = humemdb.connect(":memory:")
+db.executescript(
+    """
+    CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB);
+    INSERT INTO memory VALUES
+        (1, vec1_from_json('[1, 0]')),
+        (2, vec1_from_json('[0, 2]')),
+        (3, vec1_from_json('[3, 4]'));
+    """
+)
+print(
+    db.execute(
+        "SELECT id, round(embedding <=> ?1, 4), round(embedding <-> ?1, 4), round(embedding <#> ?1, 4) "
+        "FROM memory WHERE embedding <-> ?1 < 4 ORDER BY embedding <#> ?1 LIMIT 2",
+        ("[3, 4]",),
+    ).fetchall()
+)
+try:
+    db.execute("SELECT id FROM memory ORDER BY embedding <=> ?1::halfvec LIMIT 1", ("[3, 4]",))
+except humemdb.ProgrammingError as e:
+    print(e)
+```
+
+```text
+[(3, 0.0, 0.0, -25.0), (2, 0.2, 3.6056, -8.0)]
+misuse: `::halfvec` is not supported: HumemDB vectors are float32, pgvector's `vector`: drop the cast, or write `::vector`
+```
+
+- Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vec1_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.
+- The operators have no precedence of their own: the statement is rewritten before SQLite reads it, so each operand is one name, parameter, literal, function call, or parenthesised expression. An operand beside `+`, `-`, `*`, `/`, `||`, or beside another distance operator (`a <=> b <=> c`) is refused with the fix: wrap it in parentheses. A distance compares like a number: `WHERE a <=> ? < 0.5`.
+- One difference from pgvector: the cosine distance of a zero vector is 1 here (pgvector gives NaN), so a zero vector ranks as far from every query without breaking the sort. A vector of the wrong length is an error in both.
+- `CREATE INDEX ... USING hnsw (embedding vector_cosine_ops)` is not read: the index statement is `CREATE VECTOR INDEX` above.
 
 What the index changes and what it does not:
 

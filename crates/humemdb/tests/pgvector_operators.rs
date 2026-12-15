@@ -463,8 +463,25 @@ fn a_cast_of_a_value_that_is_not_a_vector_names_the_sqlite_form() {
                 _ => db.execute_batch(sql).unwrap_err().to_string(),
             };
             assert!(e.contains("PostgreSQL's cast"), "{how} {sql}: {e}");
-            assert!(e.contains(form), "{how} {sql}: {e}");
+            // the clause picked for this type, not the shared explanation that names every form
+            assert!(e.contains(&format!("write {form} for")), "{how} {sql}: {e}");
         }
+    }
+}
+
+#[test]
+fn another_rejected_token_keeps_sqlites_error_even_beside_a_cast() {
+    let db = table(None);
+    for how in ["query", "batch"] {
+        let e = match how {
+            "query" => db.query("SELECT !, 1::date", &[]).unwrap_err().to_string(),
+            _ => db
+                .execute_batch("SELECT !, 1::date")
+                .unwrap_err()
+                .to_string(),
+        };
+        assert!(!e.contains("PostgreSQL's cast"), "{how}: {e}");
+        assert!(e.contains('!'), "{how}: {e}");
     }
 }
 

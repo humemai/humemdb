@@ -2116,7 +2116,10 @@ impl Connection {
     fn sql_error_of(&self, sql: &str, e: rusqlite::Error) -> Error {
         let tokenizer = match &e {
             rusqlite::Error::SqliteFailure(_, Some(m))
-            | rusqlite::Error::SqlInputError { msg: m, .. } => m.starts_with("unrecognized token"),
+            | rusqlite::Error::SqlInputError { msg: m, .. } => {
+                // only the cast's own colon: another rejected token keeps SQLite's error
+                m.starts_with("unrecognized token: \":")
+            }
             _ => false,
         };
         match (tokenizer, vector_sql::cast_hint(sql)) {

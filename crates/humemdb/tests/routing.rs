@@ -132,15 +132,13 @@ fn a_routed_read_answers_as_sqlite_does_and_names_its_engine() {
         }
         for sql in ELIGIBLE {
             let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
-            assert_eq!(
-                (want.engine, want.fallback.as_deref()),
-                (Engine::Sqlite, None)
-            );
+            assert_eq!(want.engine, Engine::Sqlite);
             let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
             assert_eq!(
-                (got.engine, got.fallback.as_deref()),
-                (Engine::DuckDb, None),
-                "round {round}: {sql}"
+                got.engine,
+                Engine::DuckDb,
+                "round {round}: {sql}: {}",
+                got.reason
             );
             same(sql, &want.rows, &got.rows);
         }
@@ -185,7 +183,7 @@ fn a_statement_whose_meaning_differs_runs_on_sqlite_with_the_reason() {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
         assert_eq!(got.engine, Engine::Sqlite, "{sql}");
-        let reason = got.fallback.expect(sql);
+        let reason = got.reason;
         assert!(
             reason.to_lowercase().contains(&why.to_lowercase()),
             "{sql}: {reason}"
@@ -210,13 +208,13 @@ fn a_declared_collation_keeps_every_read_on_sqlite() {
     let sql = "SELECT count(*) FROM tagged WHERE tag = 'work'";
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.fallback.unwrap().contains("collation"));
+    assert!(got.reason.contains("collation"));
     assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(2)]]);
     // the schema changes: without the collation the copy answers again (a new schema version)
     db.execute_batch("DROP TABLE tagged; CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT); INSERT INTO tagged (tag) VALUES ('work'), ('Work')")
         .unwrap();
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-    assert_eq!((got.engine, got.fallback), (Engine::DuckDb, None));
+    assert_eq!(got.engine, Engine::DuckDb);
     assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(1)]]);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -234,7 +232,7 @@ fn a_number_against_a_text_column_is_never_a_different_answer() {
     );
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.fallback.unwrap().contains("compares a number"));
+    assert!(got.reason.contains("compares a number"));
     assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(1)]]);
     for sql in [
         "SELECT count(*) FROM codes WHERE code = 5",
@@ -249,7 +247,7 @@ fn a_number_against_a_text_column_is_never_a_different_answer() {
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
         // whichever engine ran it, the answer is SQLite's
         same(sql, &want, &got.rows);
-        eprintln!("{sql}: {:?} {:?}", got.engine, got.fallback);
+        eprintln!("{sql}: {:?} {:?}", got.engine, got.reason);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -264,7 +262,7 @@ fn the_copy_cannot_answer_so_sqlite_does() {
         .query_on("SELECT count(*) FROM codes", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.fallback.unwrap().contains("memory"));
+    assert!(got.reason.contains("memory"));
     assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(5)]]);
 
     let path = dir.join("f.db");
@@ -291,7 +289,7 @@ fn the_copy_cannot_answer_so_sqlite_does() {
         .query_on("SELECT count(*) FROM scratch", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.fallback.unwrap().contains("temp"));
+    assert!(got.reason.contains("temp"));
     assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(2)]]);
     db.execute_batch("DROP TABLE scratch").unwrap();
     assert_eq!(
@@ -308,7 +306,7 @@ fn the_copy_cannot_answer_so_sqlite_does() {
     let db = Database::open(&path).unwrap();
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.fallback.unwrap().contains("f.db-duckdb"));
+    assert!(got.reason.contains("f.db-duckdb"));
     assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(6)]]);
     assert_eq!(std::fs::read(&copy).unwrap(), b"not a database");
     std::fs::remove_file(&copy).unwrap();
@@ -332,7 +330,7 @@ fn the_copy_cannot_answer_so_sqlite_does() {
         t.execute("INSERT INTO codes VALUES ('q', 1)", &[])?;
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
         assert_eq!(got.engine, Engine::Sqlite);
-        assert!(got.fallback.unwrap().contains("transaction block"));
+        assert!(got.reason.contains("transaction block"));
         assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(6)]]);
         Ok(())
     })
@@ -347,11 +345,27 @@ fn the_copy_cannot_answer_so_sqlite_does() {
 
 /// Run on both engines: the answers are equal, and the routed one ran on SQLite with a reason that
 /// names `why`.
+#[test]
+fn a_comparison_with_no_right_operand_is_sqlite_s_error_not_a_panic() {
+    let dir = scratch("trailing");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(5), 40);
+    for sql in [
+        "SELECT 1 =",
+        "SELECT 1 <>",
+        "SELECT count(*) FROM memories WHERE hits >=",
+        "SELECT agent FROM memories WHERE importance <",
+    ] {
+        assert!(db.query(sql, &[]).is_err(), "{sql}: SQLite rejects it");
+    }
+}
+
 fn stays_on_sqlite(db: &Database, sql: &str, params: &[Value], why: &str) -> humemdb::Rows {
     let want = db.query(sql, params).unwrap();
     let got = db.query_on(sql, params, Engine::DuckDb).unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{sql}");
-    let reason = got.fallback.expect(sql);
+    let reason = got.reason;
     assert!(
         reason.to_lowercase().contains(&why.to_lowercase()),
         "{sql}: {reason}"
@@ -594,6 +608,355 @@ fn a_real_parameter_against_an_integer_column_stays_on_sqlite_for_every_operator
         let sql = format!("SELECT count(*) FROM m WHERE hits {op} ?");
         let want = stays_on_sqlite(&db, &sql, &p, "REAL parameter");
         assert_eq!(want.to_values(), vec![vec![Value::Integer(count)]], "{op}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- the automatic choice of `Database::query` (#616) ----
+// The column is not called `v`: the copy's bookkeeping table has a text column of that name, and `sum` routes only over a
+// column that is REAL in every table that has one by that name.
+
+/// A file with `n` rows in `big` (no index but the key), the copy built by a forced read.
+fn sized(name: &str, n: i64) -> (Database, PathBuf) {
+    let dir = scratch(name);
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL);
+         CREATE TABLE scratch (id INTEGER PRIMARY KEY, x INTEGER);",
+    )
+    .unwrap();
+    db.execute(
+        &format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) \
+             INSERT INTO big (grp, amount) SELECT x % 7, x * 0.5 FROM c"
+        ),
+        &[],
+    )
+    .unwrap();
+    // builds the copy: an automatic read never waits for a build
+    let built = db
+        .query_on("SELECT count(*) FROM big", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
+    (db, dir)
+}
+
+const AGG: &str = "SELECT grp, count(*), sum(amount) FROM big GROUP BY grp ORDER BY grp";
+
+#[test]
+fn an_aggregate_over_a_large_table_goes_to_duckdb_a_lookup_stays() {
+    let (db, dir) = sized("auto-basic", 200_000);
+    let agg = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(agg.engine, Engine::DuckDb, "{}", agg.reason);
+    same(
+        AGG,
+        &db.query_on(AGG, &[], Engine::Sqlite).unwrap().rows,
+        &agg.rows,
+    );
+    // `query` gives the same rows, whichever engine it chose
+    same(AGG, &db.query(AGG, &[]).unwrap(), &agg.rows);
+
+    let point = "SELECT amount FROM big WHERE id = ?";
+    let got = db.query_routed(point, &[Value::Integer(777)]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    assert_eq!(got.rows.to_values(), vec![vec![Value::Real(388.5)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_statement_outside_the_closed_list_stays_on_sqlite_even_when_large() {
+    let (db, dir) = sized("auto-closed", 200_000);
+    let sql = "SELECT grp, sum(amount) / 2 FROM big GROUP BY grp ORDER BY grp";
+    let got = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.reason.contains('/'), "{}", got.reason);
+    same(
+        sql,
+        &db.query_on(sql, &[], Engine::Sqlite).unwrap().rows,
+        &got.rows,
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
+    // 60 000 rows: a scan saves about 27 ms, a catch-up of 100 000 changes waits about 3 s
+    let (db, dir) = sized("auto-pending", 60_000);
+    let sql = "SELECT grp, sum(amount) FROM big GROUP BY grp ORDER BY grp";
+    let fresh = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) INSERT INTO scratch (x) SELECT x FROM c",
+        &[],
+    )
+    .unwrap();
+    let busy = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(busy.engine, Engine::Sqlite, "{}", busy.reason);
+    assert!(busy.reason.contains("100000"), "{}", busy.reason);
+    // the answer is the same, and a forced read catches the copy up, after which the rule agrees again
+    same(sql, &fresh.rows, &busy.rows);
+    db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(db.query_routed(sql, &[]).unwrap().engine, Engine::DuckDb);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A file with `n` rows in `big` and no copy: nothing has asked for one.
+fn unbuilt(name: &str, n: i64) -> (Database, PathBuf) {
+    let dir = scratch(name);
+    let db = Database::open(dir.join("u.db")).unwrap();
+    db.execute_batch("CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    db.execute(
+        &format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) \
+             INSERT INTO big (grp, amount) SELECT x % 7, x * 0.5 FROM c"
+        ),
+        &[],
+    )
+    .unwrap();
+    (db, dir)
+}
+
+fn until_duckdb(db: &Database, sql: &str) -> humemdb::Routed {
+    for _ in 0..600 {
+        let got = db.query_routed(sql, &[]).unwrap();
+        if got.engine == Engine::DuckDb {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the copy never became ready for {sql}");
+}
+
+#[test]
+fn a_read_that_wins_on_duckdb_with_no_copy_runs_on_sqlite_and_starts_one_build() {
+    let (db, dir) = unbuilt("auto-build-one", 200_000);
+    assert_eq!(db.copy_builds_started(), 0);
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite);
+    assert!(first.reason.contains("copy building"), "{}", first.reason);
+    // more reads while it builds run on SQLite and start nothing
+    for _ in 0..5 {
+        let more = db.query_routed(AGG, &[]).unwrap();
+        if more.engine == Engine::Sqlite {
+            assert!(more.reason.contains("copy building"), "{}", more.reason);
+        }
+    }
+    until_duckdb(&db, AGG);
+    assert_eq!(db.copy_builds_started(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn after_the_build_the_same_read_goes_to_duckdb_with_the_same_answer() {
+    let (db, dir) = unbuilt("auto-build-then", 200_000);
+    let before = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(before.engine, Engine::Sqlite);
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &before.rows, &after.rows);
+    same(
+        AGG,
+        &db.query_on(AGG, &[], Engine::Sqlite).unwrap().rows,
+        &after.rows,
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_point_lookup_never_starts_a_build() {
+    let (db, dir) = unbuilt("auto-build-point", 200_000);
+    for i in 1..20 {
+        let got = db
+            .query_routed("SELECT amount FROM big WHERE id = ?", &[Value::Integer(i)])
+            .unwrap();
+        assert_eq!(got.engine, Engine::Sqlite);
+        assert!(!got.reason.contains("copy building"), "{}", got.reason);
+    }
+    assert_eq!(db.copy_builds_started(), 0);
+    assert!(!dir.join("u.db-duckdb").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn closing_during_a_build_neither_hangs_nor_leaks() {
+    let (db, dir) = unbuilt("auto-build-close", 600_000);
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert!(first.reason.contains("copy building"), "{}", first.reason);
+    let t = std::time::Instant::now();
+    drop(db);
+    assert!(t.elapsed().as_secs() < 2, "the close waited for the build");
+    // the build stops at its next page and frees the file: it opens again and a forced read builds
+    let mut ok = false;
+    for _ in 0..300 {
+        if let Ok(db) = Database::open(dir.join("u.db"))
+            && let Ok(got) = db.query_on(AGG, &[], Engine::DuckDb)
+            && got.engine == Engine::DuckDb
+        {
+            ok = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(ok, "the file could not be used again after the close");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_log_trim_of_a_routed_read_leaves_the_callers_change_counts() {
+    let dir = scratch("trim-counts");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch("CREATE TABLE k (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    // the copy and its triggers exist; an update of the key logs two entries
+    db.query_on("SELECT count(*) FROM k", &[], Engine::DuckDb)
+        .unwrap();
+    db.execute("INSERT INTO k VALUES (1, 1, 1.5), (2, 1, 2.5)", &[])
+        .unwrap();
+    db.execute("UPDATE k SET id = 10 WHERE id = 1", &[])
+        .unwrap();
+    let counts = || {
+        db.query("SELECT changes(), total_changes()", &[])
+            .unwrap()
+            .to_values()
+    };
+    let before = counts();
+    assert_eq!(before[0][0], Value::Integer(1));
+    // a read that catches the copy up trims the log the update wrote to
+    let got = db
+        .query_on("SELECT count(*), sum(amount) FROM k", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    assert_eq!(counts(), before, "the trim changed the caller's counts");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_boolean_beside_concatenation_stays_on_sqlite_text_concatenation_stays_eligible() {
+    let (db, dir) = sized("auto-concat", 20_000);
+    for (sql, params) in [
+        (
+            "SELECT grp, (grp > 2) || '' FROM big GROUP BY grp ORDER BY grp",
+            vec![],
+        ),
+        (
+            "SELECT grp, '' || (grp > 2) FROM big GROUP BY grp ORDER BY grp",
+            vec![],
+        ),
+        (
+            "SELECT grp, (grp IS NULL) || 'x' FROM big GROUP BY grp ORDER BY grp",
+            vec![],
+        ),
+        (
+            "SELECT grp, ? || 'x' FROM big GROUP BY grp ORDER BY grp",
+            vec![Value::Boolean(true)],
+        ),
+    ] {
+        let want = db.query_on(sql, &params, Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &params, Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        assert!(got.reason.contains("||"), "{}", got.reason);
+        same(sql, &want.rows, &got.rows);
+    }
+    let ok = db
+        .query_on(
+            "SELECT grp, (grp) || '-' || 'x' FROM big GROUP BY grp ORDER BY grp",
+            &[],
+            Engine::DuckDb,
+        )
+        .unwrap();
+    assert_eq!(ok.engine, Engine::DuckDb, "{}", ok.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_progress_check_keeps_automatic_reads_on_sqlite() {
+    let dir = scratch("progress");
+    let mut o = humemdb::Options::default();
+    o.progress = Some(humemdb::Progress {
+        every: 1000,
+        check: std::sync::Arc::new(|| false),
+    });
+    let db = Database::open_with(dir.join("p.db"), o).unwrap();
+    db.execute_batch("CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) \
+         INSERT INTO big (grp, amount) SELECT x % 7, x * 0.5 FROM c",
+        &[],
+    )
+    .unwrap();
+    let built = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.reason.contains("progress"), "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pool_without_readers_starts_no_background_build_a_forced_read_still_builds() {
+    let dir = scratch("no-readers");
+    let mut o = humemdb::Options::default();
+    o.readers = 0;
+    let db = Database::open_with(dir.join("n.db"), o).unwrap();
+    db.execute_batch("CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000) \
+         INSERT INTO big (grp, amount) SELECT x % 7, x * 0.5 FROM c",
+        &[],
+    )
+    .unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.reason.contains("no reader"), "{}", got.reason);
+    assert_eq!(db.copy_builds_started(), 0);
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_sqlite() {
+    let dir = scratch("review-wrong-answers");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (v);
+         INSERT INTO t VALUES (1), (2);
+         CREATE TABLE pairs (a INTEGER, b REAL);
+         INSERT INTO pairs VALUES (9007199254740993, 9007199254740992.0), (1, 1.0);
+         CREATE TABLE words (code TEXT, hits INTEGER);
+         INSERT INTO words VALUES ('05', 4), ('5', 4), ('x', 1);",
+    )
+    .unwrap();
+    for (sql, why) in [
+        ("SELECT ALL * FROM t ORDER BY 1", "`*`"),
+        ("SELECT count(*) FROM pairs WHERE a = b", "REAL column"),
+        ("SELECT count(*) FROM pairs WHERE b <= a", "REAL column"),
+        ("SELECT count(*) FROM words WHERE code = (5)", "comparison"),
+        (
+            "SELECT count(*) FROM words WHERE code = hits + 1",
+            "comparison",
+        ),
+        (
+            "SELECT count(*) FROM words WHERE hits + 1 = code",
+            "comparison",
+        ),
+    ] {
+        let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        assert!(got.reason.contains(why), "{sql}: {}", got.reason);
+        same(sql, &want.rows, &got.rows);
+    }
+    // what is still routed
+    for sql in [
+        "SELECT count(*) FROM words WHERE hits > (SELECT avg(hits) FROM words)",
+        "SELECT count(*) FROM words WHERE code = 'x'",
+        "SELECT count(*) FROM pairs WHERE a > 0",
+    ] {
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
     }
     let _ = std::fs::remove_dir_all(dir);
 }

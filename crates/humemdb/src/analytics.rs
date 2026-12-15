@@ -48,7 +48,8 @@ const RIDS: &str = "humemdb_analytics_rids";
 const PAGE: i64 = 50_000;
 /// Rowids in one `INSERT` into the temporary table of rowids to delete.
 const CHUNK: usize = 2_000;
-const FIRST_WORDS: [&str; 11] = [
+const FIRST_WORDS: [&str; 12] = [
+    "set",
     "select",
     "with",
     "from",
@@ -62,12 +63,48 @@ const FIRST_WORDS: [&str; 11] = [
     "unpivot",
 ];
 
+/// What the router learns about the copy without waiting (see `Database::copy_pending`).
+pub(crate) enum CopyState {
+    Ready {
+        pending: i64,
+        high: i64,
+    },
+    /// Missing or due for a rebuild, at this schema version.
+    Rebuild(i64),
+    /// Another thread holds it: a build or a catch-up.
+    Busy,
+}
+
 /// The copy that this process has open, if any.
 #[derive(Default)]
 pub(crate) struct State(
     Mutex<Option<Sidecar>>,
     pub(crate) Mutex<Option<(i64, std::sync::Arc<crate::routing::Facts>)>>,
+    Mutex<Build>,
+    /// How many background builds were started (the tests read it).
+    std::sync::atomic::AtomicUsize,
 );
+
+/// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
+/// failure none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
+#[derive(Default)]
+enum Build {
+    #[default]
+    Idle,
+    Running,
+    /// The schema version it was tried at, and why it failed.
+    Failed(i64, String),
+}
+
+/// What asking for a background build did.
+pub(crate) enum Started {
+    /// A build runs now (this call started it, or an earlier one is still running).
+    Building,
+    /// The last build failed at this schema version; none is tried again.
+    Failed(String),
+    /// The pool has no reader connection (`Options.readers` is 0) for the build to use.
+    NoReader,
+}
 
 struct Sidecar {
     duck: duckdb::Connection,
@@ -303,22 +340,168 @@ impl Database {
         }
         let path = sidecar_path(file);
         let mut slot = lock(&self.shared.analytics.0);
-        self.sync(&path, &mut slot)?;
+        // a forced call is the explicit call that lets a failed background build be tried again
+        if matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
+            *lock(&self.shared.analytics.2) = Build::Idle;
+        }
+        self.sync(&path, &mut slot, &|| false)?;
         let side = slot.as_ref().expect("sync leaves a copy");
         Ok((run_duck(&side.duck, sql, params)?, side.schema_version))
     }
 
+    /// Whether a background build of the copy runs now.
+    pub(crate) fn copy_building(&self) -> bool {
+        matches!(*lock(&self.shared.analytics.2), Build::Running)
+    }
+
+    /// How many background builds `Database::query` has started (for the tests).
+    #[doc(hidden)]
+    pub fn copy_builds_started(&self) -> usize {
+        self.shared
+            .analytics
+            .3
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Start building the copy on a thread of its own, unless one runs or the last one failed at this
+    /// schema version (#616). The thread holds a handle of the database and the copy's lock, takes
+    /// the SQLite side in one read transaction on a reader (the writer is not held), and builds as
+    /// `rebuild` does. When every other handle is dropped it stops at the next page and ends,
+    /// freeing the database; it never blocks a close.
+    pub(crate) fn start_build(&self, schema_version: i64) -> Started {
+        if self.shared.readers.max == 0 {
+            // the build and the read that asks for it would both need the one writer
+            return Started::NoReader;
+        }
+        let mut build = lock(&self.shared.analytics.2);
+        match &*build {
+            Build::Running => return Started::Building,
+            Build::Failed(v, why) if *v == schema_version => return Started::Failed(why.clone()),
+            _ => {}
+        }
+        *build = Build::Running;
+        self.shared
+            .analytics
+            .3
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let db = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("humemdb-copy-build".into())
+            .spawn(move || {
+                let outcome = db.build_copy();
+                *lock(&db.shared.analytics.2) = match outcome {
+                    Ok(()) => Build::Idle,
+                    Err(e) => Build::Failed(schema_version, e.to_string()),
+                };
+            });
+        if let Err(e) = spawned {
+            *build = Build::Failed(schema_version, format!("no thread: {e}"));
+            return Started::Failed(format!("no thread: {e}"));
+        }
+        Started::Building
+    }
+
+    fn build_copy(&self) -> Result<()> {
+        let Some(file) = self.path() else {
+            return Ok(());
+        };
+        let path = sidecar_path(file);
+        let mut slot = lock(&self.shared.analytics.0);
+        // the thread's own handle is one; any other means the database is still in use
+        self.sync(&path, &mut slot, &|| {
+            std::sync::Arc::strong_count(&self.shared) == 1
+        })
+    }
+
+    /// The state of the copy for the router: the changes pending beyond its watermark and the log's
+    /// last entry when it is there and a catch-up would bring it up to date; `Rebuild` when it is
+    /// missing or a rebuild is due (no triggers for this schema, another epoch or schema, a log that
+    /// no longer reaches the watermark), with the schema version; `Busy` when another thread holds
+    /// the copy (a build or a catch-up). Never waits.
+    pub(crate) fn copy_pending(&self) -> Result<CopyState> {
+        let Some(file) = self.path() else {
+            return Ok(CopyState::Busy);
+        };
+        let path = sidecar_path(file);
+        let mut slot = match self.shared.analytics.0.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(CopyState::Busy),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        };
+        self.snapshot(|c| {
+            let state = |k: &str| -> Option<String> {
+                c.conn
+                    .query_row(
+                        &format!("SELECT v FROM main.{STATE} WHERE k = ?1"),
+                        [k],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+            };
+            let present: i64 = c.conn.query_row(
+                "SELECT count(*) FROM main.sqlite_schema WHERE name IN (?1, ?2)",
+                [STATE, LOG],
+                |r| r.get(0),
+            )?;
+            let schema_version: i64 = c
+                .conn
+                .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            let rebuild = CopyState::Rebuild(schema_version);
+            if present != 2 {
+                return Ok(rebuild);
+            }
+            if state("triggers").as_deref() != Some(&schema_version.to_string()) {
+                return Ok(rebuild);
+            }
+            let Some(epoch) = state("epoch") else {
+                return Ok(rebuild);
+            };
+            let high: i64 = c.conn.query_row(
+                "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
+                [LOG],
+                |r| r.get(0),
+            )?;
+            let low: Option<i64> =
+                c.conn
+                    .query_row(&format!("SELECT min(seq) FROM main.{LOG}"), [], |r| {
+                        r.get(0)
+                    })?;
+            if !path.exists() {
+                *slot = None;
+                return Ok(rebuild);
+            }
+            if slot.is_none() {
+                *slot = open_existing(&path)?;
+            }
+            Ok(slot
+                .as_ref()
+                .and_then(|s| {
+                    (s.epoch == epoch
+                        && s.schema_version == schema_version
+                        && s.watermark <= high
+                        && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1)))
+                    .then_some(CopyState::Ready {
+                        pending: high - s.watermark,
+                        high,
+                    })
+                })
+                .unwrap_or(rebuild))
+        })
+    }
+
     /// Bring the copy up to date, setting up the triggers and building the copy when it must.
-    fn sync(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<()> {
+    fn sync(
+        &self,
+        path: &Path,
+        slot: &mut Option<Sidecar>,
+        abandon: &dyn Fn() -> bool,
+    ) -> Result<()> {
         for _ in 0..4 {
-            match self.snapshot(|c| step(c, path, slot))? {
+            match self.snapshot(|c| step(c, path, slot, abandon))? {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
-                        let _ = self.execute(
-                            &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
-                            &[Value::Integer(watermark)],
-                        );
+                        let _ = self.trim_log(watermark);
                     }
                     return Ok(());
                 }
@@ -328,6 +511,20 @@ impl Database {
         Err(analytics_error(
             "the schema of the database kept changing while the analytical copy was set up: call again",
         ))
+    }
+
+    /// Delete the log entries up to `watermark`. The writer's lease is held, so no write runs
+    /// beside it, but the DELETE runs on a connection of its own: `changes()` and
+    /// `total_changes()` are counted per connection, and the caller reads them on the writer's.
+    fn trim_log(&self, watermark: i64) -> Result<()> {
+        let sh = &*self.shared;
+        let _lease = self.writer()?;
+        let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
+        conn.execute(
+            &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
+            [watermark],
+        )?;
+        Ok(())
     }
 
     /// Run `f` in one read transaction: on a reader, else (no readers) on the writer.
@@ -497,7 +694,12 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
 }
 
 /// One call's work inside its read transaction: check, then catch up or rebuild.
-fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step> {
+fn step(
+    c: &Connection,
+    path: &Path,
+    slot: &mut Option<Sidecar>,
+    abandon: &dyn Fn() -> bool,
+) -> Result<Step> {
     let has = |name: &str| -> Result<bool> {
         Ok(c.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = ?1)",
@@ -564,7 +766,16 @@ fn step(c: &Connection, path: &Path, slot: &mut Option<Sidecar>) -> Result<Step>
             });
         }
     }
-    rebuild(c, path, slot, &tables, &epoch, schema_version, high)?;
+    rebuild(
+        c,
+        path,
+        slot,
+        &tables,
+        &epoch,
+        schema_version,
+        high,
+        abandon,
+    )?;
     Ok(Step::Done { trim: Some(high) })
 }
 
@@ -695,7 +906,7 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
             for chunk in rids.chunks(CHUNK) {
                 let list: Vec<String> = chunk.iter().map(i64::to_string).collect();
                 let filter = format!("AND {} IN ({})", t.key, list.join(", "));
-                copy_rows(c, &side.duck, t, &filter)?;
+                copy_rows(c, &side.duck, t, &filter, &|| false)?;
             }
         }
         side.duck
@@ -743,12 +954,23 @@ fn counts_agree(c: &Connection, side: &Sidecar, tables: &[Table]) -> Result<bool
 }
 
 /// Read `t`'s rows that `filter` selects from SQLite, a page at a time, and append them to the copy.
-fn copy_rows(c: &Connection, duck: &duckdb::Connection, t: &Table, filter: &str) -> Result<u64> {
+fn copy_rows(
+    c: &Connection,
+    duck: &duckdb::Connection,
+    t: &Table,
+    filter: &str,
+    abandon: &dyn Fn() -> bool,
+) -> Result<u64> {
     let mut st = c.conn.prepare(&t.select(filter))?;
     let mut app = duck.appender_to_db(&t.name, "hdb").map_err(duck_error)?;
     // `>=` from the smallest rowid there is, then past the last one read
     let (mut next, mut n) = (Some(i64::MIN), 0u64);
     while let Some(from) = next {
+        if abandon() {
+            return Err(analytics_error(
+                "the build of the copy was abandoned: the database was closed",
+            ));
+        }
         let mut rows = st.query([from])?;
         let mut page: i64 = 0;
         let mut last = from;
@@ -833,6 +1055,7 @@ fn lock_file(path: &Path) -> Result<File> {
 
 /// Build the copy from nothing in `<path>.building`, as of the snapshot, and rename it over the old
 /// one, holding the lock file from the first check to the publication.
+#[allow(clippy::too_many_arguments)] // the state of one build, passed down as it is
 fn rebuild(
     c: &Connection,
     path: &Path,
@@ -841,6 +1064,7 @@ fn rebuild(
     epoch: &str,
     schema_version: i64,
     high: i64,
+    abandon: &dyn Fn() -> bool,
 ) -> Result<()> {
     // close and drop what is open, so that nothing of this process holds the old file
     *slot = None;
@@ -882,7 +1106,7 @@ fn rebuild(
                 comma = if defs.is_empty() { "" } else { ", " },
             ))
             .map_err(duck_error)?;
-            copy_rows(c, &duck, t, "")?;
+            copy_rows(c, &duck, t, "", abandon)?;
         }
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(

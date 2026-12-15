@@ -1,6 +1,8 @@
-//! Routing a read to the analytical copy (#22, #11): the caller names the engine it would like,
-//! HumemDB runs the statement there only when it can show that the answer is the one SQLite gives,
-//! and otherwise runs it on SQLite and says why.
+//! Routing a read to the analytical copy (#22, #11, #616). `Database::query` chooses the engine
+//! itself (the caller never names one): safety first (the closed list below), then whether the
+//! statement is worth it (`worth.rs`, the W2 break-even rule). `Database::query_on` forces an engine
+//! for tests and benchmarks. HumemDB runs a statement on DuckDB only when it can show that the answer
+//! is the one SQLite gives, and otherwise runs it on SQLite and says why.
 //!
 //! No SQL is translated in this slice. A statement goes to the copy as it is written (SQLite's
 //! dialect) when every token of it means the same in DuckDB, and the database holds nothing that
@@ -16,14 +18,19 @@
 //! * the statement uses a token outside the closed list (see [`meaning_kept`]);
 //! * the schema declares a collation, or the statement names a column whose values the copy does not
 //!   hold as SQLite does (no declared type, NUMERIC affinity);
-//! * the copy cannot be brought up to date, or DuckDB fails on the statement.
+//! * the copy cannot be brought up to date, or DuckDB fails on the statement;
+//! * (automatic choice only) the copy is missing or due for a rebuild, which a read never waits for: it
+//!   runs on SQLite, and when DuckDB would pay if the copy were ready, one background build starts,
+//!   or the predicted saving does not exceed the predicted catch-up wait.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
 
-use crate::analytics::Ty;
+use crate::analytics::{CopyState, Started, Ty};
+use crate::worth::{self, Estimate};
 use crate::{Connection, Database, Result, Rows, Value, lock};
 
 /// An engine that can run a read.
@@ -36,15 +43,16 @@ pub enum Engine {
     DuckDb,
 }
 
-/// The result of [`Database::query_on`]: the rows, which engine produced them, and why the engine
-/// asked for did not run the statement.
+/// The result of [`Database::query_routed`] and [`Database::query_on`]: the rows, which engine
+/// produced them, and why.
 #[derive(Debug)]
 pub struct Routed {
     pub rows: Rows,
     /// The engine that ran the statement.
     pub engine: Engine,
-    /// `Some(reason)` when [`Engine::DuckDb`] was asked for and SQLite ran the statement.
-    pub fallback: Option<String>,
+    /// Why this engine ran it: the predicted times when the rule chose, the reason the statement
+    /// stayed on SQLite when it did, or that the engine was forced.
+    pub reason: Cow<'static, str>,
 }
 
 /// What the schema says about the meaning of names, read once per schema version.
@@ -60,42 +68,76 @@ pub(crate) struct Facts {
     /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
     /// widens).
     real: HashSet<String>,
+    /// The size estimate of a statement, by its text and the last log entry in units of 1024 (the
+    /// plan and statistics are read once, not on every call). Facts live for one schema version, so
+    /// a new plan or `ANALYZE` empties it.
+    plans: std::sync::Mutex<std::collections::HashMap<(String, i64), Option<Estimate>>>,
 }
 
 impl Database {
-    /// Run one read on the engine asked for, when the answer is the same on both.
+    /// Run one read on the engine named, for tests and benchmarks: the caller of the library uses
+    /// [`Database::query`], which chooses.
     ///
-    /// With [`Engine::Sqlite`] this is [`Database::query`]. With [`Engine::DuckDb`] the statement
-    /// runs on the maintained copy (brought up to date with every committed transaction first) when
-    /// [`routing`](crate::routing) can show that DuckDB gives SQLite's answer; otherwise it runs on
-    /// SQLite, and [`Routed::fallback`] says why. The columns carry SQLite's names, booleans are
-    /// `0` and `1`, and dates are text, as SQLite returns them. Without `ORDER BY`, the order of
-    /// the rows is unspecified on both engines, and a floating-point sum may differ in its last
-    /// digits (DuckDB adds in parallel).
+    /// With [`Engine::Sqlite`] this is SQLite. With [`Engine::DuckDb`] the statement runs on the
+    /// maintained copy (built when missing, and brought up to date with every committed transaction
+    /// first) when [`routing`](crate::routing) can show that DuckDB gives SQLite's answer, however
+    /// little it is worth; otherwise it runs on SQLite, and [`Routed::reason`] says why. The columns
+    /// carry SQLite's names, booleans are `0` and `1`, and dates are text, as SQLite returns them.
+    /// Without `ORDER BY`, the order of the rows is unspecified on both engines, and a
+    /// floating-point sum may differ in its last digits (DuckDB adds in parallel).
     pub fn query_on(&self, sql: &str, params: &[Value], engine: Engine) -> Result<Routed> {
         if engine == Engine::Sqlite {
             return Ok(Routed {
-                rows: self.query(sql, params)?,
+                rows: self.query_sqlite(sql, params)?,
                 engine,
-                fallback: None,
+                reason: "SQLite was asked for".into(),
             });
         }
-        match self.try_copy(sql, params) {
-            Ok(rows) => Ok(Routed {
+        self.route(sql, params, false)
+    }
+
+    /// What [`Database::query`] does, with the engine that ran the statement and why: the rows from
+    /// the copy when the answer is certain to be SQLite's (the closed list), the copy is there and
+    /// needs no rebuild, and the predicted time saved is larger than the predicted wait to catch up
+    /// (`worth.rs`, W2); otherwise from SQLite.
+    pub fn query_routed(&self, sql: &str, params: &[Value]) -> Result<Routed> {
+        self.route(sql, params, true)
+    }
+
+    fn route(&self, sql: &str, params: &[Value], automatic: bool) -> Result<Routed> {
+        // the choice is made on SQLite's form of a pgvector operator (#611), as the read runs
+        let sql = &*crate::pgvector(sql)?;
+        match self.try_copy(sql, params, automatic) {
+            Ok((rows, reason)) => Ok(Routed {
                 rows,
                 engine: Engine::DuckDb,
-                fallback: None,
+                reason,
             }),
             Err(reason) => Ok(Routed {
-                rows: self.query(sql, params)?,
+                rows: self.query_sqlite(sql, params)?,
                 engine: Engine::Sqlite,
-                fallback: Some(reason),
+                reason,
             }),
         }
     }
 
-    /// The rows from the copy, or the reason they come from SQLite.
-    fn try_copy(&self, sql: &str, params: &[Value]) -> std::result::Result<Rows, String> {
+    /// The rows from the copy and why, or the reason they come from SQLite.
+    fn try_copy(
+        &self,
+        sql: &str,
+        params: &[Value],
+        automatic: bool,
+    ) -> std::result::Result<(Rows, Cow<'static, str>), Cow<'static, str>> {
+        // the common case of a write must cost nothing here
+        if automatic && crate::sql_kind(sql) != crate::Kind::Read {
+            return Err("not a read".into());
+        }
+        // DuckDB's scan cannot call the check, so the caller could not stop the read
+        if automatic && self.shared.writer.progress.is_some() {
+            return Err(
+                "Options.progress is set, and a read on DuckDB cannot call its check".into(),
+            );
+        }
         if self.path().is_none() {
             return Err("a database in memory has no copy".into());
         }
@@ -113,7 +155,7 @@ impl Database {
         // the first call sets up the copy's log and triggers, which is a schema change of its own:
         // a change seen between the facts and the answer is tried once more
         let mut attempt = 0;
-        let (rows, names) = loop {
+        let (rows, names, reason) = loop {
             attempt += 1;
             let (version, facts) = self
                 .facts()
@@ -127,19 +169,84 @@ impl Database {
                 .sqlite_columns(sql)
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
+            let reason = if automatic {
+                Cow::Owned(self.worth(sql, params, &facts)?)
+            } else {
+                Cow::Borrowed("DuckDB was asked for and its answer is certain to be SQLite's")
+            };
             let (rows, answered_at) = self
                 .analytical_at(sql, params)
                 .map_err(|e| format!("the copy could not answer: {e}"))?;
             // the schema facts, the column names and the copy must come from one schema (the version
             // only grows, so equal at both ends means no change between)
             if answered_at == version {
-                break (rows, names);
+                break (rows, names, reason);
             }
             if attempt == 2 {
                 return Err("the schema changed while the statement was checked".into());
             }
         };
-        same_shape(rows, names)
+        Ok((same_shape(rows, names)?, reason))
+    }
+
+    /// W2 for one statement: `Ok(reason)` when DuckDB pays and the copy is ready, `Err(reason)` when
+    /// SQLite runs it. When DuckDB would pay if the copy were fresh and the copy is missing or due for
+    /// a rebuild, SQLite runs the read and one background build of the copy starts (#616).
+    fn worth(
+        &self,
+        sql: &str,
+        params: &[Value],
+        facts: &Facts,
+    ) -> std::result::Result<String, String> {
+        if self.copy_building() {
+            return Err(
+                "SQLite: copy building (a build of the copy runs in the background)".into(),
+            );
+        }
+        let (pending, high, rebuild) = match self
+            .copy_pending()
+            .map_err(|e| format!("the copy cannot be read: {e}"))?
+        {
+            CopyState::Ready { pending, high } => (pending, high, None),
+            CopyState::Rebuild(version) => (0, 0, Some(version)),
+            CopyState::Busy => {
+                return Err("SQLite: copy building or catching up on another thread".into());
+            }
+        };
+        let key = (sql.to_string(), high >> 10);
+        let cached = crate::lock(&facts.plans).get(&key).cloned();
+        let est = match cached {
+            Some(e) => e,
+            None => {
+                let e = self
+                    .snapshot(|c| worth::estimate(c, sql, params))
+                    .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?;
+                let mut plans = crate::lock(&facts.plans);
+                if plans.len() >= 1024 {
+                    plans.clear();
+                }
+                plans.insert(key, e.clone());
+                e
+            }
+        };
+        let est = est.ok_or("SQLite: the plan names something the estimate cannot size")?;
+        let verdict = worth::decide(&est, pending);
+        if !verdict.duckdb {
+            return Err(verdict.reason);
+        }
+        match rebuild {
+            None => Ok(verdict.reason),
+            Some(version) => Err(match self.start_build(version) {
+                Started::Building => format!(
+                    "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
+                    verdict.reason
+                ),
+                Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".to_string(),
+                Started::Failed(why) => format!(
+                    "SQLite: the last build of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+                ),
+            }),
+        }
     }
 
     /// The names SQLite gives the columns of a read, `None` when the statement is not read only.
@@ -206,6 +313,7 @@ impl Database {
                 unfaithful,
                 numeric,
                 real,
+                plans: Default::default(),
             });
             *slot = Some((version, facts.clone()));
             Ok((version, facts))
@@ -398,7 +506,7 @@ pub(crate) fn meaning_kept(
             }
             Tok::Punct("*") if !unfaithful.is_empty() => {
                 let star = matches!(i.checked_sub(1).map(|j| &toks[j]),
-                    Some(Tok::Word(w)) if w == "select" || w == "distinct")
+                    Some(Tok::Word(w)) if w == "select" || w == "distinct" || w == "all")
                     || matches!(
                         i.checked_sub(1).map(|j| &toks[j]),
                         Some(Tok::Punct("," | "."))
@@ -412,7 +520,89 @@ pub(crate) fn meaning_kept(
             _ => {}
         }
     }
-    compare_ok(&toks, params, &facts.numeric)
+    concat_ok(&toks, params)?;
+    compare_ok(&toks, params, &facts.numeric, &facts.real)
+}
+
+/// SQLite has no Boolean type: `(hits > 2) || ''` is the text `'0'` or `'1'`, where DuckDB's
+/// concatenation turns a Boolean into `'false'` or `'true'`. So an operand of `||` that is a
+/// Boolean (a parenthesized comparison or `IN`, `BETWEEN`, `IS`, `EXISTS`, `AND`, `OR`, `NOT`, or a
+/// Boolean parameter) keeps the statement on SQLite; concatenation of text stays eligible.
+fn concat_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> {
+    let boolean_group = |inner: &[Tok]| {
+        inner.iter().any(|t| {
+            matches!(t, Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">="))
+                || matches!(t, Tok::Word(w) if matches!(
+                    w.as_str(),
+                    "and" | "or" | "not" | "in" | "between" | "is" | "isnull" | "notnull" | "exists"
+                ))
+        })
+    };
+    let boolean_param = |i: usize| {
+        matches!(
+            params.get(toks[..i].iter().filter(|t| **t == Tok::Param).count()),
+            Some(Value::Boolean(_))
+        )
+    };
+    let refuse = || {
+        Err("a Boolean beside `||` is the text 'false' or 'true' in DuckDB and '0' or '1' in SQLite"
+            .to_string())
+    };
+    for (i, t) in toks.iter().enumerate() {
+        if *t != Tok::Punct("||") {
+            continue;
+        }
+        // the operand before: a group that ends at `i - 1`, or a parameter
+        match i.checked_sub(1).map(|j| &toks[j]) {
+            Some(Tok::Punct(")")) => {
+                let mut depth = 0;
+                for j in (0..i).rev() {
+                    match &toks[j] {
+                        Tok::Punct(")") => depth += 1,
+                        Tok::Punct("(") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                let exists =
+                                    j > 0 && matches!(&toks[j - 1], Tok::Word(w) if w == "exists");
+                                if exists || boolean_group(&toks[j + 1..i - 1]) {
+                                    return refuse();
+                                }
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(Tok::Param) if boolean_param(i - 1) => return refuse(),
+            _ => {}
+        }
+        // the operand after: a group that starts at `i + 1`, a parameter, or `NOT`
+        match toks.get(i + 1) {
+            Some(Tok::Punct("(")) => {
+                let mut depth = 0;
+                for j in i + 1..toks.len() {
+                    match &toks[j] {
+                        Tok::Punct("(") => depth += 1,
+                        Tok::Punct(")") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                if boolean_group(&toks[i + 2..j]) {
+                                    return refuse();
+                                }
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(Tok::Param) if boolean_param(i + 1) => return refuse(),
+            Some(Tok::Word(w)) if w == "not" || w == "exists" => return refuse(),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Where SQLite compares a text column with a number, it turns the number into text; DuckDB turns the
@@ -424,6 +614,7 @@ fn compare_ok(
     toks: &[Tok],
     params: &[Value],
     numeric: &HashSet<String>,
+    real: &HashSet<String>,
 ) -> std::result::Result<(), String> {
     let mut k = 0;
     let num_param: Vec<bool> = toks
@@ -475,6 +666,14 @@ fn compare_ok(
     };
     // the operand that starts at `i` (after an operator), by the same test: a number or a name
     let starts_numeric = |i: usize| match toks.get(i) {
+        Some(Tok::Punct("(")) => {
+            matches!(toks.get(i + 1), Some(Tok::Word(s)) if s == "select")
+                && matches!(toks.get(i + 2), Some(Tok::Word(f)) if f == "count" || f == "sum" || f == "avg")
+        }
+        // a qualified name: the column is what follows the dot
+        Some(Tok::Word(_)) if toks.get(i + 1) == Some(&Tok::Punct(".")) => {
+            matches!(toks.get(i + 2), Some(Tok::Word(c)) if numeric.contains(c))
+        }
         Some(Tok::Word(w)) => numeric.contains(w) && toks.get(i + 1) != Some(&Tok::Punct("(")),
         _ => is_num(i),
     };
@@ -495,6 +694,10 @@ fn compare_ok(
     for (i, t) in toks.iter().enumerate() {
         match t {
             Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") if i > 0 => {
+                // a comparison with no right operand is not a statement: SQLite reports the error
+                if i + 1 >= toks.len() {
+                    return Err("a comparison has no right operand".into());
+                }
                 // text against a number: SQLite compares by affinity, DuckDB casts the text (`'5.5'`
                 // becomes 6 beside an integer column)
                 if (is_text(i + 1) && ends_numeric(i - 1))
@@ -503,6 +706,33 @@ fn compare_ok(
                     return Err(
                         "a comparison of text with a number differs between SQLite's affinity and DuckDB's cast".into(),
                     );
+                }
+                // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
+                // integer beyond 2^53, which SQLite compares exactly
+                let column = |j: usize| match toks.get(j) {
+                    Some(Tok::Word(w)) => Some(w.clone()),
+                    Some(Tok::Quoted(q)) => Some(q.to_lowercase()),
+                    _ => None,
+                };
+                if let (Some(a), Some(b)) = (column(i - 1), column(i + 1))
+                    && ((real.contains(&a) && numeric.contains(&b) && !real.contains(&b))
+                        || (real.contains(&b) && numeric.contains(&a) && !real.contains(&a)))
+                {
+                    return Err(
+                        "an INTEGER column against a REAL column is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
+                    );
+                }
+                // the whole operand decides the affinity, not the token beside the operator: a
+                // parenthesized value, or a number against something that may be text
+                if (toks.get(i + 1) == Some(&Tok::Punct("("))
+                    && !starts_numeric(i + 1)
+                    && !matches!(toks.get(i + 2), Some(Tok::Word(s)) if s == "select"))
+                    // (a parameter is typed by its value, which the rules above and below read)
+                    || (toks[i - 1] != Tok::Param
+                        && toks[i + 1] != Tok::Param
+                        && ends_numeric(i - 1) != starts_numeric(i + 1))
+                {
+                    return fail("a comparison");
                 }
                 let left_num = matches!(toks.get(i - 1), Some(Tok::Num(_))) || num_param[i - 1];
                 let right_num = is_num(i + 1);
@@ -738,6 +968,7 @@ mod tests {
             unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
             numeric: numeric.iter().map(|s| s.to_string()).collect(),
             real: ["importance"].iter().map(|s| s.to_string()).collect(),
+            plans: Default::default(),
         }
     }
 

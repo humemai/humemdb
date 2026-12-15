@@ -1,6 +1,6 @@
 # The maintained DuckDB copy (groundwork for routing)
 
-Status: built behind the cargo feature `analytics` (off by default). The call is `Database::query_on` with a routing rule that keeps SQLite's meaning (below); `analytical_internal` stays for the tests and the smoke. This page is for people working on HumemDB. Users write one SQL dialect, SQLite's, plus Cypher, and never choose an engine ([#11](https://github.com/humemai/humemdb/issues/11)). The translation of [#49](https://github.com/humemai/humemdb/issues/49) will widen what is routed. `Database::analytical_internal`, a `#[doc(hidden)]` method that exists with the feature, runs DuckDB's dialect as it is (`5 / 2` is 2.5 there and 2 in SQLite) and is used by the tests and the smoke.
+Status: built behind the cargo feature `analytics` (off by default). The call is `Database::query` (it chooses the engine, #616) with a routing rule that keeps SQLite's meaning (below); `analytical_internal` stays for the tests and the smoke. This page is for people working on HumemDB. Users write one SQL dialect, SQLite's, plus Cypher, and never choose an engine ([#11](https://github.com/humemai/humemdb/issues/11)). The translation of [#49](https://github.com/humemai/humemdb/issues/49) will widen what is routed. `Database::analytical_internal`, a `#[doc(hidden)]` method that exists with the feature, runs DuckDB's dialect as it is (`5 / 2` is 2.5 there and 2 in SQLite) and is used by the tests and the smoke.
 
 ## What it keeps
 
@@ -30,7 +30,7 @@ HumemDB changes or deletes a file at those paths only when it can show it is its
 
 ## Routing a read to the copy
 
-`Database::query_on(sql, params, Engine::DuckDb)` (feature `analytics`) runs a read on the copy when it can show that DuckDB gives SQLite's answer, and otherwise on SQLite. The result is a `Routed`: the rows, the engine that ran them, and `fallback`, the reason when DuckDB was asked for and SQLite ran the statement. `Engine::Sqlite` is `query`. The caller names the engine it would like; nothing chooses for it yet (the automatic mode of [#11](https://github.com/humemai/humemdb/issues/11) is a later, opt-in step).
+`Database::query` (feature `analytics`) runs a read on the copy when it can show that DuckDB gives SQLite's answer and the read is worth it (`worth.rs`: the rows SQLite's plan touches against the predicted catch-up wait, the W2 rule), and otherwise on SQLite; `Database::query_routed` returns a `Routed`: the rows, the engine that ran them, and `reason`. `Database::query_on(sql, params, Engine::DuckDb)` forces an engine and is for tests and benchmarks only; a forced read builds a missing copy and waits for it; an automatic read never waits: it runs on SQLite and, when DuckDB would pay, starts one background build ([routing note](routing-and-dialect.md)).
 
 No SQL is translated in this slice. The statement goes to DuckDB as written, so the rule is a closed list of what means the same in both, and everything else stays on SQLite. A refused statement costs speed and never an answer.
 

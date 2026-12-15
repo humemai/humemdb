@@ -40,7 +40,7 @@ use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
 const LOG: &str = "humemdb_analytics_log";
 const STATE: &str = "humemdb_analytics_state";
-const FORMAT: &str = "2";
+const FORMAT: &str = "3";
 /// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
 const META: &str = "humemdb_analytics.meta";
 const RIDS: &str = "humemdb_analytics_rids";

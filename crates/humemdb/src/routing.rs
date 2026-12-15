@@ -56,6 +56,10 @@ pub(crate) struct Facts {
     unfaithful: HashSet<String>,
     /// Lowercase names of columns that are INTEGER or REAL in every table that has one by that name.
     numeric: HashSet<String>,
+    /// Lowercase names of columns that are REAL in every table that has one by that name: the only
+    /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
+    /// widens).
+    real: HashSet<String>,
 }
 
 impl Database {
@@ -172,6 +176,7 @@ impl Database {
                 .is_some();
             let mut unfaithful = HashSet::new();
             let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
+            let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
             let mut st = c.conn.prepare(
                 "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
                  JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
@@ -183,6 +188,11 @@ impl Database {
                 if !Ty::faithful(&declared) {
                     unfaithful.insert(name.clone());
                 }
+                if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Real {
+                    real.insert(name.clone());
+                } else {
+                    not_real.insert(name.clone());
+                }
                 if Ty::faithful(&declared) && matches!(Ty::of(&declared), Ty::Int | Ty::Real) {
                     numeric.insert(name);
                 } else {
@@ -190,7 +200,13 @@ impl Database {
                 }
             }
             numeric.retain(|n| !other.contains(n));
-            let facts = Arc::new(Facts { collation, unfaithful, numeric });
+            real.retain(|n| !not_real.contains(n));
+            let facts = Arc::new(Facts {
+                collation,
+                unfaithful,
+                numeric,
+                real,
+            });
             *slot = Some((version, facts.clone()));
             Ok((version, facts))
         })
@@ -263,7 +279,10 @@ const SYNTAX: [&str; 22] = [
 const FUNCTIONS: [&str; 5] = ["count", "sum", "avg", "min", "max"];
 
 /// Words whose meaning differs, or that name something the copy does not have.
-const REFUSED: [&str; 24] = [
+const REFUSED: [&str; 27] = [
+    "union",
+    "except",
+    "intersect",
     "collate",
     "like",
     "glob",
@@ -318,7 +337,7 @@ pub(crate) fn meaning_kept(
         );
     }
     let toks = tokens(sql)?;
-    decimals_ok(&toks, &facts.numeric)?;
+    decimals_ok(&toks)?;
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
         _ => return Err("the statement does not begin with SELECT".into()),
@@ -346,6 +365,14 @@ pub(crate) fn meaning_kept(
                             "function `{w}` is not on the list that keep SQLite's meaning"
                         ));
                     }
+                    if w == "sum"
+                        && !matches!(
+                            (toks.get(i + 2), toks.get(i + 3)),
+                            (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if facts.real.contains(c)
+                        )
+                    {
+                        return Err("`sum` of anything but a REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into());
+                    }
                     if (w == "min" || w == "max") && top_level_comma(&toks, i + 1) {
                         return Err(format!(
                             "`{w}` with several arguments is a scalar function in SQLite"
@@ -355,6 +382,11 @@ pub(crate) fn meaning_kept(
                 if w == "limit" && limit_comma(&toks, i) {
                     return Err("`LIMIT a, b` has its offset first in SQLite".into());
                 }
+            }
+            Tok::Quoted(name) if next_is_paren => {
+                return Err(format!(
+                    "`\"{name}\"(` is a quoted function name, which is not checked against the list"
+                ));
             }
             Tok::Quoted(name) if unfaithful.contains(&name.to_lowercase()) => {
                 return Err(format!(
@@ -443,6 +475,15 @@ fn compare_ok(
         Some(Tok::Word(w)) => numeric.contains(w) && toks.get(i + 1) != Some(&Tok::Punct("(")),
         _ => is_num(i),
     };
+    // a text literal or a text parameter
+    let is_text = |i: usize| match toks.get(i) {
+        Some(Tok::Text) => true,
+        Some(Tok::Param) => matches!(
+            params.get(toks[..i].iter().filter(|t| **t == Tok::Param).count()),
+            Some(Value::Text(_) | Value::Date(_) | Value::DateTime(_))
+        ),
+        _ => false,
+    };
     let fail = |what: &str| {
         Err(format!(
             "{what} compares a number with something that may be text, which SQLite and DuckDB do differently"
@@ -451,6 +492,15 @@ fn compare_ok(
     for (i, t) in toks.iter().enumerate() {
         match t {
             Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") if i > 0 => {
+                // text against a number: SQLite compares by affinity, DuckDB casts the text (`'5.5'`
+                // becomes 6 beside an integer column)
+                if (is_text(i + 1) && ends_numeric(i - 1))
+                    || (is_text(i - 1) && starts_numeric(i + 1))
+                {
+                    return Err(
+                        "a comparison of text with a number differs between SQLite's affinity and DuckDB's cast".into(),
+                    );
+                }
                 let left_num = matches!(toks.get(i - 1), Some(Tok::Num(_))) || num_param[i - 1];
                 let right_num = is_num(i + 1);
                 if (right_num && !ends_numeric(i - 1))
@@ -466,6 +516,7 @@ fn compare_ok(
             {
                 let mut depth = 0;
                 let mut numbers = false;
+                let mut texts = false;
                 for (j, u) in toks.iter().enumerate().skip(i + 1) {
                     match u {
                         Tok::Punct("(") => depth += 1,
@@ -476,13 +527,26 @@ fn compare_ok(
                             }
                         }
                         Tok::Num(_) => numbers = true,
+                        Tok::Text => texts = true,
+                        Tok::Param if is_text(j) => texts = true,
                         Tok::Param if num_param[j] => numbers = true,
                         _ => {}
                     }
                 }
+                if texts && i > 0 && ends_numeric(i - 1) {
+                    return fail("an IN list of text");
+                }
                 if numbers && !(i > 0 && ends_numeric(i - 1)) {
                     return fail("an IN list");
                 }
+            }
+            Tok::Word(w)
+                if w == "between"
+                    && (is_text(i + 1) || is_text(i + 3))
+                    && i > 0
+                    && ends_numeric(i - 1) =>
+            {
+                return fail("BETWEEN with text");
             }
             Tok::Word(w)
                 if w == "between"
@@ -497,33 +561,12 @@ fn compare_ok(
     Ok(())
 }
 
-/// A literal with a point or an exponent is a REAL in SQLite and a DECIMAL in DuckDB: `0.1 + 0.2 = 0.3`
-/// is false in SQLite and true in DuckDB. It is kept only as the right side of a comparison with a
-/// numeric column, with no arithmetic after it; anywhere else the statement stays on SQLite.
-fn decimals_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Result<(), String> {
-    for (i, t) in toks.iter().enumerate() {
-        if *t != Tok::Num(true) {
-            continue;
-        }
-        let after_compare = i >= 2
-            && matches!(
-                toks[i - 1],
-                Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=")
-            )
-            && match &toks[i - 2] {
-                Tok::Word(w) => numeric.contains(w),
-                Tok::Quoted(q) => numeric.contains(&q.to_lowercase()),
-                _ => false,
-            };
-        let plain_after = !matches!(
-            toks.get(i + 1),
-            Some(Tok::Punct("+" | "-" | "*" | "(" | "||")) | Some(Tok::Num(_))
-        );
-        if !(after_compare && plain_after) {
-            return Err(
-                "a decimal literal is a REAL in SQLite and an exact DECIMAL in DuckDB".into(),
-            );
-        }
+/// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:
+/// `0.1 + 0.2 = 0.3` is false in SQLite and true in DuckDB, and `hits = 9007199254740993.0` differs
+/// for an integer beyond 2^53. Whatever the position, such a statement stays on SQLite.
+fn decimals_ok(toks: &[Tok]) -> std::result::Result<(), String> {
+    if toks.contains(&Tok::Num(true)) {
+        return Err("a decimal literal is a REAL in SQLite and an exact DECIMAL in DuckDB".into());
     }
     Ok(())
 }
@@ -685,6 +728,7 @@ mod tests {
             collation: false,
             unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
             numeric: numeric.iter().map(|s| s.to_string()).collect(),
+            real: ["importance"].iter().map(|s| s.to_string()).collect(),
         }
     }
 
@@ -696,7 +740,7 @@ mod tests {
     #[test]
     fn closed_list() {
         for ok in [
-            "SELECT count(*), sum(a) FROM t WHERE b > 0.5 GROUP BY c HAVING count(*) > 1 ORDER BY 2 DESC, 1;",
+            "SELECT count(*), max(a) FROM t WHERE b > 5 GROUP BY c HAVING count(*) > 1 ORDER BY 2 DESC, 1;",
             "select max(a) from t where s = 'it''s a ; -- not a comment'",
             "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
             "SELECT a FROM t WHERE a > ? AND b IS NOT NULL",
@@ -722,6 +766,10 @@ mod tests {
             "SELECT true",
             "SELECT 9223372036854775808",
             "SELECT 0.1 + 0.2 = 0.3",
+            "SELECT a FROM t UNION SELECT b FROM u",
+            "SELECT \"max\"(1, 2)",
+            "SELECT a FROM t WHERE a = '5.5'",
+            "SELECT sum(a) FROM t",
             "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",
             "SELECT a FROM t WHERE a = 0.1 * 3",
             "SELECT a FROM t WHERE 0.5 < a",
@@ -744,11 +792,11 @@ mod tests {
         let run = |sql: &str, p: &[Value]| meaning_kept(sql, p, &f).is_ok();
         // numeric columns, aggregates, and numbers on both sides
         assert!(run(
-            "SELECT a FROM t WHERE hits > 2 AND importance <= 0.5 AND -3 < hits AND 1 = 1",
+            "SELECT a FROM t WHERE hits > 2 AND importance <= 5 AND -3 < hits AND 1 = 1",
             &[]
         ));
         assert!(run(
-            "SELECT a FROM t GROUP BY a HAVING count(*) > 1 AND sum(hits) >= 10",
+            "SELECT a FROM t GROUP BY a HAVING count(*) > 1 AND sum(importance) >= 10",
             &[]
         ));
         assert!(run(

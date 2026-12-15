@@ -152,7 +152,7 @@ fn refusals_name_the_fix() {
         (
             "SELECT vector_distance(embedding, ?1, 'manhattan') FROM memory",
             vec![q.clone()],
-            "use 'cosine' or 'l2'",
+            "use 'cosine', 'l2' or 'ip'",
         ),
         (
             "SELECT vector_distance(embedding, 3, 'cosine') FROM memory",
@@ -162,7 +162,7 @@ fn refusals_name_the_fix() {
         (
             "SELECT vector_distance(embedding, ?1, 3) FROM memory",
             vec![q.clone()],
-            "'cosine' or 'l2'",
+            "'cosine', 'l2' or 'ip'",
         ),
         (
             "SELECT vector_distance(embedding, x'0102030405', 'cosine') FROM memory",

@@ -372,6 +372,12 @@ enum Kind {
     Other,
 }
 
+/// `sql` with pgvector's distance operators (`<=>`, `<->`, `<#>`) rewritten to `vector_distance`,
+/// or the refusal that names the fix (#566).
+fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
+    vector_sql::pgvector_operators(sql).map_err(Error::Misuse)
+}
+
 /// The [`Kind`] of a text: its first word (ASCII letters, after white space), ignoring case. It
 /// allocates nothing and looks at the word once.
 fn sql_kind(sql: &str) -> Kind {
@@ -545,12 +551,14 @@ impl Database {
     /// connections. The same holds in [`Database::execute_batch`], [`Database::query`], and a
     /// block.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        let sql = &*pgvector(sql)?;
         self.on_writer(|c| c.execute_with(&self.shared, sql, params))
     }
 
     /// Run SQL statements separated by semicolons, without parameters, on the writer. A
     /// transaction the text begins must end in the same text.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        let sql = &*pgvector(sql)?;
         self.on_writer(|c| c.execute_batch_with(&self.shared, sql))
     }
 
@@ -565,6 +573,7 @@ impl Database {
     /// answers on a file as it does in memory, where every call runs on the writer. From the
     /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        let sql = &*pgvector(sql)?;
         let kind = sql_kind(sql);
         // a statement that may be a vector search is answered from an index by the writer, which
         // reads what the index is
@@ -590,6 +599,7 @@ impl Database {
     /// run. [`Rows`] does not carry them, since reading them took more than the rest of a
     /// lookup (#161).
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        let sql = &*pgvector(sql)?;
         if sql_kind(sql) == Kind::Read
             && !self.writer_has_local()
             && let Some(reader) = self.reader()?
@@ -781,19 +791,29 @@ impl std::fmt::Debug for Transaction<'_> {
 }
 
 impl Transaction<'_> {
+    /// The statement with pgvector's operators rewritten, once the block is known to be open: an ended
+    /// block reports [`Error::Rollback`] before any text of the statement is read.
+    fn pgvector<'s>(&self, sql: &'s str) -> Result<std::borrow::Cow<'s, str>> {
+        self.conn.block_open()?;
+        pgvector(sql)
+    }
+
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.execute_with(self.shared, sql, params))
     }
 
     /// Run SQL statements separated by semicolons, without parameters. A transaction
     /// statement among them is refused, as [`Database::transaction`] says.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.execute_batch_with(self.shared, sql))
     }
 
     /// Run one SQL query; its rows as SQLite stored them, with the transaction's own writes.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        let sql = &*self.pgvector(sql)?;
         self.sql(sql, || {
             self.conn
                 .query_with(self.shared, sql, sql_kind(sql), params)
@@ -810,7 +830,11 @@ impl Transaction<'_> {
         sql: &str,
         batch: &[Vec<Value>],
     ) -> Result<(Option<u64>, Option<i64>)> {
-        if sql_kind(sql) != Kind::Change || batch.is_empty() {
+        if batch.is_empty() {
+            return Ok((None, None));
+        }
+        let sql = &*self.pgvector(sql)?;
+        if sql_kind(sql) != Kind::Change {
             let (mut changes, mut last) = (None, None);
             for params in batch {
                 let rows = self.query(sql, params)?;
@@ -826,6 +850,7 @@ impl Transaction<'_> {
 
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.declared_types(sql))
     }
 

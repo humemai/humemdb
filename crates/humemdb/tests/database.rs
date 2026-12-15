@@ -781,6 +781,42 @@ fn a_statement_after_sqlite_rolled_the_block_back_is_not_committed() {
 }
 
 #[test]
+fn an_ended_block_says_rollback_before_a_pgvector_statement_is_read() {
+    let db = one_row();
+    // `::halfvec` is refused as Misuse in a live block, but in an ended block the block is what
+    // the caller must hear about
+    let bad = "SELECT id <=> id::halfvec FROM t";
+    let out = db.transaction(|tx| {
+        assert!(matches!(tx.query(bad, &[]), Err(Error::Misuse(_))));
+        assert!(
+            tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)", &[])
+                .is_err()
+        );
+        assert!(matches!(tx.execute(bad, &[]), Err(Error::Rollback(_))));
+        assert!(matches!(tx.execute_batch(bad), Err(Error::Rollback(_))));
+        assert!(matches!(tx.query(bad, &[]), Err(Error::Rollback(_))));
+        assert!(matches!(
+            tx.query_many(bad, &[vec![]]),
+            Err(Error::Rollback(_))
+        ));
+        assert!(matches!(tx.declared_types(bad), Err(Error::Rollback(_))));
+        Ok(())
+    });
+    assert!(matches!(out, Err(Error::Rollback(_))), "{out:?}");
+}
+
+#[test]
+fn an_empty_query_many_batch_is_a_no_op_whatever_the_sql() {
+    let db = one_row();
+    db.transaction(|tx| {
+        let none = tx.query_many("UPDATE t SET id = id <=> id::halfvec", &[])?;
+        assert_eq!(none, (None, None));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_block_that_sqlite_rolled_back_does_not_return_ok() {
     let db = one_row();
     let out = db.transaction(|tx| {

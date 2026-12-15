@@ -23,12 +23,15 @@ fn refuse<T>(message: String) -> FnResult<T> {
 enum Metric {
     Cosine,
     L2,
+    /// The negative inner product, pgvector's `<#>`. Exact only: no index ranks by it.
+    Ip,
 }
 
 fn metric_of(name: &str) -> Option<Metric> {
     match name.to_ascii_lowercase().as_str() {
         "cosine" => Some(Metric::Cosine),
         "l2" => Some(Metric::L2),
+        "ip" => Some(Metric::Ip),
         _ => None,
     }
 }
@@ -106,7 +109,8 @@ fn floats(who: &str, v: ValueRef<'_>) -> FnResult<Vec<f32>> {
 
 /// The distance between two vectors of the same length. `cosine` is `1 - cos` as `vec1`'s
 /// `vec1_cos_distance` gives it (1 when either vector is all zeros); `l2` is the Euclidean
-/// distance, the square root of what `vec1_l2_distance` returns.
+/// distance, the square root of what `vec1_l2_distance` returns; `ip` is the negative inner
+/// product, as pgvector's `<#>` returns it.
 fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
     match metric {
         Metric::Cosine => {
@@ -123,6 +127,11 @@ fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
                 1.0 - dot / (aa * bb).sqrt()
             }
         }
+        Metric::Ip => -a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| f64::from(*x) * f64::from(*y))
+            .sum::<f64>(),
         Metric::L2 => a
             .iter()
             .zip(b)
@@ -143,14 +152,14 @@ fn vector_distance(ctx: &Context<'_>) -> FnResult<S> {
                 Some(m) => m,
                 None => {
                     return refuse(format!(
-                        "vector_distance: unknown metric '{name}': use 'cosine' or 'l2'"
+                        "vector_distance: unknown metric '{name}': use 'cosine', 'l2' or 'ip'"
                     ));
                 }
             }
         }
         _ => {
             return refuse(
-                "vector_distance: the metric is the third argument, a text: 'cosine' or 'l2'"
+                "vector_distance: the metric is the third argument, a text: 'cosine', 'l2' or 'ip'"
                     .into(),
             );
         }
@@ -247,8 +256,66 @@ struct Tok {
     depth: i32,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes this thread handed to the tokenizer, so that a test can see a rewrite read its
+    /// text once.
+    static TOKENIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The end of the variable that starts at `b[i]` (`?`, `:`, `@` or `$`), as SQLite reads it;
+/// `None` when it is not one. `cast` is a `:` that follows a `:` (`x::vector`): its name is plain.
+fn param_end(b: &[u8], i: usize, cast: bool) -> Option<usize> {
+    let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    if b[i] == b'?' {
+        let mut e = i + 1;
+        while b.get(e).is_some_and(u8::is_ascii_digit) {
+            e += 1;
+        }
+        return Some(e);
+    }
+    let (mut e, mut n) = (i + 1, 0);
+    while let Some(&c) = b.get(e) {
+        if id(c) {
+            n += 1;
+        } else if c == b'(' && n > 0 && !cast {
+            while b
+                .get(e)
+                .is_some_and(|&c| !c.is_ascii_whitespace() && c != b')')
+            {
+                e += 1;
+            }
+            if b.get(e) != Some(&b')') {
+                return None;
+            }
+            e += 1;
+            break;
+        } else if c == b':' && b.get(e + 1) == Some(&b':') && !cast {
+            // `$1::vector` is pgvector's cast of a parameter, not a Tcl name (SQLite would read
+            // one name); any other `::name` is part of the name, as in SQLite
+            let name = &b[e + 2..];
+            let len = name.iter().position(|&c| !id(c)).unwrap_or(name.len());
+            if name[..len].eq_ignore_ascii_case(b"vector") {
+                break;
+            }
+            e += 1;
+        } else {
+            break;
+        }
+        e += 1;
+    }
+    (n > 0).then_some(e)
+}
+
 /// The tokens of `sql`; `None` for a comment (`--`, `/* */`), which the shape check does not read.
 fn tokens(sql: &str) -> Option<Vec<Tok>> {
+    tokens_in(sql, false)
+}
+
+/// The tokens of `sql`; a comment is `None` unless `skip_comments`, which leaves it out.
+fn tokens_in(sql: &str, skip_comments: bool) -> Option<Vec<Tok>> {
+    #[cfg(test)]
+    TOKENIZED.with(|n| n.set(n.get() + sql.len()));
     let b = sql.as_bytes();
     let (mut i, mut depth) = (0, 0i32);
     let mut out = Vec::new();
@@ -260,9 +327,30 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
                 i += 1;
                 continue;
             }
-            b'-' if b.get(i + 1) == Some(&b'-') => return None,
-            b'/' if b.get(i + 1) == Some(&b'*') => return None,
-            b'\'' | b'"' | b'`' => {
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                if !skip_comments {
+                    return None;
+                }
+                i += sql[i..].find('\n').unwrap_or(sql.len() - i);
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                if !skip_comments {
+                    return None;
+                }
+                i += sql[i + 2..].find("*/").map_or(sql.len() - i, |n| n + 4);
+                continue;
+            }
+            // a BLOB literal, `X'00ff'`, is one token
+            b'\'' | b'"' | b'`' | b'x' | b'X'
+                if c.is_ascii_punctuation() || b.get(i + 1) == Some(&b'\'') =>
+            {
+                let c = if c == b'x' || c == b'X' {
+                    i += 1;
+                    b'\''
+                } else {
+                    c
+                };
                 i += 1;
                 loop {
                     match b.get(i) {
@@ -284,17 +372,25 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
                 i = s + sql[s..].find(']')? + 1;
                 K::Quoted
             }
-            b'?' | b':' | b'$' | b'@'
-                if c == b'?'
-                    || b.get(i + 1)
-                        .is_some_and(|n| n.is_ascii_alphabetic() || *n == b'_') =>
-            {
-                i += 1;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                    i += 1;
+            // SQLite's variables (`sqlite3GetToken`): `?` and digits; `:`, `@` or `$` and name
+            // characters (letters, digits, `_`, `$`, any byte of 0x80 or more), with Tcl's `::`
+            // inside the name and a `(...)` suffix to the next space or `)`. The `:` of a
+            // `::cast` is the exception: it takes only the type name
+            b'?' | b':' | b'$' | b'@' => match param_end(
+                b,
+                i,
+                out.last()
+                    .is_some_and(|p: &Tok| p.kind == K::Punct(b':') && p.e == i),
+            ) {
+                Some(end) => {
+                    i = end;
+                    K::Param
                 }
-                K::Param
-            }
+                None => {
+                    i += 1;
+                    K::Punct(c)
+                }
+            },
             // a byte of 0x80 or more belongs to a multi-byte character, which SQLite takes as part
             // of a name: the token is whole characters, so slicing it cannot split one
             _ if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 => {
@@ -555,7 +651,8 @@ fn recognise(original: &str) -> Option<Shape> {
     if m.kind != K::Str {
         return None;
     }
-    let metric = metric_of(sql[m.s + 1..m.e - 1].trim())?;
+    // the negative inner product is an exact scan: no index ranks by it
+    let metric = metric_of(sql[m.s + 1..m.e - 1].trim()).filter(|m| *m != Metric::Ip)?;
     if c1 + 1 >= c2 {
         return None;
     }
@@ -678,6 +775,401 @@ pub(crate) fn rewrite(
     ))
 }
 
+// ---------------------------------------------------------------- pgvector operators
+
+/// Whether the text may hold a pgvector distance operator. A cheap test, so that every other
+/// statement runs as it did.
+pub(crate) fn has_pgvector_operator(sql: &str) -> bool {
+    ["<=>", "<->", "<#>"].iter().any(|op| sql.contains(op))
+}
+
+/// The pgvector operator whose three tokens start at `i`, as its metric and symbol: `<=>` cosine
+/// distance, `<->` Euclidean (L2) distance, `<#>` negative inner product.
+fn vector_operator(toks: &[Tok], i: usize) -> Option<(&'static str, &'static str)> {
+    let t = toks.get(i..i + 3)?;
+    if t[0].e != t[1].s || t[1].e != t[2].s {
+        return None;
+    }
+    match (t[0].kind, t[1].kind, t[2].kind) {
+        (K::Punct(b'<'), K::Punct(b'='), K::Punct(b'>')) => Some(("cosine", "<=>")),
+        (K::Punct(b'<'), K::Punct(b'-'), K::Punct(b'>')) => Some(("l2", "<->")),
+        (K::Punct(b'<'), K::Punct(b'#'), K::Punct(b'>')) => Some(("ip", "<#>")),
+        _ => None,
+    }
+}
+
+/// Words that start or end a clause, so that they are never an operand.
+const CLAUSE_WORDS: [&str; 34] = [
+    "select",
+    "from",
+    "where",
+    "and",
+    "or",
+    "not",
+    "by",
+    "order",
+    "group",
+    "having",
+    "limit",
+    "offset",
+    "on",
+    "in",
+    "is",
+    "as",
+    "when",
+    "then",
+    "else",
+    "case",
+    "end",
+    "between",
+    "like",
+    "glob",
+    "union",
+    "all",
+    "distinct",
+    "asc",
+    "desc",
+    "using",
+    "join",
+    "values",
+    "set",
+    "returning",
+];
+
+fn is_clause_word(sql: &str, t: &Tok) -> bool {
+    t.kind == K::Word
+        && CLAUSE_WORDS
+            .iter()
+            .any(|w| sql[t.s..t.e].eq_ignore_ascii_case(w))
+}
+
+/// An operand of a distance operator: the expression itself, and the expression with its
+/// `::vector` casts, which SQLite cannot parse and which change nothing here.
+struct Operand {
+    atom: (usize, usize),
+    whole: (usize, usize),
+}
+
+const NEST: &str = "wrap each operand of a distance operator in parentheses, as in `(a) <=> (b)`";
+
+fn chain(symbol: &str) -> String {
+    format!(
+        "`{symbol}` is next to another distance operator, and a distance is a number, not a \
+         vector: compare the distances instead, as in `(a <=> b) < (c <=> d)`"
+    )
+}
+
+fn arithmetic(t: &Tok) -> bool {
+    matches!(
+        t.kind,
+        K::Punct(b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'~' | b'^')
+    )
+}
+
+/// The type name of a cast whose name is token `j`: the tokenizer reads `::vector` as a `:` and
+/// the parameter `:vector`.
+fn cast_name<'a>(sql: &'a str, toks: &[Tok], j: usize) -> Option<&'a str> {
+    let t = toks.get(j)?;
+    let prev = toks.get(j.checked_sub(1)?)?;
+    (t.kind == K::Param
+        && sql.as_bytes()[t.s] == b':'
+        && prev.kind == K::Punct(b':')
+        && prev.e == t.s)
+        .then(|| &sql[t.s + 1..t.e])
+}
+
+fn check_cast(name: &str) -> Result<(), String> {
+    if name.eq_ignore_ascii_case("vector") {
+        Ok(())
+    } else {
+        Err(format!(
+            "`::{name}` is not supported: HumemDB vectors are float32, pgvector's `vector`: drop \
+             the cast, or write `::vector`"
+        ))
+    }
+}
+
+/// The `)` that closes the `(` at `open`.
+fn closing(toks: &[Tok], open: usize) -> Option<usize> {
+    (open + 1..toks.len())
+        .find(|&i| toks[i].kind == K::Punct(b')') && toks[i].depth == toks[open].depth)
+}
+
+/// The `(` that the `)` at `close` closes.
+fn opening(toks: &[Tok], close: usize) -> Option<usize> {
+    (0..close)
+        .rev()
+        .find(|&i| toks[i].kind == K::Punct(b'(') && toks[i].depth == toks[close].depth)
+}
+
+/// For `CAST(expr AS vector)` or `CAST(expr AS vector(N))`, with `cast` the index of the `CAST`
+/// word and `close` that of its `)`: the span of `expr`. pgvector's other spelling of `::vector`.
+fn cast_inner(sql: &str, toks: &[Tok], cast: usize, close: usize) -> Option<(usize, usize)> {
+    if !is_word(sql, toks.get(cast)?, "cast")
+        || toks.get(cast + 1)?.kind != K::Punct(b'(')
+        || closing(toks, cast + 1) != Some(close)
+    {
+        return None;
+    }
+    let mut k = close.checked_sub(1)?;
+    if toks[k].kind == K::Punct(b')') {
+        k = k.checked_sub(3)?;
+        if toks[k + 1].kind != K::Punct(b'(') || toks[k + 2].kind != K::Num {
+            return None;
+        }
+    }
+    (k >= cast + 4 && is_word(sql, &toks[k], "vector") && is_word(sql, &toks[k - 1], "as"))
+        .then(|| (toks[cast + 2].s, toks[k - 2].e))
+}
+
+/// The operand that ends just before the operator at token `op`.
+fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Operand, String> {
+    let missing = || format!("`{symbol}` has no vector on its left: write `column {symbol} query`");
+    let mut j = op.checked_sub(1).ok_or_else(missing)?;
+    let whole_end = toks[j].e;
+    // casts: `x::vector` and `x::vector(3)`
+    loop {
+        if toks[j].kind == K::Punct(b')')
+            && j >= 5
+            && toks[j - 1].kind == K::Num
+            && toks[j - 2].kind == K::Punct(b'(')
+            && let Some(name) = cast_name(sql, toks, j - 3)
+        {
+            check_cast(name)?;
+            j -= 5;
+        } else if j >= 2
+            && let Some(name) = cast_name(sql, toks, j)
+        {
+            check_cast(name)?;
+            j -= 2;
+        } else {
+            break;
+        }
+    }
+    let atom_end = toks[j].e;
+    let t = toks[j];
+    let start = match t.kind {
+        K::Param | K::Num | K::Str => {
+            if t.kind == K::Num
+                && j >= 1
+                && toks[j - 1].kind == K::Punct(b'$')
+                && toks[j - 1].e == t.s
+            {
+                j - 1
+            } else {
+                j
+            }
+        }
+        K::Word | K::Quoted if !is_clause_word(sql, &t) => {
+            let mut s = j;
+            while s >= 2
+                && toks[s - 1].kind == K::Punct(b'.')
+                && matches!(toks[s - 2].kind, K::Word | K::Quoted)
+                && !is_clause_word(sql, &toks[s - 2])
+            {
+                s -= 2;
+            }
+            s
+        }
+        K::Punct(b')') => {
+            let open = opening(toks, j).ok_or_else(missing)?;
+            match open.checked_sub(1).map(|k| toks[k]) {
+                Some(f) if matches!(f.kind, K::Word | K::Quoted) && !is_clause_word(sql, &f) => {
+                    open - 1
+                }
+                _ => open,
+            }
+        }
+        _ => return Err(missing()),
+    };
+    if let Some(prev) = start.checked_sub(1).map(|k| &toks[k]) {
+        if arithmetic(prev) {
+            return Err(format!(
+                "the left operand of `{symbol}` follows an operator: {NEST}"
+            ));
+        }
+        if start >= 3 && vector_operator(toks, start - 3).is_some() {
+            return Err(chain(symbol));
+        }
+    }
+    let atom = if toks[j].kind == K::Punct(b')') {
+        cast_inner(sql, toks, start, j)
+    } else {
+        None
+    };
+    Ok(Operand {
+        atom: atom.unwrap_or((toks[start].s, atom_end)),
+        whole: (toks[start].s, whole_end),
+    })
+}
+
+/// The operand that starts at token `from`, just after an operator.
+fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<Operand, String> {
+    let missing =
+        || format!("`{symbol}` has no vector on its right: write `column {symbol} query`");
+    let t = *toks.get(from).ok_or_else(missing)?;
+    let mut j = from;
+    match t.kind {
+        K::Param | K::Num | K::Str => {}
+        K::Punct(b'$')
+            if toks
+                .get(j + 1)
+                .is_some_and(|n| n.kind == K::Num && n.s == t.e) =>
+        {
+            j += 1;
+        }
+        K::Word | K::Quoted if !is_clause_word(sql, &t) => {
+            while toks.get(j + 1).is_some_and(|d| d.kind == K::Punct(b'.'))
+                && toks
+                    .get(j + 2)
+                    .is_some_and(|n| matches!(n.kind, K::Word | K::Quoted))
+            {
+                j += 2;
+            }
+            if j == from && toks.get(j + 1).is_some_and(|n| n.kind == K::Punct(b'(')) {
+                j = closing(toks, j + 1).ok_or_else(missing)?;
+            }
+        }
+        K::Punct(b'(') => j = closing(toks, j).ok_or_else(missing)?,
+        _ => return Err(missing()),
+    }
+    let atom_end = toks[j].e;
+    let atom = if j > from && toks[j].kind == K::Punct(b')') {
+        cast_inner(sql, toks, from, j)
+    } else {
+        None
+    };
+    while toks.get(j + 1).is_some_and(|c| c.kind == K::Punct(b':'))
+        && let Some(name) = cast_name(sql, toks, j + 2)
+    {
+        check_cast(name)?;
+        j += 2;
+        if toks.get(j + 1).is_some_and(|n| n.kind == K::Punct(b'('))
+            && toks.get(j + 2).is_some_and(|n| n.kind == K::Num)
+            && toks.get(j + 3).is_some_and(|n| n.kind == K::Punct(b')'))
+        {
+            j += 3;
+        }
+    }
+    if let Some(next) = toks.get(j + 1) {
+        if arithmetic(next) {
+            return Err(format!(
+                "the right operand of `{symbol}` is followed by an operator: {NEST}"
+            ));
+        }
+        if vector_operator(toks, j + 1).is_some() {
+            return Err(chain(symbol));
+        }
+    }
+    Ok(Operand {
+        atom: atom.unwrap_or((t.s, atom_end)),
+        whole: (t.s, toks[j].e),
+    })
+}
+
+/// pgvector's distance operators rewritten to `vector_distance(a, b, metric)` (#566): `a <=> b` is
+/// the cosine distance, `a <-> b` the Euclidean distance, `a <#> b` the negative inner product,
+/// as in pgvector. The text is returned as given when it has none. A use that cannot be read
+/// without guessing is refused with the fix. A `::vector` cast is dropped (a `'[1,2]'` text, a
+/// JSON array bound as text, or a float32 blob is a vector as it is); another cast is refused.
+/// The result is the form that is answered from a vector index, so `ORDER BY col <=> ? LIMIT k`
+/// runs as `ORDER BY vector_distance(col, ?, 'cosine') LIMIT k` does.
+pub(crate) fn pgvector_operators(sql: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    use std::borrow::Cow;
+    if !has_pgvector_operator(sql) {
+        return Ok(Cow::Borrowed(sql));
+    }
+    // one tokenizer pass; unbalanced or unterminated text: SQLite gives its own error
+    let Some(toks) = tokens_in(sql, true) else {
+        return Ok(Cow::Borrowed(sql));
+    };
+    let mut found = Vec::new();
+    for i in 0..toks.len() {
+        if let Some((metric, symbol)) = vector_operator(&toks, i) {
+            let left = operand_before(sql, &toks, i, symbol)?;
+            let right = operand_after(sql, &toks, i + 3, symbol)?;
+            found.push(Found {
+                metric,
+                left,
+                right,
+            });
+        }
+    }
+    if found.is_empty() {
+        return Ok(Cow::Borrowed(sql));
+    }
+    // an operator inside an operand starts after the one that holds it, so by start the outer
+    // comes first and the spans nest or stand apart
+    found.sort_by_key(|f| f.left.whole.0);
+    let (mut out, mut at) = (String::with_capacity(sql.len() + 32 * found.len()), 0);
+    emit(sql, &found, &mut at, 0, sql.len(), 0, &mut out)?;
+    Ok(Cow::Owned(out))
+}
+
+/// A distance operator read from the text: its metric and its two operands.
+struct Found {
+    metric: &'static str,
+    left: Operand,
+    right: Operand,
+}
+
+/// Write `sql[from..to]` to `out`, each operator that starts in it (`found[*at..]`, by start) as
+/// its `vector_distance` call, whose operands are written the same way.
+///
+/// Each operator nested in an operand is one call deeper, so the depth is bounded, before the
+/// call: a statement nested past `MAX_NESTING` is refused, not left to overflow the thread's stack.
+fn emit(
+    sql: &str,
+    found: &[Found],
+    at: &mut usize,
+    from: usize,
+    to: usize,
+    depth: usize,
+    out: &mut String,
+) -> Result<(), String> {
+    let mut pos = from;
+    while let Some(f) = found.get(*at).filter(|f| f.left.whole.0 < to) {
+        if depth >= MAX_NESTING {
+            return Err(format!(
+                "distance operators are nested more than {MAX_NESTING} deep: write the inner \
+                 distance as a subquery or a CTE, or call vector_distance(a, b, metric) yourself"
+            ));
+        }
+        *at += 1;
+        out.push_str(&sql[pos..f.left.whole.0]);
+        // the call may not run into the token before it (`SELECT(..) <-> ..`)
+        if out.as_bytes().last().is_some_and(|&c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, b'_' | b'$' | b'\'' | b'"' | b'`' | b']')
+                || c >= 0x80
+        }) {
+            out.push(' ');
+        }
+        out.push_str("vector_distance(");
+        emit(sql, found, at, f.left.atom.0, f.left.atom.1, depth + 1, out)?;
+        out.push_str(", ");
+        emit(
+            sql,
+            found,
+            at,
+            f.right.atom.0,
+            f.right.atom.1,
+            depth + 1,
+            out,
+        )?;
+        out.push_str(", '");
+        out.push_str(f.metric);
+        out.push_str("')");
+        pos = f.right.whole.1;
+    }
+    out.push_str(&sql[pos..to]);
+    Ok(())
+}
+
+/// How deep distance operators may nest in one another (one frame of `emit` each: far below any
+/// thread's stack).
+const MAX_NESTING: usize = 64;
+
 // ---------------------------------------------------------------- CREATE VECTOR INDEX
 
 /// A `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table (column) [WITH (metric = 'cosine',
@@ -778,8 +1270,9 @@ fn parse_create_rest(
         let text = &sql[value.s..value.e];
         match (key.as_str(), value.kind) {
             ("metric", K::Str) => match metric_of(text[1..text.len() - 1].trim()) {
-                Some(m) => out.cosine = m == Metric::Cosine,
-                None => {
+                Some(Metric::Cosine) => out.cosine = true,
+                Some(Metric::L2) => out.cosine = false,
+                Some(Metric::Ip) | None => {
                     return Err(bad(&format!("unknown metric {text}: use 'cosine' or 'l2'")));
                 }
             },
@@ -891,6 +1384,227 @@ mod tests {
         let before = CALLS.with(|c| c.get());
         db.query(sql, &[]).unwrap();
         CALLS.with(|c| c.get()) - before
+    }
+
+    #[test]
+    fn pgvector_operators_are_rewritten_to_the_function() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT id FROM t ORDER BY embedding <=> ? LIMIT 10"),
+            "SELECT id FROM t ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10"
+        );
+        assert_eq!(
+            r("SELECT a<->b, a <#> b FROM t"),
+            "SELECT vector_distance(a, b, 'l2'), vector_distance(a, b, 'ip') FROM t"
+        );
+        assert_eq!(
+            r("SELECT m.e <=> $1::vector(3), (x) <=> f(1, 2)::vector FROM t m"),
+            "SELECT vector_distance(m.e, $1, 'cosine'), vector_distance((x), f(1, 2), 'cosine') FROM t m"
+        );
+        // an operator inside an operand is read too
+        assert_eq!(
+            r("SELECT a <-> (SELECT b <=> c FROM u) FROM t"),
+            "SELECT vector_distance(a, (SELECT vector_distance(b, c, 'cosine') FROM u), 'l2') FROM t"
+        );
+        // not operators: a string, a comment, other text
+        for same in [
+            "SELECT '<=>' FROM t",
+            "SELECT 1 -- a <=> b",
+            "SELECT 1 /* a <-> b */ < 2",
+            "SELECT a <= b, a > c, a < -b FROM t",
+        ] {
+            assert!(matches!(
+                pgvector_operators(same),
+                Ok(std::borrow::Cow::Borrowed(_))
+            ));
+        }
+        // after the rewrite the statement is the shape that the index answers
+        let out = rewrite(
+            &r("SELECT id FROM memory ORDER BY embedding <=> ? LIMIT 10"),
+            index,
+        )
+        .unwrap();
+        assert!(out.contains("humemdb_vec_i"), "{out}");
+    }
+
+    #[test]
+    fn a_blob_literal_is_one_operand_on_either_side() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT X'00000000' <-> a, b <=> x'0000803f' FROM t"),
+            "SELECT vector_distance(X'00000000', a, 'l2'), vector_distance(b, x'0000803f', 'cosine') FROM t"
+        );
+    }
+
+    #[test]
+    fn a_quoted_function_name_stays_with_its_arguments() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r(r#"SELECT "json_array"(1) <-> a, a <=> "json_array"(1, 2) FROM t"#),
+            r#"SELECT vector_distance("json_array"(1), a, 'l2'), vector_distance(a, "json_array"(1, 2), 'cosine') FROM t"#
+        );
+    }
+
+    #[test]
+    fn the_call_does_not_run_into_the_token_before_it() {
+        let r = |sql: &str| pgvector_operators(sql).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT('[1]') <-> '[1]'"),
+            "SELECT vector_distance(('[1]'), '[1]', 'l2')"
+        );
+        assert_eq!(
+            r("SELECT 1 WHERE'a'<->'b'"),
+            "SELECT 1 WHERE vector_distance('a', 'b', 'l2')"
+        );
+    }
+
+    #[test]
+    fn the_text_is_tokenized_once_however_many_operators_it_has() {
+        let one = "INSERT INTO s SELECT id, (a <-> (SELECT b <=> c FROM u)) FROM t;\n";
+        let before = |sql: &str| {
+            TOKENIZED.with(|n| n.set(0));
+            let out = pgvector_operators(sql).unwrap().into_owned();
+            (TOKENIZED.with(|n| n.get()), out)
+        };
+        for n in [1usize, 50, 400] {
+            let sql = one.repeat(n);
+            let (bytes, out) = before(&sql);
+            assert_eq!(bytes, sql.len(), "{n} statements are read in one pass");
+            assert_eq!(out.matches("vector_distance(").count(), 2 * n);
+            assert!(!out.contains("<->") && !out.contains("<=>"), "{out}");
+        }
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_before_it_can_overflow_the_stack() {
+        let mut sql = String::from("a");
+        for i in 0..3000 {
+            sql = format!("({sql} <-> v{i})");
+        }
+        let sql = format!("SELECT {sql} FROM t");
+        // a small stack: the unbounded recursion of one frame per level aborts the process
+        let out = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || pgvector_operators(&sql).map(|c| c.len()))
+            .unwrap()
+            .join()
+            .expect("the rewrite did not crash");
+        let err = out.unwrap_err();
+        assert!(err.contains("64") && err.contains("subquery"), "{err}");
+        // within the limit it still rewrites
+        let mut ok = String::from("a");
+        for i in 0..60 {
+            ok = format!("({ok} <-> v{i})");
+        }
+        assert!(pgvector_operators(&format!("SELECT {ok}")).is_ok());
+    }
+
+    #[test]
+    fn a_cast_as_vector_is_dropped_like_the_double_colon_cast() {
+        let r = |s: &str| pgvector_operators(s).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT x FROM t ORDER BY e <=> CAST(:v AS vector) LIMIT 10"),
+            "SELECT x FROM t ORDER BY vector_distance(e, :v, 'cosine') LIMIT 10"
+        );
+        assert_eq!(
+            r("SELECT cast( e  as VECTOR ( 3 ) ) <-> Cast(?1 AS vector(3))::vector"),
+            "SELECT vector_distance(e, ?1, 'l2')"
+        );
+        // another type, or a cast that is no operand, stays as written
+        assert_eq!(
+            r(
+                "SELECT CAST(a AS text), e <=> CAST(:v AS vector) FROM t WHERE CAST(k AS integer) = 1"
+            ),
+            "SELECT CAST(a AS text), vector_distance(e, :v, 'cosine') FROM t WHERE CAST(k AS integer) = 1"
+        );
+        assert_eq!(
+            r("SELECT CAST(a AS vector), e <=> CAST(CAST(:v AS text) AS vector)"),
+            "SELECT CAST(a AS vector), vector_distance(e, CAST(:v AS text), 'cosine')"
+        );
+        assert!(pgvector_operators("SELECT e <=> CAST(:v AS halfvec)").is_ok());
+    }
+
+    #[test]
+    fn a_malformed_cast_is_an_error_or_left_alone_never_a_panic() {
+        for sql in [
+            "SELECT CAST( AS vector) <-> '[1]'",
+            "SELECT '[1]' <-> CAST( AS vector)",
+            "SELECT CAST( AS vector(3)) <-> '[1]'",
+            "SELECT '[1]' <-> CAST( AS vector(3))",
+            "SELECT CAST(AS vector) <-> x",
+            "SELECT CAST() <-> x",
+            "SELECT x <-> CAST()",
+            "SELECT CAST(x) <-> y",
+            "SELECT x <-> CAST(AS)",
+        ] {
+            // Ok (left for SQLite to reject) or Err are both fine; a panic fails the test
+            if let Ok(out) = pgvector_operators(sql) {
+                assert!(out.contains("CAST"), "{sql} -> {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn sqlite_parameter_names_stay_whole() {
+        let r = |s: &str| pgvector_operators(s).unwrap().into_owned();
+        assert_eq!(
+            r("SELECT :é <-> :f, a <-> @é, $é <=> $a::b(1,2), $p() <#> :q"),
+            "SELECT vector_distance(:é, :f, 'l2'), vector_distance(a, @é, 'l2'), \
+             vector_distance($é, $a::b(1,2), 'cosine'), vector_distance($p(), :q, 'ip')"
+        );
+        // the casts still work, on columns and parameters
+        assert_eq!(
+            r("SELECT x::vector <=> $1::vector(3), y <-> :q::vector"),
+            "SELECT vector_distance(x, $1, 'cosine'), vector_distance(y, :q, 'l2')"
+        );
+    }
+
+    #[test]
+    fn pgvector_refusals_name_the_fix() {
+        for (sql, fix) in [
+            ("SELECT a <=> b::halfvec FROM t", "write `::vector`"),
+            ("SELECT a <=> b <-> c FROM t", "compare the distances"),
+            ("SELECT a <=> b * 2 FROM t", "in parentheses"),
+            ("SELECT a + b <=> c FROM t", "in parentheses"),
+            ("SELECT <=> b FROM t", "no vector on its left"),
+            ("SELECT a <=> FROM t", "no vector on its right"),
+        ] {
+            let e = pgvector_operators(sql).unwrap_err();
+            assert!(e.contains(fix), "{sql}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_ordered_limit_of_an_operator_uses_the_index_and_the_inner_product_does_not() {
+        use crate::Value;
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        for id in 1..=200i64 {
+            db.execute(
+                "INSERT INTO note VALUES (?1, vec1_from_json(?2))",
+                &[
+                    Value::from(id),
+                    Value::from(format!("[1, {}]", id as f64 / 10.0)),
+                ],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            searches(&db, "SELECT id FROM note ORDER BY v <=> '[1, 0]' LIMIT 1"),
+            1,
+            "the index is searched, as for vector_distance"
+        );
+        assert_eq!(
+            searches(&db, "SELECT id FROM note ORDER BY v <#> '[1, 0]' LIMIT 1"),
+            0,
+            "no index ranks by the inner product"
+        );
     }
 
     #[test]

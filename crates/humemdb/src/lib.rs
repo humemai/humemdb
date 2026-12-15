@@ -2180,12 +2180,14 @@ impl Connection {
         // as in PostgreSQL, IF NOT EXISTS with a name that is taken is a no-op whatever the table
         // and column of the statement: nothing is written, not even a key table (a request of
         // other keys would otherwise register an empty one under the live index)
+        // triggers have a namespace of their own, so only tables, views and indexes take a name
         if c.if_not_exists {
             let taken = mapping.search_index(&c.name).is_some()
                 || self
                     .conn
                     .query_row(
-                        "SELECT 1 FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE",
+                        "SELECT 1 FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE \
+                         AND type IN ('table', 'view', 'index')",
                         [&c.name],
                         |_| Ok(()),
                     )

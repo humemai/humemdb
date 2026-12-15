@@ -324,3 +324,37 @@ fn if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table() {
     drop(db);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn a_trigger_of_the_same_name_does_not_make_if_not_exists_a_no_op() {
+    for stmt in [
+        "CREATE INDEX IF NOT EXISTS ix ON memory USING hnsw (embedding vector_cosine_ops)",
+        "CREATE VECTOR INDEX IF NOT EXISTS ix ON memory(embedding) WITH (metric = 'cosine')",
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB); \
+             CREATE TABLE audit(n INTEGER); \
+             CREATE TRIGGER ix AFTER INSERT ON memory BEGIN INSERT INTO audit VALUES (1); END;",
+        )
+        .unwrap();
+        for i in 1..=5i64 {
+            let f = i as f32;
+            db.execute(
+                "INSERT INTO memory VALUES (?1, ?2)",
+                &[Value::from(i), blob(&[f, 6.0 - f, 1.0])],
+            )
+            .unwrap();
+        }
+        db.execute(stmt, &[]).unwrap();
+        // with no index the catalog table itself is missing: both mean nothing was created
+        let found = db
+            .query(
+                "SELECT count(*) FROM humemdb_objects WHERE name = 'ix'",
+                &[],
+            )
+            .map(|r| r.to_values()[0][0].clone())
+            .unwrap_or(Value::from(0i64));
+        assert_ne!(found, Value::from(0i64), "{stmt}: no index was created");
+    }
+}

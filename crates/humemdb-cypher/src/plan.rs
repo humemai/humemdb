@@ -3504,16 +3504,29 @@ fn is_number(v: SExpr) -> SExpr {
 /// that has an index can be searched by it (#432). Only when the comparison cannot raise
 /// (`cannot_fail`): `AND` does not promise an order, and a checked division or a function that
 /// raises must stay behind its test. Only through `AND` and `OR`: under `NOT`, a null and a
-/// false differ. Any other node, a user's `CASE` too, is left as it is.
-pub(crate) fn for_where(e: &SExpr) -> SExpr {
+/// false differ. Any other node, a user's `CASE` too, is left as it is. Over a `UNION ALL`
+/// subquery (`over_union`) the test is written first, since SQLite runs the terms in reverse
+/// order in the arms (#432).
+pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
     match e {
-        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => {
-            SExpr::Binary(*op, Box::new(for_where(a)), Box::new(for_where(b)))
-        }
+        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => SExpr::Binary(
+            *op,
+            Box::new(for_where(a, over_union)),
+            Box::new(for_where(b, over_union)),
+        ),
         SExpr::NumberGuard(guard, then) => {
-            let then = for_where(then);
+            let then = for_where(then, over_union);
             if cannot_fail(&then) && cannot_fail(guard) {
-                SExpr::Binary(SqlOp::And, Box::new(then), guard.clone())
+                // SQLite copies a WHERE term over a `UNION ALL` subquery into each arm in
+                // reverse order and keeps the original in the outer query, so the test written
+                // last runs first on every row of an arm: the guard goes first here, and the
+                // comparison runs first in the arms (#432)
+                let (first, second) = if over_union {
+                    (guard.clone(), Box::new(then))
+                } else {
+                    (Box::new(then), guard.clone())
+                };
+                SExpr::Binary(SqlOp::And, first, second)
             } else {
                 SExpr::NumberGuard(guard.clone(), Box::new(then))
             }

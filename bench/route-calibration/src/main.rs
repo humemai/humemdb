@@ -1,15 +1,17 @@
 //! Calibration study of `Database::query`'s automatic choice of engine (humemdb#616).
 //!
 //! One process measures one fixture file (`make_fixture.py` of `bench/duckdb-rebuild`) and writes one
-//! JSON object per line: the cost terms of the W2 rule each with its own constant (`kind: "const"`
-//! and the raw points a fit needs), and one `cell` per statement and number of pending changes with
+//! JSON object per line: the cost terms of the W2 rule each with its own constant (`kind: "const"`),
+//! the raw points the catch-up line is fitted from (`kind: "catchup"`: `summarize.py` derives
+//! `catchup_fixed` and `catchup_per_change`, the binary writes no constant for them), and one `cell` per statement and number of pending changes with
 //! SQLite's time, the copy's time (catch-up included), the time of `query_routed`, and the engine the
 //! rule picked. `summarize.py` turns the lines into the tables (how often the rule picks the faster
 //! engine, regret against always-SQLite, always-DuckDB and the oracle).
 //!
 //! Usage: route-calibration <fixture.db> <tpch|memories> <label> <out.jsonl> <reps> <pending,pending,...> <duckdb-threads>
 //!
-//! The fixture is changed (a `route_scratch` table, writes), so run it on a copy. DuckDB's thread
+//! The fixture is changed (a `route_scratch` table, writes): pass a disposable copy, never the only
+//! file (`run.sh` and `smoke.sh` copy it first). DuckDB's thread
 //! count is set with its own `SET threads` on the copy's connection (no core pinning); the value read
 //! back with `current_setting('threads')` is written into every line.
 
@@ -372,11 +374,16 @@ fn main() -> R<()> {
     } else {
         (
             by_name("memory-by-id"),
-            by_name("mem-important"),
+            // a full-table aggregate: a range on the key would touch only part of the rows, and the
+            // constant divides by all of them
+            by_name("mem-agent-kind"),
             by_name("mem-count"),
             None,
         )
     };
+    // the write measurement above left changes pending: take them in, untimed and engine-checked, so
+    // that no constant below contains a catch-up (the catch-up has its own measurement)
+    duck_only(&db, tiny.unwrap_or(point))?;
     out.constant(
         "sqlite_fixed",
         med(&|| sq(&db, point))?,
@@ -387,7 +394,7 @@ fn main() -> R<()> {
         "sqlite_per_row",
         med(&|| sq(&db, scan))? / rows,
         "ns per row",
-        "a filtered aggregate over the big table",
+        "an aggregate that scans the whole big table",
     )?;
     out.constant(
         "sqlite_per_covered_row",
@@ -464,23 +471,40 @@ fn main() -> R<()> {
     // cells: the rule against both engines, with k changes pending at the start of each arm
     for s in &stmts {
         for &k in &levels {
-            du(&db, probe)?; // fresh copy: nothing pending before the arms
-            write(&db, k)?;
-            let (t_sqlite, _) = sq(&db, s)?; // SQLite does not catch up: k stay pending
-            let t_sqlite = if reps > 1 {
-                t_sqlite.min(sq(&db, s)?.0)
-            } else {
-                t_sqlite
-            };
-            let (t_duck, _) = du(&db, s)?; // catches up first
             let eligible = db.query_on(&s.sql, &s.params, Engine::DuckDb)?.engine == Engine::DuckDb;
-            write(&db, k)?;
-            let t = Instant::now();
-            let r = db.query_routed(&s.sql, &s.params)?;
-            let t_rule = t.elapsed().as_nanos() as f64;
+            // one policy for the three arms: `reps` samples, the smallest of them, and before every
+            // sample a fresh copy with exactly k changes pending (an earlier sample cannot have taken them)
+            let arm = |f: &dyn Fn() -> R<(f64, Engine)>| -> R<(f64, Engine)> {
+                let (mut best, mut engine) = (f64::INFINITY, None);
+                for _ in 0..reps.max(1) {
+                    // preparation must really sync the copy: a fallback would leave k pending and
+                    // write(k) would then make 2k
+                    duck_only(&db, probe)?;
+                    write(&db, k)?;
+                    let (t, e) = f()?;
+                    if t < best {
+                        (best, engine) = (t, Some(e));
+                    }
+                }
+                Ok((best, engine.expect("at least one sample")))
+            };
+            // SQLite does not catch up, DuckDB catches up first, the rule does what it decides
+            let (t_sqlite, _) = arm(&|| {
+                let (t, _) = sq(&db, s)?;
+                Ok((t, Engine::Sqlite))
+            })?;
+            let (t_duck, _) = arm(&|| {
+                let (t, _) = du(&db, s)?;
+                Ok((t, Engine::DuckDb))
+            })?;
+            let (t_rule, rule_engine) = arm(&|| {
+                let t = Instant::now();
+                let r = db.query_routed(&s.sql, &s.params)?;
+                Ok((t.elapsed().as_nanos() as f64, r.engine))
+            })?;
             out.line("cell", &format!(
                 "\"class\":\"{}\",\"statement\":\"{}\",\"pending\":{k},\"sqlite_ns\":{t_sqlite:.0},\"duckdb_ns\":{t_duck:.0},\"rule_ns\":{t_rule:.0},\"rule_engine\":\"{:?}\",\"duckdb_eligible\":{eligible}",
-                s.class, s.name, r.engine
+                s.class, s.name, rule_engine
             ))?;
         }
     }

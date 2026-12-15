@@ -182,6 +182,22 @@ fn resolve(name: &str, tables: &HashSet<String>, words: &[String]) -> Option<Str
     })
 }
 
+/// A name of SQLite's hidden key that no column of `table` takes (`rowid`, `_rowid_` and `oid` all
+/// name the column when there is one), or `None` when every one is taken.
+fn rowid_alias(c: &Connection, table: &str) -> Result<Option<&'static str>> {
+    let mut st = c
+        .conn
+        .prepare("SELECT lower(name) FROM pragma_table_xinfo(?1, 'main')")?;
+    let mut names = HashSet::new();
+    let mut rows = st.query([table])?;
+    while let Some(r) = rows.next()? {
+        names.insert(r.get::<_, String>(0)?);
+    }
+    Ok(["rowid", "_rowid_", "oid"]
+        .into_iter()
+        .find(|a| !names.contains(*a)))
+}
+
 /// The plan of `sql` read as a cost estimate, or why it cannot be (the statement then stays on
 /// SQLite).
 pub(crate) fn estimate(c: &Connection, sql: &str, params: &[Value]) -> Result<Option<Estimate>> {
@@ -250,17 +266,21 @@ pub(crate) fn estimate(c: &Connection, sql: &str, params: &[Value]) -> Result<Op
             };
             let n = match table_rows.get(&table) {
                 Some(n) => *n,
-                None => match c.conn.query_row(
-                    &format!(
-                        "SELECT coalesce(max(rowid), 0) FROM main.\"{}\"",
-                        table.replace('"', "\"\"")
-                    ),
-                    [],
-                    |r| r.get::<_, i64>(0),
-                ) {
-                    Ok(n) => n as f64,
-                    // a WITHOUT ROWID table has no cheap count
-                    Err(_) => return Ok(None),
+                None => match rowid_alias(c, &table)? {
+                    // every alias shadowed by a column: no cheap count
+                    None => return Ok(None),
+                    Some(alias) => match c.conn.query_row(
+                        &format!(
+                            "SELECT coalesce(max({alias}), 0) FROM main.\"{}\"",
+                            table.replace('"', "\"\"")
+                        ),
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    ) {
+                        Ok(n) => n as f64,
+                        // a WITHOUT ROWID table has no cheap count
+                        Err(_) => return Ok(None),
+                    },
                 },
             };
             let per_loop = if !s.search {

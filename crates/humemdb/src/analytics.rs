@@ -46,6 +46,7 @@ const META: &str = "humemdb_analytics.meta";
 const RIDS: &str = "humemdb_analytics_rids";
 /// Rows read from SQLite and appended to DuckDB at a time.
 const PAGE: i64 = 50_000;
+
 /// Rowids in one `INSERT` into the temporary table of rowids to delete.
 const CHUNK: usize = 2_000;
 const FIRST_WORDS: [&str; 12] = [
@@ -69,8 +70,12 @@ pub(crate) enum CopyState {
         pending: i64,
         high: i64,
     },
-    /// Missing or due for a rebuild, at this schema version.
-    Rebuild(i64),
+    /// Missing or due for a rebuild, at this schema version, with the size of the file in pages
+    /// (the signal that a grown table is estimated again).
+    Rebuild {
+        version: i64,
+        pages: i64,
+    },
     /// Another thread holds it: a build or a catch-up.
     Busy,
 }
@@ -83,7 +88,28 @@ pub(crate) struct State(
     Mutex<Build>,
     /// How many background builds were started (the tests read it).
     std::sync::atomic::AtomicUsize,
+    /// Page starts and abandonments of this database's background builds.
+    std::sync::Arc<BuildProbe>,
 );
+
+/// What the builds of one database did, for the tests: `checks` counts the page starts of the
+/// background build (each asks whether to go on, so more than one means a page was copied), and
+/// `abandoned` the builds that stopped because the last handle was dropped.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BuildProbe {
+    checks: std::sync::atomic::AtomicUsize,
+    abandoned: std::sync::atomic::AtomicUsize,
+}
+
+impl BuildProbe {
+    pub fn page_starts(&self) -> usize {
+        self.checks.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn abandoned(&self) -> usize {
+        self.abandoned.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 /// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
 /// failure none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
@@ -294,7 +320,20 @@ enum Step {
     /// The change log, or the triggers for the current schema, are not there: set them up on the
     /// writer, then look again.
     Setup,
+    /// A gated call (the automatic choice) found that the copy needs setup or a rebuild, or that
+    /// the catch-up costs more than the read saves: nothing was done, and this is why.
+    Refused(String),
 }
+
+/// What a gated call to the copy did (see [`Database::analytical_gated`]).
+pub(crate) enum Gated {
+    Rows(Rows, i64),
+    Refused(String),
+}
+
+/// The check of the automatic choice, run in the SQLite snapshot that the catch-up uses, with the
+/// number of changes that snapshot has pending: `Some(reason)` to refuse.
+pub(crate) type Gate<'a> = &'a dyn Fn(i64) -> Option<String>;
 
 impl Database {
     pub(crate) fn analytical(&self, sql: &str, params: &[Value]) -> Result<Rows> {
@@ -303,6 +342,23 @@ impl Database {
 
     /// The rows, and the `schema_version` of the SQLite snapshot the copy answered from.
     pub(crate) fn analytical_at(&self, sql: &str, params: &[Value]) -> Result<(Rows, i64)> {
+        match self.analytical_gated(sql, params, None)? {
+            Gated::Rows(rows, version) => Ok((rows, version)),
+            Gated::Refused(why) => unreachable!("a call with no gate refused: {why}"),
+        }
+    }
+
+    /// [`Database::analytical_at`], with the check of the automatic choice. With a `gate`, the read
+    /// never waits for work the gate has not priced: it takes the copy's lock without waiting, and
+    /// decides on the snapshot that the catch-up would use. When the copy needs setup or a rebuild, or
+    /// the gate refuses the number of changes pending in that snapshot, nothing is done and the call
+    /// says why. Without a gate (forced reads) it builds, rebuilds and catches up as needed.
+    pub(crate) fn analytical_gated(
+        &self,
+        sql: &str,
+        params: &[Value],
+        gate: Option<Gate<'_>>,
+    ) -> Result<Gated> {
         let word: String = sql
             .trim_start()
             .chars()
@@ -339,14 +395,31 @@ impl Database {
             ));
         }
         let path = sidecar_path(file);
-        let mut slot = lock(&self.shared.analytics.0);
+        let mut slot = if gate.is_some() {
+            match self.shared.analytics.0.try_lock() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Ok(Gated::Refused(
+                        "SQLite: copy building or catching up on another thread".into(),
+                    ));
+                }
+                Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            }
+        } else {
+            lock(&self.shared.analytics.0)
+        };
         // a forced call is the explicit call that lets a failed background build be tried again
-        if matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
+        if gate.is_none() && matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
             *lock(&self.shared.analytics.2) = Build::Idle;
         }
-        self.sync(&path, &mut slot, &|| false)?;
+        if let Some(why) = self.sync(&path, &mut slot, &|| false, gate)? {
+            return Ok(Gated::Refused(why));
+        }
         let side = slot.as_ref().expect("sync leaves a copy");
-        Ok((run_duck(&side.duck, sql, params)?, side.schema_version))
+        Ok(Gated::Rows(
+            run_duck(&side.duck, sql, params)?,
+            side.schema_version,
+        ))
     }
 
     /// Whether a background build of the copy runs now.
@@ -361,6 +434,12 @@ impl Database {
             .analytics
             .3
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The counts of this database's background builds (for the tests); it outlives the database.
+    #[doc(hidden)]
+    pub fn copy_build_probe(&self) -> std::sync::Arc<BuildProbe> {
+        self.shared.analytics.4.clone()
     }
 
     /// Start building the copy on a thread of its own, unless one runs or the last one failed at this
@@ -408,9 +487,23 @@ impl Database {
         let path = sidecar_path(file);
         let mut slot = lock(&self.shared.analytics.0);
         // the thread's own handle is one; any other means the database is still in use
-        self.sync(&path, &mut slot, &|| {
-            std::sync::Arc::strong_count(&self.shared) == 1
-        })
+        self.sync(
+            &path,
+            &mut slot,
+            &|| {
+                use std::sync::atomic::Ordering::Relaxed;
+                let probe = &self.shared.analytics.4;
+                probe.checks.fetch_add(1, Relaxed);
+                // the thread's own handle is one; any other means the database is still in use
+                let gone = std::sync::Arc::strong_count(&self.shared) == 1;
+                if gone {
+                    probe.abandoned.fetch_add(1, Relaxed);
+                }
+                gone
+            },
+            None,
+        )
+        .map(|_| ())
     }
 
     /// The state of the copy for the router: the changes pending beyond its watermark and the log's
@@ -446,7 +539,11 @@ impl Database {
             let schema_version: i64 = c
                 .conn
                 .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-            let rebuild = CopyState::Rebuild(schema_version);
+            let pages: i64 = c.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+            let rebuild = CopyState::Rebuild {
+                version: schema_version,
+                pages,
+            };
             if present != 2 {
                 return Ok(rebuild);
             }
@@ -495,16 +592,18 @@ impl Database {
         path: &Path,
         slot: &mut Option<Sidecar>,
         abandon: &dyn Fn() -> bool,
-    ) -> Result<()> {
+        gate: Option<Gate<'_>>,
+    ) -> Result<Option<String>> {
         for _ in 0..4 {
-            match self.snapshot(|c| step(c, path, slot, abandon))? {
+            match self.snapshot(|c| step(c, path, slot, abandon, gate))? {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
                         let _ = self.trim_log(watermark);
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
+                Step::Refused(why) => return Ok(Some(why)),
                 Step::Setup => self.setup()?,
             }
         }
@@ -699,7 +798,10 @@ fn step(
     path: &Path,
     slot: &mut Option<Sidecar>,
     abandon: &dyn Fn() -> bool,
+    gate: Option<Gate<'_>>,
 ) -> Result<Step> {
+    const NEEDS_WORK: &str =
+        "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
     let has = |name: &str| -> Result<bool> {
         Ok(c.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = ?1)",
@@ -711,7 +813,7 @@ fn step(
         .conn
         .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
     if !has(STATE)? || !has(LOG)? {
-        return Ok(Step::Setup);
+        return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
     }
     let state = |k: &str| -> Result<Option<String>> {
         match c.conn.query_row(
@@ -725,7 +827,7 @@ fn step(
         }
     };
     if state("triggers")?.as_deref() != Some(&schema_version.to_string()) {
-        return Ok(Step::Setup);
+        return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
     }
     let epoch =
         state("epoch")?.ok_or_else(|| analytics_error("the state of the copy has no epoch"))?;
@@ -754,6 +856,16 @@ fn step(
             // the log still holds every entry after the watermark
             && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1))
     });
+    if let Some(gate) = gate {
+        // the break-even rule on this snapshot: its count of pending changes, not the one the
+        // routing read earlier
+        let Some(side) = slot.as_ref().filter(|_| usable) else {
+            return Ok(Step::Refused(NEEDS_WORK.into()));
+        };
+        if let Some(why) = gate(high - side.watermark) {
+            return Ok(Step::Refused(why));
+        }
+    }
     let tables = tables(c)?;
     if usable {
         let side = slot.as_mut().expect("usable");
@@ -765,6 +877,14 @@ fn step(
                 trim: (applied || low.is_some_and(|l| l <= high)).then_some(high),
             });
         }
+    }
+    if gate.is_some() {
+        // the catch-up left the copy and SQLite disagreeing: a rebuild is due, and a read never waits
+        // for one. Mark the copy so that `copy_pending` reports `Rebuild` and the router starts a build.
+        if let Some(side) = slot.as_mut() {
+            side.schema_version = -1;
+        }
+        return Ok(Step::Refused(NEEDS_WORK.into()));
     }
     rebuild(
         c,
@@ -1239,7 +1359,83 @@ fn civil(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::civil;
+    use super::{CopyState, Gated, civil};
+    use crate::Database;
+
+    fn ready_pending(db: &Database) -> i64 {
+        match db.copy_pending().unwrap() {
+            CopyState::Ready { pending, .. } => pending,
+            CopyState::Rebuild { .. } => panic!("the copy is due for a rebuild"),
+            CopyState::Busy => panic!("the copy is busy"),
+        }
+    }
+
+    #[test]
+    fn a_refused_catch_up_that_leaves_the_counts_apart_marks_the_copy_for_a_rebuild() {
+        let dir = std::env::temp_dir().join(format!("humemdb-gate-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("g.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, u INTEGER UNIQUE, x INTEGER);
+             INSERT INTO t VALUES (1, 10, 1), (2, 20, 2)",
+        )
+        .unwrap();
+        let sql = "SELECT count(*) FROM t";
+        db.analytical(sql, &[]).unwrap();
+        // a change that the log lost: the catch-up has nothing to apply, and the counts differ
+        db.execute("INSERT INTO t VALUES (3, 30, 3)", &[]).unwrap();
+        db.execute(&format!("DELETE FROM main.{}", super::LOG), &[])
+            .unwrap();
+        match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
+            Gated::Refused(_) => {}
+            Gated::Rows(..) => panic!("the counts differ, so a gated call must refuse"),
+        }
+        assert!(matches!(
+            db.copy_pending().unwrap(),
+            CopyState::Rebuild { .. }
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_gate_decides_on_the_snapshot_the_catch_up_uses() {
+        let dir = std::env::temp_dir().join(format!("humemdb-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("g.db")).unwrap();
+        db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER)")
+            .unwrap();
+        let sql = "SELECT count(*) FROM t";
+        // no copy: a gated call neither builds nor sets up anything
+        let refused = |g: &dyn Fn(i64) -> Option<String>| match db
+            .analytical_gated(sql, &[], Some(g))
+            .unwrap()
+        {
+            Gated::Refused(why) => why,
+            Gated::Rows(..) => panic!("the gate did not refuse"),
+        };
+        assert!(refused(&|_| None).contains("never waits"));
+        assert!(!dir.join("g.db-duckdb").exists());
+        db.analytical(sql, &[]).unwrap();
+        // changes commit after the router priced the read: the gate sees them
+        db.execute("INSERT INTO t (x) VALUES (1), (2), (3)", &[])
+            .unwrap();
+        let seen = std::cell::Cell::new(-1);
+        let why = refused(&|p| {
+            seen.set(p);
+            Some("too many".into())
+        });
+        assert_eq!((why.as_str(), seen.get()), ("too many", 3));
+        assert_eq!(ready_pending(&db), 3, "a refused call must not catch up");
+        // a gate that accepts lets the catch-up run
+        match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
+            Gated::Rows(rows, _) => assert_eq!(rows.len(), 1),
+            Gated::Refused(why) => panic!("{why}"),
+        }
+        assert_eq!(ready_pending(&db), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn days_are_dates() {

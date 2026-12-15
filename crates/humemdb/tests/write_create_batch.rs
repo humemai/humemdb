@@ -281,3 +281,68 @@ fn a_table_without_a_trigger_beside_one_with_a_trigger_keeps_the_batched_insert(
         .unwrap();
     assert_eq!(out.to_values().len(), 3);
 }
+
+/// How many changes a `CREATE` of `rows` keyed rows made on the table `t` (`total_changes()`
+/// before and after, on the writer): a batched insert keeps the keys of a run with one update,
+/// and the row-by-row insert with one update for each row.
+fn changes_of_create(db: &Database, rows: i64) -> i64 {
+    let given = Value::List(
+        (0..rows)
+            .map(|i| {
+                Value::Map(
+                    [
+                        ("id".to_owned(), Value::from(i)),
+                        (
+                            "embedding".to_owned(),
+                            Value::List(vec![1.0.into(), 0.0.into(), 0.0.into()]),
+                        ),
+                    ]
+                    .into(),
+                )
+            })
+            .collect(),
+    );
+    db.transaction(|tx| {
+        let total = |tx: &humemdb::Transaction<'_>| -> Value {
+            tx.query("SELECT total_changes()", &[]).unwrap().to_values()[0][0].clone()
+        };
+        let Value::Integer(before) = total(tx) else {
+            panic!("total_changes is an integer")
+        };
+        tx.cypher(
+            "UNWIND $a AS x CREATE (:t {id: x.id, embedding: x.embedding})",
+            &[("a", given)],
+        )?;
+        let Value::Integer(after) = total(tx) else {
+            panic!("total_changes is an integer")
+        };
+        Ok(after - before)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_vector_indexed_table_without_a_trigger_of_the_caller_keeps_the_batched_insert() {
+    let make = |user_trigger: bool| {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX te IF NOT EXISTS FOR (n:t) ON n.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        if user_trigger {
+            db.execute_batch("CREATE TRIGGER mine AFTER INSERT ON t BEGIN SELECT 1; END")
+                .unwrap();
+        }
+        db
+    };
+    let rows = 20;
+    // the same table, with a trigger of the caller's, goes row by row: one keep update for each
+    // row, so at least 19 more changes than the one update of the batch
+    let batched = changes_of_create(&make(false), rows);
+    let row_by_row = changes_of_create(&make(true), rows);
+    assert!(row_by_row - batched >= rows - 1, "{batched} {row_by_row}");
+}

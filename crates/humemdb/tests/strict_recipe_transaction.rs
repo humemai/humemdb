@@ -12,6 +12,9 @@ const RANGE: &str = "CREATE INDEX note_category_idx IF NOT EXISTS FOR (n:note) O
 /// The recipe's snapshot of the user's own indexes and triggers: nothing HumemDB registered.
 const OWN: &str = "SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') \
     AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND name NOT IN (SELECT object FROM humemdb_objects)";
+const FULLTEXT: &str = "CREATE FULLTEXT INDEX note_ft IF NOT EXISTS FOR (n:note) ON EACH [n.body]";
+const WORDS: &str = "CALL db.index.fulltext.queryNodes('note_ft', 'banana') YIELD node, score \
+    RETURN node.id AS id";
 const SEARCH: &str = "CALL db.index.vector.queryNodes('note_embedding', 3, [1.0, 0.0, 0.0]) \
     YIELD node, score RETURN node.id AS id ORDER BY score DESC, id";
 
@@ -24,17 +27,18 @@ fn db() -> Database {
     .unwrap();
     db.cypher(INDEX, &[]).unwrap();
     db.cypher(
-        "CREATE (:note {id: 1, body: 'a', category: 'x', embedding: [1.0, 0.0, 0.0]})",
+        "CREATE (:note {id: 1, body: 'apple', category: 'x', embedding: [1.0, 0.0, 0.0]})",
         &[],
     )
     .unwrap();
     db.cypher(
-        "CREATE (:note {id: 2, body: 'b', category: 'x', embedding: [0.0, 1.0, 0.0]})",
+        "CREATE (:note {id: 2, body: 'banana', category: 'x', embedding: [0.0, 1.0, 0.0]})",
         &[],
     )
     .unwrap();
     db.cypher(CONSTRAINT, &[]).unwrap();
     db.cypher(RANGE, &[]).unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
     db.execute("CREATE INDEX note_mine ON note(category, id)", &[])
         .unwrap();
     db
@@ -55,8 +59,17 @@ fn state(db: &Database) -> Vec<Vec<Vec<Value>>> {
 
 /// The recipe: drop, rebuild, make again, all on the transaction.
 fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
-    // the snapshot comes before the drops, so the backing indexes of HumemDB's own objects are
-    // still in `sqlite_schema` and must not be in it
+    // the inventory is the first step, after the writer is held (`BEGIN IMMEDIATE`) and before
+    // any drop, so no other connection can add a trigger between the reads and the rebuild; the
+    // backing indexes of HumemDB's own objects are still in `sqlite_schema` and must not be in
+    // the snapshot
+    let catalog = tx
+        .query(
+            "SELECT DISTINCT name, kind FROM humemdb_objects WHERE tbl = 'note' ORDER BY name",
+            &[],
+        )?
+        .to_values();
+    assert_eq!(catalog.len(), 4, "{catalog:?}");
     let all = tx
         .query("SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'note' AND type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'humemdb%'", &[])?
         .to_values();
@@ -67,6 +80,7 @@ fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
     tx.cypher("DROP INDEX note_embedding", &[])?;
     tx.cypher("DROP CONSTRAINT note_text_cat", &[])?;
     tx.cypher("DROP INDEX note_category_idx", &[])?;
+    tx.cypher("DROP INDEX note_ft", &[])?;
     tx.execute_batch(
         "CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
          INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note;
@@ -82,6 +96,7 @@ fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
     tx.cypher(INDEX, &[])?;
     tx.cypher(CONSTRAINT, &[])?;
     tx.cypher(RANGE, &[])?;
+    tx.cypher(FULLTEXT, &[])?;
     Ok(())
 }
 
@@ -94,16 +109,20 @@ fn the_recipe_commits_in_one_transaction() {
     assert_eq!(state(&db), before);
     let ids = db.cypher(SEARCH, &[]).unwrap().to_values();
     assert_eq!(ids[0], vec![Value::from(1)]);
+    assert_eq!(
+        db.cypher(WORDS, &[]).unwrap().to_values(),
+        vec![vec![Value::from(2)]]
+    );
     // the constraint holds: ('a', 'x') is taken, ('a', 'y') is new
     assert!(
         db.cypher(
-            "CREATE (:note {id: 3, body: 'a', category: 'x', embedding: [0.0, 0.0, 1.0]})",
+            "CREATE (:note {id: 3, body: 'apple', category: 'x', embedding: [0.0, 0.0, 1.0]})",
             &[]
         )
         .is_err()
     );
     db.cypher(
-        "CREATE (:note {id: 3, body: 'a', category: 'y', embedding: [0.0, 0.0, 1.0]})",
+        "CREATE (:note {id: 3, body: 'apple', category: 'y', embedding: [0.0, 0.0, 1.0]})",
         &[],
     )
     .unwrap();
@@ -129,9 +148,13 @@ fn an_error_at_the_end_rolls_back_the_table_the_indexes_the_constraint_and_the_c
     // the old table and index still work
     let ids = db.cypher(SEARCH, &[]).unwrap().to_values();
     assert_eq!(ids[0], vec![Value::from(1)]);
+    assert_eq!(
+        db.cypher(WORDS, &[]).unwrap().to_values(),
+        vec![vec![Value::from(2)]]
+    );
     assert!(
         db.cypher(
-            "CREATE (:note {id: 3, body: 'a', category: 'x', embedding: [0.0, 0.0, 1.0]})",
+            "CREATE (:note {id: 3, body: 'apple', category: 'x', embedding: [0.0, 0.0, 1.0]})",
             &[]
         )
         .is_err()

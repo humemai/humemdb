@@ -239,3 +239,45 @@ fn generated_keys_stay_with_their_own_rows() {
         assert_eq!(r, &vec![Value::from(i as i64 + 1), v]);
     }
 }
+
+#[test]
+fn a_table_with_a_trigger_is_inserted_row_by_row() {
+    let db = db();
+    // After the keep of row 1 (one row changed), `changes()` is 1 at row 2, so row by row this
+    // trigger skips row 2 and the statement is refused. A batch would see the held rows' own
+    // count at every row and admit it: the decision must not depend on how the rows are run.
+    db.execute_batch(
+        "CREATE TRIGGER skip BEFORE INSERT ON n WHEN new.a = 2 AND changes() = 1 \
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .unwrap();
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    match db.cypher(
+        "UNWIND $a AS x CREATE (:n {id: x.id, a: x.a})",
+        &[("a", given)],
+    ) {
+        Err(Error::Refused { feature, fix }) => {
+            assert_eq!(feature, "write.create.node");
+            assert!(fix.contains("did not keep the row"), "{fix}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
+    assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
+#[test]
+fn a_table_without_a_trigger_beside_one_with_a_trigger_keeps_the_batched_insert() {
+    let db = db();
+    db.execute_batch("CREATE TRIGGER other BEFORE INSERT ON u BEGIN SELECT 1; END")
+        .unwrap();
+    // the trigger is on `u`, so `n` takes the same rows as a batch and all three are written
+    let given = keyed(&[(1, 1), (2, 2), (3, 3)]);
+    let out = db
+        .cypher(
+            "UNWIND $a AS x CREATE (m:n {id: x.id, a: x.a}) RETURN m.id AS id",
+            &[("a", given)],
+        )
+        .unwrap();
+    assert_eq!(out.to_values().len(), 3);
+}

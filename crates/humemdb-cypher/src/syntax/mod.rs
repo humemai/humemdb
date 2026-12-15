@@ -189,13 +189,13 @@ pub trait Frontend {
     }
 }
 
-/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.6.0.
+/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.6.1.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decypher;
 
 impl Frontend for Decypher {
     fn name(&self) -> &'static str {
-        "decypher 0.6.0"
+        "decypher 0.6.1"
     }
 
     fn parse(&self, text: &str, limits: &Limits) -> Result<ast::Query, Error> {

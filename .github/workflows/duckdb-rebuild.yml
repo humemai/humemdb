@@ -1,9 +1,13 @@
 name: duckdb-rebuild
 
 # The harness of #22 (bench/duckdb-rebuild): the cold rebuild of a DuckDB copy from a SQLite file, with
-# the `duckdb` crate linked `bundled`. This job builds it (release, fat LTO, the bundled DuckDB: the
-# slow part), checks the format and lints (clippy in the release profile, which shares the build of DuckDB), and runs the smallest scale once. Shared runners: not a
-# timed study (that runs on a Tower lane from the kit of the study). Runs when the harness changes, or by hand.
+# the `duckdb` crate linked `bundled`. Two jobs side by side (#646), each with its own Cargo cache
+# (Swatinem/rust-cache keyed on the harness lockfile and the toolchain; runs on main save it, pull requests
+# only restore it), as in #633 for the analytics workflow:
+#   lint: format and lint (clippy in the release profile)
+#   smoke: builds the bundled DuckDB (release, fat LTO: the slow part) and runs the smallest scale once
+# Shared runners: not a timed study (that runs on a Tower lane from the kit of the study). Runs when the
+# harness changes, or by hand.
 
 on:
   push:
@@ -29,6 +33,24 @@ defaults:
     shell: bash
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bench/duckdb-rebuild
+          prefix-key: duckdb-rebuild-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Format and lint
+        working-directory: bench/duckdb-rebuild
+        run: |
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -- -D warnings
+
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -36,14 +58,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bench/duckdb-rebuild
+          prefix-key: duckdb-rebuild-smoke
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: uv
         run: |
           curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
-      - name: Format and lint
-        working-directory: bench/duckdb-rebuild
-        run: |
-          cargo fmt --check
-          cargo clippy --release --locked --all-targets -- -D warnings
       - name: Smoke
         run: bench/duckdb-rebuild/smoke.sh "$RUNNER_TEMP/rebuild"

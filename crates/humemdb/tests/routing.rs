@@ -435,14 +435,6 @@ fn a_decimal_literal_goes_to_duckdb_as_a_double_with_sqlite_s_value_and_type() {
         ("SELECT 0.1 + 0.2 = 0.3", vec![vec![Value::Integer(0)]]),
         ("SELECT 0.5 + 0.25 = 0.75", vec![vec![Value::Integer(1)]]),
         (
-            "SELECT count(*) FROM m WHERE hits * 0.1 = 0.3",
-            vec![vec![Value::Integer(0)]],
-        ),
-        (
-            "SELECT count(*) FROM m WHERE hits > 0.5 + 0.5",
-            vec![vec![Value::Integer(4)]],
-        ),
-        (
             "SELECT count(*) FROM m WHERE hits > 0.5",
             vec![vec![Value::Integer(5)]],
         ),
@@ -467,13 +459,21 @@ fn a_decimal_literal_goes_to_duckdb_as_a_double_with_sqlite_s_value_and_type() {
     // the type of a literal alone, the value of a literal that no binary double holds
     for sql in [
         "SELECT 0.1, 1.0, .5, 5., 1e2, 1.5E3, 0.0, -0.0, 0e0, 123456789012345.0, 0.000001, 1e-22, 100000000000000e-22, 1000000000000000000000.0e-20",
-        "SELECT 0.1 * 3, 0.7 + 0.1, 1.1 * 1.1, 0.1 + 0.7 = 0.8, 2.675 * 100",
+        "SELECT 0.1 * 3, 0.7 + 0.1, 1.1 * 1.1, 2.675 * 100",
+        "SELECT 0.1 + 0.7 = 0.8",
         "SELECT hits + 0.1, hits * 0.5, -hits - 0.25 FROM m ORDER BY hits",
         "SELECT max(hits) + 0.5, avg(hits) * 0.1 FROM m",
         "SELECT hits FROM m WHERE hits = 3.0 ORDER BY hits",
     ] {
         let (engine, why) = same_exactly(&db, sql, &[]);
         assert_eq!(engine, Engine::DuckDb, "{sql}: {why}");
+    }
+    // arithmetic on a decimal beside a comparison with an INTEGER stays on SQLite (the value may pass 2^53)
+    for sql in [
+        "SELECT count(*) FROM m WHERE hits * 0.1 = 0.3",
+        "SELECT count(*) FROM m WHERE hits > 0.5 + 0.5",
+    ] {
+        stays_on_sqlite(&db, sql, &[], "2^53");
     }
     // an integer beyond 2^53 against a decimal below 2^53: no loss on either side
     for sql in [
@@ -890,6 +890,90 @@ fn a_real_parameter_below_2_to_the_53_goes_to_duckdb_beside_an_integer_column() 
             &[Value::Real(p)],
             "REAL parameter",
         );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// CodeRabbit round 1 on #645: forms whose rewrite or routing gave another answer, or panicked.
+#[test]
+fn the_rewrites_keep_a_statement_on_sqlite_where_the_copy_could_differ() {
+    let dir = scratch("review645");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE m (hits INTEGER, w REAL); INSERT INTO m VALUES (10000000000000001, 1.25), (1, 2.5);
+         CREATE TABLE big (hits INTEGER); INSERT INTO big VALUES (9223372036854775807), (1);",
+    )
+    .unwrap();
+    // an alias or subquery column of another type than the INTEGER column of that name
+    for sql in [
+        "SELECT sum(s.hits) FROM (SELECT w AS hits FROM m) s",
+        "SELECT sum(hits) FROM (SELECT w AS hits FROM m)",
+        "SELECT w AS hits, sum(hits) FROM m GROUP BY w ORDER BY w",
+    ] {
+        let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}: {}", got.reason);
+        assert_eq!(exact(&got.rows), exact(&want.rows), "{sql}");
+    }
+    let want = db
+        .query_on(
+            "SELECT sum(s.hits) FROM (SELECT w AS hits FROM m) s",
+            &[],
+            Engine::Sqlite,
+        )
+        .unwrap();
+    assert_eq!(want.rows.to_values(), vec![vec![Value::Real(3.75)]]);
+    // a sum that nothing reads is not computed by DuckDB, so its overflow check would not run
+    for sql in [
+        "SELECT count(*) FROM (SELECT sum(hits) FROM big) s",
+        "SELECT 1 WHERE EXISTS (SELECT sum(hits) FROM big)",
+    ] {
+        let (engine, out) = same_answer_or_error(&db, sql);
+        assert_eq!(engine, Engine::Sqlite, "{sql}");
+        assert!(out.is_err(), "{sql}: {out:?}");
+    }
+    // a sum with a decimal inside it is SQLite's syntax error, not a panic
+    let (engine, out) = same_answer_or_error(&db, "SELECT sum(0.1 .hits) FROM m");
+    assert_eq!((engine, out.is_err()), (Engine::Sqlite, true));
+    // a REAL computed from two operands below 2^53 passes 2^53
+    for sql in [
+        "SELECT count(*) FROM m WHERE hits = 100000000.0 * 100000000.0",
+        "SELECT count(*) FROM m WHERE hits = 1e8 * 1e8",
+    ] {
+        let (engine, why) = same_exactly(&db, sql, &[]);
+        assert_eq!(engine, Engine::Sqlite, "{sql}: {why}");
+    }
+    let (engine, why) = same_exactly(
+        &db,
+        "SELECT count(*) FROM m WHERE hits = ? * ?",
+        &[Value::Real(1e8), Value::Real(1e8)],
+    );
+    assert_eq!(engine, Engine::Sqlite, "{why}");
+    // a REAL as text
+    let (engine, why) = same_exactly(&db, "SELECT '' || 1e-5", &[]);
+    assert_eq!(engine, Engine::Sqlite, "{why}");
+    let (engine, why) = same_exactly(&db, "SELECT '' || ?", &[Value::Real(1e-5)]);
+    assert_eq!(engine, Engine::Sqlite, "{why}");
+    // a literal that SQLite reads with a capped exponent, and exponents at the edge of an i32
+    let long = format!("SELECT 0.{}1e100000", "0".repeat(99999));
+    let (engine, why) = same_exactly(&db, &long, &[]);
+    assert_eq!(engine, Engine::Sqlite, "{why}");
+    for sql in [
+        "SELECT 1e-2147483648",
+        "SELECT 1e2147483648",
+        "SELECT 1e-2147483647",
+    ] {
+        let (engine, why) = same_exactly(&db, sql, &[]);
+        assert_eq!(engine, Engine::Sqlite, "{sql}: {why}");
+    }
+    // what stays routed beside these: arithmetic with no INTEGER value to compare
+    for sql in [
+        "SELECT 0.1 + 0.2 = 0.3",
+        "SELECT w * 0.5, w + 0.25 FROM m ORDER BY w",
+        "SELECT hits + 0.5 FROM m ORDER BY hits",
+    ] {
+        let (engine, why) = same_exactly(&db, sql, &[]);
+        assert_eq!(engine, Engine::DuckDb, "{sql}: {why}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

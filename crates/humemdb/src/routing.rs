@@ -4,8 +4,8 @@
 //! for tests and benchmarks. HumemDB runs a statement on DuckDB only when it can show that the answer
 //! is the one SQLite gives, and otherwise runs it on SQLite and says why.
 //!
-//! No SQL is translated in this slice, with two exceptions (#627): a decimal literal is written as a
-//! `DOUBLE` and an integer `sum` as a cast that raises where SQLite might (see [`meaning_kept`]). A
+//! No SQL is translated in this slice, with one exception (#627): a decimal literal is written as a
+//! `DOUBLE` (see [`meaning_kept`]). A
 //! statement goes to the copy as it is written (SQLite's dialect) when every token of it means the
 //! same in DuckDB, and the database holds nothing that changes the meaning of a name. The list of what keeps its meaning is short and closed: anything
 //! not on it stays on SQLite. The translation of #49 widens the list later; each widening is checked
@@ -65,14 +65,10 @@ pub(crate) struct Facts {
     unfaithful: HashSet<String>,
     /// Lowercase names of columns that are INTEGER or REAL in every table that has one by that name.
     numeric: HashSet<String>,
-    /// Lowercase names of columns that are REAL in every table that has one by that name: their `sum`
-    /// cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB widens).
+    /// Lowercase names of columns that are REAL in every table that has one by that name: the only
+    /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
+    /// widens).
     real: HashSet<String>,
-    /// Lowercase names of columns that are INTEGER in every table that has one by that name: their
-    /// `sum` is routed in a form that raises wherever SQLite might (see [`int_sum`]).
-    int: HashSet<String>,
-    /// Lowercase names of columns that are INTEGER in at least one table.
-    int_any: HashSet<String>,
     /// Some index is partial, or the database has `sqlite_stat4`: SQLite's plan can then depend on
     /// the bound values, so an estimate is kept per binding.
     by_binding: bool,
@@ -340,8 +336,6 @@ impl Database {
             let mut unfaithful = HashSet::new();
             let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
             let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
-            let (mut int, mut not_int) = (HashSet::new(), HashSet::new());
-            let mut int_any = HashSet::new();
             let mut st = c.conn.prepare(
                 "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
                  JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
@@ -358,14 +352,6 @@ impl Database {
                 } else {
                     not_real.insert(name.clone());
                 }
-                if Ty::of(&declared) == Ty::Int {
-                    int_any.insert(name.clone());
-                }
-                if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Int {
-                    int.insert(name.clone());
-                } else {
-                    not_int.insert(name.clone());
-                }
                 if Ty::faithful(&declared) && matches!(Ty::of(&declared), Ty::Int | Ty::Real) {
                     numeric.insert(name);
                 } else {
@@ -374,15 +360,12 @@ impl Database {
             }
             numeric.retain(|n| !other.contains(n));
             real.retain(|n| !not_real.contains(n));
-            int.retain(|n| !not_int.contains(n));
             let facts = Arc::new(Facts {
                 collation,
                 by_binding,
                 unfaithful,
                 numeric,
                 real,
-                int,
-                int_any,
                 plans: Default::default(),
             });
             *slot = Some((version, facts.clone()));
@@ -491,7 +474,7 @@ const REFUSED: [&str; 28] = [
 ];
 
 /// Whether the statement means the same on DuckDB as on SQLite, by the closed list. `Ok` carries the
-/// text DuckDB runs: the statement, with each decimal literal and integer `sum` rewritten. `Err` carries the
+/// text DuckDB runs: the statement, with each decimal literal rewritten. `Err` carries the
 /// reason that it runs on SQLite. `unfaithful` holds the lowercase names of columns that the copy does
 /// not hold as SQLite does (no declared type, NUMERIC affinity); a statement that names one, or
 /// selects `*` while one exists, stays on SQLite.
@@ -502,7 +485,7 @@ const REFUSED: [&str; 28] = [
 /// * no `/` or `%` (integer division and remainder differ), no bit operators, no `==`, no `->`;
 /// * no `LIKE`, `GLOB`, `COLLATE`, `CAST`, window functions, `WITH`, `VALUES`, `NATURAL`, `true` or
 ///   `false`, `rowid`, current date words (names, case, types, or hidden columns that differ);
-/// * functions only `count`, `sum` (of one INTEGER or REAL column), `avg`, `min`, `max` (one argument for the last two);
+/// * functions only `count`, `sum` (of one REAL column), `avg`, `min`, `max` (one argument for the last two);
 /// * `LIMIT a, b` is refused (SQLite's first number is the offset).
 pub(crate) fn meaning_kept(
     sql: &str,
@@ -520,8 +503,6 @@ pub(crate) fn meaning_kept(
     }
     let (toks, spans) = tokens(sql)?;
     let chars: Vec<char> = sql.chars().collect();
-    let text =
-        |from: usize, to: usize| -> String { chars[spans[from].0..spans[to].1].iter().collect() };
     // what DuckDB runs instead of what was written: (first char, end char, replacement)
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     decimals_ok(&toks, &spans, &chars, params, &mut edits)?;
@@ -552,34 +533,13 @@ pub(crate) fn meaning_kept(
                             "function `{w}` is not on the list that keep SQLite's meaning"
                         ));
                     }
-                    if w == "sum" {
-                        // `sum(c)` or `sum(t.c)`
-                        let (col, close) = match (toks.get(i + 2), toks.get(i + 3), toks.get(i + 4))
-                        {
-                            (Some(Tok::Word(_)), Some(Tok::Punct(".")), Some(Tok::Word(c))) => {
-                                (Some(c), i + 5)
-                            }
-                            _ => (
-                                match toks.get(i + 2) {
-                                    Some(Tok::Word(c)) => Some(c),
-                                    _ => None,
-                                },
-                                i + 3,
-                            ),
-                        };
-                        match col {
-                            Some(c) if toks.get(close) == Some(&Tok::Punct(")")) => {
-                                if facts.real.contains(c) {
-                                    // a REAL sum cannot overflow as an integer
-                                } else if facts.int.contains(c) {
-                                    int_sum_scope(&toks, facts)?;
-                                    edits.push((spans[i].0, spans[close].1, int_sum(&text(i + 2, close - 1))));
-                                } else {
-                                    return Err("`sum` of a column that is not INTEGER or REAL may overflow as an integer in SQLite, which raises where DuckDB widens".into());
-                                }
-                            }
-                            _ => return Err("`sum` of anything but one INTEGER or REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into()),
-                        }
+                    if w == "sum"
+                        && !matches!(
+                            (toks.get(i + 2), toks.get(i + 3)),
+                            (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if facts.real.contains(c)
+                        )
+                    {
+                        return Err("`sum` of anything but a REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into());
                     }
                     if (w == "min" || w == "max") && top_level_comma(&toks, i + 1) {
                         return Err(format!(
@@ -618,7 +578,7 @@ pub(crate) fn meaning_kept(
         }
     }
     concat_ok(&toks, params)?;
-    real_expressions_ok(&toks, params, facts)?;
+    real_expressions_ok(&toks, params)?;
     compare_ok(&toks, params, &facts.numeric, &facts.real)?;
     edits.sort();
     let mut out = String::new();
@@ -635,50 +595,27 @@ pub(crate) fn meaning_kept(
     Ok(out)
 }
 
-/// An integer `sum` is rewritten only where the name is surely a base-table column and the value is
-/// surely computed: one `SELECT` (a subquery could rename a column of another type to the name, and
-/// DuckDB does not compute an aggregate that nothing reads, so the overflow check would not run), and
-/// no alias that takes the name of an INTEGER column.
-fn int_sum_scope(toks: &[Tok], facts: &Facts) -> std::result::Result<(), String> {
-    if toks
-        .iter()
-        .filter(|t| matches!(t, Tok::Word(w) if w == "select"))
-        .count()
-        != 1
-    {
-        return Err("an integer `sum` is routed only in a statement of one SELECT: in a subquery its overflow check may not run, and its column may be an alias of another type".into());
-    }
-    for (i, t) in toks.iter().enumerate() {
-        if matches!(t, Tok::Word(w) if w == "as")
-            && match toks.get(i + 1) {
-                Some(Tok::Word(a)) => facts.int.contains(a),
-                Some(Tok::Quoted(a)) => facts.int.contains(&a.to_lowercase()),
-                _ => false,
-            }
-        {
-            return Err("an alias has the name of an INTEGER column that `sum` reads".into());
-        }
-    }
-    Ok(())
-}
-
-/// DuckDB writes a REAL as text differently (`'' || 1e-5` is `'1.0e-05'` in SQLite, `'1e-05'` in
-/// DuckDB), and compares an INTEGER with a REAL as doubles where SQLite compares exactly: a REAL
-/// computed from a decimal literal or REAL parameter (`hits = 1e8 * 1e8`) can pass 2^53 though each
-/// operand is below it. So a decimal literal or REAL parameter beside `||` keeps the statement on
-/// SQLite, and so does one beside arithmetic when the statement also compares and holds an INTEGER
-/// value (an INTEGER column, an integer parameter, an integer literal).
-fn real_expressions_ok(
-    toks: &[Tok],
-    params: &[Value],
-    facts: &Facts,
-) -> std::result::Result<(), String> {
+/// Where a decimal literal or REAL parameter is routed, it is a plain value: a select item, an operand
+/// of a comparison, `IN` or `BETWEEN`. Anything computed from it stays on SQLite, because the
+/// engines differ on the result: `hits = 1e8 * 1e8` passes 2^53 though each operand is below it (an
+/// INTEGER is compared exactly in SQLite, as a DOUBLE in DuckDB), `w * 2.0 - w * 2.0` of a REAL
+/// column near 1e308 is NaN, which SQLite turns into NULL, and `'' || 1e-5` is `'1.0e-05'` in
+/// SQLite and `'1e-05'` in DuckDB. So a statement with a decimal literal or REAL parameter and
+/// arithmetic (`+`, `-`, `*`) or `||` anywhere stays on SQLite, and so does a REAL as a `LIMIT` or
+/// `OFFSET` (SQLite raises `datatype mismatch`, DuckDB accepts `LIMIT 15e-1`).
+fn real_expressions_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> {
+    let is_real_param = |i: usize| {
+        matches!(
+            params.get(toks[..i].iter().filter(|t| **t == Tok::Param).count()),
+            Some(Value::Real(_))
+        )
+    };
     let real = toks.contains(&Tok::Num(true)) || params.iter().any(|p| matches!(p, Value::Real(_)));
     if !real {
         return Ok(());
     }
     if toks.contains(&Tok::Punct("||")) {
-        return Err("a decimal literal or REAL parameter beside `||` is written differently as text by SQLite and DuckDB".into());
+        return Err("a decimal literal or REAL parameter in a statement with `||`: SQLite and DuckDB write a REAL as text differently".into());
     }
     let operand_end = |t: &Tok| match t {
         Tok::Num(_) | Tok::Text | Tok::Param | Tok::Quoted(_) | Tok::Punct(")") => true,
@@ -691,40 +628,21 @@ fn real_expressions_ok(
         }
         _ => false,
     };
-    let arithmetic = toks.iter().enumerate().any(|(i, t)| {
+    if toks.iter().enumerate().any(|(i, t)| {
         matches!(t, Tok::Punct("+" | "-" | "*")) && i > 0 && operand_end(&toks[i - 1])
-    });
-    let compares = toks.iter().any(|t| {
-        matches!(t, Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">="))
-            || matches!(t, Tok::Word(w) if w == "in" || w == "between")
-    });
-    let integer = toks.iter().any(|t| match t {
-        Tok::Word(w) => facts.int_any.contains(w),
-        Tok::Quoted(q) => facts.int_any.contains(&q.to_lowercase()),
-        _ => false,
-    }) || params
-        .iter()
-        .any(|p| matches!(p, Value::Integer(_) | Value::Boolean(_)))
-        || toks.contains(&Tok::Num(false));
-    if arithmetic && compares && integer {
-        return Err("arithmetic on a decimal literal or REAL parameter may pass 2^53, and an INTEGER compared with it is exact in SQLite and a DOUBLE in DuckDB".into());
+    }) {
+        return Err("a decimal literal or REAL parameter in a statement with arithmetic: the result may pass 2^53 or be NaN, which SQLite and DuckDB treat differently".into());
+    }
+    for (i, t) in toks.iter().enumerate() {
+        let after_limit =
+            i > 0 && matches!(&toks[i - 1], Tok::Word(w) if w == "limit" || w == "offset");
+        if after_limit && (*t == Tok::Num(true) || (*t == Tok::Param && is_real_param(i))) {
+            return Err(
+                "a REAL as `LIMIT` or `OFFSET` is an error in SQLite and accepted by DuckDB".into(),
+            );
+        }
     }
     Ok(())
-}
-
-/// What DuckDB runs for `sum(col)` over an INTEGER column `col`: SQLite adds in 64 bits and raises
-/// `integer overflow` as soon as a running total leaves them, while DuckDB widens to 128 bits. The
-/// result is cast to `BIGINT`, which raises when the total is out of range. The total of the positive
-/// values and the total of the negative values are cast too: when both fit, no running total in any
-/// order can leave 64 bits, so SQLite does not raise and its answer is the cast total. When either
-/// does not fit, the cast raises, the copy does not answer, and the read runs on SQLite, which gives
-/// its own answer or its own error (`integer overflow`) for the order it adds in.
-fn int_sum(col: &str) -> String {
-    format!(
-        "CASE WHEN coalesce(CAST(sum(CASE WHEN {col} > 0 THEN {col} END) AS BIGINT), 0) >= 0 \
-         AND coalesce(CAST(sum(CASE WHEN {col} < 0 THEN {col} END) AS BIGINT), 0) <= 0 \
-         THEN CAST(sum({col}) AS BIGINT) END"
-    )
 }
 
 /// SQLite has no Boolean type: `(hits > 2) || ''` is the text `'0'` or `'1'`, where DuckDB's
@@ -1252,8 +1170,6 @@ mod tests {
             unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
             numeric: numeric.iter().map(|s| s.to_string()).collect(),
             real: ["importance"].iter().map(|s| s.to_string()).collect(),
-            int: ["hits"].iter().map(|s| s.to_string()).collect(),
-            int_any: ["hits", "a", "b"].iter().map(|s| s.to_string()).collect(),
             plans: Default::default(),
         }
     }
@@ -1271,11 +1187,9 @@ mod tests {
             "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
             "SELECT a FROM t WHERE a > ? AND b IS NOT NULL",
             "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2",
-            "SELECT 0.1 + 0.2 = 0.3",
+            "SELECT 0.1, 0.25 = 0.3",
             "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",
             "SELECT a FROM t WHERE 0.5 < a AND a > 0.25",
-            "SELECT sum(hits) FROM t",
-            "SELECT t.a, sum(t.hits) FROM t GROUP BY t.a",
         ] {
             assert!(kept(ok), "{ok}");
         }
@@ -1300,7 +1214,11 @@ mod tests {
             "SELECT \"max\"(1, 2)",
             "SELECT a FROM t WHERE a = '5.5'",
             "SELECT sum(a) FROM t",
+            "SELECT sum(hits) FROM t",
             "SELECT sum(hits + 1) FROM t",
+            "SELECT 0.1 + 0.2 = 0.3",
+            "SELECT a FROM t LIMIT 1.5",
+            "SELECT a FROM t WHERE a > 0.5 + 1",
             "SELECT sum(DISTINCT hits) FROM t",
             "SELECT a FROM t WHERE a = 0.1 * 3",
             "SELECT 0.1234567890123456",
@@ -1328,14 +1246,8 @@ mod tests {
             "SELECT 1e-1, 5e0, 5e0, 25e-4 FROM t"
         );
         assert_eq!(
-            run("SELECT importance + 1.5 FROM t"),
-            "SELECT importance + 15e-1 FROM t"
-        );
-        let sum = run("SELECT agent, sum(hits) FROM t GROUP BY agent");
-        assert!(sum.starts_with("SELECT agent, CASE WHEN coalesce(CAST(sum(CASE WHEN hits > 0 THEN hits END) AS BIGINT), 0)"), "{sum}");
-        assert!(
-            sum.ends_with("THEN CAST(sum(hits) AS BIGINT) END FROM t GROUP BY agent"),
-            "{sum}"
+            run("SELECT a FROM t WHERE importance > 1.5"),
+            "SELECT a FROM t WHERE importance > 15e-1"
         );
         // a REAL sum is as it was written
         assert_eq!(

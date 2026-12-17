@@ -39,7 +39,10 @@ def main():
     keys = [k for k in runs[0] if all(k in r for r in runs) and runs[0][k].get("ratio") is not None]
     missing = [k for k in runs[0] if k not in keys]
     focus = ("cypher_create_node_in_txn", "cypher_unwind_create_10k")
-    print("Python overhead audit of #575 on %d runs (%s)\n" % (len(runs), ", ".join(os.path.basename(os.path.dirname(d.rstrip("/"))) for d in args)))
+    print(
+        "Python overhead audit of #575 on %d runs (%s)\n"
+        % (len(runs), ", ".join(os.path.basename(os.path.dirname(d.rstrip("/"))) for d in args))
+    )
     print("| op | size | HumemDB median | sqlite3 median | ratio | ratio per run | spread | #575 ratio | change |")
     print("|---|---|---|---|---|---|---|---|---|")
     for k in sorted(keys, key=lambda k: (k[0] not in focus, k)):
@@ -67,7 +70,10 @@ def main():
         )
     if missing:
         print("\nOperations of run 1 missing from another run (left out): %s" % ", ".join("%s/%s" % k for k in missing))
-    print("\nSpread above 5%% in the ratio: %s" % (", ".join("%s/%s" % k for k in keys if _spread(runs, k) > 0.05) or "none"))
+    print(
+        "\nSpread above 5%% in the ratio: %s"
+        % (", ".join("%s/%s" % k for k in keys if _spread(runs, k) > 0.05) or "none")
+    )
 
 
 def _spread(runs, k):

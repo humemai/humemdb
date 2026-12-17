@@ -18,7 +18,7 @@
 :root,
 [data-md-color-scheme="default"] {
   --md-default-fg-color: rgba(28, 23, 22, 0.87);
-  --md-default-fg-color--light: #6A6160;
+  --md-default-fg-color--light: #6a6160;
 }
 
 /* The brand colours match ANY primary or accent value, not only "custom".
@@ -30,13 +30,13 @@
 [data-md-color-primary],
 [data-md-color-accent] {
   --md-primary-fg-color: #892122;
-  --md-primary-fg-color--light: #B63B39;
-  --md-primary-fg-color--dark: #6A1819;
-  --md-primary-bg-color: #FFFFFF;
+  --md-primary-fg-color--light: #b63b39;
+  --md-primary-fg-color--dark: #6a1819;
+  --md-primary-bg-color: #ffffff;
   --md-primary-bg-color--light: rgba(255, 255, 255, 0.7);
-  --md-accent-fg-color: #B63B39;
+  --md-accent-fg-color: #b63b39;
   --md-accent-fg-color--transparent: rgba(137, 33, 34, 0.1);
-  --md-accent-bg-color: #FFFFFF;
+  --md-accent-bg-color: #ffffff;
   --md-accent-bg-color--light: rgba(255, 255, 255, 0.7);
   --md-typeset-a-color: #892122;
 }
@@ -49,9 +49,9 @@
 
 [data-md-color-scheme="slate"][data-md-color-primary],
 [data-md-color-scheme="slate"][data-md-color-accent] {
-  --md-accent-fg-color: #F7B4AD;
+  --md-accent-fg-color: #f7b4ad;
   --md-accent-fg-color--transparent: rgba(232, 142, 139, 0.12);
-  --md-typeset-a-color: #E88E8B;
+  --md-typeset-a-color: #e88e8b;
 }
 
 .md-typeset h1,

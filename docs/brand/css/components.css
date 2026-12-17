@@ -27,7 +27,9 @@
   border-radius: var(--hm-radius-lg);
   color: inherit;
   text-decoration: none;
-  transition: border-color 160ms ease, transform 160ms ease;
+  transition:
+    border-color 160ms ease,
+    transform 160ms ease;
 }
 
 .hm-card:hover,
@@ -325,8 +327,12 @@
     linear-gradient(to left, var(--hm-surface) 50%, transparent),
     linear-gradient(to left, color-mix(in srgb, var(--hm-text) 22%, transparent), transparent);
   background-repeat: no-repeat;
-  background-position: right center, right center;
-  background-size: 2.5rem 100%, 1.25rem 100%;
+  background-position:
+    right center,
+    right center;
+  background-size:
+    2.5rem 100%,
+    1.25rem 100%;
   background-attachment: local, scroll;
   border: 1px solid var(--hm-border);
   border-radius: var(--hm-radius-md);

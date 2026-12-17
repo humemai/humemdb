@@ -1,0 +1,119 @@
+
+#### 100,000 rows (SQLite 3.46.1, Python 3.14.4, 5 runs, 2000 statements per kind)
+
+**kv** (p50 / p99 in us, median over runs; spread = (max - min) / median of the run p50)
+
+| candidate | file_mib | get | put_existing | put_new | prefix_scan_100 | delete |
+|---|---|---|---|---|---|---|
+| rowid_blob | 16.4 MiB | 6.1 / 10.1 (0.02) | 11.6 / 17.1 (0.04) | 12.9 / 59.8 (0.15) | 39.0 / 47.9 (0.01) | 13.0 / 21.4 (0.04) |
+| without_rowid_blob | 14.0 MiB | 4.7 / 7.8 (0.03) | 10.5 / 15.9 (0.02) | 9.3 / 47.6 (0.32) | 43.3 / 49.3 (0.02) | 8.9 / 14.5 (0.03) |
+| typed_columns | 16.9 MiB | 6.9 / 10.7 (0.02) | 11.4 / 17.0 (0.03) | 14.2 / 58.8 (0.10) | 39.1 / 46.3 (0.01) | 12.9 / 29.2 (0.06) |
+
+**doc** (p50 / p99 in us, median over runs; spread = (max - min) / median of the run p50)
+
+| candidate | file_mib | get_by_id | filter_by_field | update_one_field | insert |
+|---|---|---|---|---|---|
+| json_text | 26.1 MiB | 4.4 / 7.3 (0.03) | 93378.5 / 93879.6 (0.01) | 11.0 / 16.6 (0.03) | 12.3 / 28.5 (0.01) |
+| json_text_expr_index | 27.2 MiB | 4.4 / 7.4 (0.01) | 6.8 / 10.8 (0.05) | 15.9 / 24.8 (0.01) | 16.8 / 79.6 (0.04) |
+| jsonb_expr_index | 20.7 MiB | 5.2 / 8.2 (0.02) | 6.9 / 10.7 (0.03) | 14.5 / 30.8 (0.05) | 16.8 / 63.4 (0.32) |
+| json_generated_column | 27.2 MiB | 4.5 / 7.1 (0.10) | 6.9 / 11.1 (0.01) | 16.0 / 25.9 (0.01) | 16.7 / 74.3 (0.01) |
+| shredded_side_table | 82.3 MiB | 4.5 / 7.3 (0.02) | 7.6 / 10.8 (0.02) | 28.2 / 129.9 (0.07) | 12.3 / 24.7 (0.02) |
+
+**ts** (p50 / p99 in us, median over runs; spread = (max - min) / median of the run p50)
+
+| candidate | file_mib | append_one_point | window_1000_points | avg_whole_series |
+|---|---|---|---|---|
+| plain_rowid | 3.2 MiB | 14.4 / 62.2 (0.23) | 700.7 / 743.0 (0.01) | 332.0 / 369.7 (0.02) |
+| without_rowid | 1.5 MiB | 8.0 / 21.7 (0.02) | 415.8 / 432.7 (0.00) | 70.5 / 97.4 (0.01) |
+| bucketed_blob | 0.8 MiB | 29.1 / 74.1 (0.00) | 173.4 / 186.6 (0.01) | 32.0 / 57.7 (0.01) |
+
+#### 1,000,000 rows (SQLite 3.46.1, Python 3.14.4, 5 runs, 2000 statements per kind)
+
+**kv** (p50 / p99 in us, median over runs; spread = (max - min) / median of the run p50)
+
+| candidate | file_mib | get | put_existing | put_new | prefix_scan_100 | delete |
+|---|---|---|---|---|---|---|
+| rowid_blob | 164.4 MiB | 6.9 / 11.4 (0.01) | 12.3 / 18.5 (0.04) | 13.1 / 54.9 (0.10) | 40.3 / 46.1 (0.01) | 13.5 / 27.5 (0.03) |
+| without_rowid_blob | 139.7 MiB | 6.1 / 9.4 (0.02) | 12.1 / 17.7 (0.01) | 11.1 / 53.0 (0.26) | 45.3 / 51.2 (0.02) | 10.2 / 16.4 (0.02) |
+| typed_columns | 169.0 MiB | 7.7 / 12.2 (0.04) | 12.4 / 18.2 (0.02) | 13.4 / 52.4 (0.14) | 40.4 / 46.3 (0.01) | 13.6 / 30.0 (0.03) |
+
+**doc** (p50 / p99 in us, median over runs; spread = (max - min) / median of the run p50)
+
+| candidate | file_mib | get_by_id | filter_by_field | update_one_field | insert |
+|---|---|---|---|---|---|
+| json_text | 262.6 MiB | 4.8 / 8.3 (0.06) | 953367.2 / 955692.4 (0.04) | 11.4 / 16.9 (0.01) | 12.3 / 27.1 (0.02) |
+| json_text_expr_index | 274.8 MiB | 4.8 / 8.0 (0.02) | 7.9 / 12.0 (0.01) | 17.2 / 27.6 (0.05) | 16.8 / 55.6 (0.02) |
+| jsonb_expr_index | 217.2 MiB | 5.7 / 8.9 (0.03) | 7.9 / 12.1 (0.02) | 15.4 / 27.6 (0.04) | 16.7 / 53.7 (0.02) |
+| json_generated_column | 274.8 MiB | 4.8 / 7.9 (0.01) | 7.9 / 12.0 (0.01) | 17.3 / 27.9 (0.05) | 16.7 / 54.4 (0.02) |
+| shredded_side_table | 836.2 MiB | 4.9 / 8.1 (0.01) | 8.2 / 11.8 (0.01) | 30.6 / 123.0 (0.03) | 12.3 / 24.7 (0.02) |
+
+**ts** (p50 / p99 in us, median over runs; spread = (max - min) / median of the run p50)
+
+| candidate | file_mib | append_one_point | window_1000_points | avg_whole_series |
+|---|---|---|---|---|
+| plain_rowid | 32.4 MiB | 13.2 / 50.2 (0.25) | 1120.2 / 1241.6 (0.05) | 6989.1 / 7214.7 (0.06) |
+| without_rowid | 15.2 MiB | 8.0 / 14.7 (0.04) | 420.1 / 435.8 (0.01) | 695.1 / 722.3 (0.01) |
+| bucketed_blob | 8.4 MiB | 41.6 / 54.0 (0.02) | 322.4 / 745.5 (0.04) | 238.9 / 288.1 (0.04) |
+
+#### Verdicts (rules of README.md)
+
+- K1 HOLDS: key-value: WITHOUT ROWID with a BLOB value is the choice
+    - without_rowid_blob file_mib 100k 0.85 (< 0.9)
+    - without_rowid_blob file_mib 1000k 0.85 (< 0.9)
+    - without_rowid_blob put_new 100k 0.72 (< 0.9)
+    - without_rowid_blob put_new 1000k 0.85 (< 0.9)
+    - without_rowid_blob get 100k 0.78 (<= 1.1)
+    - without_rowid_blob get 1000k 0.88 (<= 1.1)
+    - without_rowid_blob put_existing 100k 0.91 (<= 1.25)
+    - without_rowid_blob put_existing 1000k 0.98 (<= 1.25)
+    - without_rowid_blob prefix_scan_100 100k 1.11 (<= 1.25)
+    - without_rowid_blob prefix_scan_100 1000k 1.12 (<= 1.25)
+    - without_rowid_blob delete 100k 0.68 (<= 1.25)
+    - without_rowid_blob delete 1000k 0.75 (<= 1.25)
+- K2 HOLDS: key-value: typed value columns do not pay
+    - typed_columns get 100k 1.13 (>= 0.9)
+    - typed_columns get 1000k 1.12 (>= 0.9)
+    - typed_columns file_mib 100k 1.03 (>= 0.9)
+    - typed_columns file_mib 1000k 1.03 (>= 0.9)
+- D1 HOLDS: document: an unindexed filter on a field is at least 100 times slower than the indexed one
+    - json_text filter_by_field 100k 13633.89 (>= 100)
+    - json_text filter_by_field 1000k 121185.62 (>= 100)
+- D2 HOLDS: document: an expression index and a generated column read the same
+    - json_generated_column get_by_id 100k 1.01 (0.9 to 1.1)
+    - json_generated_column get_by_id 1000k 1.00 (0.9 to 1.1)
+    - json_generated_column filter_by_field 100k 1.00 (0.9 to 1.1)
+    - json_generated_column filter_by_field 1000k 1.00 (0.9 to 1.1)
+    - json_generated_column update_one_field 100k 1.01 (0.9 to 1.1)
+    - json_generated_column update_one_field 1000k 1.01 (0.9 to 1.1)
+    - json_generated_column insert 100k 1.00 (0.9 to 1.1)
+    - json_generated_column insert 1000k 1.00 (0.9 to 1.1)
+- D3 HOLDS: document: JSONB is the size option (smaller, no statement more than 1.25 slower)
+    - jsonb_expr_index file_mib 100k 0.76 (< 0.9)
+    - jsonb_expr_index file_mib 1000k 0.79 (< 0.9)
+    - jsonb_expr_index get_by_id 100k 1.18 (<= 1.25)
+    - jsonb_expr_index get_by_id 1000k 1.18 (<= 1.25)
+    - jsonb_expr_index filter_by_field 100k 1.01 (<= 1.25)
+    - jsonb_expr_index filter_by_field 1000k 1.00 (<= 1.25)
+    - jsonb_expr_index update_one_field 100k 0.91 (<= 1.25)
+    - jsonb_expr_index update_one_field 1000k 0.89 (<= 1.25)
+    - jsonb_expr_index insert 100k 1.00 (<= 1.25)
+    - jsonb_expr_index insert 1000k 0.99 (<= 1.25)
+- D4 HOLDS: document: a shredded side table is rejected (file > 1.5 times or update > 1.25 times, at each size)
+    - 100k: file 3.03 (> 1.5), update 1.77 (> 1.25)
+    - 1000k: file 3.04 (> 1.5), update 1.78 (> 1.25)
+- T1 HOLDS: time series: WITHOUT ROWID with key (series, ts) is the choice
+    - without_rowid window_1000_points 100k 0.59 (< 0.9)
+    - without_rowid window_1000_points 1000k 0.38 (< 0.9)
+    - without_rowid avg_whole_series 100k 0.21 (< 0.9)
+    - without_rowid avg_whole_series 1000k 0.10 (< 0.9)
+    - without_rowid append_one_point 100k 0.55 (<= 1.1)
+    - without_rowid append_one_point 1000k 0.61 (<= 1.1)
+    - without_rowid file_mib 100k 0.47 (< 1)
+    - without_rowid file_mib 1000k 0.47 (< 1)
+- T2 DOES NOT HOLD: time series: bucketed rows only if size dominates (against WITHOUT ROWID: file < 0.7, append <= 1.5, window <= 1)
+    - bucketed_blob file_mib 100k 0.53 (< 0.7)
+    - bucketed_blob file_mib 1000k 0.55 (< 0.7)
+    - bucketed_blob append_one_point 100k 3.65 FAILS (<= 1.5)
+    - bucketed_blob append_one_point 1000k 5.17 FAILS (<= 1.5)
+    - bucketed_blob window_1000_points 100k 0.42 (<= 1)
+    - bucketed_blob window_1000_points 1000k 0.77 (<= 1)

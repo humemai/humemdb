@@ -1,0 +1,3 @@
+lane check start at 2026-12-09T02:43:51Z, lane compare2, unit humem-job-compare2-hdb430-storage-79f923d9d0-20261209-mini_40main-a6bf411b.service
+heartbeat age None s, stale None; profile in force None
+unreadable: the Worker reports no lanes or its heartbeat is stale

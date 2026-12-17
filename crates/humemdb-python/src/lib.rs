@@ -96,9 +96,9 @@ const SIGNAL_GAP: std::time::Duration = std::time::Duration::from_millis(10);
 thread_local! {
     /// When this thread last looked for a signal while a statement ran.
     static LAST_LOOK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
-    /// Whether this thread is the interpreter's main thread, the only one that sees signals;
-    /// read once per thread.
-    static IS_MAIN: std::cell::OnceCell<bool> = const { std::cell::OnceCell::new() };
+    /// Whether this thread is the interpreter's main thread, the only one that sees signals, read
+    /// once per thread and process (a forked child keeps the thread, not the process id).
+    static IS_MAIN: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
     /// The exception of a signal that stopped the statement of this thread, for its call to raise.
     static SIGNAL: std::cell::RefCell<Option<PyErr>> = const { std::cell::RefCell::new(None) };
 }
@@ -109,17 +109,29 @@ thread_local! {
 /// what it raises for Ctrl-C. True stops the statement.
 fn signal_check() -> bool {
     // a worker thread can never see a signal: it does not attach to the interpreter at all
-    let main = IS_MAIN.with(|m| {
-        *m.get_or_init(|| {
-            Python::try_attach(|py| -> PyResult<bool> {
-                let threading = py.import("threading")?;
-                let current = threading.call_method0("current_thread")?;
-                let main = threading.call_method0("main_thread")?;
-                Ok(current.is(&main))
+    let pid = std::process::id();
+    let main = IS_MAIN.with(|m| match m.get() {
+        Some((p, main)) if p == pid => main,
+        _ => {
+            // the interpreter's own record of its main thread, not `threading`'s, which names the
+            // thread that first imported it before Python 3.13
+            let main = Python::try_attach(|py| -> PyResult<bool> {
+                let thread = py.import("_thread")?;
+                let current: u64 = thread.call_method0("get_ident")?.extract()?;
+                let main: u64 = match thread.getattr("_get_main_thread_ident") {
+                    Ok(f) => f.call0()?.extract()?,
+                    Err(_) => {
+                        let t = py.import("threading")?.call_method0("main_thread")?;
+                        t.getattr("ident")?.extract()?
+                    }
+                };
+                Ok(current == main)
             })
             .and_then(Result::ok)
-            .unwrap_or(true)
-        })
+            .unwrap_or(true);
+            m.set(Some((pid, main)));
+            main
+        }
     });
     if !main {
         return false;

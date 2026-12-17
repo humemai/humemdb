@@ -83,34 +83,34 @@ def main(argv: list[str] | None = None) -> int:
             ordered.append(_value(value if equals and name.isidentifier() else text))
     try:
         connection = humemdb.connect(args.database, durability=args.durability)
-        with connection.transaction():
-            if args.cypher:
-                result = connection.cypher(statement, named)
-                for row in result.data():
-                    print(_line(row))
-                for notice in result.notices:
-                    print(f"notice: {notice}", file=sys.stderr)
-                counters = result.counters
-                if counters is not None and counters.contains_updates:
-                    print(
-                        _line(
-                            {
-                                "nodes_created": counters.nodes_created,
-                                "nodes_deleted": counters.nodes_deleted,
-                                "relationships_created": counters.relationships_created,
-                                "relationships_deleted": counters.relationships_deleted,
-                                "properties_set": counters.properties_set,
-                            }
-                        )
+        # each call is its own transaction: VACUUM cannot run inside one
+        if args.cypher:
+            result = connection.cypher(statement, named)
+            for row in result.data():
+                print(_line(row))
+            for notice in result.notices:
+                print(f"notice: {notice}", file=sys.stderr)
+            counters = result.counters
+            if counters is not None and counters.contains_updates:
+                print(
+                    _line(
+                        {
+                            "nodes_created": counters.nodes_created,
+                            "nodes_deleted": counters.nodes_deleted,
+                            "relationships_created": counters.relationships_created,
+                            "relationships_deleted": counters.relationships_deleted,
+                            "properties_set": counters.properties_set,
+                        }
                     )
+                )
+        else:
+            cursor = connection.execute(statement, ordered)
+            if cursor.description is None:
+                print(_line({"changed": max(cursor.rowcount, 0)}))
             else:
-                cursor = connection.execute(statement, ordered)
-                if cursor.description is None:
-                    print(_line({"changed": max(cursor.rowcount, 0)}))
-                else:
-                    names = [column[0] for column in cursor.description]
-                    for row in cursor.fetchall():
-                        print(_line(dict(zip(names, row, strict=True))))
+                names = [column[0] for column in cursor.description]
+                for row in cursor.fetchall():
+                    print(_line(dict(zip(names, row, strict=True))))
         connection.close()
     except humemdb.Error as error:
         print(f"humemdb: {error}", file=sys.stderr)

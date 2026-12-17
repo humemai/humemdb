@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Rerun of the Python overhead audit of #575 (bench/overhead/python/audit.py) on a pinned main commit.
-# The Worker starts this in the kit folder as `OUT=<label> bash ./run_ab.sh`. Output goes to results/<label>/.
-#   build    untimed: fetch the pinned commit, build the abi3 wheel with maturin (via uvx), write build-info.txt
-#   smoke    untimed: the audit at scale smoke; asserts every operation wrote rows. A setup check, never a result.
-#   audit-rN timed: the audit at full scale on two P cores (K_CPUS, 0-1 of EX63); needs HUMEMOPS_RUN_SAMPLES; an attempt in
-#            which the throttle counters of those cpus grew is INVALID (exit 3, results kept, never summarised)
+# Same-host before/after of the Python overhead audit of #575 (bench/overhead/python/audit.py): wheel A (the 0.3.0 commit the
+# #575 table used) against wheel B (current main). The Worker starts this in the kit folder as `OUT=<label> bash ./run_ab.sh`.
+# Output goes to results/<label>/.
+#   build    untimed: fetch both commits, build both abi3 wheels with maturin (via uvx), write build-info.txt
+#   smoke    untimed: the ABBA pass at scale smoke with both wheels; asserts rows > 0 for both. A setup check, never a result.
+#   audit-rN timed: the ABBA pass at full scale on two P cores (K_CPUS). Per operation of K_ONLY the audit runs four times,
+#            each in its own process: A, B, B, A (--only <op>), each wheel against its own sqlite3 baseline in the same
+#            process, so every ratio is a same-run ratio. Needs HUMEMOPS_RUN_SAMPLES; an attempt in which the throttle
+#            counters of the cpus grew is INVALID (exit 3, results kept, never summarised)
 #   summary  untimed: summary.py over audit-r1..r3 -> results/summary/summary.md
 # Exit: 0 done, 2 usage / pin / setup wrong, 3 throttled (invalid), 4 audit failed, 5 not confined to the cpus.
 # KIT_DRYRUN=1 skips the Worker-only checks (cpus, run samples) for a smoke on another host; a dry run is never a result.
@@ -27,8 +30,6 @@ W="${KIT_WORK:-$HERE/work}"
 mkdir -p "$W"
 export TMPDIR="$W/tmp"
 mkdir -p "$TMPDIR"
-src="$W/src"
-wheel_dir="$W/wheel"
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
 pkg_temp() {
     local z
@@ -46,7 +47,7 @@ throttle() { # throttle <tag>: counters of the pinned cpus, one line per cpu
     done
 }
 env_header() {
-    printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommit %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$K_COMMIT"
+    printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommits A %s B %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$K_COMMIT_A" "$K_COMMIT_B"
     printf 'Cpus_allowed_list %s\nnproc %s\nHUMEM_HOST_CPUS=%s HUMEM_HOST_CPU=%s HUMEM_HOST_MEMORY_GB=%s\n' \
         "$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)" "$(nproc)" "${HUMEM_HOST_CPUS:-}" "${HUMEM_HOST_CPU:-}" "${HUMEM_HOST_MEMORY_GB:-}"
     printf 'governor %s\nno_turbo %s\npkg_temp_milli_c %s\n' "$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)" \
@@ -55,54 +56,80 @@ env_header() {
     printf 'kit sums:\n'
     cat "$HERE/SHA256SUMS"
 }
-wheel() {
-    local w
-    w="$(ls "$wheel_dir"/humemdb-*.whl 2>/dev/null | head -1 || true)"
-    [ -n "$w" ] || { echo "no wheel in $wheel_dir: run OUT=build first" >&2; exit 2; }
-    [ "$(cat "$wheel_dir/COMMIT" 2>/dev/null)" = "$K_COMMIT" ] || { echo "the wheel was not built from $K_COMMIT" >&2; exit 2; }
-    [ "$(sha256sum "$w" | cut -d' ' -f1)" = "$(cat "$wheel_dir/WHEEL.sha256")" ] || { echo "the wheel differs from build-info" >&2; exit 2; }
+wheel() { # wheel <A|B>: the path of a verified wheel
+    local w d="$W/wheel-$1" c
+    c="K_COMMIT_$1"
+    w="$(ls "$d"/humemdb-*.whl 2>/dev/null | head -1 || true)"
+    [ -n "$w" ] || { echo "no wheel in $d: run OUT=build first" >&2; exit 2; }
+    [ "$(cat "$d/COMMIT" 2>/dev/null)" = "${!c}" ] || { echo "the wheel $1 was not built from ${!c}" >&2; exit 2; }
+    [ "$(sha256sum "$w" | cut -d' ' -f1)" = "$(cat "$d/WHEEL.sha256")" ] || { echo "the wheel $1 differs from build-info" >&2; exit 2; }
     printf '%s' "$w"
 }
-# the audit through uv: the wheel, the same extras as bench/overhead/python/README.md, isolated mode
-run_audit() { # run_audit <scale> <only> <out dir> [wrapper...]
-    local scale="$1" only="$2" out="$3" w
-    shift 3
-    w="$(wheel)"
+# one audit process: the wheel A or B, the same extras as bench/overhead/python/README.md, isolated mode
+run_audit() { # run_audit <A|B> <scale> <op> <out dir> [wrapper...]
+    local arm="$1" scale="$2" only="$3" out="$4" w
+    shift 4
+    w="$(wheel "$arm")"
     "$@" uv run --no-project -p "$K_PYTHON" --with "$w" --with numpy --with sqlite-vec --with pyarrow \
         python -I "$HERE/audit.py" --out "$out" --scale "$scale" --only "$only"
+}
+# ABBA over the operations: results go to $1/<op>-<pos>-<arm>/ (pos 1..4)
+abba() { # abba <out> <scale> [wrapper...]
+    local o="$1" scale="$2" op pos arm
+    shift 2
+    for op in ${K_ONLY//,/ }; do
+        pos=0
+        for arm in A B B A; do
+            pos=$((pos + 1))
+            printf 'pass %s %s %s at %s\n' "$op" "$pos" "$arm" "$(date -Is)" >>"$o/run.log"
+            run_audit "$arm" "$scale" "$op" "$o/$op-$pos-$arm" "$@" >>"$o/run.log" 2>&1 || return 4
+        done
+    done
 }
 case "$OUT" in
 build)
     command -v cargo >/dev/null && command -v uvx >/dev/null || { echo "needs cargo and uvx on PATH" >&2; exit 2; }
     env_header >"$O/env.txt"
-    rm -rf "$src" "$wheel_dir"
-    mkdir -p "$src" "$wheel_dir"
-    git -C "$src" init -q
-    git -C "$src" fetch -q --depth 1 "$K_REPO" "$K_COMMIT"
-    git -C "$src" checkout -q --detach FETCH_HEAD
-    [ "$(git -C "$src" rev-parse HEAD)" = "$K_COMMIT" ] || { echo "fetched tree is not $K_COMMIT" >&2; exit 2; }
-    # the toolchain is the one rust-toolchain.toml of the commit pins; a laptop build sets BUILD_WRAP (systemd-run, nice, flock)
-    (cd "$src" && ${BUILD_WRAP:-nice -n 10} uvx "maturin==$K_MATURIN" build --release --locked \
-        --manifest-path crates/humemdb-python/Cargo.toml --out "$wheel_dir") >"$O/build.log" 2>&1 || { tail -20 "$O/build.log" >&2; exit 4; }
-    w="$(ls "$wheel_dir"/humemdb-*.whl)"
-    printf '%s' "$K_COMMIT" >"$wheel_dir/COMMIT"
-    sha256sum "$w" | cut -d' ' -f1 >"$wheel_dir/WHEEL.sha256"
-    {
-        printf 'commit %s\nwheel %s\nsha256 %s\n' "$K_COMMIT" "$(basename "$w")" "$(cat "$wheel_dir/WHEEL.sha256")"
-        (cd "$src" && rustc -vV)
-        uvx "maturin==$K_MATURIN" --version
-    } >"$O/build-info.txt"
+    : >"$O/build-info.txt"
+    for arm in A B; do
+        c="K_COMMIT_$arm"
+        src="$W/src-$arm"
+        d="$W/wheel-$arm"
+        rm -rf "$src" "$d"
+        mkdir -p "$src" "$d"
+        git -C "$src" init -q
+        git -C "$src" fetch -q --depth 1 "$K_REPO" "${!c}"
+        git -C "$src" checkout -q --detach FETCH_HEAD
+        [ "$(git -C "$src" rev-parse HEAD)" = "${!c}" ] || { echo "fetched tree is not ${!c}" >&2; exit 2; }
+        # the toolchain is the one rust-toolchain.toml of the commit pins; a laptop build sets BUILD_WRAP (systemd-run, nice, flock)
+        (cd "$src" && ${BUILD_WRAP:-nice -n 10} uvx "maturin==$K_MATURIN" build --release --locked \
+            --manifest-path crates/humemdb-python/Cargo.toml --out "$d") >"$O/build-$arm.log" 2>&1 || { tail -n 20 "$O/build-$arm.log" >&2; exit 4; }
+        w="$(ls "$d"/humemdb-*.whl)"
+        printf '%s' "${!c}" >"$d/COMMIT"
+        sha256sum "$w" | cut -d' ' -f1 >"$d/WHEEL.sha256"
+        {
+            printf 'arm %s\ncommit %s\nwheel %s\nsha256 %s\n' "$arm" "${!c}" "$(basename "$w")" "$(cat "$d/WHEEL.sha256")"
+            (cd "$src" && rustc -vV)
+            uvx "maturin==$K_MATURIN" --version
+            echo
+        } >>"$O/build-info.txt"
+    done
     printf 'finished %s\n' "$(date -Is)" >>"$O/env.txt"
     ;;
 smoke)
     env_header >"$O/env.txt"
-    run_audit smoke "$K_SMOKE_ONLY" "$O/audit" nice -n 10 >"$O/run.log" 2>&1 || { tail -20 "$O/run.log" >&2; exit 4; }
-    rows="$(wc -l <"$O/audit/results.jsonl")"
-    [ "$rows" -gt 0 ] || { echo "smoke: 0 rows scored" >&2; exit 4; }
-    for op in cypher_create_node_in_txn cypher_unwind_create_10k; do
-        grep -q "\"op\": \"$op\"" "$O/audit/results.jsonl" || { echo "smoke: no row for $op" >&2; exit 4; }
+    abba "$O" smoke nice -n 10 || { tail -n 20 "$O/run.log" >&2; exit 4; }
+    for d in "$O"/*-?-[AB]; do
+        n="$(wc -l <"$d/results.jsonl")"
+        [ "$n" -gt 0 ] || { echo "smoke: 0 rows scored in $d" >&2; exit 4; }
+        printf 'smoke rows %s %s\n' "$(basename "$d")" "$n" >>"$O/env.txt"
     done
-    printf 'smoke rows %s\nfinished %s\n' "$rows" "$(date -Is)" >>"$O/env.txt"
+    for arm in A B; do
+        for op in cypher_create_node_in_txn cypher_unwind_create_10k; do
+            cat "$O"/*-?-"$arm"/results.jsonl | grep -q "\"op\": \"$op\"" || { echo "smoke: no row for $op under $arm" >&2; exit 4; }
+        done
+    done
+    printf 'finished %s\n' "$(date -Is)" >>"$O/env.txt"
     ;;
 audit-r*)
     allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
@@ -120,7 +147,7 @@ audit-r*)
     env_header >"$O/env.txt"
     throttle start >>"$O/env.txt"
     rc=0
-    run_audit "$K_SCALE" "$K_ONLY" "$O/audit" >"$O/run.log" 2>&1 || rc=4
+    abba "$O" "$K_SCALE" || rc=4
     throttle end >>"$O/env.txt"
     printf 'finished %s rc %s pkg_temp_milli_c %s\n' "$(date -Is)" "$rc" "$(pkg_temp)" >>"$O/env.txt"
     if [ "$DRY" != 1 ] && [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] && [ -e "$HUMEMOPS_RUN_SAMPLES" ]; then cp "$HUMEMOPS_RUN_SAMPLES" "$O/run-samples-at-end.jsonl"; fi
@@ -135,11 +162,11 @@ summary)
     env_header >"$O/env.txt"
     for r in 1 2 3; do
         d="$HERE/results/audit-r$r"
-        [ -s "$d/audit/results.jsonl" ] || { echo "no results in $d" >&2; exit 2; }
+        ls "$d"/*-?-[AB]/results.jsonl >/dev/null 2>&1 || { echo "no results in $d" >&2; exit 2; }
         [ ! -e "$d/INVALID.txt" ] && [ ! -e "$d/REFUSED.txt" ] || { echo "$d is invalid" >&2; exit 2; }
     done
     uv run --no-project -p "$K_PYTHON" python -I "$HERE/summary.py" --prior "$HERE/prior-r2.jsonl" \
-        "$HERE/results/audit-r1/audit" "$HERE/results/audit-r2/audit" "$HERE/results/audit-r3/audit" >"$O/summary.md.new" &&
+        "$HERE/results/audit-r1" "$HERE/results/audit-r2" "$HERE/results/audit-r3" >"$O/summary.md.new" &&
         mv "$O/summary.md.new" "$O/summary.md"
     printf 'finished %s\n' "$(date -Is)" >>"$O/env.txt"
     ;;

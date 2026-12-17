@@ -18,5 +18,6 @@ reviews:
     enabled: true
     drafts: false
     auto_pause_after_reviewed_commits: 0
+    ignore_usernames: ["tae898"]
 chat:
   art: false

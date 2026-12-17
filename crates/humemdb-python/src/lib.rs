@@ -113,18 +113,15 @@ fn signal_check() -> bool {
     let main = IS_MAIN.with(|m| match m.get() {
         Some((p, main)) if p == pid => main,
         _ => {
-            // the interpreter's own record of its main thread, not `threading`'s, which names the
-            // thread that first imported it before Python 3.13
             let main = Python::try_attach(|py| -> PyResult<bool> {
                 let thread = py.import("_thread")?;
                 let current: u64 = thread.call_method0("get_ident")?.extract()?;
-                let main: u64 = match thread.getattr("_get_main_thread_ident") {
-                    Ok(f) => f.call0()?.extract()?,
-                    Err(_) => {
-                        let t = py.import("threading")?.call_method0("main_thread")?;
-                        t.getattr("ident")?.extract()?
-                    }
+                // before Python 3.13 the interpreter names no main thread: look on every thread, as
+                // before this check existed
+                let Ok(f) = thread.getattr("_get_main_thread_ident") else {
+                    return Ok(true);
                 };
+                let main: u64 = f.call0()?.extract()?;
                 Ok(current == main)
             })
             .and_then(Result::ok)

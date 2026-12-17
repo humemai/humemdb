@@ -96,6 +96,9 @@ const SIGNAL_GAP: std::time::Duration = std::time::Duration::from_millis(10);
 thread_local! {
     /// When this thread last looked for a signal while a statement ran.
     static LAST_LOOK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// Whether this thread is the interpreter's main thread, the only one that sees signals;
+    /// read once per thread.
+    static IS_MAIN: std::cell::OnceCell<bool> = const { std::cell::OnceCell::new() };
     /// The exception of a signal that stopped the statement of this thread, for its call to raise.
     static SIGNAL: std::cell::RefCell<Option<PyErr>> = const { std::cell::RefCell::new(None) };
 }
@@ -105,6 +108,22 @@ thread_local! {
 /// handler of Python's `signal` module runs on the main thread only, and `KeyboardInterrupt` is
 /// what it raises for Ctrl-C. True stops the statement.
 fn signal_check() -> bool {
+    // a worker thread can never see a signal: it does not attach to the interpreter at all
+    let main = IS_MAIN.with(|m| {
+        *m.get_or_init(|| {
+            Python::try_attach(|py| -> PyResult<bool> {
+                let threading = py.import("threading")?;
+                let current = threading.call_method0("current_thread")?;
+                let main = threading.call_method0("main_thread")?;
+                Ok(current.is(&main))
+            })
+            .and_then(Result::ok)
+            .unwrap_or(true)
+        })
+    });
+    if !main {
+        return false;
+    }
     let now = std::time::Instant::now();
     let due = LAST_LOOK.with(|last| match last.get() {
         Some(t) if now.duration_since(t) < SIGNAL_GAP => false,
@@ -1430,17 +1449,18 @@ impl Cursor {
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let _ = requested_schema;
         self.open()?;
-        let rows = std::mem::take(&mut self.rows);
-        let from = self.next.min(rows.len());
-        self.next = 0;
-        let columns = &self.columns;
+        // the fallible call comes first: when it fails the cursor keeps its rows
         let declared = match &self.sql {
-            Some(sql) if !columns.is_empty() => {
+            Some(sql) if !self.columns.is_empty() => {
                 let sql = sql.to_str(py)?;
                 self.conn.get().run(py, |t| t.declared_types(sql))?
             }
             _ => Vec::new(),
         };
+        let rows = std::mem::take(&mut self.rows);
+        let from = self.next.min(rows.len());
+        self.next = 0;
+        let columns = &self.columns;
         let table = py
             .detach(|| arrow::sql(columns, &declared, &rows, from))
             .map_err(|e| InternalError::new_err(e.to_string()))?;

@@ -20,7 +20,7 @@ This is the interface the decision implies: create (dimension, metric, filter co
 
 | Requirement | `vec1` 0.8 | sqlite-vec 0.1.9 | tiervec today |
 |---|---|---|---|
-| Builds into a Rust binary | yes, one C file, not part of the amalgamation | yes, C | no, Java. The [Rust pilot](https://github.com/humemai/tiervec/issues/71) as scoped covers the read path only |
+| Builds into a Rust binary | yes, one C file, not part of the amalgamation | yes, C | yes, Rust (the Java implementation of that date was removed 2026-12-17; at the time of this table the Rust pilot covered the read path only, [#71](https://github.com/humemai/tiervec/issues/71)) |
 | Commits and rolls back with the rows | yes (tested) | yes (tested) | no, its state is separate and the host replays writes |
 | A search sees the transaction's own inserts | release: only without an index; trunk: yes | yes (tested) | depends on when the host applies writes |
 | Filter inside the search | metadata columns with comparisons and `IS NULL` | metadata columns | the host passes the allowed ids |

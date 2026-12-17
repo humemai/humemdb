@@ -106,3 +106,19 @@ def test_a_short_query_is_not_stopped_by_a_signal_that_comes_after_it(mem):
         time.sleep(0.5)  # Python raises it here, not in the next statement
     timer.join()
     assert mem.execute("SELECT 2").fetchone() == (2,)
+
+
+def test_a_worker_thread_does_not_attach_to_the_interpreter_for_signals(mem):
+    """A statement on a worker thread finishes and returns its rows (it never looks for signals,
+    since only the main thread can see one)."""
+    out = []
+    t = threading.Thread(
+        target=lambda: out.append(
+            mem.execute(
+                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 3000000) SELECT count(*) FROM c"
+            ).fetchone()
+        )
+    )
+    t.start()
+    t.join()
+    assert out == [(3000000,)]

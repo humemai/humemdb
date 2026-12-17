@@ -185,3 +185,15 @@ def test_polars_reads_a_result():
     frame = pl.DataFrame(conn.cypher("MATCH (n:t) RETURN n.a AS a ORDER BY a"))
     assert frame["a"].to_list() == [1, 2]
     conn.close()
+
+
+def test_a_failed_stream_keeps_the_rows(pa):
+    """`pa.table(cursor)` on a closed connection raises, and the cursor still has its rows."""
+    conn = humemdb.connect(":memory:")
+    conn.execute("CREATE TABLE t(a INTEGER)")
+    conn.execute("INSERT INTO t VALUES (1), (2)")
+    cur = conn.execute("SELECT a FROM t ORDER BY a")
+    conn.close()
+    with pytest.raises(humemdb.Error):
+        pa.table(cur)
+    assert cur.fetchall() == [(1,), (2,)]

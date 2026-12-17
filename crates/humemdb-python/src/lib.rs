@@ -96,6 +96,9 @@ const SIGNAL_GAP: std::time::Duration = std::time::Duration::from_millis(10);
 thread_local! {
     /// When this thread last looked for a signal while a statement ran.
     static LAST_LOOK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// Whether this thread is the interpreter's main thread, the only one that sees signals, read
+    /// once per thread and process (a forked child keeps the thread, not the process id).
+    static IS_MAIN: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
     /// The exception of a signal that stopped the statement of this thread, for its call to raise.
     static SIGNAL: std::cell::RefCell<Option<PyErr>> = const { std::cell::RefCell::new(None) };
 }
@@ -105,6 +108,31 @@ thread_local! {
 /// handler of Python's `signal` module runs on the main thread only, and `KeyboardInterrupt` is
 /// what it raises for Ctrl-C. True stops the statement.
 fn signal_check() -> bool {
+    // a worker thread can never see a signal: it does not attach to the interpreter at all
+    let pid = std::process::id();
+    let main = IS_MAIN.with(|m| match m.get() {
+        Some((p, main)) if p == pid => main,
+        _ => {
+            let main = Python::try_attach(|py| -> PyResult<bool> {
+                let thread = py.import("_thread")?;
+                let current: u64 = thread.call_method0("get_ident")?.extract()?;
+                // before Python 3.13 the interpreter names no main thread: look on every thread, as
+                // before this check existed
+                let Ok(f) = thread.getattr("_get_main_thread_ident") else {
+                    return Ok(true);
+                };
+                let main: u64 = f.call0()?.extract()?;
+                Ok(current == main)
+            })
+            .and_then(Result::ok)
+            .unwrap_or(true);
+            m.set(Some((pid, main)));
+            main
+        }
+    });
+    if !main {
+        return false;
+    }
     let now = std::time::Instant::now();
     let due = LAST_LOOK.with(|last| match last.get() {
         Some(t) if now.duration_since(t) < SIGNAL_GAP => false,
@@ -1430,17 +1458,18 @@ impl Cursor {
     ) -> PyResult<Bound<'py, PyCapsule>> {
         let _ = requested_schema;
         self.open()?;
-        let rows = std::mem::take(&mut self.rows);
-        let from = self.next.min(rows.len());
-        self.next = 0;
-        let columns = &self.columns;
+        // the fallible call comes first: when it fails the cursor keeps its rows
         let declared = match &self.sql {
-            Some(sql) if !columns.is_empty() => {
+            Some(sql) if !self.columns.is_empty() => {
                 let sql = sql.to_str(py)?;
                 self.conn.get().run(py, |t| t.declared_types(sql))?
             }
             _ => Vec::new(),
         };
+        let rows = std::mem::take(&mut self.rows);
+        let from = self.next.min(rows.len());
+        self.next = 0;
+        let columns = &self.columns;
         let table = py
             .detach(|| arrow::sql(columns, &declared, &rows, from))
             .map_err(|e| InternalError::new_err(e.to_string()))?;

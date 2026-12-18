@@ -1,0 +1,25 @@
+[package]
+name = "humemdb-route-lookup"
+version = "0.4.0"
+description = "The cost of the engine choice on a small lookup (issue #616); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: the bundled DuckDB takes minutes to compile and must not slow every
+# check of the workspace (the same as bench/duckdb-rebuild).
+[workspace]
+
+[dependencies]
+humemdb = { path = "../../crates/humemdb", features = ["analytics"] }
+
+# The release profile of the workspace.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[[bin]]
+name = "route-lookup"
+path = "src/main.rs"

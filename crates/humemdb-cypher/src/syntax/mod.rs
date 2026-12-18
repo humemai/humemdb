@@ -246,6 +246,25 @@ fn is_left_head(c: char) -> bool {
     matches!(c, '<' | '\u{27E8}' | '\u{2329}' | '\u{FE64}' | '\u{FF1C}')
 }
 
+/// The offset of the first byte at or after `from` that is not a space or part of a comment
+/// (`/* ... */`, `// ...` to the end of the line), as the parser skips them between the parts of an
+/// arrow.
+fn skip_trivia(text: &str, from: usize) -> usize {
+    let mut at = from;
+    loop {
+        let rest = &text[at..];
+        let trimmed = rest.trim_start();
+        at += rest.len() - trimmed.len();
+        if let Some(body) = trimmed.strip_prefix("/*") {
+            at += 2 + body.find("*/").map_or(body.len(), |i| i + 2);
+        } else if let Some(body) = trimmed.strip_prefix("//") {
+            at += 2 + body.find('\n').map_or(body.len(), |i| i + 1);
+        } else {
+            return at;
+        }
+    }
+}
+
 /// Where the first dash is missing in the text of a relationship, `[<] - [detail] - [>]`, as a
 /// byte offset into `rel`; `detail` is the range of its `[...]`.
 ///
@@ -257,7 +276,7 @@ fn missing_dash(rel: &str, detail: Option<std::ops::Range<usize>>) -> Option<usi
     // The offset after the dash that starts at or after `from` (spaces skipped), or the offset
     // where the dash should have been.
     let dash_after = |from: usize| -> Result<usize, usize> {
-        let at = from + (rel[from..].len() - rel[from..].trim_start().len());
+        let at = skip_trivia(rel, from);
         match rel[at..].chars().next() {
             Some(c) if is_dash(c) => Ok(at + c.len_utf8()),
             _ => Err(at),
@@ -482,6 +501,8 @@ mod tests {
             "MATCH p = (a)|>(b) RETURN p",
             "MATCH (a) WHERE EXISTS { (a)|>(b) } RETURN a",
             "MATCH (a)\u{2014}|(b) RETURN a",
+            "MATCH (a)-/* c */|>(b) RETURN a",
+            "MATCH (a)-[:T]/* c */|>(b) RETURN a",
         ] {
             let q = marked.replace('|', "");
             let at = marked.find('|').unwrap();
@@ -499,6 +520,10 @@ mod tests {
             "<--",
             "<-->",
             "- -",
+            "-/* c */-",
+            "-[:T]/* c */->",
+            "-[:T]// c\n->",
+            "</* c */-/* c */-/* c */>",
             "-[r]-",
             "-[r]->",
             "<-[r]-",

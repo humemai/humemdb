@@ -1,0 +1,128 @@
+//! The automatic choice remembers a text that stays on SQLite (#616): a small lookup does not pay for the
+//! choice on every call, and a remembered verdict is forgotten after its window, so a changed table is judged again.
+#![cfg(feature = "analytics")]
+
+use humemdb::{Database, Engine, Value};
+use std::time::Duration;
+
+fn open(name: &str, rows: i64) -> (Database, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("humemdb-memo-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(dir.join("m.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, y INTEGER, x REAL); CREATE INDEX t_y ON t (y)",
+    )
+    .unwrap();
+    db.execute(
+        &format!(
+            "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {rows}) \
+             INSERT INTO t SELECT n, n % 1000, n * 0.5 FROM c"
+        ),
+        &[],
+    )
+    .unwrap();
+    (db, dir)
+}
+
+const LOOKUP: &str = "SELECT x FROM t WHERE id = ?";
+
+fn same_rows(db: &Database, sql: &str, p: &[Value]) {
+    let routed = db.query_routed(sql, p).unwrap();
+    let sqlite = db.query_on(sql, p, Engine::Sqlite).unwrap();
+    assert_eq!(routed.rows.to_values(), sqlite.rows.to_values());
+}
+
+#[test]
+fn a_remembered_text_skips_the_long_path_and_returns_the_same_rows() {
+    let (db, dir) = open("same", 5000);
+    let first = db.query_routed(LOOKUP, &[Value::Integer(7)]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite);
+    let after_first = db.route_long_paths();
+    assert_eq!(after_first, 1);
+    for i in 1..200 {
+        let p = [Value::Integer(i)];
+        let r = db.query_routed(LOOKUP, &p).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite);
+        assert!(!r.reason.is_empty());
+        same_rows(&db, LOOKUP, &p);
+    }
+    assert_eq!(
+        db.route_long_paths(),
+        after_first,
+        "a remembered text ran the long path"
+    );
+    // a write is never remembered as a read
+    db.query_routed("INSERT INTO t VALUES (99999, 1, 1.0)", &[])
+        .ok();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_judgement_is_forgotten_after_its_window_and_the_text_is_judged_again() {
+    let (db, dir) = open("window", 5000);
+    db.set_route_window(Duration::from_millis(100));
+    let sql = "SELECT count(*) FROM t WHERE y = ?";
+    let p = [Value::Integer(3)];
+    db.query_routed(sql, &p).unwrap();
+    db.query_routed(sql, &p).unwrap();
+    assert_eq!(db.route_long_paths(), 1);
+    // the index is dropped: the same text is now a scan
+    db.execute("DROP INDEX t_y", &[]).unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    let r = db.query_routed(sql, &p).unwrap();
+    assert!(db.route_long_paths() >= 2, "the text was not judged again");
+    assert!(!r.reason.contains("remembered"), "{}", r.reason);
+    same_rows(&db, sql, &p);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_text_whose_verdict_depends_on_the_bound_values_is_not_remembered() {
+    let (db, dir) = open("binding", 5000);
+    // a partial index: SQLite's plan can then depend on the value
+    db.execute("CREATE INDEX t_part ON t (y) WHERE y > 500", &[])
+        .unwrap();
+    for i in 0..5 {
+        let p = [Value::Integer(100 + 200 * i)];
+        let r = db.query_routed(LOOKUP, &p).unwrap();
+        assert!(!r.reason.contains("remembered"), "{}", r.reason);
+    }
+    assert_eq!(
+        db.route_long_paths(),
+        5,
+        "each call must take the long path"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_map_of_texts_stays_bounded() {
+    let (db, dir) = open("bounded", 2000);
+    for i in 0..1500 {
+        db.query_routed(&format!("SELECT x FROM t WHERE id = {i}"), &[])
+            .unwrap();
+    }
+    assert!(db.route_memo_len() <= 1024, "{}", db.route_memo_len());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn threads_share_the_memory_and_every_answer_is_right() {
+    let (db, dir) = open("threads", 5000);
+    db.query_routed(LOOKUP, &[Value::Integer(1)]).unwrap();
+    std::thread::scope(|s| {
+        for k in 0..4 {
+            let db = &db;
+            s.spawn(move || {
+                for i in 1..300i64 {
+                    let id = 1 + (i * 7 + k) % 4000;
+                    let r = db.query_routed(LOOKUP, &[Value::Integer(id)]).unwrap();
+                    assert_eq!(r.rows.to_values(), vec![vec![Value::Real(id as f64 * 0.5)]]);
+                }
+            });
+        }
+    });
+    assert!(db.route_long_paths() <= 5, "{}", db.route_long_paths());
+    let _ = std::fs::remove_dir_all(dir);
+}

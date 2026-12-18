@@ -343,6 +343,9 @@ struct Shared {
     /// The savings that the copy would have given if it had been fresh (`worth.rs`, #688).
     #[cfg(feature = "analytics")]
     missed: worth::Missed,
+    /// The texts that the automatic choice has judged, and the ones it remembers as staying on SQLite (#616).
+    #[cfg(feature = "analytics")]
+    judged: routing::Memo,
     /// A database in memory lives while a connection to it is open: this one.
     _keep: Option<Mutex<rusqlite::Connection>>,
 }
@@ -552,6 +555,8 @@ impl Database {
                 analytics: analytics::State::default(),
                 #[cfg(feature = "analytics")]
                 missed: worth::Missed::default(),
+                #[cfg(feature = "analytics")]
+                judged: routing::Memo::default(),
                 _keep: keep.map(Mutex::new),
             }),
         }

@@ -1019,6 +1019,90 @@ fn an_integer_against_arithmetic_on_a_real_column_answers_as_sqlite_does() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #690: a computed INTEGER operand against a REAL column is the same comparison as a bare INTEGER column
+/// (#680): SQLite compares an integer beyond 2^53 with a REAL exactly, DuckDB as DOUBLE.
+#[test]
+fn a_computed_integer_against_a_real_column_answers_as_sqlite_does() {
+    let dir = scratch("int690");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL);
+         INSERT INTO e (i, j, r) VALUES (9007199254740993, 0, 9007199254740992.0), (5, 1, 5.0), (-9007199254740993, 2, -9007199254740992.0);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    let must_stay = [
+        "SELECT id FROM e WHERE i + 0 = r ORDER BY 1",
+        "SELECT id FROM e WHERE r = i * 1 ORDER BY 1",
+        "SELECT id FROM e WHERE (i - 0) <= r ORDER BY 1",
+        "SELECT id FROM e WHERE i + j > r ORDER BY 1",
+        "SELECT id FROM e WHERE -i < -r ORDER BY 1",
+        "SELECT id FROM e WHERE i * 1 BETWEEN r AND r ORDER BY 1",
+        "SELECT id FROM e WHERE r BETWEEN i + 0 AND i + 0 ORDER BY 1",
+        "SELECT id FROM e WHERE (i + 0) IN (9007199254740992.0, 5.0) ORDER BY 1",
+        "SELECT id FROM e WHERE i + 0 = (SELECT max(r) FROM e) ORDER BY 1",
+    ];
+    for sql in must_stay {
+        diff(&db, sql, &[], &mut t);
+        let r = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+    }
+    // integers only, and a REAL only beside a REAL, stay on the copy
+    for sql in [
+        "SELECT id FROM e WHERE i + 0 = j ORDER BY 1",
+        "SELECT id FROM e WHERE i * 1 BETWEEN j AND j + 9 ORDER BY 1",
+        "SELECT id FROM e WHERE r + 1 > r ORDER BY 1",
+    ] {
+        let before = t.routed;
+        diff(&db, sql, &[], &mut t);
+        assert_eq!(t.routed, before + 1, "{sql} must reach the copy");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The statements that the random-query soak found on 03976c74 (nine times in 20 minutes): a unary minus on an
+/// INTEGER column beside a REAL one, beyond 2^53 (#690).
+#[test]
+fn a_negated_integer_against_a_real_column_answers_as_sqlite_does() {
+    let dir = scratch("neg690");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+         INSERT INTO e (id, i, j, r, s, t, d) VALUES (113, -9007199254740993, -1, 9007199254740992.0, 7.375, 'a%', '2026-03-10');
+         INSERT INTO e (id, i, j, r, s, t, d) VALUES (114, 0, -9007199254740993, 9007199254740992.0, 1.5, 'b', '2026-03-11');",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT count(*), count(r), count(r) FROM e WHERE -i != r",
+        // soak kit c, the other shape: a sum, not a sign
+        "SELECT count(*), avg(r), sum(r) FROM e WHERE (i IS NULL OR r >= (0 + i))",
+        "SELECT count(*) FROM e WHERE r >= i + 0 AND r <= j * 1",
+        "SELECT count(*) FROM e WHERE r BETWEEN -i AND 0 + i",
+        "SELECT count(*) FROM e WHERE -i IN (9007199254740992.0)",
+        "SELECT count(*) FROM e WHERE r < i - j",
+        "SELECT count(*), min(s), max(r) FROM e WHERE NOT (-i <> r)",
+        "SELECT count(*) FROM e WHERE -i <= r",
+        "SELECT i, max(t), count(*) FROM e WHERE -i = r GROUP BY i ORDER BY 1, 2, 3",
+        "SELECT t, id FROM e WHERE r = -i ORDER BY 1 ASC, 2",
+        "SELECT DISTINCT t FROM e WHERE NOT (r >= -i) ORDER BY 1",
+        "SELECT s, id FROM e WHERE r < -j ORDER BY 1 ASC, 2",
+        "SELECT id FROM e WHERE r = abs(i) ORDER BY 1",
+        "SELECT id FROM e WHERE r = coalesce(i, 0) ORDER BY 1",
+        "SELECT id FROM e WHERE r = CASE WHEN id > 0 THEN i ELSE 0 END ORDER BY 1",
+        "SELECT id FROM e WHERE r = (SELECT min(i) FROM e) ORDER BY 1",
+        "SELECT id FROM e WHERE r = (SELECT -i FROM e WHERE id = 113) ORDER BY 1",
+        "WITH c AS (SELECT -i AS x FROM e) SELECT count(*) FROM e, c WHERE r = c.x",
+        "SELECT count(*) FROM e, (SELECT i + 0 AS x FROM e) q WHERE e.r = q.x",
+    ] {
+        diff(&db, sql, &[], &mut t);
+        if let Ok(r) = db.query_on(sql, &[], Engine::DuckDb) {
+            assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // ---------------------------------------------------------------------------------------------
 // the soak run: hours of the seeded fuzz, for the slow tier and the study kit (#651)
 // ---------------------------------------------------------------------------------------------

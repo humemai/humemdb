@@ -1270,36 +1270,16 @@ fn compare_ok(
                 if lk == Kind::Unsure || lk != kind(right.clone()) {
                     return fail("a comparison");
                 }
-                // arithmetic that holds a REAL (or maybe REAL) column on either side: the result is a REAL, and an
-                // INTEGER beside it is compared exactly in SQLite and as DOUBLE in DuckDB (`i = j + r`, #680)
-                if arithmetic_on_real(toks, i, maybe_real, aliases) {
-                    return Err(
-                        "arithmetic on a REAL column beside a comparison: SQLite compares an INTEGER with the result exactly, DuckDB as DOUBLE".into(),
-                    );
-                }
-                // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
-                // integer beyond 2^53, which SQLite compares exactly
-                let column = |r: &std::ops::Range<usize>| column_of(toks, r.clone());
-                let (a, b) = (column(&left), column(&right));
-                if let (Some(a), Some(b)) = (&a, &b)
-                    && ((real.contains(a) && numeric.contains(b) && !real.contains(b))
-                        || (real.contains(b) && numeric.contains(a) && !real.contains(a)))
-                {
-                    return Err(
-                        "an INTEGER column against a REAL column is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
-                    );
-                }
-                // an INTEGER column against an operand that may be REAL (a scalar subquery that is not a
-                // `count`, `avg`, or an aggregate of a REAL column): the same loss beyond 2^53 (#651)
-                let int_col = |c: &Option<String>| {
-                    c.as_ref()
-                        .is_some_and(|c| numeric.contains(c) && !real.contains(c))
+                // a REAL beside an INTEGER (a column, arithmetic over one, a subquery): SQLite compares
+                // them exactly, DuckDB as DOUBLE, which differs beyond 2^53 (#680, #690)
+                let real_of =
+                    |r: &std::ops::Range<usize>| may_be_real(toks, r.clone(), maybe_real, aliases);
+                let int_of = |r: &std::ops::Range<usize>| {
+                    may_be_int(toks, r.clone(), numeric, real, aliases)
                 };
-                if (int_col(&a) && may_be_real(toks, right, maybe_real, aliases))
-                    || (int_col(&b) && may_be_real(toks, left, maybe_real, aliases))
-                {
+                if (real_of(&left) && int_of(&right)) || (int_of(&left) && real_of(&right)) {
                     return Err(
-                        "an INTEGER column against a value that may be REAL is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
+                        "a REAL column or value beside an INTEGER is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
                     );
                 }
             }
@@ -1320,7 +1300,7 @@ fn compare_ok(
                 let left = side_extent(toks, i, true);
                 let lk = kind(left.clone());
                 let mut item = i + 2;
-                let mut numbers = false;
+                let (mut numbers, mut reals) = (false, false);
                 for j in i + 2..=close.min(toks.len()) {
                     if j == close.min(toks.len()) || toks[j] == Tok::Punct(",") {
                         let k = kind(item..j);
@@ -1328,12 +1308,15 @@ fn compare_ok(
                             return fail("an IN list");
                         }
                         numbers |= k == Kind::Number;
+                        reals |= may_be_real(toks, item..j, maybe_real, aliases);
                         item = j + 1;
                     }
                 }
                 // a REAL column against integers: SQLite compares the two exactly, DuckDB as DOUBLE, and an integer
                 // beyond 2^53 matches a REAL it is not equal to (`r IN (9007199254740993, 5)`)
-                if numbers && may_be_real(toks, left, maybe_real, aliases) {
+                if (numbers && may_be_real(toks, left.clone(), maybe_real, aliases))
+                    || (reals && may_be_int(toks, left, numeric, real, aliases))
+                {
                     return Err(
                         "a REAL column against an IN list of numbers: SQLite compares an integer exactly, DuckDB as DOUBLE".into(),
                     );
@@ -1362,19 +1345,13 @@ fn compare_ok(
                 if k == Kind::Unsure || parts.iter().any(|p| kind(p.clone()) != k) {
                     return fail("BETWEEN");
                 }
-                // an INTEGER column beside a REAL one is compared as DOUBLE in DuckDB (#651), as is a
-                // computed bound that may be a REAL
-                let names: Vec<String> = parts
+                // an INTEGER beside a REAL (a column or a computed bound) is compared as DOUBLE in DuckDB
+                if parts
                     .iter()
-                    .filter_map(|p| column_of(toks, p.clone()))
-                    .collect();
-                if parts.iter().any(|p| {
-                    column_of(toks, p.clone()).is_none()
-                        && may_be_real(toks, p.clone(), maybe_real, aliases)
-                }) || (names.iter().any(|n| maybe_real.contains(n))
-                    && names
+                    .any(|p| may_be_real(toks, p.clone(), maybe_real, aliases))
+                    && parts
                         .iter()
-                        .any(|n| numeric.contains(n) && !real.contains(n)))
+                        .any(|p| may_be_int(toks, p.clone(), numeric, real, aliases))
                 {
                     return fail("BETWEEN of an INTEGER and a REAL");
                 }
@@ -1383,26 +1360,6 @@ fn compare_ok(
         }
     }
     Ok(())
-}
-
-/// The column that the whole `range` names, brackets and qualifiers (`(e.i)`, `main.e.i`) looked through.
-fn column_of(toks: &[Tok], range: std::ops::Range<usize>) -> Option<String> {
-    let (mut s, mut e) = (range.start, range.end.min(toks.len()));
-    while e > s + 2
-        && toks[s] == Tok::Punct("(")
-        && close_of(toks, s) == Some(e - 1)
-        && !matches!(&toks[s + 1], Tok::Word(w) if w == "select")
-    {
-        (s, e) = (s + 1, e - 1);
-    }
-    if s >= e || name_end(toks, s) != e {
-        return None;
-    }
-    match &toks[e - 1] {
-        Tok::Word(w) => Some(w.to_lowercase()),
-        Tok::Quoted(q) => Some(q.to_lowercase()),
-        _ => None,
-    }
 }
 
 /// One side of the comparison at `at` as a range of tokens: from the operator to the nearest boundary (a
@@ -1466,23 +1423,6 @@ fn side_extent(toks: &[Tok], at: usize, left: bool) -> std::ops::Range<usize> {
     } else {
         0..0
     }
-}
-
-/// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over something that may be a
-/// REAL (`may_be_real`).
-fn arithmetic_on_real(
-    toks: &[Tok],
-    at: usize,
-    columns: &HashSet<String>,
-    aliases: &HashSet<String>,
-) -> bool {
-    [true, false].into_iter().any(|left| {
-        let r = side_extent(toks, at, left);
-        toks[r.clone()]
-            .iter()
-            .any(|t| matches!(t, Tok::Punct("+" | "-" | "*" | "/" | "%")))
-            && may_be_real(toks, r, columns, aliases)
-    })
 }
 
 /// The index of the `)` that closes the `(` at `open`.
@@ -1580,6 +1520,39 @@ fn operand_range(toks: &[Tok], at: usize, forward: bool) -> std::ops::Range<usiz
     }
 }
 
+/// Whether the name at `at` is one that the statement defines: after a dot only an alias defined inside
+/// brackets counts, elsewhere any alias may stand for any expression.
+fn is_alias(toks: &[Tok], at: usize, name: &str, aliases: &HashSet<String>) -> bool {
+    if at > 0 && toks[at - 1] == Tok::Punct(".") {
+        aliases.contains(&format!(".{name}"))
+    } else {
+        aliases.contains(name)
+    }
+}
+
+/// The twin of `may_be_real` for the INTEGER side of a comparison: a column that is INTEGER (or may be)
+/// anywhere in the operand, or a name that the statement defines. A REAL beside one is compared exactly in
+/// SQLite and as DOUBLE in DuckDB (#690).
+fn may_be_int(
+    toks: &[Tok],
+    range: std::ops::Range<usize>,
+    numeric: &HashSet<String>,
+    real: &HashSet<String>,
+    aliases: &HashSet<String>,
+) -> bool {
+    (range.start..range.end.min(toks.len())).any(|j| {
+        let name = match &toks[j] {
+            Tok::Word(w) => w.clone(),
+            Tok::Quoted(q) => q.to_lowercase(),
+            _ => return false,
+        };
+        toks.get(j + 1) != Some(&Tok::Punct("."))
+            && toks.get(j + 1) != Some(&Tok::Punct("("))
+            && ((numeric.contains(&name) && !real.contains(&name))
+                || is_alias(toks, j, &name, aliases))
+    })
+}
+
 /// THE question "may this operand be a REAL": for the `||` guard and the comparison guard. `columns` holds
 /// the columns that are REAL in some table, `aliases` the names the statement defines (an alias may
 /// stand for any expression; after a dot only an alias defined inside brackets counts, a derived table's
@@ -1593,15 +1566,7 @@ fn may_be_real(
     columns: &HashSet<String>,
     aliases: &HashSet<String>,
 ) -> bool {
-    // after a dot the name is a column of the schema; elsewhere it may also be an alias of the statement
-    let named = |at: usize, name: &str| {
-        columns.contains(name)
-            || if at > 0 && toks[at - 1] == Tok::Punct(".") {
-                aliases.contains(&format!(".{name}"))
-            } else {
-                aliases.contains(name)
-            }
-    };
+    let named = |at: usize, name: &str| columns.contains(name) || is_alias(toks, at, name, aliases);
     let mut j = range.start;
     while j < range.end.min(toks.len()) {
         let qualifier = toks.get(j + 1) == Some(&Tok::Punct("."));

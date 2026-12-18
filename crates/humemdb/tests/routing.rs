@@ -1129,6 +1129,7 @@ fn a_name_the_statement_defines_takes_no_type_from_a_column_of_that_name() {
         "SELECT count(*) FROM (SELECT txt AS w FROM m) s WHERE w > 1",
         // a table alias named like a column
         "SELECT count(*) FROM m AS hits WHERE hits.txt = 5",
+        "SELECT count(*) FROM m AS hits WHERE hits.hits = '1.1'",
     ] {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();

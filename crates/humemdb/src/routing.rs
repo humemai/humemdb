@@ -500,10 +500,26 @@ pub(crate) fn meaning_kept(
         );
     }
     let toks = tokens(sql)?;
-    // a name the statement itself defines (an alias) is no column of the schema, whatever its spelling
-    let shadow = alias_names(&toks);
-    let numeric: HashSet<String> = facts.numeric.difference(&shadow).cloned().collect();
-    let real: HashSet<String> = facts.real.difference(&shadow).cloned().collect();
+    // a name the statement itself defines (an alias) is no column of the schema, whatever its spelling:
+    // when it is spelled like a numeric column and is used as anything but a qualifier (`n.agent`),
+    // its values may be of another type
+    let defined = alias_names(&toks);
+    for (i, t) in toks.iter().enumerate() {
+        let name = match t {
+            Tok::Word(w) => w.clone(),
+            Tok::Quoted(q) => q.to_lowercase(),
+            _ => continue,
+        };
+        if facts.numeric.contains(&name)
+            && toks.get(i + 1) != Some(&Tok::Punct("."))
+            && defined.iter().any(|(j, n)| *n == name && *j != i)
+        {
+            return Err(format!(
+                "`{name}` is defined by the statement and is also a numeric column, so its type is not known"
+            ));
+        }
+    }
+    let (numeric, real) = (&facts.numeric, &facts.real);
     decimals_ok(&toks, params)?;
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
@@ -577,7 +593,7 @@ pub(crate) fn meaning_kept(
         }
     }
     concat_ok(&toks, params)?;
-    compare_ok(&toks, params, &numeric, &real)
+    compare_ok(&toks, params, numeric, real)
 }
 
 /// Words that may follow an operand without naming it.
@@ -587,13 +603,13 @@ const NOT_ALIAS: [&str; 33] = [
     "having", "limit", "offset", "union", "all", "distinct", "asc", "desc", "between", "else",
 ];
 
-/// The lowercase names the statement gives to a column, a table or a subquery: the word after `AS`,
+/// The lowercase names the statement gives, each with the position of its definition, to a column, a table or a subquery: the word after `AS`,
 /// and a word that follows an operand directly (`SELECT hits w`, `FROM (...) w`, `FROM m w`). A
 /// reference to such a name resolves to the alias, not to the schema column of that name, so its type
 /// is unknown here. Every word that is not a keyword after an operand counts, so a name that is also a
-/// column loses the column's type (the safe side: the statement stays on SQLite).
-fn alias_names(toks: &[Tok]) -> HashSet<String> {
-    let mut out = HashSet::new();
+/// numeric column keeps the statement on SQLite.
+fn alias_names(toks: &[Tok]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate().skip(1) {
         let name = match t {
             Tok::Word(w) if !NOT_ALIAS.contains(&w.as_str()) && !SYNTAX.contains(&w.as_str()) => {
@@ -610,7 +626,7 @@ fn alias_names(toks: &[Tok]) -> HashSet<String> {
             _ => false,
         };
         if after_operand {
-            out.insert(name);
+            out.push((i, name));
         }
     }
     out

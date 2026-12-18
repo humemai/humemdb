@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
-const Q: &str = "SELECT count(*), sum(grp) FROM facts";
+// sum of a REAL column: the copy takes `sum` of an INTEGER column only when SQLite cannot overflow, and a read it refuses runs on SQLite
+const Q: &str = "SELECT count(*), sum(v) FROM facts";
 
 fn int(db: &Database, sql: &str) -> R<i64> {
     match db.query_on(sql, &[], Engine::Sqlite)?.rows.to_values()[0][0] {
@@ -33,7 +34,15 @@ fn int(db: &Database, sql: &str) -> R<i64> {
 }
 
 fn answer(db: &Database, engine: Engine) -> R<Vec<Vec<Value>>> {
-    Ok(db.query_on(Q, &[], engine)?.rows.to_values())
+    let r = db.query_on(Q, &[], engine)?;
+    if r.engine != engine {
+        return Err(format!(
+            "the read ran on {:?}, not {engine:?}: {}",
+            r.engine, r.reason
+        )
+        .into());
+    }
+    Ok(r.rows.to_values())
 }
 
 fn timed_duck(db: &Database) -> R<(f64, Vec<Vec<Value>>)> {

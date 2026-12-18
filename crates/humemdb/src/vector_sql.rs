@@ -924,14 +924,15 @@ const NOT_A_TABLE: [&str; 32] = [
 /// few letters they start with, so that a statement without them is not tokenized.
 fn has_duckdb_join_word(sql: &str) -> bool {
     let b = sql.as_bytes();
-    (0..b.len()).any(|i| {
-        let rest = &b[i..];
-        match rest[0] | 0x20 {
-            b'a' | b's' | b'p' => DUCKDB_JOINS.iter().any(|w| {
-                rest.len() >= w.len() && rest[..w.len()].eq_ignore_ascii_case(w.as_bytes())
-            }),
-            _ => false,
-        }
+    // the first two letters as one number: one compare a byte, no branch for ordinary text
+    let two = |w: &[u8; 2]| u16::from_le_bytes([w[0] | 0x20, w[1] | 0x20]);
+    let (an, se, asx, po) = (two(b"an"), two(b"se"), two(b"as"), two(b"po"));
+    b.windows(2).enumerate().any(|(i, w)| {
+        let t = u16::from_le_bytes([w[0] | 0x20, w[1] | 0x20]);
+        ((t == an) | (t == se) | (t == asx) | (t == po))
+            && DUCKDB_JOINS.iter().any(|w| {
+                b[i..].len() >= w.len() && b[i..][..w.len()].eq_ignore_ascii_case(w.as_bytes())
+            })
     })
 }
 
@@ -1645,6 +1646,44 @@ pub(crate) fn cypher_of(c: &CreateIndex, label: &str, property: &str, dimensions
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_join_word_scan_reads_the_edges_of_a_text() {
+        for sql in [
+            "",
+            "a",
+            "x",
+            "é",
+            "an",
+            "anti",
+            "ANTI",
+            "positionaL",
+            "semi",
+            "asOf",
+        ] {
+            assert_eq!(
+                has_duckdb_join_word(sql),
+                ["anti", "semi", "asof", "positional"].contains(&sql.to_lowercase().as_str()),
+                "{sql:?}"
+            );
+        }
+        // the word at the very start and the very end of the text, and inside non-ASCII text
+        assert!(has_duckdb_join_word("anti join"));
+        assert!(has_duckdb_join_word("x ASOF"));
+        assert!(has_duckdb_join_word("é€ semi 日本"));
+        assert!(has_duckdb_join_word("日本語 positional"));
+        assert!(!has_duckdb_join_word(
+            "日本語é€ an se as po ant sem aso positiona"
+        ));
+        assert!(!has_duckdb_join_word("AN SE AS PO"));
+        // no word, so nothing is refused; with one at the ends, the refusal reads the text
+        for sql in ["", "a", "é", "SELECT 1 FROM 日本"] {
+            assert!(duckdb_join_hint(sql).is_ok(), "{sql:?}");
+        }
+        assert!(duckdb_join_hint("SELECT 1 FROM t anti JOIN u").is_err());
+        assert!(duckdb_join_hint("anti JOIN u").is_ok());
+        assert!(duckdb_join_hint("SELECT 日本 FROM t ASOF JOIN u").is_err());
+    }
+
     use super::*;
 
     fn index(_: &str, _: &str, _: bool) -> Option<Index> {

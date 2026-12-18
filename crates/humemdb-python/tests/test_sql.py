@@ -208,7 +208,5 @@ def test_duckdb_joins_are_refused_with_the_sqlite_form(mem, sql, form):
         with pytest.raises(humemdb.Error, match="DuckDB's join"):
             mem.execute(sql)
     # a real name of the same word still works
-    rows = mem.execute(
-        "SELECT anti.t FROM trade AS anti JOIN price ON anti.sym = s"
-    ).fetchall()
+    rows = mem.execute("SELECT anti.t FROM trade AS anti JOIN price ON anti.sym = s").fetchall()
     assert len(rows) == 4

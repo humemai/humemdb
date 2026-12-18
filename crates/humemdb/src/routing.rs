@@ -503,6 +503,13 @@ pub(crate) fn meaning_kept(
     // a name the statement itself defines (an alias) is no column of the schema, whatever its spelling:
     // when it is spelled like a numeric column and is used as anything but a qualifier (`n.agent`),
     // its values may be of another type
+    // SQLite takes `AS 'name'` as an alias, and the tokens keep no text of a string
+    if toks
+        .windows(2)
+        .any(|w| matches!((&w[0], &w[1]), (Tok::Word(a), Tok::Text) if a == "as"))
+    {
+        return Err("an alias written as a string literal is not read".into());
+    }
     let defined = alias_names(&toks);
     for (i, t) in toks.iter().enumerate() {
         let name = match t {
@@ -612,7 +619,11 @@ fn alias_names(toks: &[Tok]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate().skip(1) {
         let name = match t {
-            Tok::Word(w) if !NOT_ALIAS.contains(&w.as_str()) && !SYNTAX.contains(&w.as_str()) => {
+            // the word after `AS` is a name whatever it is spelled like (`AS offset`)
+            Tok::Word(w)
+                if matches!(&toks[i - 1], Tok::Word(p) if p == "as")
+                    || (!NOT_ALIAS.contains(&w.as_str()) && !SYNTAX.contains(&w.as_str())) =>
+            {
                 w.clone()
             }
             Tok::Quoted(q) => q.to_lowercase(),
@@ -1137,7 +1148,7 @@ mod tests {
 
     #[test]
     fn an_alias_takes_no_type_from_a_column_of_its_name() {
-        let f = facts(&[], &["hits", "importance"]);
+        let f = facts(&[], &["hits", "importance", "offset"]);
         let run = |sql: &str| meaning_kept(sql, &[], &f).is_ok();
         assert!(run("SELECT sum(importance) FROM t"));
         assert!(run("SELECT a FROM t WHERE hits > 2"));
@@ -1149,6 +1160,8 @@ mod tests {
             "SELECT sum(importance) FROM t importance",
             "SELECT a FROM (SELECT b AS hits FROM t) s WHERE hits > 2",
             "SELECT a FROM (SELECT b hits FROM t) s WHERE 2 < hits",
+            "SELECT a FROM (SELECT b AS offset FROM t) s WHERE offset > 2",
+            "SELECT a FROM (SELECT b AS 'hits' FROM t) s WHERE hits > 2",
         ] {
             assert!(!run(sql), "{sql}");
         }

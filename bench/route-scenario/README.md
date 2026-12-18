@@ -106,7 +106,7 @@ Not a member of the workspace (the bundled DuckDB takes minutes to compile).
 
 ## Claims, sizes, and where the estimates come from
 
-A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. Timed: run them on a quiet host through the Tower, never on the laptop.
+A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. Timed: run them through the Tower on a host the Tower assigns, never on the laptop; they may share the host with other jobs (see "Side by side").
 
 | claims (r1) | CPUs | memory | disk | hours each (10M / 1M) | count |
 |---|---|---|---|---|---|
@@ -114,13 +114,19 @@ A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for exampl
 | `duckdb` and `router` arms at 4 threads | 6 | 12 GiB at 10M, 6 GiB at 1M | 9 GiB / 1 GiB | 0.45 / 0.05 | 3 x 2 x 2 = 12 |
 | `duckdb` and `router` at 1 and 2 threads, `tune` only | 3 and 4 | as above | as above | 0.6 / 0.07 | 2 arms x 2 thread counts x 2 sizes = 8 |
 
-About 8 hours of claims for r1 on one host, one claim at a time (the claims are timed; two claims never overlap on the same cores). Sources, not measurements of this study:
+About 8 hours of claims for r1 on one host if they ran one at a time; the Tower packs them, so they may run beside each other and beside other jobs (see "Side by side"). Sources, not measurements of this study:
 
 * the scan costs are the constants of `crates/humemdb/src/worth.rs` (450 ns a row for an SQLite scan, 8 ns for DuckDB, catch-up 7.35 ms plus 29.9 microseconds a change), themselves from the 2026-12-01 run of #22: a heavy read at the full 10M is about 20 s on SQLite, about 10 s over the whole growth on average, 40 checkpoints (80 for `held`);
 * the always-DuckDB arm pays the catch-up fixed cost on every lookup it runs (one every 20 ticks, about 90,000 at 10M on `tune`): about 12 minutes, the largest term of that arm;
 * the CPU count follows the calibration kit (`humemdb-route-calib-20261216`: one process of at most 4 DuckDB threads plus SQLite and the harness, 6 CPUs); the memory is smaller than its 12 and 24 GiB because there is one copy and no sample copies: the SQLite file at 10M is about 3 GiB, the copy about 2 GiB, DuckDB's working set for the triangle join and 1.5M documents about 3 GiB.
 
 These are estimates: the 1M claims run first, and the 10M claims are queued only after the `peak_rss_kib` of the 1M claims is read (the 10M claim must be above 10 times that, and is raised if not). Heat rule (as the amended rule of the calibration study, 2026-12-17): an attempt counts when the host's throttled time is at most 1% of its wall time; the first attempt that passes counts, at most three attempts; if none passes, the cell is reported as not decided because of heat. Repetitions: r1 of every cell; r2 and r3 of a trace and size follow when the `sqlite` arm's heavy-read total of r1 differs from the `sqlite` arm of the same trace in the other thread cells by more than 5% (it must not depend on DuckDB's threads).
+
+## Side by side
+
+Claims of this kit may run beside each other and beside other jobs; nothing in the kit assumes a quiet host. Each claim owns its work folder `$SCEN_ROOT/work/<claim>/` (the SQLite file, its write-ahead log, the DuckDB copy `run.db-duckdb`, and DuckDB's temporary files next to it), which `run_ab.sh` empties after every attempt and removes on exit by a trap that touches only that folder. The only shared paths are the read-only binary `$SCEN_ROOT/target/release/route-scenario`, and the counted results `$SCEN_ROOT/results/r<k>/<claim>.jsonl`, one distinct file per claim. A claim needs room in `$SCEN_ROOT` for the claims of its size that run at the same time: about 9 GiB each at 10M and 1 GiB at 1M; at most 4 claims of 10M overlap (a claim starts only with 41 GiB free, `SCEN_MIN_FREE_GIB_10M`, and 9 GiB free at 1M). CPU and memory are the claim's own limits (table above), so neighbours cost time through the shared memory bus and cache, not space: the report names the neighbours of every claim (the Tower's record of what ran beside it), and the heat rule still voids an attempt that was throttled.
+
+A ratio close to its limit is not decided from one run: when the DuckDB-over-SQLite ratio of a model at some size is within 10 percent of its limit (0.45 to 0.55 against 0.5 at 10M, 0.9 to 1.1 against 1.0 at 1M), r2 and r3 of the trace and size are run, and the verdict uses the median of the three ratios (from `summary-r1`, `summary-r2` and `summary-r3`). Written before any run.
 
 ## Limits
 

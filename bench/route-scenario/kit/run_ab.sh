@@ -15,6 +15,8 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 set -a; . ./config.env; set +a
 mkdir -p "$OUT" "$SCEN_ROOT" "$SCEN_ROOT/work"
+# claims of this kit may run side by side: every claim owns its work folder and nothing else is shared while it runs
+WORKDIR="$SCEN_ROOT/work/$OUT"
 echo "COMMIT $(cat COMMIT) (the commit of humemai/humemdb that src/ is a git archive of)"
 BIN="$SCEN_ROOT/target/release/route-scenario"
 need_bin() { [ -x "$BIN" ] || { echo "run the claim build first" >&2; exit 2; }; }
@@ -48,9 +50,14 @@ fi
 ROWS=1000000; [ "$SIZE" = 10m ] && ROWS=10000000
 [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] || { echo "the Worker did not give HUMEMOPS_RUN_SAMPLES (a timed claim never starts without a heat check)" >&2; exit 2; }
 need_bin
+[[ "$OUT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "OUT is not a plain claim name" >&2; exit 2; }
 free_gib=$(df -BG --output=avail "$SCEN_ROOT" | tail -1 | tr -dc 0-9)
-[ "$free_gib" -ge "$SCEN_MIN_FREE_GIB" ] || { echo "only $free_gib GiB free in $SCEN_ROOT, $SCEN_MIN_FREE_GIB needed" >&2; exit 2; }
+MIN_FREE="$SCEN_MIN_FREE_GIB_10M"; [ "$SIZE" = 10m ] || MIN_FREE="$SCEN_MIN_FREE_GIB_1M"
+[ "$free_gib" -ge "$MIN_FREE" ] || { echo "only $free_gib GiB free in $SCEN_ROOT, $MIN_FREE needed (room for the claims of this size that may run side by side, README "Side by side")" >&2; exit 2; }
 CLAIM="${OUT%-r$RUN}"
+# the trap removes this claim's own folder only (the name was checked above), on every exit
+mkdir -p "$WORKDIR"
+trap 'rm -rf -- "$WORKDIR"' EXIT
 throttle() {
   local v
   v=$(tail -n 1 "$HUMEMOPS_RUN_SAMPLES" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$') || true
@@ -61,9 +68,9 @@ counted=""
 for ATT in 1 2 3; do
   A="$OUT/attempt-$ATT"; mkdir -p "$A"
   before="$(throttle)" || exit 2; t0=$(date +%s%N)
-  "$BIN" "$TRACE" "$ROWS" "$ARM" "$THREADS" "$SCEN_ROOT/work/run.db" "$A/$CLAIM.jsonl" 2>&1 | tee "$A/run.log" | cut -c1-300
+  "$BIN" "$TRACE" "$ROWS" "$ARM" "$THREADS" "$WORKDIR/run.db" "$A/$CLAIM.jsonl" 2>&1 | tee "$A/run.log" | cut -c1-300
   t1=$(date +%s%N); after="$(throttle)" || exit 2
-  rm -f "$SCEN_ROOT"/work/run.db*
+  rm -rf -- "$WORKDIR"; mkdir -p "$WORKDIR"
   grep -q '"k":"done".*"heavy_reads":[1-9]' "$A/$CLAIM.jsonl" || { echo "attempt $ATT has no scored reads: not a result" >&2; exit 1; }
   # throttled share of the attempt's own wall time, in parts per 100,000 (1% = 1000)
   share=$(awk -v b="$before" -v a="$after" -v s="$t0" -v e="$t1" 'BEGIN { w = (e - s) / 1e6; printf "%d", (w > 0 ? (a - b) / w * 100000 : 0) }')

@@ -1,0 +1,136 @@
+//! `length(path)`, `size(relationships(path))` and `shortestPath()` (#668).
+
+use humemdb::{Database, Value};
+
+fn graph() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Person(id INT64, name STRING, PRIMARY KEY (id));
+         CREATE REL TABLE KNOWS(FROM Person TO Person, w INT64);
+         INSERT INTO Person(id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+         INSERT INTO KNOWS(src, dst, w) VALUES (1, 2, 1), (2, 3, 1), (1, 3, 1), (3, 4, 1);",
+    )
+    .unwrap();
+    db
+}
+
+fn ints(db: &Database, q: &str) -> Vec<Vec<i64>> {
+    db.cypher(q, &[])
+        .unwrap_or_else(|e| panic!("{q}: {e}"))
+        .to_values()
+        .into_iter()
+        .map(|r| {
+            r.into_iter()
+                .map(|v| match v {
+                    Value::Integer(i) => i,
+                    other => panic!("{q}: {other:?}"),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn refusal(db: &Database, q: &str) -> String {
+    db.cypher(q, &[]).expect_err(q).to_string()
+}
+
+#[test]
+fn the_length_of_each_trail_is_listed() {
+    let db = graph();
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id, length(path) AS n ORDER BY b.id, n";
+    let want = vec![vec![2, 1], vec![3, 1], vec![3, 2], vec![4, 2], vec![4, 3]];
+    assert_eq!(ints(&db, q), want);
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id, size(relationships(path)) AS n ORDER BY b.id, n";
+    assert_eq!(ints(&db, q), want);
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) WITH b, length(path) AS n WHERE n > 1 RETURN b.id, n ORDER BY n DESC, b.id";
+    assert_eq!(ints(&db, q), vec![vec![4, 3], vec![3, 2], vec![4, 2]]);
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id ORDER BY length(path) DESC, b.id LIMIT 1";
+    assert_eq!(ints(&db, q), vec![vec![4]]);
+}
+
+#[test]
+fn the_shortest_length_by_end_node_uses_the_search() {
+    let db = graph();
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..8]->(b:Person) RETURN b.id, min(length(path)) AS n ORDER BY b.id";
+    assert_eq!(ints(&db, q), vec![vec![2, 1], vec![3, 1], vec![4, 2]]);
+    let steps = db.explain(q, &[]).unwrap().steps;
+    assert!(
+        steps.iter().any(|s| s
+            .sql
+            .as_deref()
+            .is_some_and(|t| t.contains("WITH RECURSIVE"))),
+        "the length-only minimum is a breadth first search"
+    );
+}
+
+#[test]
+fn shortest_path_finds_the_least_length() {
+    let db = graph();
+    let q = |a: i64, b: i64, arrow: &str| {
+        format!(
+            "MATCH path = shortestPath((a:Person {{id: {a}}}){arrow}(b:Person {{id: {b}}})) RETURN length(path)"
+        )
+    };
+    assert_eq!(ints(&db, &q(1, 4, "-[:KNOWS*..8]->")), vec![vec![2]]);
+    assert!(ints(&db, &q(4, 1, "-[:KNOWS*..8]->")).is_empty());
+    assert_eq!(ints(&db, &q(4, 1, "-[:KNOWS*..8]-")), vec![vec![2]]);
+    assert_eq!(ints(&db, &q(4, 1, "<-[:KNOWS*..8]-")), vec![vec![2]]);
+    assert!(ints(&db, &q(1, 4, "-[:KNOWS*..1]->")).is_empty());
+    assert_eq!(ints(&db, &q(1, 2, "-[:KNOWS]->")), vec![vec![1]]);
+    let q = "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]-(b:Person)) WHERE b.id > 1 RETURN b.id, length(path) ORDER BY b.id";
+    assert_eq!(ints(&db, q), vec![vec![2, 1], vec![3, 1], vec![4, 2]]);
+}
+
+#[test]
+fn a_start_that_is_the_end_is_as_in_neo4j() {
+    let db = graph();
+    let same = |lo: &str| {
+        format!(
+            "MATCH path = shortestPath((a:Person {{id: 1}})-[:KNOWS*{lo}8]->(b:Person {{id: 1}})) RETURN length(path)"
+        )
+    };
+    let e = refusal(&db, &same(".."));
+    assert!(
+        e.contains("ExecutionFailed") || e.contains("start and end nodes are the same"),
+        "{e}"
+    );
+    assert_eq!(ints(&db, &same("0..")), vec![vec![0]]);
+}
+
+#[test]
+fn what_is_not_built_is_refused_with_the_fix() {
+    let db = graph();
+    for (q, feature) in [
+        (
+            "MATCH path = (a:Person)-[:KNOWS*..3]->(b:Person) RETURN path",
+            "read.named_path",
+        ),
+        (
+            "MATCH path = (a:Person)-[:KNOWS*..3]->(b:Person) RETURN nodes(path)",
+            "read.named_path",
+        ),
+        (
+            "MATCH path = (a:Person)-[:KNOWS*..3]->(b:Person) WITH path RETURN 1",
+            "read.named_path",
+        ),
+        (
+            "MATCH path = allShortestPaths((a:Person)-[:KNOWS*..3]->(b:Person)) RETURN 1",
+            "read.all_shortest",
+        ),
+        (
+            "MATCH path = shortestPath((a:Person)-[:KNOWS*..100]->(b:Person)) RETURN length(path)",
+            "read.shortest_path",
+        ),
+        (
+            "MATCH path = shortestPath((a:Person)-[:KNOWS*2..4]->(b:Person)) RETURN length(path)",
+            "read.shortest_path",
+        ),
+        (
+            "MATCH path = shortestPath((a:Person)-[:KNOWS*]->(b:Person)) RETURN length(path)",
+            "read.var_length.unbounded",
+        ),
+    ] {
+        let e = refusal(&db, q);
+        assert!(e.contains(feature), "{q}: {e}");
+    }
+}

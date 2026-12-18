@@ -443,13 +443,52 @@ const AGG_TEXT: &str =
     "count(*) AS n, count(X) AS c, sum(X) AS s, min(X) AS lo, max(X) AS hi, count(DISTINCT X) AS d";
 const AGG_COLUMNS: [&str; 6] = ["n", "c", "s", "lo", "hi", "d"];
 
+/// Every trail (no relationship twice) of at most `hi` relationships from `from`, as the node it
+/// ends on and its length: `dir` 0 follows relationships, 1 goes against them, 2 either way (a
+/// self loop is one step).
+fn trails(g: &Graph, from: i64, dir: usize, hi: i64) -> Vec<(i64, i64)> {
+    fn walk(
+        g: &Graph,
+        at: i64,
+        dir: usize,
+        hi: i64,
+        used: &mut Vec<i64>,
+        out: &mut Vec<(i64, i64)>,
+    ) {
+        out.push((at, used.len() as i64));
+        if used.len() as i64 == hi {
+            return;
+        }
+        for k in &g.knows {
+            if used.contains(&k.id) {
+                continue;
+            }
+            let mut next = Vec::new();
+            if (dir == 0 || dir == 2) && k.a == at {
+                next.push(k.b);
+            }
+            if (dir == 1 || dir == 2) && k.b == at && !(dir == 2 && k.a == k.b) {
+                next.push(k.a);
+            }
+            for n in next {
+                used.push(k.id);
+                walk(g, n, dir, hi, used, out);
+                used.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(g, from, dir, hi, &mut Vec::new(), &mut out);
+    out
+}
+
 fn query(g: &Graph, rng: &mut Rng) -> Query {
     let mut ctx = Ctx {
         params: serde_json::Map::new(),
     };
     let pa = Pred::random(rng, 2);
     let pb = Pred::random(rng, 1);
-    let family = rng.below(13);
+    let family = rng.below(16);
     let mut q = match family {
         0 => {
             let w = pa.text("p", &mut ctx, rng);
@@ -728,7 +767,63 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
                 ordered: true,
             }
         }
-        _ => {
+        13 => {
+            // the length of each path, listed: one row for each trail, in a direction
+            let dir = rng.below(3);
+            let (lo, hi) = [(1, 1), (1, 3), (0, 2), (1, 2), (2, 3)][rng.below(5)];
+            let wa = pa.text("a", &mut ctx, rng);
+            let arrow = [
+                "-[:KNOWS*{lo}..{hi}]->",
+                "<-[:KNOWS*{lo}..{hi}]-",
+                "-[:KNOWS*{lo}..{hi}]-",
+            ][dir]
+                .replace("{lo}", &lo.to_string())
+                .replace("{hi}", &hi.to_string());
+            let mut rows = Vec::new();
+            for a in &g.people {
+                if pa.holds(a) {
+                    for (end, n) in trails(g, a.id, dir, hi) {
+                        if n >= lo {
+                            rows.push(vec![json!(a.id), json!(end), json!(n)]);
+                        }
+                    }
+                }
+            }
+            Query {
+                family: "path-length-listed",
+                text: format!(
+                    "MATCH p = (a:Person){arrow}(b:Person) WHERE {wa} RETURN a.id AS a, b.id AS b, length(p) AS n"
+                ),
+                params: Value::Null,
+                columns: vec!["a", "b", "n"],
+                rows,
+                ordered: false,
+            }
+        }
+        14 => {
+            // the shortest length to each node: min over the trails, from one start, directed
+            let start = g.people[rng.below(g.people.len())].id;
+            let (lo, hi) = [(1, 2), (1, 4), (0, 3), (1, 5)][rng.below(4)];
+            let mut best: BTreeMap<i64, i64> = BTreeMap::new();
+            for (end, n) in trails(g, start, 0, hi) {
+                if n >= lo {
+                    let e = best.entry(end).or_insert(n);
+                    *e = (*e).min(n);
+                }
+            }
+            let rows = best.iter().map(|(b, n)| vec![json!(b), json!(n)]).collect();
+            Query {
+                family: "path-length-min",
+                text: format!(
+                    "MATCH p = (a:Person {{id: {start}}})-[:KNOWS*{lo}..{hi}]->(b:Person) RETURN b.id AS b, min(length(p)) AS n"
+                ),
+                params: Value::Null,
+                columns: vec!["b", "n"],
+                rows,
+                ordered: false,
+            }
+        }
+        12 => {
             let w = pa.text("p", &mut ctx, rng);
             let d = rng.pick(&[2, 3, -2, 5]);
             let rows = g
@@ -760,6 +855,35 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
                 ),
                 params: Value::Null,
                 columns: vec!["id", "e", "len", "m", "q", "sign"],
+                rows,
+                ordered: false,
+            }
+        }
+        _ => {
+            // shortestPath between two people: the least length of a trail, no row without one;
+            // a start that is the end raises in Neo4j, so the two differ
+            let n = g.people.len();
+            let ia = rng.below(n);
+            let a = g.people[ia].id;
+            let b = g.people[(ia + 1 + rng.below(n.max(2) - 1)) % n].id;
+            let hi = [1, 2, 4, 8][rng.below(4)];
+            let least = if a == b {
+                None
+            } else {
+                trails(g, a, 0, hi)
+                    .into_iter()
+                    .filter(|(e, _)| *e == b)
+                    .map(|(_, n)| n)
+                    .min()
+            };
+            let rows = least.map(|n| vec![vec![json!(n)]]).unwrap_or_default();
+            Query {
+                family: "shortest-path",
+                text: format!(
+                    "MATCH p = shortestPath((a:Person {{id: {a}}})-[:KNOWS*..{hi}]->(b:Person {{id: {b}}})) RETURN length(p) AS n"
+                ),
+                params: Value::Null,
+                columns: vec!["n"],
                 rows,
                 ordered: false,
             }

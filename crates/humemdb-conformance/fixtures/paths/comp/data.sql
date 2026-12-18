@@ -1,0 +1,12 @@
+INSERT INTO item VALUES (1, 'a');
+INSERT INTO item VALUES (1, 'b');
+INSERT INTO item VALUES (2, 'a');
+INSERT INTO item VALUES (2, 'b');
+INSERT INTO item VALUES (3, 'a');
+INSERT INTO item VALUES (4, 'z');
+INSERT INTO link VALUES (1, 1, 'a', 1, 'b');
+INSERT INTO link VALUES (2, 1, 'b', 2, 'a');
+INSERT INTO link VALUES (3, 2, 'a', 2, 'b');
+INSERT INTO link VALUES (4, 2, 'b', 1, 'a');
+INSERT INTO link VALUES (5, 1, 'a', 2, 'b');
+INSERT INTO link VALUES (6, 3, 'a', 3, 'a');

@@ -1,0 +1,15 @@
+INSERT INTO person VALUES (1, 'p1');
+INSERT INTO person VALUES (2, 'p2');
+INSERT INTO person VALUES (3, 'p3');
+INSERT INTO bot VALUES (1, 'b1');
+INSERT INTO bot VALUES (2, 'b2');
+INSERT INTO bot VALUES (3, 'b3');
+INSERT INTO follows_pp VALUES (1, 1, 2);
+INSERT INTO follows_pp VALUES (2, 2, 1);
+INSERT INTO follows_pb VALUES (1, 2, 1);
+INSERT INTO follows_pb VALUES (2, 3, 3);
+INSERT INTO follows_bp VALUES (1, 1, 3);
+INSERT INTO follows_bp VALUES (2, 2, 3);
+INSERT INTO follows_bb VALUES (1, 1, 2);
+INSERT INTO follows_bb VALUES (2, 2, 1);
+INSERT INTO follows_bb VALUES (3, 2, 2);

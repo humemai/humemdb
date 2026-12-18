@@ -6,9 +6,10 @@ use serde_json::Value;
 /// The cases each suite holds: the version 0 statements of the agent corpus, the read cases of
 /// the graph engines A/B (docs/research/experiments), and the schema commands of the corpus with
 /// the hand-written ones of tools/record_neo4j.py.
-const CASES: [(&str, usize); 4] = [
+const CASES: [(&str, usize); 5] = [
     ("agent-corpus", 158),
     ("graph-ab", 35),
+    ("paths", 109),
     ("schema", 84),
     ("search", 98),
 ];

@@ -93,6 +93,47 @@ pub enum Plan {
         search: SearchPlan,
         alias: String,
     },
+    /// The nodes within a bounded number of relationships of the start nodes, with the length of
+    /// the shortest way there (#668), as a table with the columns `s1..sN` (the key of the start
+    /// node), `k1..kN` (the key of the node reached), and `d` (the length).
+    Reach {
+        reach: Box<ReachPlan>,
+        alias: String,
+    },
+}
+
+/// A breadth-first search over the relationships of a pattern, written as one recursive
+/// statement. A state is a node: its node table (`t`) and its key (`k1..kN`, null past the key's
+/// width), and the start it came from. The search adds a state once for each length, so a node
+/// is expanded at most `hi` times, never once for each path to it (#668).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReachPlan {
+    /// The number of key columns of a state: the widest key of the node tables it can be on.
+    pub width: usize,
+    /// The start states: a projection of `s1..sN`, `t`, `k1..kN`, and `d` (0).
+    pub seed: Box<Plan>,
+    /// The relationships that a step can take.
+    pub edges: Vec<ReachEdge>,
+    /// The bounds of the length, both inclusive; the search stops expanding at `hi`.
+    pub lo: u32,
+    pub hi: u32,
+    /// The node table that the search ends on.
+    pub end: usize,
+    /// When the one start and the one end are known (both are named by their whole key), the
+    /// test of the end over the state, `r` being the state: the search stops at the first state
+    /// that passes, which is on the shortest way, since the queue is first in, first out.
+    pub stop: Option<SExpr>,
+}
+
+/// One relationship source, read in one direction, as a step from a node table to another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReachEdge {
+    pub table: String,
+    pub from_label: usize,
+    /// The columns of `table` that hold the key of the node the step starts at, in key order.
+    pub from: Vec<String>,
+    pub to_label: usize,
+    pub to: Vec<String>,
 }
 
 /// The key table of a search index over a node table whose key is not an integer: its `rid` is
@@ -310,6 +351,8 @@ pub enum SqlFn {
     /// `^` with a literal exponent from 1 to 16 (`functions::POW`).
     Pow,
     CheckedNeg,
+    /// `functions::SAME_ENDS`.
+    SameEnds,
     /// `/` as Neo4j computes it (`functions::DIV`).
     CheckedDiv,
     /// `vector.similarity.cosine()` and `.euclidean()` (`functions::VECTOR_COSINE`).
@@ -532,6 +575,7 @@ impl<'a> Planner<'a> {
             entities: Vec::new(),
             search_method: SearchMethod::Scan,
             unread_tables: Vec::new(),
+            pushdown: None,
         }
     }
 
@@ -1059,6 +1103,9 @@ struct Planner<'a> {
     /// statement keep as joins, one for each pattern (of the first way to match its clause),
     /// whose row counts the statement checks before it runs (see [`MAX_UNREAD_PRODUCT`], #404).
     unread_tables: Vec<String>,
+    /// The filter of the `MATCH` that is being planned: a search takes the tests that read one
+    /// node only into its start (#668).
+    pushdown: Option<Expr>,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -1720,7 +1767,10 @@ impl Planner<'_> {
         set_only: bool,
     ) -> Result<Plan, Error> {
         let unread = unread_patterns(self.b, paths, filter);
-        let (m, lays) = self.match_relation(paths, &unread, set_only)?;
+        self.pushdown = filter.cloned();
+        let related = self.match_relation(paths, &unread, set_only);
+        self.pushdown = None;
+        let (m, lays) = related?;
         let mut on = Vec::new();
         for (v, lay) in &lays {
             if let Some(old) = self.cols.get(v) {
@@ -1774,7 +1824,12 @@ impl Planner<'_> {
         unread: &BTreeSet<VarId>,
         set_only: bool,
     ) -> Result<(Plan, Vec<(VarId, Layout)>), Error> {
-        let alts = self.alternatives(paths)?;
+        let reach = self.reach_spec(paths)?;
+        let alts = if reach.is_some() {
+            Vec::new()
+        } else {
+            self.alternatives(paths)?
+        };
         let tests: BTreeSet<VarId> = if set_only {
             unread.clone()
         } else {
@@ -1804,6 +1859,9 @@ impl Planner<'_> {
         // a relation with no column has the one column of a constant, for SQL's sake
         let filler = shapes.is_empty().then(|| self.name("c"));
         let mut selects = Vec::new();
+        if let Some(spec) = &reach {
+            selects = self.reach_selects(paths, spec, &shapes)?;
+        }
         for (i, a) in alts.iter().enumerate() {
             let mut select = self.alt_select(paths, a, &shapes, &tests);
             // the first way to match is a real one, so the rows of the clause are at least the
@@ -1886,6 +1944,7 @@ impl Planner<'_> {
                 }
                 vars.push(s.node);
             }
+            vars.extend(p.var);
             for v in vars {
                 add(v, &mut out);
                 if let VarKind::Relationship {
@@ -2367,12 +2426,18 @@ impl Planner<'_> {
         }
         let mut rows: Vec<(usize, Vec<SExpr>)> = Vec::new();
         let mut rel_at: BTreeMap<VarId, RelAt> = BTreeMap::new();
+        let mut path_len: BTreeMap<VarId, i64> = BTreeMap::new();
         let mut k = 0;
         for p in paths {
             let mut left = p.start;
             for s in &p.steps {
                 let picks = &alt.picks[k];
                 k += 1;
+                if let Some(v) = p.var {
+                    // a fixed step is one relationship, a variable one as many as it took hops
+                    let hops = if s.length.is_none() { 1 } else { picks.len() };
+                    *path_len.entry(v).or_insert(0) += hops as i64;
+                }
                 let (l, r) = (node_at[&left].clone(), node_at[&s.node].clone());
                 let undirected = s.choices.iter().any(|c| {
                     s.choices.contains(&RelChoice {
@@ -2451,6 +2516,9 @@ impl Planner<'_> {
         let mut items = Vec::new();
         for s in shapes {
             let lay = match &self.b.vars[s.var].kind {
+                VarKind::Value(_) => {
+                    Layout::value(SExpr::Int(path_len.get(&s.var).copied().unwrap_or(0)))
+                }
                 VarKind::Relationship { .. } => self.rel_layout(s.var, &rel_at[&s.var]),
                 _ => {
                     let (a, l) = node_at
@@ -3430,6 +3498,462 @@ impl Planner<'_> {
                 predicate: and(preds),
             }
         })))
+    }
+}
+
+/// The widest upper bound of a path that the search answers: a node is expanded at most once for
+/// each length, so the rows grow with this and with the nodes within reach, never with the paths
+/// (#668).
+pub const MAX_REACH_BOUND: u32 = 64;
+
+const SHORTEST_ENDS_FIX: &str = "write both nodes inside shortestPath(), each with its label and its whole key in a map, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})); nodes matched in an earlier clause are not searched from";
+const SHORTEST_MAPPING_FIX: &str = "shortestPath() follows relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key";
+const SHORTEST_BOUND_FIX: &str =
+    "give an upper bound of 64 or less, as in shortestPath((a)-[*..8]->(b))";
+const SHORTEST_ONE_FIX: &str = "put shortestPath() in a MATCH of its own, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})), and join its rows to other patterns with WITH";
+
+/// What a path answered by the search needs to know.
+struct ReachSpec {
+    start: VarId,
+    end: VarId,
+    var: VarId,
+    lo: u32,
+    hi: u32,
+    shortest: bool,
+    edges: Vec<ReachEdge>,
+    width: usize,
+}
+
+fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Binary(BinaryOp::And, a, b) => {
+            conjuncts(a, out);
+            conjuncts(b, out);
+        }
+        _ => out.push(e),
+    }
+}
+
+/// The variables an expression reads, or `false` when it holds something that is not a plain
+/// test (a pattern, an aggregate).
+fn reads_only(e: &Expr, v: VarId) -> bool {
+    match e {
+        Expr::Var(x) | Expr::Prop(x, _) => *x == v,
+        Expr::MapProjection(..) | Expr::Exists(..) | Expr::Agg(..) | Expr::Quant(..) => false,
+        _ => crate::resolve::children(e)
+            .into_iter()
+            .all(|c| reads_only(c, v)),
+    }
+}
+
+/// Whether every read of `v` in `e` is the argument of a `min()`.
+fn only_in_min(e: &Expr, v: VarId) -> bool {
+    match e {
+        Expr::Agg(Agg::Min, false, Some(a)) if matches!(**a, Expr::Var(x) if x == v) => true,
+        Expr::Var(x) => *x != v,
+        _ => crate::resolve::children(e)
+            .into_iter()
+            .all(|c| only_in_min(c, v)),
+    }
+}
+
+/// Whether every aggregate in `e` gives the same value for a row that is repeated: `min()`,
+/// `max()`, and `count(DISTINCT ...)`.
+fn repeat_proof(e: &Expr) -> bool {
+    match e {
+        Expr::Agg(Agg::Min | Agg::Max, _, _) | Expr::Agg(Agg::Count, true, _) => true,
+        Expr::Agg(..) => false,
+        _ => crate::resolve::children(e).into_iter().all(repeat_proof),
+    }
+}
+
+impl Planner<'_> {
+    /// Whether the statement reads the length of the named path `v` only as `min(length(v))`, in
+    /// the one projection after its `MATCH`, next to aggregates that a repeated row does not
+    /// change. Then the paths are not needed, only the shortest of them for each pair of ends.
+    fn length_only_min(&self, v: VarId) -> bool {
+        let mut seen = false;
+        for c in &self.b.clauses {
+            match c {
+                Clause::Match { filter, .. } => {
+                    if filter
+                        .as_ref()
+                        .is_some_and(|f| crate::resolve::mentions(f, v))
+                    {
+                        return false;
+                    }
+                }
+                Clause::Project(p) => {
+                    let reads = p.items.iter().any(|i| crate::resolve::mentions(&i.expr, v));
+                    let elsewhere = p
+                        .order_by
+                        .iter()
+                        .map(|(e, _)| e)
+                        .chain(p.skip.iter())
+                        .chain(p.limit.iter())
+                        .chain(p.filter.iter())
+                        .any(|e| crate::resolve::mentions(e, v));
+                    if elsewhere {
+                        return false;
+                    }
+                    if reads {
+                        if seen
+                            || !p
+                                .items
+                                .iter()
+                                .all(|i| only_in_min(&i.expr, v) && repeat_proof(&i.expr))
+                        {
+                            return false;
+                        }
+                        seen = true;
+                    }
+                }
+                Clause::Unwind { list, .. } if crate::resolve::mentions(list, v) => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    /// The search form of a named path, when the path asks for one: a `shortestPath()` always
+    /// (refused with the fix when its ends or its relationships do not fit), and a path of one
+    /// variable-length step whose length is read only as `min(length(path))`, directed, from a
+    /// lower bound of 0 or 1, when they do. Otherwise `None`, and the paths are listed.
+    fn reach_spec(&self, paths: &[Path]) -> Result<Option<ReachSpec>, Error> {
+        let shortest = paths.iter().any(|p| p.shortest);
+        if shortest && paths.len() != 1 {
+            return Err(self.refuse("read.shortest_path", SHORTEST_ONE_FIX));
+        }
+        let [p] = paths else { return Ok(None) };
+        let (Some(var), [step]) = (p.var, p.steps.as_slice()) else {
+            return Ok(None);
+        };
+        // a fixed relationship in shortestPath() is the bound 1..1: one path, as in Neo4j
+        let Some(len) = step
+            .length
+            .or(shortest.then_some(crate::syntax::ast::Length { min: 1, max: 1 }))
+        else {
+            return Ok(None);
+        };
+        if len.min > 1 || len.max == 0 {
+            return Ok(None);
+        }
+        let undirected = step.choices.iter().any(|c| {
+            step.choices.contains(&RelChoice {
+                forward: !c.forward,
+                ..*c
+            })
+        });
+        if !shortest && (undirected || !self.length_only_min(var)) {
+            return Ok(None);
+        }
+        let no = |fix: &'static str| {
+            if shortest {
+                Err(self.refuse("read.shortest_path", fix))
+            } else {
+                Ok(None)
+            }
+        };
+        if len.max > MAX_REACH_BOUND {
+            return no(SHORTEST_BOUND_FIX);
+        }
+        let end = step.node;
+        if p.start == end || self.cols.contains_key(&p.start) || self.cols.contains_key(&end) {
+            return no(SHORTEST_ENDS_FIX);
+        }
+        let Some((edges, width)) = self.reach_edges(p.start, end, &step.choices) else {
+            return no(SHORTEST_MAPPING_FIX);
+        };
+        Ok(Some(ReachSpec {
+            start: p.start,
+            end,
+            var,
+            lo: len.min,
+            hi: len.max,
+            shortest,
+            edges,
+            width,
+        }))
+    }
+
+    /// The columns of `holder` that hold the key of a node of `label`, in key order, when the
+    /// reference is to that whole key and both sides compare as they are.
+    fn end_columns(&self, end: &End, label: usize, holder: &str) -> Option<Vec<String>> {
+        let n = &self.m.nodes[label];
+        if end.referenced.len() != n.key.len() {
+            return None;
+        }
+        n.key
+            .iter()
+            .map(|k| {
+                let i = end.referenced.iter().position(|r| r == k)?;
+                let c = &end.columns[i];
+                (self.m.collation(holder, c) == Collation::Binary
+                    && self.m.collation(&n.table, k) == Collation::Binary)
+                    .then(|| c.clone())
+            })
+            .collect()
+    }
+
+    fn reach_edges(
+        &self,
+        start: VarId,
+        end: VarId,
+        choices: &[RelChoice],
+    ) -> Option<(Vec<ReachEdge>, usize)> {
+        let mut edges = Vec::new();
+        let mut width = 1;
+        for c in choices {
+            let s = &self.m.relationships[c.source];
+            if !s.enforced {
+                return None;
+            }
+            let (fl, tl) = self.end_labels(c);
+            if fl == usize::MAX || tl == usize::MAX {
+                return None;
+            }
+            let (from, to) = if c.forward {
+                (&s.from, &s.to)
+            } else {
+                (&s.to, &s.from)
+            };
+            let table = match &s.origin {
+                RelationshipOrigin::Table { table, .. }
+                | RelationshipOrigin::ForeignKey { table } => table,
+            };
+            width = width
+                .max(self.m.nodes[fl].key.len())
+                .max(self.m.nodes[tl].key.len());
+            edges.push(ReachEdge {
+                table: table.clone(),
+                from_label: fl,
+                from: self.end_columns(from, fl, table)?,
+                to_label: tl,
+                to: self.end_columns(to, tl, table)?,
+            });
+        }
+        for l in self.labels(start).iter().chain(self.labels(end)) {
+            width = width.max(self.m.nodes[*l].key.len());
+            let n = &self.m.nodes[*l];
+            if n.key
+                .iter()
+                .any(|k| self.m.collation(&n.table, k) != Collation::Binary)
+            {
+                return None;
+            }
+        }
+        Some((edges, width))
+    }
+
+    /// The tests of the `WHERE` and the property maps that read the node `v` and nothing else,
+    /// planned over a row of `label` as `alias`. The relation of the statement applies them
+    /// again, so the search only starts from, and ends at, the nodes that pass.
+    fn node_tests(
+        &mut self,
+        v: VarId,
+        alias: &str,
+        label: usize,
+        tests: &[&Expr],
+    ) -> Result<Vec<SExpr>, Error> {
+        let saved = self.cols.insert(v, self.node_layout(v, alias, label));
+        let out: Result<Vec<SExpr>, Error> = tests.iter().map(|t| self.value(t)).collect();
+        match saved {
+            Some(s) => {
+                self.cols.insert(v, s);
+            }
+            None => {
+                self.cols.remove(&v);
+            }
+        }
+        out
+    }
+
+    /// Whether the tests name the whole key of `label` by a parameter or a literal, so that at
+    /// most one row of its table passes them.
+    fn anchored(&self, v: VarId, label: usize, tests: &[&Expr]) -> bool {
+        let n = &self.m.nodes[label];
+        let fixed = |e: &Expr| matches!(e, Expr::Param(..) | Expr::Int(_) | Expr::Str(_));
+        n.key.iter().all(|k| {
+            let Some(prop) = n.properties.iter().find(|p| &p.column == k) else {
+                return false;
+            };
+            tests.iter().any(|t| match t {
+                Expr::Binary(BinaryOp::Eq, a, b) => {
+                    let is = |e: &Expr| matches!(e, Expr::Prop(x, name) if *x == v && *name == prop.name);
+                    (is(a) && fixed(b)) || (is(b) && fixed(a))
+                }
+                _ => false,
+            })
+        })
+    }
+
+    fn reach_selects(
+        &mut self,
+        paths: &[Path],
+        spec: &ReachSpec,
+        shapes: &[Shape],
+    ) -> Result<Vec<Plan>, Error> {
+        let _ = paths;
+        let pushed = self.pushdown.clone();
+        let mut all = Vec::new();
+        if let Some(f) = &pushed {
+            conjuncts(f, &mut all);
+        }
+        let start_tests: Vec<&Expr> = all
+            .iter()
+            .copied()
+            .filter(|e| reads_only(e, spec.start))
+            .collect();
+        let end_tests: Vec<&Expr> = all
+            .iter()
+            .copied()
+            .filter(|e| reads_only(e, spec.end))
+            .collect();
+        let mut out = Vec::new();
+        for ls in self.labels(spec.start).to_vec() {
+            for le in self.labels(spec.end).to_vec() {
+                if !spec.edges.iter().any(|e| e.to_label == le) && !(spec.lo == 0 && ls == le) {
+                    continue;
+                }
+                out.push(self.reach_select(spec, (ls, le), &start_tests, &end_tests, shapes)?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn reach_select(
+        &mut self,
+        spec: &ReachSpec,
+        (ls, le): (usize, usize),
+        start_tests: &[&Expr],
+        end_tests: &[&Expr],
+        shapes: &[Shape],
+    ) -> Result<Plan, Error> {
+        let width = spec.width;
+        let (stable, skey) = (self.m.nodes[ls].table.clone(), self.m.nodes[ls].key.clone());
+        let (etable, ekey) = (self.m.nodes[le].table.clone(), self.m.nodes[le].key.clone());
+        let padded = |alias: &str, key: &[String]| -> Vec<SExpr> {
+            (0..width)
+                .map(|j| key.get(j).map_or(SExpr::Null, |k| col(alias, k)))
+                .collect()
+        };
+        let sa = self.name("n");
+        let mut seed_where = self.node_tests(spec.start, &sa, ls, start_tests)?;
+        if spec.shortest && spec.lo >= 1 && ls == le {
+            // Neo4j raises for a start that is also an end, unless the length may be 0
+            let ea = self.name("n");
+            let mut same: Vec<SExpr> = skey.iter().map(|k| eq(col(&ea, k), col(&sa, k))).collect();
+            same.extend(self.node_tests(spec.end, &ea, le, end_tests)?);
+            let found = SExpr::Exists(Box::new(Plan::Filter {
+                input: Box::new(Plan::Scan {
+                    table: stable.clone(),
+                    alias: ea,
+                }),
+                predicate: and(same),
+            }));
+            seed_where.push(SExpr::Call(SqlFn::SameEnds, vec![found]));
+        }
+        let mut items: Vec<(SExpr, String)> = Vec::new();
+        for (j, e) in padded(&sa, &skey).into_iter().enumerate() {
+            items.push((e, format!("s{}", j + 1)));
+        }
+        items.push((SExpr::Int(ls as i64), "t".to_string()));
+        for (j, e) in padded(&sa, &skey).into_iter().enumerate() {
+            items.push((e, format!("k{}", j + 1)));
+        }
+        items.push((SExpr::Int(0), "d".to_string()));
+        let mut seed = Plan::Scan {
+            table: stable.clone(),
+            alias: sa,
+        };
+        if !seed_where.is_empty() {
+            seed = Plan::Filter {
+                input: Box::new(seed),
+                predicate: and(seed_where),
+            };
+        }
+        let seed = Plan::Project {
+            input: Box::new(seed),
+            items,
+            distinct: false,
+        };
+        let stop = if self.anchored(spec.start, ls, start_tests)
+            && self.anchored(spec.end, le, end_tests)
+        {
+            let nb = self.name("n");
+            let mut tests: Vec<SExpr> = ekey
+                .iter()
+                .enumerate()
+                .map(|(j, k)| eq(col(&nb, k), col("r", &format!("k{}", j + 1))))
+                .collect();
+            tests.extend(self.node_tests(spec.end, &nb, le, end_tests)?);
+            Some(SExpr::Exists(Box::new(Plan::Filter {
+                input: Box::new(Plan::Scan {
+                    table: etable.clone(),
+                    alias: nb,
+                }),
+                predicate: and(tests),
+            })))
+        } else {
+            None
+        };
+        let rq = self.name("q");
+        let reach = Plan::Reach {
+            reach: Box::new(ReachPlan {
+                width,
+                seed: Box::new(seed),
+                edges: spec.edges.clone(),
+                lo: spec.lo,
+                hi: spec.hi,
+                end: le,
+                stop,
+            }),
+            alias: rq.clone(),
+        };
+        let (na, nb) = (self.name("n"), self.name("n"));
+        let on_start = and(skey
+            .iter()
+            .enumerate()
+            .map(|(j, k)| eq(col(&na, k), col(&rq, &format!("s{}", j + 1))))
+            .collect());
+        let on_end = and(ekey
+            .iter()
+            .enumerate()
+            .map(|(j, k)| eq(col(&nb, k), col(&rq, &format!("k{}", j + 1))))
+            .collect());
+        let input = Plan::Expand {
+            input: Box::new(Plan::Expand {
+                input: Box::new(reach),
+                table: stable,
+                alias: na.clone(),
+                on: on_start,
+            }),
+            table: etable,
+            alias: nb.clone(),
+            on: on_end,
+        };
+        let mut out = Vec::new();
+        for s in shapes {
+            let lay = if s.var == spec.var {
+                Layout::value(col(&rq, "d"))
+            } else if s.var == spec.start {
+                self.node_layout(s.var, &na, ls)
+            } else {
+                self.node_layout(s.var, &nb, le)
+            };
+            out.push((lay.id, s.id.clone()));
+            out.push((lay.label, s.label.clone()));
+            for ((_, e), (_, c)) in lay.props.into_iter().zip(&s.props) {
+                out.push((e, c.clone()));
+            }
+        }
+        Ok(Plan::Project {
+            input: Box::new(input),
+            items: out,
+            distinct: false,
+        })
     }
 }
 

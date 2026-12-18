@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The price of a large catch-up of the DuckDB copy (humemai/humemdb#688), one claim per run. The Worker starts it as `bash ./run_ab.sh` with OUT=<claim>:
 #   build                          cargo build --release --locked of src/bench/route-calibration, the binary catchup-large (untimed)
-#   smoke                          20,000 rows, pending 100 and 1,000, inserts and updates, one repetition; must show scored rows (untimed, not a result)
-#   catchup-<size>-<op>            a timed claim. size: 1m, 10m; op: insert, update. Rebuild of the copy, then every pending level, CATCHUP_REPS times each from a fresh copy
+#   smoke                          20,000 rows, pending 100 and 1,000, inserts, updates and a mix, one repetition; must show scored rows (untimed, not a result)
+#   catchup-<size>-<op>            a timed claim. size: 1m, 10m; op: insert, update, mix (a third each of deletes, updates and inserts). Rebuild of the copy, then every pending level, CATCHUP_REPS times each from a fresh copy
 # A timed claim needs the heat check of the Worker ($HUMEMOPS_RUN_SAMPLES, `throttle_ms`, cumulative): an attempt counts when the throttled time is at most 1% of its wall time;
 # the first attempt that passes counts, at most three attempts, exit 3 when none passes. Each attempt keeps $OUT/attempt-N/; the counting one is copied to $OUT/<claim>.jsonl.
 set -euo pipefail
@@ -47,11 +47,11 @@ case "$OUT" in
     "$BIN" "$W" 20000 both "$OUT/smoke.jsonl" 1 100,1000 "$CATCHUP_THREADS" 2>&1 | tee "$OUT/smoke.log" | cut -c1-300
     rm -rf -- "$W"
     uv run --no-project python -I -B src/bench/route-calibration/summarize_catchup.py "$OUT/smoke.jsonl" > "$OUT/summary.md"
-    check_rows "$OUT/smoke.jsonl" "insert update" "100,1000"
+    check_rows "$OUT/smoke.jsonl" "insert update mix" "100,1000"
     echo "SMOKE ok: scored catch-ups of inserts and updates, a rebuild, a writer line" | tee "$OUT/smoke.txt"
     exit 0 ;;
 esac
-[[ "$OUT" =~ ^catchup-(1m|10m)-(insert|update)$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
+[[ "$OUT" =~ ^catchup-(1m|10m)-(insert|update|mix)$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
 SIZE="${BASH_REMATCH[1]}"; OP="${BASH_REMATCH[2]}"
 ROWS=1000000; MIN_FREE="$CATCHUP_MIN_FREE_GIB_1M"
 if [ "$SIZE" = 10m ]; then ROWS=10000000; MIN_FREE="$CATCHUP_MIN_FREE_GIB_10M"; fi

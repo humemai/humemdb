@@ -34,7 +34,7 @@ for size in sizes:
     rebuilds = [r["ns"] for r in mine if r["kind"] == "rebuild"]
     rb = st.median(rebuilds) if rebuilds else None
     print(f"\n## {size:,} rows  (rebuild median {rb / 1e9:.2f} s over {len(rebuilds)} runs)" if rb else f"\n## {size:,} rows")
-    for op in ("insert", "update"):
+    for op in ("insert", "update", "mix"):
         cells = defaultdict(list)
         waits = defaultdict(list)
         for r in mine:

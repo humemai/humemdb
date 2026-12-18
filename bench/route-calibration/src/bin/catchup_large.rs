@@ -6,7 +6,7 @@
 //! copy at the same size. While a catch-up runs, a second thread writes one row at a time and records how long each write
 //! waited (the catch-up holds a read snapshot, and the log trim after it takes the writer lease).
 //!
-//! Usage: catchup-large <work-dir> <rows> <insert|update|both> <out.jsonl> <reps> <pending,pending,...> <duckdb-threads>
+//! Usage: catchup-large <work-dir> <rows> <insert|update|mix|both> <out.jsonl> <reps> <pending,pending,...> <duckdb-threads>
 //!
 //! Lines (one JSON object each): `table` (the schema), `rebuild` (one per repetition: ns of the first DuckDB read with no
 //! copy), `writer_idle` (write latency with nothing running), `writer_plain` and `writer_logged` (1000 single-row inserts with no copy, then with the copy and its log triggers held), `lookup` (a primary-key read: plain SQLite against `query_routed`, 1000 changes pending, so a read that stays on SQLite shows any sync step it pays), `catchup` (op, pending, rep: `first_ns` of the first DuckDB
@@ -113,6 +113,18 @@ fn write(db: &Database, op: &str, rows: i64, k: i64) -> R<()> {
         ),
         // the first k rows by rowid: a value that changes, so the copy really reads them again
         "update" => format!("UPDATE facts SET v = v + 1 WHERE id <= {k}"),
+        // a third each of deletes (the first rows), updates (the next rows) and inserts, one transaction: the log holds
+        // 3 * (k / 3) entries, in the order of a trace that mixes the three
+        "mix" => {
+            let a = k / 3;
+            db.execute_batch(&format!(
+                "BEGIN; DELETE FROM facts WHERE id <= {a}; UPDATE facts SET v = v + 1 WHERE id > {a} AND id <= {}; \
+                 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {a}) \
+                 INSERT INTO facts SELECT {rows} + x, x % 1000, x * 0.5, 't' || (x % 977), {rows} + x FROM c; COMMIT",
+                2 * a
+            ))?;
+            return Ok(());
+        }
         _ => return Err(format!("unknown op {op}").into()),
     };
     db.execute(&sql, &[])?;
@@ -126,14 +138,15 @@ fn log_entries(db: &Database) -> R<i64> {
 fn main() -> R<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 8 {
-        return Err("usage: catchup-large <work-dir> <rows> <insert|update|both> <out.jsonl> <reps> <pending,...> <duckdb-threads>".into());
+        return Err("usage: catchup-large <work-dir> <rows> <insert|update|mix|both> <out.jsonl> <reps> <pending,...> <duckdb-threads>".into());
     }
     let work = PathBuf::from(&a[1]);
     let rows: i64 = a[2].parse()?;
     let ops: Vec<&str> = match a[3].as_str() {
-        "both" => vec!["insert", "update"],
+        "both" => vec!["insert", "update", "mix"],
         "insert" => vec!["insert"],
         "update" => vec!["update"],
+        "mix" => vec!["mix"],
         o => return Err(format!("unknown op {o}").into()),
     };
     let mut out = std::fs::File::create(&a[4])?;
@@ -204,8 +217,11 @@ fn main() -> R<()> {
                 }
                 write(&db, op, rows, k)?;
                 let logged = log_entries(&db)?;
-                if logged != k {
-                    return Err(format!("{op} {k}: the log holds {logged} entries, not {k}").into());
+                let expect = if *op == "mix" { k / 3 * 3 } else { k };
+                if logged != expect {
+                    return Err(
+                        format!("{op} {k}: the log holds {logged} entries, not {expect}").into(),
+                    );
                 }
                 // writer: one row at a time, with a pause, so a wait on the writer lease shows as one slow write
                 let stop = AtomicBool::new(false);
@@ -232,6 +248,7 @@ fn main() -> R<()> {
                         let (first, got) = timed_duck(&db)?;
                         let (second, again) = timed_duck(&db)?;
                         let want_rows = if *op == "insert" { rows + k } else { rows };
+                        // (mix: as many deleted as inserted)
                         if got[0][0] != Value::Integer(want_rows) || got != again {
                             return Err(format!(
                                 "{op} {k}: the copy answers {got:?}, expected {want_rows} rows"
@@ -257,7 +274,7 @@ fn main() -> R<()> {
                 line(
                     "catchup",
                     &format!(
-                        "\"op\":\"{op}\",\"pending\":{k},\"rep\":{rep},\"duckdb_threads\":\"{threads}\",\"first_ns\":{first:.0},\"second_ns\":{second:.0},\"catchup_ns\":{:.0},\"log_left\":{left},\"writes\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0},\"max_ns\":{:.0}",
+                        "\"op\":\"{op}\",\"pending\":{k},\"logged\":{logged},\"rep\":{rep},\"duckdb_threads\":\"{threads}\",\"first_ns\":{first:.0},\"second_ns\":{second:.0},\"catchup_ns\":{:.0},\"log_left\":{left},\"writes\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0},\"max_ns\":{:.0}",
                         first - second,
                         sorted.len(),
                         pct(&sorted, 0.5),

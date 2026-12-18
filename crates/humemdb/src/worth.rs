@@ -92,11 +92,15 @@ impl Missed {
     }
 
     pub(crate) fn add(&self, ns: f64) {
-        let _ = self
-            .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
-                Some((f64::from_bits(b) + ns).to_bits())
-            });
+        let mut now = self.0.load(Ordering::Relaxed);
+        while let Err(seen) = self.0.compare_exchange_weak(
+            now,
+            (f64::from_bits(now) + ns).to_bits(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            now = seen;
+        }
     }
 
     pub(crate) fn reset(&self) {

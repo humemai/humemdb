@@ -958,14 +958,19 @@ fn soak_real_aggregates() -> bool {
 }
 
 /// The named rule for a known kind of mismatch. `678`: `sum`, `avg` or `total` of a REAL value of very
-/// different magnitude (SQLite adds with compensation, DuckDB plainly; `fsum` would agree). The other
-/// known kind, #680, is fixed in the router, so nothing is excluded for it.
-fn known_kind(sql: &str) -> Option<&'static str> {
-    let l = sql.to_lowercase();
-    ["sum(r)", "avg(r)", "total(r)"]
-        .iter()
-        .any(|p| l.contains(p))
-        .then_some("678")
+/// different magnitude (SQLite adds with compensation, DuckDB plainly; `fsum` would agree). The statement
+/// with those aggregates over `r` replaced by `count(r)`, or `None` when it has none. A mismatch is known
+/// only when it is a different answer and the replaced statement no longer differs: a count, a key, another
+/// expression or an error that differs stays a finding. The other known kind, #680, is fixed in the
+/// router, so nothing is excluded for it.
+fn without_678(sql: &str) -> Option<String> {
+    let mut out = sql.to_string();
+    for f in ["sum", "avg", "total"] {
+        for case in [f.to_string(), f.to_uppercase()] {
+            out = out.replace(&format!("{case}(r)"), "count(r)");
+        }
+    }
+    (out != sql).then_some(out)
 }
 
 /// The statement with its numbers masked: what counts as one distinct mismatch.
@@ -1057,6 +1062,8 @@ struct Soak {
     batches: usize,
     mismatches: usize,
     known: usize,
+    routed: usize,
+    kept: usize,
     distinct: std::collections::BTreeSet<String>,
 }
 
@@ -1081,10 +1088,22 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
         }
         let (sql, params) = statement(&mut g);
         st.cases += 1;
-        let Outcome::Mismatch(why) = check(&db, &sql, &params) else {
-            continue;
+        let why = match check(&db, &sql, &params) {
+            Outcome::Mismatch(why) => why,
+            Outcome::Routed => {
+                st.routed += 1;
+                continue;
+            }
+            Outcome::Kept => {
+                st.kept += 1;
+                continue;
+            }
+            Outcome::Refused => continue,
         };
-        if known_kind(&sql).is_some() {
+        let known = why.starts_with("DIFFERENT ANSWER")
+            && without_678(&sql)
+                .is_some_and(|alt| !matches!(check(&db, &alt, &params), Outcome::Mismatch(_)));
+        if known {
             st.known += 1;
             continue;
         }
@@ -1127,6 +1146,9 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
                 .join(",\n  ")
         )
         .unwrap();
+        if new {
+            println!("SHAPE {}", shape(&sql));
+        }
         println!(
             "MISMATCH seed={seed} statement={n} {} rows={}",
             if new { "new-shape" } else { "repeat" },
@@ -1161,13 +1183,21 @@ fn soak() {
         seed += 1;
     }
     println!(
-        "FINAL cases={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} known_678={} seconds={}",
+        "FINAL cases={} routed={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} known_678={} seconds={}",
         st.cases,
+        st.routed,
         st.batches,
         st.mismatches,
         st.distinct.len(),
         st.known,
         start.elapsed().as_secs()
+    );
+    // a run that never reached the copy proves nothing (the short fuzz has the same guard)
+    assert!(
+        st.routed > 0 && st.routed * 20 >= st.routed + st.kept,
+        "the soak reached the copy {} times of {}: it tested nothing",
+        st.routed,
+        st.routed + st.kept
     );
 }
 
@@ -1193,6 +1223,9 @@ fn the_shrinker_keeps_only_the_rows_that_matter() {
     let kept = shrink(rows, "SELECT sum(r) FROM e", &[]).expect("the mismatch reproduces");
     let ids: Vec<&Value> = kept.iter().map(|r| &r[0]).collect();
     assert_eq!(ids, [&int(2), &int(5), &int(8)]);
-    assert_eq!(known_kind("SELECT count(*), sum(r) FROM e"), Some("678"));
-    assert_eq!(known_kind("SELECT sum(s) FROM e"), None);
+    assert_eq!(
+        without_678("SELECT count(*), sum(r) FROM e").as_deref(),
+        Some("SELECT count(*), count(r) FROM e")
+    );
+    assert_eq!(without_678("SELECT sum(s) FROM e"), None);
 }

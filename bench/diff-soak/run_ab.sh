@@ -13,6 +13,7 @@ CLAIM="${OUT:?OUT=<claim> (smoke, g1 or g2)}"
 # OUT names the claim and is the folder of its files; made absolute, because the build changes the directory
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
+[ -z "$(ls -A "$OUT")" ] || { echo "$OUT is not empty: a claim starts in an empty folder" >&2; exit 2; }
 CLAIM="$(basename "$OUT")"
 case "$CLAIM" in
   smoke) FIRST=1; SECONDS_PER_SHARD="$SOAK_SMOKE_SECONDS" ;;
@@ -28,6 +29,7 @@ case "$CPUS" in ''|*[!0-9]*) echo "HUMEM_HOST_CPU is not a number: $CPUS" >&2; e
 SHARDS=$CPUS; [ "$SHARDS" -le 6 ] || SHARDS=6
 [ "$CLAIM" != smoke ] || SHARDS=1
 mkdir -p "$SOAK_WORK"
+SOAK_WORK="$(cd "$SOAK_WORK" && pwd)"
 export CARGO_TARGET_DIR="$SOAK_WORK/target"
 # the build is part of the 6 GB: two compile jobs (the DuckDB sources need about 2.5 GB each)
 BUILD_LOG="$SOAK_WORK/build.log"
@@ -46,11 +48,13 @@ for ((k = 0; k < SHARDS; k++)); do
 done
 fail=0
 for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
-cat "$OUT"/shard*.log | grep -E '^(BATCH|MISMATCH|FINAL)' >> "$OUT/run.log" || true
+cat "$OUT"/shard*.log | grep -E '^(BATCH|MISMATCH|SHAPE|FINAL)' >> "$OUT/run.log" || true
 cat "$OUT"/findings.shard*.txt > "$OUT/findings.txt" 2>/dev/null || : > "$OUT/findings.txt"
 # the one FINAL line: the sum over the shards (distinct mismatches counted by statement shape inside each shard, then summed)
-awk '/^FINAL /{ for (i = 2; i <= NF; i++) { split($i, a, "="); if (a[1] != "seeds") s[a[1]] += a[2] } n++ }
-     END { printf "FINAL shards=%d cases=%d batches=%d mismatches=%d distinct_mismatches=%d known_678=%d seconds=%d\n", n, s["cases"], s["batches"], s["mismatches"], s["distinct_mismatches"], s["known_678"], s["seconds"] }' \
+# distinct mismatches: the union of the statement shapes of all shards, not the sum of the shards' counts
+DISTINCT=$(cat "$OUT"/shard*.log | grep -E '^SHAPE ' | sort -u | wc -l)
+awk -v distinct="$DISTINCT" '/^FINAL /{ for (i = 2; i <= NF; i++) { split($i, a, "="); if (a[1] != "seeds") s[a[1]] += a[2] } n++ }
+     END { printf "FINAL shards=%d cases=%d routed=%d batches=%d mismatches=%d distinct_mismatches=%d known_678=%d seconds=%d\n", n, s["cases"], s["routed"], s["batches"], s["mismatches"], distinct, s["known_678"], s["seconds"] }' \
   "$OUT"/shard*.log | tee "$OUT/FINAL" | tee -a "$OUT/run.log"
 [ "$fail" = 0 ] || { echo "a shard failed (see $OUT/shard*.log)" >&2; exit 1; }
 grep -q 'cases=[1-9]' "$OUT/FINAL" || { echo "no cases ran: not a result" >&2; exit 1; }

@@ -1,0 +1,297 @@
+"""The tables and the verdict of the scenario study (humemdb#651), from the result files of route-scenario.
+
+    uv run --no-project python -I -B summarize.py <results-dir> [--threads 4]
+
+Reads every `*.jsonl` in the folder (the files of the counted attempts). The reading rule is the one in
+README.md, written before any run; the thresholds below are that rule and nothing else.
+"""
+
+import collections
+import json
+import os
+import sys
+
+# README.md, "Reading rule per model"
+PAYS_AT_10M = 0.5  # DuckDB heavy-read time over SQLite's, at the large size, on both traces
+PAYS_AT_1M = 1.0  # and not slower at the small size, on both traces
+ROUTER_P99 = 1.1  # router lookup p99 over always-SQLite's
+ROUTER_GAP = 0.10  # the router leaves at most this share of the oracle's gain over SQLite untaken (heavy reads)
+
+MODEL = {
+    "table_agg": "table",
+    "table_join": "table",
+    "table_intsum": "table",
+    "ts_hourly": "time series (rowid table)",
+    "ts_series": "time series (rowid table)",
+    "ts_hourly_wr": "time series (WITHOUT ROWID)",
+    "ts_series_wr": "time series (WITHOUT ROWID)",
+    "doc_total": "document",
+    "doc_avg": "document",
+    "graph_triangles": "graph",
+    "graph_paths": "graph",
+}
+MODELS = ["table", "time series (rowid table)", "time series (WITHOUT ROWID)", "document", "graph"]
+
+
+def load(folder):
+    runs, seen = {}, {}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".jsonl"):
+            continue
+        for line in open(os.path.join(folder, name)):
+            d = json.loads(line)
+            key = (d["trace"], d["rows"], d["arm"], d["threads"] if d["arm"] != "sqlite" else 0)
+            if seen.setdefault(key, name) != name:
+                sys.exit(f"two result files for one claim {key}: {seen[key]} and {name}")
+            runs.setdefault(key, collections.defaultdict(list))[d["k"]].append(d)
+    return runs
+
+
+def secs(ns):
+    return ns / 1e9
+
+
+def main():
+    folder = sys.argv[1]
+    threads = int(sys.argv[sys.argv.index("--threads") + 1]) if "--threads" in sys.argv else 4
+    runs = load(folder)
+    all_groups = sorted({(t, r) for (t, r, _, _) in runs})
+    groups = [g for g in all_groups if g[0] != "series"]
+    series_groups = [g for g in all_groups if g[0] == "series"]
+
+    def arms(t, r):
+        return {a: runs.get((t, r, a, 0 if a == "sqlite" else threads)) for a in ("sqlite", "duckdb", "router")}
+
+    out = []
+    p = out.append
+    problems = []
+    incomplete = False
+    if not runs:
+        problems.append("no result files: nothing to decide")
+        incomplete = True
+
+    p("## Validity\n")
+    p(
+        "| trace | rows | arms present | same trace (digest) | same rows | heavy reads | wrong answers (arm vs sqlite) | not in the copy |"
+    )
+    p("|---|---|---|---|---|---|---|---|")
+    wrong_by = collections.Counter()
+    for t, r in all_groups:
+        A = arms(t, r)
+        have = [a for a, v in A.items() if v]
+        done = {a: v["done"][0] for a, v in A.items() if v and v["done"]}
+        same = len({d["digest"] for d in done.values()}) <= 1
+        samerows = len({d["rows_done"] for d in done.values()}) <= 1
+        ref = {(h["cp"], h["class"]): h["sum"] for h in (A["sqlite"] or {}).get("heavy", [])}
+        wrong = []
+        for a in ("duckdb", "router"):
+            for h in (A[a] or {}).get("heavy", []):
+                if (h["cp"], h["class"]) in ref and ref[(h["cp"], h["class"])] != h["sum"]:
+                    wrong.append(f"{a}:{h['class']}")
+                    wrong_by[(t, r, MODEL.get(h["class"], "series"))] += 1
+        reads = {a: {(h["cp"], h["class"]) for h in v["heavy"]} for a, v in A.items() if v}
+        for a in ("sqlite", "duckdb", "router"):
+            if not A[a]:
+                problems.append(f"{t} {r}: the {a} arm is missing")
+                incomplete = True
+            elif not A[a]["done"]:
+                problems.append(f"{t} {r}: the {a} arm has no done record (a truncated run)")
+                incomplete = True
+            elif a != "sqlite" and A["sqlite"] and reads.get(a) != reads.get("sqlite"):
+                problems.append(f"{t} {r}: the {a} arm did not run the same heavy reads as sqlite")
+                incomplete = True
+        if not same or not samerows:
+            incomplete = True
+            problems.append(f"{t} {r}: the arms did not replay the same trace")
+        if wrong:
+            problems.append(f"{t} {r}: {len(wrong)} answers differ from SQLite's: {sorted(set(wrong))}")
+        unavail = sum(d["unavailable"] for d in done.values())
+        heavy = max((d["heavy_reads"] for d in done.values()), default=0)
+        p(
+            f"| {t} | {r:,} | {', '.join(have)} | {'yes' if same else 'NO'} | {'yes' if samerows else 'NO'} | {heavy} | {len(wrong)} {sorted(set(wrong))[:4] if wrong else ''} | {unavail} |"
+        )
+
+    p("\n## Heavy reads by model (seconds over the whole trace)\n")
+    p(
+        "Oracle: the faster of the `sqlite` and `duckdb` arm for each read, after the fact. A read the copy cannot hold counts as SQLite's time in the `duckdb` arm.\n"
+    )
+    p(
+        "| trace | rows | model | sqlite | duckdb | router | oracle | duckdb/sqlite | oracle/sqlite | router/sqlite | router gap (share of the oracle's gain not taken) |"
+    )
+    p("|---|---|---|---|---|---|---|---|---|---|---|")
+    totals = {}
+    for t, r in groups:
+        A = arms(t, r)
+        if not (A["sqlite"] and A["duckdb"]):
+            continue
+        per = {a: {(h["cp"], h["class"]): h["ns"] for h in (A[a] or {}).get("heavy", [])} for a in A}
+        for m in MODELS:
+            ks = [k for k in per["sqlite"] if MODEL[k[1]] == m and k in per["duckdb"]]
+            if not ks:
+                continue
+            s = sum(per["sqlite"][k] for k in ks)
+            d = sum(per["duckdb"][k] for k in ks)
+            o = sum(min(per["sqlite"][k], per["duckdb"][k]) for k in ks)
+            rt = sum(per["router"].get(k, per["sqlite"][k]) for k in ks) if A["router"] else None
+            gap = ((rt - o) / (s - o)) if rt is not None and s > o else None
+            totals[(t, r, m)] = (s, d, o, rt)
+            p(
+                f"| {t} | {r:,} | {m} | {secs(s):.2f} | {secs(d):.2f} | {'' if rt is None else f'{secs(rt):.2f}'} | {secs(o):.2f} | {d / s:.2f} | {o / s:.2f} | {'' if rt is None else f'{rt / s:.2f}'} | {'' if gap is None else f'{gap:.2f}'} |"
+            )
+
+    p("\n## Lookups and writes\n")
+    p(
+        "| trace | rows | arm | lookup p50 (us) | lookup p99 (us) | lookups run on DuckDB | write p50 (us) | write p99 (us) | write time total (s) |"
+    )
+    p("|---|---|---|---|---|---|---|---|---|")
+    look = {}
+    for t, r in all_groups:
+        for a, v in arms(t, r).items():
+            if not v:
+                continue
+            ls = [x for x in v["lookup"] if x["decile"] == 10]
+            n = sum(x["n"] for x in ls)
+            # classes differ in cost: the p99 over all lookups is read from the class with the most samples
+            # of each; here the p50 and p99 are the sample-weighted means of the class values
+            p50 = sum(x["p50"] * x["n"] for x in ls) / max(n, 1)
+            p99 = max((x["p99"] for x in ls), default=0)
+            w = [x for x in v["write"] if x["decile"] == 10]
+            look[(t, r, a)] = (p99, w[0]["sum_ns"] if w else 0)
+            d = v["done"][0] if v["done"] else {}
+            p(
+                f"| {t} | {r:,} | {a} | {p50 / 1e3:.1f} | {p99 / 1e3:.1f} | {d.get('lookups_duckdb', 0)} | {w[0]['p50'] / 1e3:.1f} | {w[0]['p99'] / 1e3:.1f} | {secs(w[0]['sum_ns']):.1f} |"
+                if w
+                else f"| {t} | {r:,} | {a} | | | | | | |"
+            )
+    p(
+        "\nThe lookup p99 column is the worst class p99 of the arm (the class table is in the result files, `k: lookup`).\n"
+    )
+
+    p("## Cost of keeping the copy\n")
+    p(
+        "| trace | rows | arm | write overhead vs sqlite (s) | sqlite file (MiB) | copy file (MiB) | peak RSS (MiB) | wall (s) |"
+    )
+    p("|---|---|---|---|---|---|---|---|")
+    for t, r in all_groups:
+        A = arms(t, r)
+        for a, v in A.items():
+            if not v or not v["done"]:
+                continue
+            d = v["done"][0]
+            base = look.get((t, r, "sqlite"), (0, 0))[1]
+            ov = (look.get((t, r, a), (0, 0))[1] - base) if A["sqlite"] else float("nan")
+            p(
+                f"| {t} | {r:,} | {a} | {secs(ov):.1f} | {d['sqlite_bytes'] / 2**20:.0f} | {d['duckdb_bytes'] / 2**20:.0f} | {d['peak_rss_kib'] / 1024:.0f} | {d['wall_s']:.0f} |"
+            )
+
+    p("\n## Verdict per model (the reading rule of README.md)\n")
+    p(
+        f"Pays: DuckDB heavy-read time at most {PAYS_AT_10M} of SQLite's at the largest size on every trace, at most {PAYS_AT_1M} at the smallest, and no wrong answer on any run of the model's reads. Not worth it: any of those fails. Reaches DuckDB today: the router arm's heavy-read time for the model leaves at most {ROUTER_GAP:.0%} of the oracle's gain over SQLite untaken.\n"
+    )
+    p("| model | pays on DuckDB | wrong answers | reaches DuckDB today | numbers |")
+    p("|---|---|---|---|---|")
+    sizes = sorted({r for (_, r) in groups})
+    traces = sorted({t for (t, _) in groups})
+    for m in MODELS:
+        notes, pays, known = [], True, bool(groups)
+        for r in sizes:
+            for t in traces:
+                x = totals.get((t, r, m))
+                if not x:
+                    known = False
+                    continue
+                ratio = x[1] / x[0]
+                lim = PAYS_AT_10M if r == sizes[-1] else PAYS_AT_1M
+                if ratio > lim:
+                    pays = False
+                notes.append(f"{t} {r // 1000000}M {ratio:.2f}")
+        wrong = sum(v for (t, r, mm), v in wrong_by.items() if mm == m)
+        reach = []
+        for r in sizes:
+            for t in traces:
+                x = totals.get((t, r, m))
+                if x and x[3] is not None and x[0] > x[2]:
+                    reach.append((x[3] - x[2]) / (x[0] - x[2]) <= ROUTER_GAP)
+        if not known or incomplete:
+            verdict = "NOT DECIDED (a run is missing or incomplete)"
+        elif wrong:
+            verdict = "NO (wrong answers)"
+        else:
+            verdict = "yes" if pays else "NO"
+        p(
+            f"| {m} | {verdict} | {wrong} | {'yes' if reach and all(reach) else ('no' if reach else 'n/a')} | duckdb/sqlite: {'; '.join(notes)} |"
+        )
+
+    if series_groups:
+        p("\n## Time series trace (read alone)\n")
+        p(
+            "`_wr` is the layout of MMDBBench's HumemDB and SQLite classes (`WITHOUT ROWID`, which the copy cannot hold: the `duckdb` arm runs it on SQLite). The unsuffixed read is the same question on a rowid table with the same indexes, the form the copy holds. Bucket reads: seconds over the trace; sync is the catch-up the `duckdb` arm paid before the reads (included in its time); lookups: p50 / p99 in microseconds.\n"
+        )
+        p("| rows | read | sqlite | duckdb | router | oracle | duckdb/sqlite | router/sqlite | sync paid (s) |")
+        p("|---|---|---|---|---|---|---|---|---|")
+        kinds = ["series_bucket_one", "series_bucket_many"]
+        for t, r in series_groups:
+            A = arms(t, r)
+            if not (A["sqlite"] and A["duckdb"]):
+                continue
+            per = {a: {(h["cp"], h["class"]): h for h in (A[a] or {}).get("heavy", [])} for a in A}
+            for cls in kinds + [k + "_wr" for k in kinds]:
+                ks = [k for k in per["sqlite"] if k[1] == cls and k in per["duckdb"]]
+                if not ks:
+                    continue
+                s_ = sum(per["sqlite"][k]["ns"] for k in ks)
+                d_ = sum(per["duckdb"][k]["ns"] for k in ks)
+                o_ = sum(min(per["sqlite"][k]["ns"], per["duckdb"][k]["ns"]) for k in ks)
+                rt = sum(per["router"][k]["ns"] for k in ks if k in per["router"]) if A["router"] else None
+                sy = sum(per["duckdb"][k]["sync_ns"] for k in ks)
+                p(
+                    f"| {r:,} | {cls} | {secs(s_):.2f} | {secs(d_):.2f} | {'' if rt is None else f'{secs(rt):.2f}'} | {secs(o_):.2f} | {d_ / s_:.2f} | {'' if rt is None else f'{rt / s_:.2f}'} | {secs(sy):.2f} |"
+                )
+        p("\n| rows | lookup | sqlite p50 / p99 (us) | duckdb p50 / p99 (us) | router p50 / p99 (us) |")
+        p("|---|---|---|---|---|")
+        for t, r in series_groups:
+            A = arms(t, r)
+            for cls in ["series_latest", "series_latest_wr", "series_recent", "series_recent_wr"]:
+                cells = []
+                for a in ("sqlite", "duckdb", "router"):
+                    x = [y for y in (A[a] or {}).get("lookup", []) if y["decile"] == 10 and y["class"] == cls]
+                    cells.append(f"{x[0]['p50'] / 1e3:.0f} / {x[0]['p99'] / 1e3:.0f}" if x else "")
+                p(f"| {r:,} | {cls} | " + " | ".join(cells) + " |")
+        p(
+            "\nWrite cost with the change log on, and disk with and without the copy, are in the two tables above for the trace `series`.\n"
+        )
+        p(
+            f"Series verdict (README.md): the time series pays on DuckDB when `series_bucket_many` on the rowid table, sync included, is at most {PAYS_AT_10M} of `series_bucket_many_wr` on SQLite at the largest size and at most {PAYS_AT_1M} at the smallest.\n"
+        )
+        sizes_s = sorted({r for (_, r) in series_groups})
+        notes, ok, known, wrong_series = [], True, True, False
+        for r in sizes_s:
+            A = arms("series", r)
+            if not (A["sqlite"] and A["duckdb"]):
+                known = False
+                continue
+            sq = sum(h["ns"] for h in A["sqlite"]["heavy"] if h["class"] == "series_bucket_many_wr")
+            dk = sum(h["ns"] for h in A["duckdb"]["heavy"] if h["class"] == "series_bucket_many")
+            ratio = dk / sq if sq else float("inf")
+            ok = ok and ratio <= (PAYS_AT_10M if r == sizes_s[-1] else PAYS_AT_1M)
+            if wrong_by.get(("series", r, "series")):
+                wrong_series = True
+            notes.append(f"{r // 1000000}M {ratio:.2f}")
+        p(
+            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('NO (wrong answers)' if wrong_series else ('yes' if ok else 'NO'))} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
+        )
+
+    p("\n## Router against always-SQLite on lookups\n")
+    p("| trace | rows | router lookup p99 / sqlite lookup p99 | within the limit |")
+    p("|---|---|---|---|")
+    for t, r in all_groups:
+        a, b = look.get((t, r, "router")), look.get((t, r, "sqlite"))
+        if a and b and b[0]:
+            p(f"| {t} | {r:,} | {a[0] / b[0]:.2f} | {'yes' if a[0] / b[0] <= ROUTER_P99 else 'NO'} |")
+    print("\n".join(out))
+    if "--strict" in sys.argv and problems:
+        print("\n".join(problems), file=sys.stderr)
+        sys.exit(1)
+
+
+main()

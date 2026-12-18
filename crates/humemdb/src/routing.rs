@@ -1332,8 +1332,6 @@ fn compare_ok(
     Ok(())
 }
 
-/// Whether the operand that starts at `i` (`forward`) or ends at `i` may be a REAL: a scalar subquery
-/// that is not a `count`, `avg(...)`, or `sum`, `min`, `max` of a REAL column.
 /// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over a column that is REAL in
 /// some table, or over an aggregate that may be REAL. A side runs to the nearest boundary: a keyword that
 /// separates predicates, a comma, another comparison, or an unbalanced parenthesis.
@@ -1400,6 +1398,8 @@ fn arithmetic_on_real(toks: &[Tok], at: usize, maybe_real: &HashSet<String>) -> 
     side(true) || side(false)
 }
 
+/// Whether the operand that starts at `i` (`forward`) or ends at `i` may be a REAL: a scalar subquery
+/// that is not a `count`, `avg(...)`, or `sum`, `min`, `max` of a REAL column.
 fn may_be_real(toks: &[Tok], i: usize, forward: bool, maybe_real: &HashSet<String>) -> bool {
     let call = |name: usize, open: usize| -> bool {
         let f = match toks.get(name) {

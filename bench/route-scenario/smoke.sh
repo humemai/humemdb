@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Untimed smoke of the scenario harness: both traces at a small size, all three arms, and the summary. It fails when an arm
+# prints no heavy read for a model, when the arms did not replay the same trace, or when an answer differs from SQLite's.
+# Not a result: nothing it prints is a time to quote. Usage: smoke.sh <work-folder> [rows]
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="${1:?a work folder}"
+ROWS="${2:-20000}"
+mkdir -p "$WORK/smoke"
+BIN="${ROUTE_SCENARIO_BIN:-}"
+if [ -z "$BIN" ]; then
+  (cd "$HERE" && cargo build --release --locked ${CARGO_TARGET_DIR:+--target-dir "$CARGO_TARGET_DIR"})
+  BIN="${CARGO_TARGET_DIR:-$HERE/target}/release/route-scenario"
+fi
+for trace in tune held series; do
+  for arm in sqlite duckdb router; do
+    "$BIN" "$trace" "$ROWS" "$arm" 2 "$WORK/smoke/run.db" "$WORK/smoke/$trace-$arm.jsonl" > /dev/null
+  done
+done
+for f in "$WORK"/smoke/*.jsonl; do
+  classes="table_agg table_join table_intsum ts_hourly ts_series ts_hourly_wr ts_series_wr doc_total doc_avg graph_triangles graph_paths"
+  case "$f" in */series-*) classes="series_bucket_one series_bucket_one_wr series_bucket_many series_bucket_many_wr" ;; esac
+  for class in $classes; do
+    grep -q "\"k\":\"heavy\".*\"class\":\"$class\"" "$f" || { echo "smoke: no scored read of $class in $f" >&2; exit 1; }
+  done
+  case "$f" in */*-duckdb.jsonl)
+    bad=$(grep '"k":"heavy"' "$f" | grep '"avail":false' | grep -v '_wr"' | head -1 | cut -c1-400 || true)
+    [ -z "$bad" ] || { echo "smoke: a read the copy should hold ran on SQLite: $bad" >&2; exit 1; } ;;
+  esac
+  grep -q '"k":"done".*"heavy_reads":[1-9]' "$f" || { echo "smoke: $f did not finish" >&2; exit 1; }
+done
+uv run --no-project python -I -B "$HERE/summarize.py" "$WORK/smoke" --threads 2 --strict | tee "$WORK/smoke/summary.md"
+echo "SMOKE ok: scored reads for every model and arm, the same trace in all arms"

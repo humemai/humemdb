@@ -309,7 +309,7 @@ pub(crate) fn compile(
     mapping: &Mapping,
     dialect: Dialect,
 ) -> Result<Program, Error> {
-    let Dialect::Sqlite = dialect;
+    debug_assert_eq!(dialect, Dialect::Sqlite, "a schema command is for SQLite");
     let creates = matches!(
         s.kind,
         SchemaKind::Index | SchemaKind::Unique | SchemaKind::FullText | SchemaKind::Vector

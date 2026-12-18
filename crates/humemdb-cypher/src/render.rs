@@ -15,6 +15,11 @@ pub enum Dialect {
     /// registered.
     #[default]
     Sqlite,
+    /// DuckDB over the analytical copy (#49): the SQL of `Sqlite` where the two mean the same, a
+    /// join with no condition written `CROSS JOIN` (DuckDB has no bare `JOIN`), and nothing that
+    /// only SQLite's dynamic types need: it is rendered from a plan that reads each column as
+    /// the copy holds it ([`crate::plan::plan_for_copy`]). Reads only.
+    DuckDb,
 }
 
 /// The characters that Neo4j's `trim()`, `ltrim()`, and `rtrim()` remove, Java's
@@ -170,8 +175,10 @@ impl Renderer {
                 .iter()
                 .map(|(e, desc)| match self.dialect {
                     // Cypher sorts null last in ascending order and first in descending order
-                    Dialect::Sqlite if *desc => format!("{} DESC NULLS FIRST", self.key(e)),
-                    Dialect::Sqlite => format!("{} ASC NULLS LAST", self.key(e)),
+                    Dialect::Sqlite | Dialect::DuckDb if *desc => {
+                        format!("{} DESC NULLS FIRST", self.key(e))
+                    }
+                    Dialect::Sqlite | Dialect::DuckDb => format!("{} ASC NULLS LAST", self.key(e)),
                 })
                 .collect();
             s.push_str(" ORDER BY ");
@@ -332,6 +339,15 @@ impl Renderer {
     }
 
     /// The `FROM` part of a relation; filters are pushed into `wheres`.
+    /// The keyword of an inner join: DuckDB takes a join with no `ON` only as `CROSS JOIN`.
+    fn join(&self, cond: &SExpr) -> &'static str {
+        if self.dialect == Dialect::DuckDb && *cond == SExpr::Bool(true) {
+            "CROSS JOIN"
+        } else {
+            "JOIN"
+        }
+    }
+
     fn from(&self, p: &Plan, wheres: &mut Vec<String>) -> String {
         let on = |e: &SExpr| -> String {
             if *e == SExpr::Bool(true) {
@@ -357,7 +373,7 @@ impl Renderer {
                     }
                     t
                 } else {
-                    format!("{left} JOIN {t}{}", on(cond))
+                    format!("{left} {} {t}{}", self.join(cond), on(cond))
                 }
             }
             Plan::Join {
@@ -398,7 +414,7 @@ impl Renderer {
                             on(cond)
                         }
                     ),
-                    (false, false) => format!("{l} JOIN {r}{}", on(cond)),
+                    (false, false) => format!("{l} {} {r}{}", self.join(cond), on(cond)),
                 }
             }
             Plan::Unwind { input, list, alias } => {

@@ -145,7 +145,7 @@ impl Database {
     }
 
     /// The rows from the copy and why, or the reason they come from SQLite.
-    fn try_copy(
+    pub(crate) fn try_copy(
         &self,
         sql: &str,
         params: &[Value],

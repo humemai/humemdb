@@ -102,6 +102,70 @@ pub enum Plan {
     },
 }
 
+/// Whether a read could be heavy enough to be worth asking a router for the copy (#49): a plan of
+/// tables only that aggregates, or joins three tables or more with no value fixing a column (a
+/// pattern over the whole graph, not a walk from one node). It is decided once, with the program, so
+/// that a lookup pays nothing for it. A search, a bounded path (`Reach`), a `UNION ALL`, or an
+/// `UNWIND` is never one: those forms stay on the engine that has their functions.
+pub fn may_scan(plan: &Plan) -> bool {
+    #[derive(Default)]
+    struct Seen {
+        aggregate: bool,
+        joins: usize,
+        seeded: bool,
+        other: bool,
+    }
+    fn fixed(e: &SExpr) -> bool {
+        match e {
+            SExpr::Binary(SqlOp::And, a, b) => fixed(a) || fixed(b),
+            SExpr::Binary(SqlOp::Eq, a, b) => {
+                let constant = |e: &SExpr| {
+                    matches!(
+                        e,
+                        SExpr::Param(_) | SExpr::Int(_) | SExpr::Str(_) | SExpr::Float(_)
+                    )
+                };
+                (constant(a) && !constant(b)) || (constant(b) && !constant(a))
+            }
+            SExpr::Exact(c, _) | SExpr::Collate(c, _) => fixed(c),
+            SExpr::InValues(..) | SExpr::InList(..) => true,
+            _ => false,
+        }
+    }
+    fn walk(p: &Plan, s: &mut Seen) {
+        match p {
+            Plan::Unit | Plan::Scan { .. } => {}
+            Plan::Expand { input, .. } => {
+                s.joins += 1;
+                walk(input, s);
+            }
+            Plan::Join { left, right, .. } => {
+                s.joins += 1;
+                walk(left, s);
+                walk(right, s);
+            }
+            Plan::Filter { input, predicate } => {
+                s.seeded |= fixed(predicate);
+                walk(input, s);
+            }
+            Plan::Project { input, .. } | Plan::Sort { input, .. } | Plan::Limit { input, .. } => {
+                walk(input, s)
+            }
+            Plan::Aggregate { input, .. } => {
+                s.aggregate = true;
+                walk(input, s);
+            }
+            Plan::Derived { input, .. } => walk(input, s),
+            Plan::Union { .. } | Plan::Unwind { .. } | Plan::Search { .. } | Plan::Reach { .. } => {
+                s.other = true
+            }
+        }
+    }
+    let mut s = Seen::default();
+    walk(plan, &mut s);
+    !s.other && (s.aggregate || (s.joins >= 2 && !s.seeded))
+}
+
 /// A breadth-first search over the relationships of a pattern, written as one recursive
 /// statement. A state is a node: its node table (`t`) and its key (`k1..kN`, null past the key's
 /// width), and the start it came from. The search adds a state once for each length, so a node
@@ -576,6 +640,7 @@ impl<'a> Planner<'a> {
             search_method: SearchMethod::Scan,
             unread_tables: Vec::new(),
             pushdown: None,
+            strict: false,
         }
     }
 
@@ -714,6 +779,25 @@ pub fn plan_with(
     node_columns: bool,
 ) -> Result<Planned, Error> {
     plan_searching(text, bound, mapping, node_columns, SearchMethod::Scan)
+}
+
+/// [`plan_with`] for the analytical copy (#49): a column that the mapping types as a number is read
+/// as a number, with none of the tests for text that SQLite's dynamic types need. The plan is only
+/// rendered for DuckDB ([`crate::Dialect::DuckDb`]) and only run on a copy, which refuses to hold a
+/// value that its column's declared type does not keep.
+pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
+    let mut p = Planner::new(text, bound, mapping);
+    p.strict = true;
+    let mut plan = p.run(&bound.clauses)?;
+    p.prune(&mut plan)?;
+    let checks = p.checks();
+    Ok(Planned {
+        plan,
+        binds: p.binds,
+        columns: bound.columns(mapping),
+        entities: p.entities,
+        checks,
+    })
 }
 
 /// [`plan_with`], finding the rows of a filtered vector search by `method`.
@@ -1106,6 +1190,10 @@ struct Planner<'a> {
     /// The filter of the `MATCH` that is being planned: a search takes the tests that read one
     /// node only into its start (#668).
     pushdown: Option<Expr>,
+    /// Plan for the analytical copy (#49): it holds a column as its declared type, and refuses
+    /// to be built over a column that holds a value of another, so a column of numbers never holds
+    /// text there and the tests that SQLite's dynamic types need are left out.
+    strict: bool,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -3375,7 +3463,7 @@ impl Planner<'_> {
     /// A property of a column that can hold text, or a value variable that may come from one.
     fn may_hold_text(&self, e: &Expr) -> bool {
         match e {
-            Expr::Prop(v, name) => !self.b.holds_only_numbers(self.m, *v, name),
+            Expr::Prop(v, name) => !self.strict && !self.b.holds_only_numbers(self.m, *v, name),
             Expr::Var(v) => !self.sure_numbers.contains(v),
             _ => false,
         }

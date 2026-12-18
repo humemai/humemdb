@@ -102,6 +102,51 @@ pub enum Plan {
     },
 }
 
+/// Whether a read could be heavy enough to be worth asking a router for the copy (#49): a plan of
+/// tables only that aggregates, or joins three tables or more (a pattern over the whole graph).
+/// A read that starts from one node, fixed by an equality of its key with a constant or a parameter
+/// ([`Planned::key_seeded`]), is never one: only the node key counts, since an equality on another
+/// property may select many rows. It is decided once, with the program, so that a lookup pays
+/// nothing for it. A search, a bounded path (`Reach`), a `UNION ALL`, or an `UNWIND` is never one:
+/// those forms stay on the engine that has their functions.
+pub fn may_scan(plan: &Plan) -> bool {
+    #[derive(Default)]
+    struct Seen {
+        aggregate: bool,
+        joins: usize,
+        other: bool,
+    }
+    fn walk(p: &Plan, s: &mut Seen) {
+        match p {
+            Plan::Unit | Plan::Scan { .. } => {}
+            Plan::Expand { input, .. } => {
+                s.joins += 1;
+                walk(input, s);
+            }
+            Plan::Join { left, right, .. } => {
+                s.joins += 1;
+                walk(left, s);
+                walk(right, s);
+            }
+            Plan::Filter { input, .. }
+            | Plan::Project { input, .. }
+            | Plan::Sort { input, .. }
+            | Plan::Limit { input, .. }
+            | Plan::Derived { input, .. } => walk(input, s),
+            Plan::Aggregate { input, .. } => {
+                s.aggregate = true;
+                walk(input, s);
+            }
+            Plan::Union { .. } | Plan::Unwind { .. } | Plan::Search { .. } | Plan::Reach { .. } => {
+                s.other = true
+            }
+        }
+    }
+    let mut s = Seen::default();
+    walk(plan, &mut s);
+    !s.other && (s.aggregate || s.joins >= 2)
+}
+
 /// A breadth-first search over the relationships of a pattern, written as one recursive
 /// statement. A state is a node: its node table (`t`) and its key (`k1..kN`, null past the key's
 /// width), and the start it came from. The search adds a state once for each length, so a node
@@ -406,6 +451,9 @@ pub struct Planned {
     /// For each of `columns`, the layout of its SQL columns when it is a node or relationship
     /// returned as typed columns ([`crate::Column::entity`]); empty when none is.
     pub entities: Vec<Option<crate::EntityColumns>>,
+    /// Some node is fixed by an equality of its key with a constant or a parameter: a read from
+    /// one node, which is not a scan ([`may_scan`]).
+    pub key_seeded: bool,
     /// Checks to run before the query, without binds: a row is the Neo4j code and the message
     /// of the error to raise (a temporal column that a comparison reads and that may hold
     /// another form, a search index whose table or extension is missing).
@@ -576,6 +624,8 @@ impl<'a> Planner<'a> {
             search_method: SearchMethod::Scan,
             unread_tables: Vec::new(),
             pushdown: None,
+            strict: false,
+            key_seeded: false,
         }
     }
 
@@ -716,6 +766,26 @@ pub fn plan_with(
     plan_searching(text, bound, mapping, node_columns, SearchMethod::Scan)
 }
 
+/// [`plan_with`] for the analytical copy (#49): a column that the mapping types as a number is read
+/// as a number, with none of the tests for text that SQLite's dynamic types need. The plan is only
+/// rendered for DuckDB ([`crate::Dialect::DuckDb`]) and only run on a copy, which refuses to hold a
+/// value that its column's declared type does not keep.
+pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
+    let mut p = Planner::new(text, bound, mapping);
+    p.strict = true;
+    let mut plan = p.run(&bound.clauses)?;
+    p.prune(&mut plan)?;
+    let checks = p.checks();
+    Ok(Planned {
+        plan,
+        binds: p.binds,
+        columns: bound.columns(mapping),
+        entities: p.entities,
+        key_seeded: p.key_seeded,
+        checks,
+    })
+}
+
 /// [`plan_with`], finding the rows of a filtered vector search by `method`.
 pub fn plan_searching(
     text: &str,
@@ -735,6 +805,7 @@ pub fn plan_searching(
         binds: p.binds,
         columns: bound.columns(mapping),
         entities: p.entities,
+        key_seeded: p.key_seeded,
         checks,
     })
 }
@@ -1106,6 +1177,12 @@ struct Planner<'a> {
     /// The filter of the `MATCH` that is being planned: a search takes the tests that read one
     /// node only into its start (#668).
     pushdown: Option<Expr>,
+    /// Plan for the analytical copy (#49): it holds a column as its declared type, and refuses
+    /// to be built over a column that holds a value of another, so a column of numbers never holds
+    /// text there and the tests that SQLite's dynamic types need are left out.
+    strict: bool,
+    /// Some equality of a node key with a constant or a parameter was planned (see [`may_scan`]).
+    key_seeded: bool,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -3052,6 +3129,9 @@ impl Planner<'_> {
     fn binary_plain(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
         use BinaryOp as B;
         let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
+        if op == B::Eq && (self.fixes_key(a, b) || self.fixes_key(b, a)) {
+            self.key_seeded = true;
+        }
         if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::In) {
             self.compare(a)?;
             self.compare(b)?;
@@ -3355,6 +3435,12 @@ impl Planner<'_> {
         })
     }
 
+    /// Whether `p` is the key of a node and `c` a constant or a parameter.
+    fn fixes_key(&self, p: &Expr, c: &Expr) -> bool {
+        matches!((p, c), (Expr::Prop(v, name), Expr::Param(..) | Expr::Int(_) | Expr::Str(_))
+            if self.b.holds_key(self.m, *v, name))
+    }
+
     /// Whether `e` is a number that is read from a column of numbers (#316). SQLite lets such a
     /// column hold text, which it orders after every number and adds up as 0, where Cypher orders
     /// it before the numbers, gives null for a comparison with a number, and raises in a sum.
@@ -3375,7 +3461,7 @@ impl Planner<'_> {
     /// A property of a column that can hold text, or a value variable that may come from one.
     fn may_hold_text(&self, e: &Expr) -> bool {
         match e {
-            Expr::Prop(v, name) => !self.b.holds_only_numbers(self.m, *v, name),
+            Expr::Prop(v, name) => !self.strict && !self.b.holds_only_numbers(self.m, *v, name),
             Expr::Var(v) => !self.sure_numbers.contains(v),
             _ => false,
         }

@@ -504,6 +504,16 @@ impl Bound {
         })
     }
 
+    /// Whether the property `name` of `v` is the whole key of its node table in every table the
+    /// variable may stand for.
+    pub fn holds_key(&self, m: &Mapping, v: VarId, name: &str) -> bool {
+        every_column(&self.vars, m, v, name, |table, column| {
+            m.nodes
+                .iter()
+                .any(|n| n.table == table && n.key.len() == 1 && n.key[0] == column)
+        })
+    }
+
     /// Whether the property `name` of `v` is a vector column in every table the variable may
     /// stand for (`Mapping::is_vector`).
     pub fn holds_vector(&self, m: &Mapping, v: VarId, name: &str) -> bool {

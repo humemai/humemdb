@@ -54,6 +54,8 @@
 mod analytics;
 mod cache;
 mod catalog;
+#[cfg(feature = "analytics")]
+mod cypher_route;
 mod error;
 #[cfg(feature = "failpoints")]
 pub mod failpoints;
@@ -666,6 +668,8 @@ impl Database {
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         let sh = &*self.shared;
         let mut prior = None;
+        #[cfg(feature = "analytics")]
+        let mut heavy = None;
         if !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
@@ -673,7 +677,20 @@ impl Database {
                 Ran::Rows(rows) => return Ok(rows),
                 // compiled on the reader: the writer runs it when its mapping is the same
                 Ran::NotRead(version, program) => prior = Some((version, program)),
+                // the statement for the router is made while the reader is held, and the reader is
+                // given back before the router asks for one
+                #[cfg(feature = "analytics")]
+                Ran::Heavy(version, program) => {
+                    let input = reader.route_input(&program, params)?;
+                    heavy = Some((version, program, input));
+                }
             }
+        }
+        #[cfg(feature = "analytics")]
+        if let Some((version, program, input)) = heavy {
+            return Ok(self
+                .cypher_heavy(query, params, version, program, input, true)?
+                .rows);
         }
         self.on_writer(|c| c.cypher(sh, query, params, false, prior)?.rows())
     }
@@ -1799,6 +1816,10 @@ fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
 enum Ran {
     Rows(Rows),
     NotRead(MappingVersion, Arc<Program>),
+    /// A read that could be heavy (`Program::scan`), not run: `Database::cypher` asks the router
+    /// for the copy first (#49).
+    #[cfg(feature = "analytics")]
+    Heavy(MappingVersion, Arc<Program>),
 }
 
 impl Ran {
@@ -1806,6 +1827,8 @@ impl Ran {
         match self {
             Ran::Rows(rows) => Ok(rows),
             Ran::NotRead(..) => Err(Error::Program("a write was not run".into())),
+            #[cfg(feature = "analytics")]
+            Ran::Heavy(..) => Err(Error::Program("a read for the router was not run".into())),
         }
     }
 }
@@ -1836,6 +1859,10 @@ struct Connection {
     /// The text of the last program-cache key made here, kept so that a call makes its key in
     /// memory that is already there (#347).
     key_buf: RefCell<String>,
+    /// A read that could be heavy runs here, not through the router (#49): set while the router's
+    /// fallback runs it.
+    #[cfg(feature = "analytics")]
+    route_off: Cell<bool>,
     /// The statement that the last `Step::Query` of `run` used: what [`statements::Statements::mark`]
     /// had written down for it, and its count of times SQLite prepared it again, read after the
     /// rows were read (#347).
@@ -2036,6 +2063,8 @@ impl Connection {
             foreign_keys: Cell::new(true),
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
+            #[cfg(feature = "analytics")]
+            route_off: Cell::new(false),
             last_query: Cell::new(None),
             fitted: Cell::new((-1, -1, -1, -1)),
         })
@@ -3003,9 +3032,9 @@ impl Connection {
         if was_auto {
             self.txn_start.set(None);
             if prior.is_none()
-                && let Some(rows) = self.cached_read(sh, query, params)?
+                && let Some(ran) = self.cached_read(sh, query, params, reads_only)?
             {
-                return Ok(Ran::Rows(rows));
+                return Ok(ran);
             }
         }
         let ran = self.in_savepoint(sh, query, params, was_auto, reads_only, prior)?;
@@ -3032,7 +3061,8 @@ impl Connection {
         sh: &Shared,
         query: &str,
         params: &[(&str, Value)],
-    ) -> Result<Option<Rows>> {
+        reads_only: bool,
+    ) -> Result<Option<Ran>> {
         for (name, v) in params {
             value::check_parameter(name, v)?;
         }
@@ -3045,6 +3075,20 @@ impl Connection {
         };
         let one_read = program.access == Access::ReadOnly
             && matches!(program.steps.as_slice(), [Step::Query { .. }]);
+        // a read that could be heavy goes to the router first (one flag of the program, so that a
+        // lookup pays nothing, #49)
+        #[cfg(feature = "analytics")]
+        if one_read && program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
+            // the version of the mapping is checked first, as it is after a run: a program of
+            // another version is compiled again
+            if self.mapping_version().is_ok_and(|now| now == version) {
+                return Ok(Some(Ran::Heavy(version, program)));
+            }
+            lock(&sh.programs).retract_fast_hit();
+            return Ok(None);
+        }
+        #[cfg(not(feature = "analytics"))]
+        let _ = reads_only;
         self.last_query.set(None);
         let rows = if one_read {
             self.run(&program, params).ok()
@@ -3064,7 +3108,7 @@ impl Connection {
                 && checked.reprepares == count
                 && self.foreign_keys.get() == version.foreign_keys
             {
-                return Ok(Some(rows));
+                return Ok(Some(Ran::Rows(rows)));
             }
             // Not marked, or not under this version: read the cookie, as the first run of a
             // statement and the first after a change of schema do. The cookie never goes down
@@ -3076,7 +3120,7 @@ impl Connection {
                 {
                     self.statements.mark(&self.conn, sql, version.schema, count);
                 }
-                return Ok(Some(rows));
+                return Ok(Some(Ran::Rows(rows)));
             }
         }
         lock(&sh.programs).retract_fast_hit();
@@ -3201,6 +3245,10 @@ impl Connection {
             || (was_auto && program.access == Access::Write)
         {
             return Ok(Ran::NotRead(version, program));
+        }
+        #[cfg(feature = "analytics")]
+        if program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
+            return Ok(Ran::Heavy(version, program));
         }
         Ok(Ran::Rows(self.run(&program, params)?))
     }
@@ -3426,6 +3474,7 @@ impl Connection {
             &humemdb_cypher::Options {
                 node_columns: true,
                 search_scan_up_to: sh.search_scan_up_to,
+                copy_form: cfg!(feature = "analytics"),
                 ..humemdb_cypher::Options::default()
             },
             types,

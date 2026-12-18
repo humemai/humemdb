@@ -94,6 +94,9 @@ pub struct Options {
     /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The vector note
     /// measured the crossover at about a thousand rows of 768 dimensions (#160).
     pub search_scan_up_to: i64,
+    /// Make the form of a read for the analytical copy ([`Program::scan`], [`Program::copy`]) when
+    /// it could be heavy (#49). Off by default, so that a build without a copy pays nothing for it.
+    pub copy_form: bool,
 }
 
 impl Default for Options {
@@ -102,6 +105,7 @@ impl Default for Options {
             limits: syntax::Limits::default(),
             node_columns: false,
             search_scan_up_to: 1000,
+            copy_form: false,
         }
     }
 }
@@ -387,6 +391,21 @@ pub struct Program {
     /// notes_text (tokenizer porter unicode61)`), for `EXPLAIN`: the tokenizer decides which
     /// words match, and an index made before the default changed keeps its own.
     pub searches: Vec<String>,
+    /// A read of one query whose plan could be heavy (see [`plan::may_scan`]): the only programs
+    /// that a router has any reason to look at (#49).
+    pub scan: bool,
+    /// The same read for the analytical copy, rendered for DuckDB from a plan that reads a column
+    /// as the copy holds it, made only when `scan` is set, once, with the program (#49). `None` when
+    /// the plan needs something that the copy does not have.
+    pub copy: Option<CopyRead>,
+}
+
+/// A read written for the analytical copy: `sql` numbers its placeholders as `?1`, and `binds`
+/// says what each is, as [`Step::Query`] does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyRead {
+    pub sql: String,
+    pub binds: Vec<plan::Bind>,
 }
 
 impl Program {
@@ -407,6 +426,8 @@ impl Program {
             access,
             notes,
             searches: Vec::new(),
+            scan: false,
+            copy: None,
         }
     }
 }
@@ -460,6 +481,7 @@ pub fn compile_with_types(
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
     let probe = plan::search_probe(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
+    let scan = options.copy_form && !planned.key_seeded && plan::may_scan(&planned.plan);
     let parameters = bound
         .parameters
         .iter()
@@ -525,6 +547,18 @@ pub fn compile_with_types(
         bound.notices.clone(),
     );
     program.searches = searches(&bound, mapping);
+    program.scan = scan && matches!(program.steps.as_slice(), [Step::Query { .. }]);
+    if program.scan {
+        // a plan of its own: read as the copy holds the columns; left out when it asks for a check
+        // or has other columns than the SQLite plan
+        program.copy = plan::plan_for_copy(query, &bound, mapping)
+            .ok()
+            .filter(|c| c.checks.is_empty() && c.entities.iter().all(Option::is_none))
+            .map(|c| CopyRead {
+                sql: render::render(&c.plan, Dialect::DuckDb),
+                binds: c.binds,
+            });
+    }
     Ok(program)
 }
 
@@ -666,5 +700,100 @@ mod tests {
             assert!(message.starts_with(detail), "{bad:?}: {message}");
         }
         assert_eq!(Parameter::new("x", true).check, None);
+    }
+
+    fn program(q: &str) -> Program {
+        let m = resolve::tests::sample();
+        let options = Options {
+            copy_form: true,
+            ..Options::default()
+        };
+        compile(q, &m, Dialect::Sqlite, &options).unwrap()
+    }
+
+    #[test]
+    fn with_the_default_options_no_form_for_the_copy_is_made() {
+        let m = resolve::tests::sample();
+        let q = "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person) RETURN count(*) AS n";
+        let p = compile(q, &m, Dialect::Sqlite, &Options::default()).unwrap();
+        assert!(!p.scan && p.copy.is_none());
+        assert!(program(q).scan);
+    }
+
+    #[test]
+    fn a_read_from_one_node_is_not_a_scan_but_an_equality_on_another_property_is() {
+        // the key of the node, by a constant or a parameter, in the pattern or in WHERE
+        for q in [
+            "MATCH (p:Person {id: $id})-[:KNOWS]->(f) RETURN count(f) AS n",
+            "MATCH (p:Person {id: 7})-[:KNOWS]->(f) RETURN count(f) AS n",
+            "MATCH (p:Person) WHERE p.id = $id RETURN count(*) AS n",
+            "MATCH (p:Person {id: $id})-[:KNOWS]->(f)-[:KNOWS]->(g) RETURN count(g) AS n",
+        ] {
+            let p = program(q);
+            assert!(!p.scan && p.copy.is_none(), "{q}");
+        }
+        // the name is not unique: such a count may touch many rows
+        for q in [
+            "MATCH (p:Person {name: 'x'}) RETURN count(*) AS n",
+            "MATCH (p:Person) WHERE p.age = $a RETURN count(*) AS n",
+        ] {
+            assert!(program(q).scan, "{q}");
+        }
+    }
+
+    #[test]
+    fn only_a_read_that_could_be_heavy_has_a_form_for_the_copy() {
+        // a pattern over the whole graph, and an aggregate
+        for q in [
+            "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person), (a)-[:KNOWS]->(c) RETURN count(*) AS n",
+            "MATCH (p:Person) RETURN p.age AS age, count(*) AS n ORDER BY age",
+            "MATCH (p:Person) RETURN min(p.age) AS lo, max(p.name) AS hi",
+        ] {
+            let p = program(q);
+            assert!(p.scan, "{q}");
+            assert!(p.copy.is_some(), "{q}");
+        }
+        // a lookup, a walk from one node, a path, and a plain read are looked at by nothing
+        for q in [
+            "MATCH (p:Person {id: 1}) RETURN p.name AS n",
+            "MATCH (p:Person {id: $id})-[:KNOWS]->(f)-[:KNOWS]->(g) RETURN g.name AS n",
+            "MATCH (p:Person {id: 1})-[:KNOWS*1..3]->(f) RETURN count(*) AS n",
+            "MATCH (p:Person) RETURN p.name AS n LIMIT 3",
+        ] {
+            let p = program(q);
+            assert!(!p.scan && p.copy.is_none(), "{q}");
+        }
+    }
+
+    #[test]
+    fn the_form_for_the_copy_leaves_out_what_only_sqlites_types_need() {
+        let q =
+            "MATCH (p:Person) WHERE p.age > 5 RETURN p.age AS age, min(p.age) AS lo ORDER BY age";
+        let p = program(q);
+        let Step::Query { sql, .. } = &p.steps[0] else {
+            panic!("{:?}", p.steps)
+        };
+        // SQLite's form tests the stored type of a column of numbers, the copy's does not
+        assert!(sql.contains("typeof(") && sql.contains("< ''"), "{sql}");
+        let copy = &p.copy.as_ref().expect("a form for the copy").sql;
+        assert!(
+            !copy.contains("typeof(") && !copy.contains("< ''"),
+            "{copy}"
+        );
+        assert!(copy.contains("NULLS LAST"), "{copy}");
+        assert_eq!(p.copy.as_ref().unwrap().binds.len(), 0);
+    }
+
+    #[test]
+    fn a_join_with_no_condition_is_a_cross_join_for_duckdb() {
+        let q = "MATCH (a:Person), (b:Person) RETURN count(*) AS n";
+        let m = resolve::tests::sample();
+        let tree = syntax::parse(q).unwrap();
+        let bound = resolve::resolve(q, &tree, &m).unwrap();
+        let planned = plan::plan_for_copy(q, &bound, &m).unwrap();
+        let duck = render::render(&planned.plan, Dialect::DuckDb);
+        let lite = render::render(&planned.plan, Dialect::Sqlite);
+        assert!(duck.contains("CROSS JOIN"), "{duck}");
+        assert!(lite.contains(" JOIN ") && !lite.contains("CROSS"), "{lite}");
     }
 }

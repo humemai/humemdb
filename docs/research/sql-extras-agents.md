@@ -47,3 +47,139 @@ The user prompt is in [`prompts.py`](experiments/sql-extras/prompts.py): the `CR
 | rare | nothing changes |
 
 What this note does not do: run PostgreSQL itself (no server here, so point 2 rests on the documented behaviour of both and on DuckDB's answer), cover more than two models, or measure real traffic.
+
+## Answer
+
+- **Two models told "HumemDB" wrote DuckDB or PostgreSQL syntax in 2 of 1,200 statements.** Both statements are `GROUP BY ROLLUP (...)`, from Haiku 5.5 under the `plain` prompt, for one task (m04). Under the `sqlite` prompt neither model wrote any of the 25 pieces looked for (`ASOF JOIN`, `PIVOT`, `GROUP BY ALL`, `QUALIFY`, `DISTINCT ON`, `ILIKE`, `::`, `* EXCLUDE`, `CUBE`, `GROUPING SETS`, `SEMI` and `ANTI JOIN`, `generate_series`, `date_trunc`, `to_char`, `greatest`, `least`, intervals, typed literals, and others in the table).
+- **No piece is common** by the limit written above (3 tasks, both models, `sqlite` prompt). So the count adds no extra, and no common piece collides. `ROLLUP` is rare: HumemDB 0.4.0 refuses it with `no such function: ROLLUP`, DuckDB answers it, and the SQLite form is a `UNION ALL` of the three groupings.
+- **1,186 of 1,200 statements (98.8%) ran and gave the reference answer on `humemdb==0.4.0`**, and the same on main (0 statements differ between the two). 3 were refused (the 2 `ROLLUP`, and 1 reference to a column that does not exist) and 11 ran with a wrong answer.
+- **None of the 11 wrong answers comes from other databases' syntax.** 10 are one Sonnet mistake: for task e06 it wrote the country codes in upper case (`'NL'`), while the data hold `nl`, in 5 of 5 samples under each prompt. The 11th is Haiku on t06, one statement of 300 under the `sqlite` prompt. The harmful case this study looked for, a DuckDB-only form that SQLite reads as something else and runs, did not occur: 0 statements in 1,200. (The four joins of [#696](https://github.com/humemai/humemdb/issues/696) are of that kind; no model wrote one.)
+- **The prompt sentence matters little here.** Statements that are not right on 0.4.0: 1 and 5 of 300 for Haiku and Sonnet with the sentence, 3 and 5 without it.
+
+## Method as run
+
+- 1,200 calls on 2026-12-18 (60 tasks x 2 prompts x 2 models x 5 samples), every one ended with `end_turn` and held one statement. The raw responses, with token counts, are in [`results/raw-responses.jsonl.gz`](experiments/sql-extras/results/raw-responses.jsonl.gz) (28 KB, no key or personal data in them). Spent: 1.33 USD at list price, smoke run of 16 calls included (the script counted 1.5 times that, 1.99 USD, against the 15 USD limit).
+- Each statement ran on `humemdb==0.4.0`, on a wheel built from this branch (`origin/main` at f5f3da8 plus these files; 0 statements got another outcome than on 0.4.0, since none used one of the four joins of #696), and on DuckDB 2.0.1 through its Python package (tables with `DOUBLE` for SQLite's `REAL`, since DuckDB's `REAL` has 4 bytes). The classified statements, with the outcome on each engine, are in [`results/classified.jsonl`](experiments/sql-extras/results/classified.jsonl); the script is [`analyze.py`](experiments/sql-extras/analyze.py), the syntax rules are [`classify.py`](experiments/sql-extras/classify.py).
+- The tables below are written by `analyze.py` and pasted here unchanged.
+
+## Tables
+
+### Outcomes of all statements
+
+| model | prompt | engine | statements | right | wrong | refused | no statement |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| haiku | sqlite | 0.4.0 | 300 | 299 | 1 | 0 | 0 |
+| haiku | sqlite | main | 300 | 299 | 1 | 0 | 0 |
+| haiku | sqlite | DuckDB | 300 | 257 | 24 | 19 | 0 |
+| sonnet | sqlite | 0.4.0 | 300 | 295 | 5 | 0 | 0 |
+| sonnet | sqlite | main | 300 | 295 | 5 | 0 | 0 |
+| sonnet | sqlite | DuckDB | 300 | 247 | 28 | 25 | 0 |
+| haiku | plain | 0.4.0 | 300 | 297 | 0 | 3 | 0 |
+| haiku | plain | main | 300 | 297 | 0 | 3 | 0 |
+| haiku | plain | DuckDB | 300 | 264 | 19 | 17 | 0 |
+| sonnet | plain | 0.4.0 | 300 | 295 | 5 | 0 | 0 |
+| sonnet | plain | main | 300 | 295 | 5 | 0 | 0 |
+| sonnet | plain | DuckDB | 300 | 262 | 25 | 13 | 0 |
+
+### Syntax pieces: statements (tasks) by model and prompt
+
+| piece | haiku sqlite | sonnet sqlite | haiku plain | sonnet plain | class | 0.4.0 right/wrong/refused | DuckDB right/wrong/refused |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `rollup` | 0 (0) | 0 (0) | 2 (1) | 0 (0) | seen only with plain | 0/0/2 | 2/0/0 |
+| `anti_join` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `asof_join` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `cast_colon` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `cube` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `distinct_on` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:array_agg` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:date_trunc` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:greatest` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:least` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:string_agg` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:time_bucket` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `fn:to_char` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `from_generate_series` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `group_by_all` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `grouping_sets` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `ilike` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `interval_literal` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `pivot` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `positional_join` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `qualify` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `semi_join` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `star_exclude` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `typed_literal` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+| `unpivot` | 0 (0) | 0 (0) | 0 (0) | 0 (0) | - | 0/0/0 | 0/0/0 |
+
+### What HumemDB 0.4.0 refused, by the first thing SQLite did not accept
+
+| error | statements |
+|---|---:|
+| `fn:rollup` | 2 |
+| `err:sqlite no such column a agent in select` | 1 |
+
+### Statements right on 0.4.0 that DuckDB does not answer the same (point 3 of the rule)
+
+| DuckDB outcome | cause or task | statements |
+|---|---:|---:|
+| wrong | `m10` | 20 |
+| refused | `Conversion Error: Malformed JSON at byte 0 of input: unexpected charac` | 20 |
+| refused | `Catalog Error: Scalar Function with name julianday does not exist!
+Did` | 20 |
+| wrong | `t03` | 20 |
+| wrong | `m15` | 19 |
+| refused | `Binder Error: aggregate function calls cannot be nested
+
+LINE 1: SELEC` | 17 |
+| wrong | `t06` | 14 |
+| refused | `Binder Error: Could not choose a best candidate function for the funct` | 10 |
+| wrong | `e01` | 7 |
+| wrong | `m01` | 5 |
+| refused | `Binder Error: No function matches the given name and argument types 's` | 5 |
+| refused | `Binder Error: aggregate function calls cannot be nested
+
+LINE 2:      ` | 1 |
+
+158 of 1186 statements that are right on 0.4.0 are not right on DuckDB.
+
+### Runs but gives a wrong answer on 0.4.0
+
+| piece in the statement | wrong statements |
+|---|---:|
+| `(sqlite syntax only)` | 11 |
+
+Of 11 wrong statements, 0 contain a DuckDB or PostgreSQL piece from the list.
+
+### 0.4.0 against main
+
+0 statements get another outcome on main than on 0.4.0.
+
+## Checks of the classifier
+
+- `classify.py` passes its 27 hand-written examples (`uv run python classify.py`), among them a word inside a string or comment, a quoted name, and `AS asof`.
+- I read a random sample of 50 of the 1,200 classified statements ([`results/sample50.txt`](experiments/sql-extras/results/sample50.txt), seed 1697): **0 were classified wrong**. All 50 are SQLite syntax and the classifier found no piece in any. This sample cannot say much about a piece that is rare, so the check that matters is the one below.
+- A statement that runs on HumemDB is valid SQLite by definition, so a missed piece could only hide in a statement that runs and has another meaning in DuckDB. Every refused statement (3) was read: 2 `ROLLUP`, 1 an ordinary mistake with an alias.
+- A first version of the splitter rewrote `1e-9` as `1 e - 9` and made 6 statements fail; it kept the text of the statement from a token list. The fix cuts the original text at the semicolons, and every number in this note is from the run after it.
+
+## What the table says about the four points
+
+No piece reached "common", so none is chosen. For the one piece that was seen:
+
+| piece | 1. error in SQLite | 2. PostgreSQL and DuckDB agree | 3. same answer on both engines | 4. written | decision |
+|---|---|---|---|---|---|
+| `GROUP BY ROLLUP (a, b)` | yes, `no such function: ROLLUP` | yes (both give subtotals, with NULL) | not tested here; DuckDB answered both statements right | 2 of 1,200, one task | rare: nothing changes |
+
+The same table also shows what DuckDB does with the statements agents write for SQLite: 158 of the 1,186 statements that are right on 0.4.0 are not right on DuckDB (for instance `ts / 600 * 600` is integer division in SQLite and a float in DuckDB, `julianday` and `json_each` do not exist in DuckDB). I did not diagnose each. That is the other side of point 3, for the routing work of [#616](https://github.com/humemai/humemdb/issues/616): it is the SQLite forms that need care on DuckDB, more than DuckDB forms on SQLite.
+
+## Recommendation
+
+1. Add no extra from this count: told "HumemDB" or "SQLite's SQL", Haiku 5.5 and Sonnet 5.5 wrote only SQLite syntax, in 1,198 of 1,200 statements, so there is no demand to build for.
+2. Keep the refusals of #696 and the message for `::` as they are, since they cost one scan and a model that does write them gets a named SQLite form; add the `ROLLUP` and `GROUPING SETS` forms to the refusal text only if a later run sees them again.
+3. If the owner wants a stronger test, the next version should drop the schema and the task wording (agents in the wild send partial context, and memory of other databases then shows), use more models, and use the statements of real agent frameworks, as the [Cypher corpus](experiments/agent-cypher/README.md) did.
+
+## Not verified
+
+- PostgreSQL was not run (no server here); point 2 for `ROLLUP` rests on the documentation of both. Only two models, 60 tasks, one run, effort `low`, default sampling.
+- Tasks that name the columns and the order leave a model little room, and the tasks do not ask for dialect features outright; a prompt that asks for "the idiomatic DuckDB way" would draw other counts. The result is for the question a user asks, not for what a model can write.
+- The `main` wheel is this branch's tree, not a later main; DuckDB's answers come from the `duckdb` Python package, not from HumemDB's own DuckDB copy, which is behind a build feature.
+- The causes of the 158 DuckDB differences are only grouped by task and error text, not read one by one.

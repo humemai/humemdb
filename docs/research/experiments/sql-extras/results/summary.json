@@ -1,0 +1,106 @@
+{
+ "statements": 1200,
+ "common_limit_tasks": 3,
+ "classes": {
+  "rollup": {
+   "total": 2,
+   "verdict": "seen only with plain"
+  },
+  "anti_join": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "asof_join": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "cast_colon": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "cube": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "distinct_on": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:array_agg": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:date_trunc": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:greatest": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:least": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:string_agg": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:time_bucket": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "fn:to_char": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "from_generate_series": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "group_by_all": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "grouping_sets": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "ilike": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "interval_literal": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "pivot": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "positional_join": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "qualify": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "semi_join": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "star_exclude": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "typed_literal": {
+   "total": 0,
+   "verdict": "-"
+  },
+  "unpivot": {
+   "total": 0,
+   "verdict": "-"
+  }
+ }
+}

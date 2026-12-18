@@ -40,10 +40,10 @@ def main():
         # DuckDB has no executescript with these comments in one go: run statement by statement
         class W:
             def executescript(self, s):
-                for part in [p for p in s.split(";") if p.strip()]:
-                    lines = [ln for ln in part.splitlines() if not ln.strip().startswith("--")]
-                    if "".join(lines).strip():
-                        conn.execute("\n".join(lines))
+                # SQLite REAL is 8 bytes and DuckDB REAL is 4 bytes, so the DuckDB tables use DOUBLE
+                body = "\n".join(ln for ln in s.splitlines() if not ln.strip().startswith("--")).replace(" REAL", " DOUBLE")
+                for part in [p for p in body.split(";") if p.strip()]:
+                    conn.execute(part)
 
             def executemany(self, q, rows):
                 conn.executemany(q, rows)

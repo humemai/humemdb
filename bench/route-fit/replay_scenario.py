@@ -17,7 +17,11 @@ import re
 import sys
 
 res = pathlib.Path(sys.argv[1])
-src = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parent.parent.parent / "crates/humemdb/src/worth.rs"
+src = (
+    pathlib.Path(sys.argv[2])
+    if len(sys.argv) > 2
+    else pathlib.Path(__file__).resolve().parent.parent.parent / "crates/humemdb/src/worth.rs"
+)
 text = src.read_text()
 
 
@@ -27,8 +31,14 @@ def const(name):
 
 BASE, PER_ROW, PER_CHANGE = const("CATCHUP_BASE_NS"), const("CATCHUP_NS_PER_ROW"), const("CATCHUP_NS_PER_CHANGE")
 SQLITE_FIXED = 0.03e6  # ns, as in `cost::SQLITE_FIXED_NS`
-OLD = lambda rows, pending: (7.35e6 + pending * 29_900.0) if pending > 0 else 0.0
-NEW = lambda rows, pending: (BASE + PER_ROW * rows + PER_CHANGE * pending) if pending > 0 else 0.0
+
+
+def OLD(rows, pending):
+    return (7.35e6 + pending * 29_900.0) if pending > 0 else 0.0
+
+
+def NEW(rows, pending):
+    return (BASE + PER_ROW * rows + PER_CHANGE * pending) if pending > 0 else 0.0
 
 
 def load(name):
@@ -50,7 +60,9 @@ def replay(reads, wait):
     return out, catchups
 
 
-print("| trace | size | refused reads | old rule: to DuckDB | new rule: to DuckDB | catch-ups taken | SQLite s (as run) | new rule s | oracle s | gained s | left to the oracle s |")
+print(
+    "| trace | size | refused reads | old rule: to DuckDB | new rule: to DuckDB | catch-ups taken | SQLite s (as run) | new rule s | oracle s | gained s | left to the oracle s |"
+)
 print("|---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|")
 for size in ("1m", "10m"):
     for trace in ("tune", "held"):

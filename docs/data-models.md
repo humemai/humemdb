@@ -1,6 +1,6 @@
 # Using each data model
 
-HumemDB has one file and one engine, SQLite. Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph) that you can read, change, and run in another SQLite program. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
+HumemDB has one file and one engine, SQLite. Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the `vec1` functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
 Every block on this page runs in CI against the wheel of the pull request, and each one also ran on the released `0.3.0` (`uv run --no-project --with humemdb==0.3.0 python ...`), with the output shown. Install it with `uv add humemdb`. What is only on `main` is said in the text and is not shown as code; the last section lists it.
 
@@ -113,7 +113,7 @@ print(plan("SELECT id FROM event WHERE json_extract(doc, '$.kind') = ?", "click"
 ['SCAN event']
 ```
 
-Pick one form for each field and use it everywhere. A reading of a field with no index is a scan, and the cost grows with the table.
+Pick one form for each field and use it everywhere. A filter on a field with no index is a scan, and its cost grows with the table.
 
 A member of an array has no index in SQLite. Finding the documents whose `tags` hold a value is a scan with `json_each`:
 
@@ -269,14 +269,15 @@ print(conn.execute("SELECT series, max(ts), value FROM point GROUP BY series ORD
 [('cpu', 1767397800, 7.0), ('mem', 1767397800, 52.0)]
 ```
 
-Keeping hourly averages and deleting old data is two statements in one transaction, run when you choose. The rollup table has the same key shape. `DELETE` frees pages for reuse and does not shrink the file; `VACUUM` does.
+Keeping hourly averages and deleting old data is two statements in one transaction, run when you choose. The rollup table has the same key shape. The cutoff must be the start of an hour: a cutoff inside an hour would keep half of that hour as its average, and the next run would fail on the key of the same hour. `DELETE` frees pages for reuse and does not shrink the file; `VACUUM` does.
 
 ```python
 conn.execute(
     "CREATE TABLE point_hourly(series TEXT NOT NULL, hour INTEGER NOT NULL, avg REAL NOT NULL, n INTEGER NOT NULL, "
     "PRIMARY KEY (series, hour)) WITHOUT ROWID"
 )
-cutoff = t0 + 24 * 3600  # raw points older than one day go
+now = newest + 600
+cutoff = (now - 24 * 3600) // 3600 * 3600  # raw points older than one day go, in whole hours
 with conn.transaction():
     conn.execute(
         "INSERT INTO point_hourly SELECT series, ts / 3600 * 3600, avg(value), count(*) FROM point "
@@ -350,8 +351,9 @@ A vector is a `BLOB` of packed 32-bit floats. `vec1_from_json` makes one, and `v
 query = "[0.1, 0.9, 0]"
 print(
     conn.execute(
-        "SELECT id, round(vec1_cos_distance(embedding, vec1_from_json(?)), 3) AS d "
-        "FROM memory WHERE embedding IS NOT NULL ORDER BY d LIMIT 2",
+        "SELECT id, round(vec1_cos_distance(embedding, vec1_from_json(?1)), 3) "
+        "FROM memory WHERE embedding IS NOT NULL "
+        "ORDER BY vec1_cos_distance(embedding, vec1_from_json(?1)) LIMIT 2",
         (query,),
     ).fetchall()
 )
@@ -361,7 +363,7 @@ print(
 [(2, 0.006), (3, 0.219)]
 ```
 
-Rows with a null vector are left out, since the distance of a null is an error. `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes an index, and a search can filter inside it: see [Keyword and vector search](cypher.md#keyword-and-vector-search) and [a filter inside a vector search](cypher.md#a-filter-inside-a-vector-search). Use the metric that the model which made the vectors names, usually cosine or `l2`. `main` also takes `vector_distance(a, b, metric)` and `CREATE VECTOR INDEX ... ON table(column)` in SQL ([Vector search in SQL](cypher.md#vector-search-in-sql)); `0.3.0` does not.
+Sort by the distance itself, as here, and round only what you show. Rows with a null vector are left out, since the distance of a null is an error. `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes an index, and a search can filter inside it: see [Keyword and vector search](cypher.md#keyword-and-vector-search) and [a filter inside a vector search](cypher.md#a-filter-inside-a-vector-search). Use the metric that the model which made the vectors names, usually cosine or `l2`. `main` also takes `vector_distance(a, b, metric)` and `CREATE VECTOR INDEX ... ON table(column)` in SQL ([Vector search in SQL](cypher.md#vector-search-in-sql)); `0.3.0` does not.
 
 ## Graph
 
@@ -387,16 +389,16 @@ All of this is one file, so one statement can use several models. The query belo
 
 ```python
 sql = """
-    SELECT m.id, p.name, round(vec1_cos_distance(m.embedding, vec1_from_json(?)), 3) AS d
+    SELECT m.id, p.name, round(vec1_cos_distance(m.embedding, vec1_from_json(?1)), 3)
     FROM knows k
     JOIN person p ON p.id = k.dst
     JOIN memory m ON m.person_id = p.id
     JOIN memory_fts f ON f.rowid = m.id
-    WHERE k.src = (SELECT id FROM person WHERE name = ?)
-      AND memory_fts MATCH ?
+    WHERE k.src = (SELECT id FROM person WHERE name = ?2)
+      AND memory_fts MATCH ?3
       AND m.embedding IS NOT NULL
       AND EXISTS (SELECT 1 FROM event e WHERE json_extract(e.doc, '$.user') = 'u' || p.id)
-    ORDER BY d
+    ORDER BY vec1_cos_distance(m.embedding, vec1_from_json(?1))
     LIMIT 3
 """
 print(conn.execute(sql, ("[1, 0, 0]", "Ada", "apple")).fetchall())
@@ -417,4 +419,4 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 | Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search | `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL |
 | Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements | |
 
-Nothing on this page promises a later version. The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).
+The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

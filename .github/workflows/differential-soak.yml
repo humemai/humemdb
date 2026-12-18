@@ -38,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: differential-soak${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  group: differential-soak${{ github.event_name == 'pull_request' && format('-pr-{0}-{1}', github.event.pull_request.number, github.event.label.name) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:

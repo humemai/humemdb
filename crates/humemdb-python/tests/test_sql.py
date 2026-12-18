@@ -196,6 +196,7 @@ def test_duckdb_joins_are_refused_with_the_sqlite_form(mem, sql, form):
     mem.execute("CREATE TABLE trade (t INTEGER, sym TEXT, qty INTEGER)")
     mem.execute("CREATE TABLE price (pt INTEGER, s TEXT, p REAL)")
     mem.execute("INSERT INTO trade VALUES (5, 'a', 1), (9, 'a', 2)")
+    mem.execute("INSERT INTO price VALUES (1, 'a', 10.0), (6, 'a', 11.0)")
     with pytest.raises(humemdb.Error, match="DuckDB's join") as e:
         mem.execute(sql)
     assert form in str(e.value)

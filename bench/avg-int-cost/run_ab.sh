@@ -12,7 +12,7 @@ set -a; . ./config.env; set +a
 [[ "$OUT" =~ ^avg-int-10m-r[1-3]$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
 mkdir -p "$OUT" "$SCEN_ROOT/results"
 echo "COMMIT $(cat COMMIT)"
-uv run --no-project --with "duckdb==$DUCKDB_PIN" python -I -B measure.py > "$OUT/avg-int-10m.jsonl"
+AVGINT_ROWS=10000000 uv run --no-project --with "duckdb==$DUCKDB_PIN" python -I -B measure.py > "$OUT/avg-int-10m.jsonl"
 cp "$OUT/avg-int-10m.jsonl" "$SCEN_ROOT/results/$OUT.jsonl"
 grep -c '"kind": "time"' "$OUT/avg-int-10m.jsonl" | sed 's/^/timed lines: /'
 grep '"kind": "check"' "$OUT/avg-int-10m.jsonl"

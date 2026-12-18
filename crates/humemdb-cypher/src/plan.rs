@@ -2340,7 +2340,12 @@ impl Planner<'_> {
                 let whole = end.referenced.len() == key.len()
                     && key.iter().all(|k| end.referenced.contains(k))
                     && exact(holder_table, &end.columns)
-                    && exact(&end.table, &end.referenced);
+                    && exact(&end.table, &end.referenced)
+                    // a column of another type than its key is not the key: the value is
+                    // read from the node, where it has the key's type and compares as it does
+                    && !end.columns.iter().zip(&end.referenced).any(|(c, r)| {
+                        m.affinity_differs((holder_table, c), (&end.table, r))
+                    });
                 if whole && holder != *alias {
                     let at = self.stand_ins.entry(alias.clone()).or_default();
                     for (c, r) in end.columns.iter().zip(&end.referenced) {

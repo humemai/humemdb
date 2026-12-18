@@ -104,7 +104,7 @@ struct Graph {
     cities: Vec<City>,
     knows: Vec<Knows>,
     /// `knows.a` and `knows.b` are declared TEXT while the key they reference is INTEGER (SQLite
-    /// allows it): a search must not run over them, or it compares by another rule than a join.
+    /// allows it): a search must not run over them, and a listing must read what a join reads.
     text_refs: bool,
 }
 
@@ -516,13 +516,7 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
     };
     let pa = Pred::random(rng, 2);
     let pb = Pred::random(rng, 1);
-    // a graph with TEXT reference columns only runs the path families: the other families read
-    // the end of a relationship through the column and are not what this graph is about
-    let family = if g.text_refs {
-        13 + rng.below(3)
-    } else {
-        rng.below(16)
-    };
+    let family = rng.below(16);
     let mut q = match family {
         0 => {
             let w = pa.text("p", &mut ctx, rng);
@@ -805,13 +799,7 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
             // the length of each path, listed: one row for each trail, in a direction
             let dir = rng.below(3);
             let (lo, hi) = [(1, 1), (1, 3), (0, 2), (1, 2), (2, 3)][rng.below(5)];
-            // a filter on the start of a listing over TEXT reference columns is compared by the
-            // wrong rule with or without a search (not this change), so that graph has none
-            let wa = if g.text_refs {
-                "true".to_owned()
-            } else {
-                pa.text("a", &mut ctx, rng)
-            };
+            let wa = pa.text("a", &mut ctx, rng);
             let arrow = [
                 "-[:KNOWS*{lo}..{hi}]->",
                 "<-[:KNOWS*{lo}..{hi}]-",
@@ -821,7 +809,7 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
                 .replace("{hi}", &hi.to_string());
             let mut rows = Vec::new();
             for a in &g.people {
-                if g.text_refs || pa.holds(a) {
+                if pa.holds(a) {
                     for (end, n) in trails(g, a.id, dir, hi) {
                         if n >= lo {
                             rows.push(vec![json!(a.id), json!(end), json!(n)]);
@@ -844,9 +832,6 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
             // the shortest length to each node: min over the trails, from one start, directed
             let start = g.people[rng.below(g.people.len())].id;
             let (lo, hi) = [(1, 2), (1, 4), (0, 3), (1, 5)][rng.below(4)];
-            // a length of 0 over reference columns of another type than their key is a listing
-            // that SQLite compares by the wrong rule, with or without a search (not this change)
-            let lo = if g.text_refs { lo.max(1) } else { lo };
             let mut best: BTreeMap<i64, i64> = BTreeMap::new();
             for (end, n) in trails(g, start, 0, hi) {
                 if n >= lo {
@@ -950,29 +935,6 @@ struct Tally {
     by_family: BTreeMap<&'static str, [usize; 2]>,
 }
 
-/// `"12"` as `i12` in a rendered row: the cells of a reference column that is declared TEXT.
-fn digits_as_integers(row: &str) -> String {
-    let mut out = String::new();
-    let mut rest = row;
-    while let Some(i) = rest.find('"') {
-        let tail = &rest[i + 1..];
-        match tail.find('"') {
-            Some(j) if j > 0 && tail[..j].bytes().all(|b| b.is_ascii_digit()) => {
-                out.push_str(&rest[..i]);
-                out.push('i');
-                out.push_str(&tail[..j]);
-                rest = &tail[j + 1..];
-            }
-            _ => {
-                out.push_str(&rest[..=i]);
-                rest = tail;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn run_seed(seed: u64, queries: usize, tally: &mut Tally) -> Vec<String> {
     let mut rng = Rng(seed);
     let mut graph = Graph::random(&mut rng);
@@ -1009,15 +971,8 @@ fn run_seed(seed: u64, queries: usize, tally: &mut Tally) -> Vec<String> {
             Ok(Response::Error { class, message }) => Some(format!("error {class}: {message}")),
             Ok(Response::Rows { columns, rows }) => {
                 let want_columns: Vec<String> = q.columns.iter().map(|c| (*c).to_owned()).collect();
-                let mut have = rows_text(&rows, q.ordered);
+                let have = rows_text(&rows, q.ordered);
                 let want = rows_text(&q.rows, q.ordered);
-                if graph.text_refs {
-                    // an end node read through a TEXT reference column comes back as text
-                    have = have.iter().map(|r| digits_as_integers(r)).collect();
-                    if !q.ordered {
-                        have.sort();
-                    }
-                }
                 if columns != want_columns {
                     Some(format!("columns {columns:?}, the oracle {want_columns:?}"))
                 } else if have != want {

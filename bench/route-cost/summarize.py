@@ -7,8 +7,11 @@ Marks (read as the kit README states before any number exists):
   repeat  Cypher seen before: p50 at most 10% or at most 1 us over the same SQL run directly; judged per repetition,
           and on the median over repetitions; p99 is shown, not judged.
   first   Cypher text seen for the first time: p50 under 10 times the p50 of a new SQL text.
-  large   the engine choice on a large read: the median of the paired difference (routed minus the engine it picked,
-          run directly) under 1% of the read's own time (`read`, with nothing to catch up). The catch-up (sync) is shown apart and is not in this share.
+  large   the engine choice on a large read: the paired difference on the large file (routed minus the engine it picked, run
+          directly: the worth step) PLUS the paired difference of the whole decision on a 100-row file (`choice`: routed minus
+          plain SQLite on unseen texts) under 1% of the read's own time (`read`, with nothing to catch up). Both exist because
+          each leaves out something the other has; their sum counts the estimate at most twice, so it is an upper bound.
+          The catch-up (sync) is shown apart and is not in this share.
 """
 
 import json
@@ -20,6 +23,7 @@ ARMS = {
     "repeat": [("shape", s, a) for s in ("node", "hop1", "hop2") for a in ("sql", "cypher")],
     "first": [("shape", s, a) for s in ("node", "hop1", "hop2") for a in ("sql", "cypher")],
     "large": [("stmt", s, a) for s in ("g10", "g100", "g1000") for a in ("forced", "routed", "read")],
+    "choice": [("stmt", s, a) for s in ("g10", "g100", "g1000") for a in ("sqlite", "routed")],
 }
 
 
@@ -117,35 +121,50 @@ def first_table(rows):
 
 def large_table(rows):
     cells = defaultdict(lambda: defaultdict(list))
+    whole = defaultdict(list)
     for r in rows:
         if r["kind"] == "large":
             cells[(r["rows"], r["stmt"], r["pending"])][r["arm"]].append(r)
+        elif r["kind"] == "choice" and r["arm"] == "routed":
+            whole[r["stmt"]].append(r)
     if not cells:
         return
-    print("### The engine choice on a large read (mark: under 1% of the read's time; the sync is apart)\n")
+    print("### The engine choice on a large read (mark: under 1% of the read's own time; the sync is apart)\n")
     print(
-        "| rows | statement | waiting | picked | read p50 ms | forced p50 ms | routed p50 ms | choice (paired p50) us | share | sync p50 ms | switched | reps met | mark |"
+        "`worth step` is routed minus forced on the large file (`forced` already pays the facts, the closed list and the column names, "
+        "so the difference is the estimate and the break-even rule with the pending count and the gate). `whole decision` is routed "
+        "minus plain SQLite on a 100-row file, on texts never seen: the facts, the closed list, the column names and the estimate, "
+        "but not the pending count, the second break-even check or the gate. Each leaves out something the other has. The mark is "
+        "judged on their SUM, which counts the estimate at most twice, so it is an upper bound.\n"
     )
-    print("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    print(
+        "| rows | statement | waiting | picked | read p50 ms | forced p50 ms | routed p50 ms | worth step us | whole decision us | sum us | share of read | sync p50 ms | switched | reps met | mark |"
+    )
+    print("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for key in sorted(cells):
         c = cells[key]
         f50, r50 = per_rep(c["read"], "p50_ns"), per_rep(c["routed"], "p50_ns")
         dd = per_rep(c["routed"], "diff_p50_ns")
-        reps = sorted(set(f50) & set(dd))
-        met = [dd[k] < 0.01 * f50[k] for k in reps]
+        wd = per_rep(whole[key[1]], "diff_p50_ns") if whole[key[1]] else {}
+        # per repetition: the worth step of that repetition plus the whole decision of the same repetition
+        reps = sorted(set(f50) & set(dd) & set(wd)) if wd else []
+        met = [(dd[k] + wd[k]) < 0.01 * f50[k] for k in reps]
         mf, md = st.median(f50.values()), st.median(dd.values())
+        mw = st.median(wd.values()) if wd else None
+        tot = md + mw if mw is not None else None
         sync = f"{st.median(per_rep(c['sync'], 'p50_ns').values()) / 1e6:.2f}" if c["sync"] else "0 waiting"
         picked = "/".join(sorted({r["picked"] for r in c["routed"]}))
         sw = sum(r["switched"] for r in c["routed"])
+        ok = tot is not None and tot < 0.01 * mf
         print(
-            f"| {key[0]:,} | {key[1]} | {key[2]:,} | {picked} | {mf / 1e6:.2f} | {st.median(per_rep(c['forced'], 'p50_ns').values()) / 1e6:.2f} | {st.median(r50.values()) / 1e6:.2f} | {md / 1e3:+.1f} | {md / mf * 100:+.2f}% "
-            f"| {sync} | {sw} | {sum(met)}/{len(met)} | {'met' if md < 0.01 * mf else 'NOT met'} |"
+            f"| {key[0]:,} | {key[1]} | {key[2]:,} | {picked} | {mf / 1e6:.2f} | {st.median(per_rep(c['forced'], 'p50_ns').values()) / 1e6:.2f} "
+            f"| {st.median(r50.values()) / 1e6:.2f} | {md / 1e3:+.1f} | {'-' if mw is None else f'{mw / 1e3:+.1f}'} "
+            f"| {'-' if tot is None else f'{tot / 1e3:+.1f}'} | {'-' if tot is None else f'{tot / mf * 100:+.2f}%'} "
+            f"| {sync} | {sw} | {sum(met)}/{len(met)} | {'met' if ok else 'NOT met'} |"
         )
     print()
-    print(
-        "Read the `read p50 ms` column (the statement's own time, nothing to catch up) against the tier: g10 is meant to be about 10 ms, g100 about 100 ms, g1000 about 1 s on the engine picked."
-    )
-    print("Where the engine picked is SQLite, the choice is the router's own work on a statement it keeps on SQLite.\n")
+    print("Read the `read p50 ms` column (the statement's own time, nothing to catch up) against the tier: g10 is meant to be about 10 ms, g100 about 100 ms, g1000 about 1 s on the engine picked.")
+    print("Where the engine picked is SQLite, the choice is the router's own work on a statement it keeps on SQLite. A `whole decision` cell needs the `choice` section in the same file; without it the mark prints NOT met.\n")
 
 
 if __name__ == "__main__":

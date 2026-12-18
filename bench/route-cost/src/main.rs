@@ -7,7 +7,7 @@
 //!   large   the engine choice on a large read: under 1% of the read's time (with the sync kept apart).
 //!
 //! Usage: route-cost <work-dir> <rows> <out.jsonl> <reps> <sections> <pending,...> <large-pairs>
-//!   sections      a comma list of `repeat`, `first`, `large` (`large` needs the feature `analytics`)
+//!   sections      a comma list of `repeat`, `first`, `large`, `choice` (the last two need the feature `analytics`)
 //!   pending       changes waiting on the copy in the `large` arms (0 means none)
 //!   large-pairs   the pairs of calls per statement of the three tiers, as `n10,n100,n1000`
 //!
@@ -23,6 +23,9 @@
 //!           twice; `read` is the statement again on that engine right after, with nothing left to catch up (the
 //!           read's own time, the denominator of the share). Before every timed call the copy is brought up to
 //!           date untimed and then exactly `pending` changes are written. `diff_*` is the paired difference routed minus forced over the pairs.
+//!   choice  `{stmt, arm: sqlite|routed, n, p50_ns, p99_ns, diff_p50_ns}` on a 100-row file with the same schema: `query_routed`
+//!           against `query_on(Sqlite)` on texts never seen: the whole decision up to the estimate (`forced` in `large` skips
+//!           the estimate and has the pending count and the gate); the run fails unless every call ends at the cost rule.
 //! Every answer is checked against the other arm's (rows, outside the timed interval) before and while it is timed.
 
 use humemdb::{Database, Value};
@@ -41,6 +44,9 @@ const BUILD: &str = "plain";
 const CALLS: i64 = 20_000;
 /// Distinct texts per shape and arm in the first-time arms.
 const FIRSTS: i64 = 3_000;
+/// Texts per statement in the `choice` arm.
+#[cfg(feature = "analytics")]
+const CHOICE_TEXTS: usize = 400;
 
 const SHAPES: [(&str, &str, &str); 3] = [
     (
@@ -67,17 +73,17 @@ const SHAPES: [(&str, &str, &str); 3] = [
 const LARGE: [(&str, &str, bool); 3] = [
     (
         "g10",
-        "SELECT grp, count(*), min(amount), max(age) FROM person GROUP BY grp ORDER BY grp",
+        "SELECT grp, count(*), sum(amount), avg(age), min(amount), max(age) FROM person GROUP BY grp ORDER BY grp",
         true,
     ),
     (
         "g100",
-        "SELECT a.grp, count(*), max(b.amount) FROM knows k JOIN person a ON a.id = k.src JOIN person b ON b.id = k.dst GROUP BY a.grp ORDER BY a.grp",
+        "SELECT a.grp, count(*), sum(b.amount), avg(a.age), max(b.amount) FROM knows k JOIN person a ON a.id = k.src JOIN person b ON b.id = k.dst GROUP BY a.grp ORDER BY a.grp",
         true,
     ),
     (
         "g1000",
-        "SELECT c.name, count(*), count(DISTINCT a.name), max(c.amount) FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person a ON a.id = k1.src JOIN person c ON c.id = k2.dst GROUP BY c.name ORDER BY c.name",
+        "SELECT c.name, count(*), count(DISTINCT a.name), sum(c.amount), max(c.amount) FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person a ON a.id = k1.src JOIN person c ON c.id = k2.dst GROUP BY c.name ORDER BY c.name",
         false,
     ),
 ];
@@ -457,6 +463,94 @@ fn large(
     Ok(())
 }
 
+/// The whole engine decision, on a file so small that the statement stays on SQLite (the cost rule says so): `query_routed`
+/// against `query_on(Sqlite)`, in pairs of alternating order, on texts the handle has not seen. Only spaces differ between
+/// texts (and between the two arms of a pair), so the remembered verdict never applies and both arms prepare a new text. The
+/// routed call walks the facts, `meaning_kept`, the column names and the estimate; the run fails when a call did not end
+/// at the cost rule's "SQLite is enough even with no changes waiting" (a refusal or a missing copy is a shorter path).
+#[cfg(feature = "analytics")]
+fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> R<()> {
+    use humemdb::Engine;
+    for (stmt, text, _) in LARGE.iter() {
+        // one warm-up each, then the timed texts
+        db.query_routed(&text.replace("SELECT ", "SELECT  "), &[])?;
+        let (mut vs, mut vr, mut dd) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..texts {
+            // the routed text varies after SELECT, the SQLite one after its first FROM: never the same text
+            let rt = text.replacen("SELECT ", &format!("SELECT{}", " ".repeat(i + 3)), 1);
+            let st = text.replacen(" FROM ", &format!(" FROM{}", " ".repeat(i + 3)), 1);
+            let (mut ts, mut tr) = (0.0, 0.0);
+            for arm in if i % 2 == 0 {
+                ["sqlite", "routed"]
+            } else {
+                ["routed", "sqlite"]
+            } {
+                let t = Instant::now();
+                let got = if arm == "sqlite" {
+                    db.query_on(&st, &[], Engine::Sqlite)?
+                } else {
+                    db.query_routed(&rt, &[])?
+                };
+                let ns = t.elapsed().as_nanos() as f64;
+                if arm == "sqlite" {
+                    ts = ns;
+                } else {
+                    tr = ns;
+                    if got.engine != Engine::Sqlite
+                        || !got
+                            .reason
+                            .starts_with("SQLite is enough even with no changes waiting")
+                    {
+                        return Err(format!(
+                            "{stmt}: the routed call did not end at the cost rule: {:?} {}",
+                            got.engine, got.reason
+                        )
+                        .into());
+                    }
+                }
+                if got.rows.is_empty() {
+                    return Err(format!("{stmt} {arm}: no rows").into());
+                }
+            }
+            vs.push(ts);
+            vr.push(tr);
+            dd.push(tr - ts);
+        }
+        // the same rows, once, outside the timed interval
+        let a = db.query_on(text, &[], Engine::Sqlite)?;
+        let b = db.query_routed(&text.replace("SELECT ", "SELECT   "), &[])?;
+        if !same_rows(&a.rows, &b.rows, true) {
+            return Err(
+                format!("{stmt}: routed rows differ from SQLite's on the small file").into(),
+            );
+        }
+        let (vs, vr, dd) = (sorted(vs), sorted(vr), sorted(dd));
+        for (arm, v) in [("sqlite", &vs), ("routed", &vr)] {
+            let diff = if arm == "routed" {
+                format!(
+                    ",\"diff_p50_ns\":{:.0},\"diff_p99_ns\":{:.0}",
+                    pct(&dd, 0.5),
+                    pct(&dd, 0.99)
+                )
+            } else {
+                String::new()
+            };
+            out.line(
+                "choice",
+                rows,
+                rep,
+                &format!(
+                    "\"stmt\":\"{stmt}\",\"arm\":\"{arm}\",\"n\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0}{diff}",
+                    v.len(),
+                    pct(v, 0.5),
+                    pct(v, 0.99)
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> R<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 8 {
@@ -472,28 +566,41 @@ fn main() -> R<()> {
     if pairs.len() != 3 {
         return Err("large-pairs needs three numbers".into());
     }
-    if sections.contains(&"large") && BUILD != "analytics" {
+    if (sections.contains(&"large") || sections.contains(&"choice")) && BUILD != "analytics" {
         return Err("the large-read arms need the feature analytics".into());
     }
     std::fs::create_dir_all(&work)?;
     let (base, cell) = (work.join("base.db"), work.join("cell.db"));
     fixture(&base, rows)?;
+    // the small file of the `choice` arm: the same schema, 100 rows, the copy built
+    let (tiny, tiny_cell) = (work.join("tiny.db"), work.join("tiny-cell.db"));
+    if sections.contains(&"choice") {
+        fixture(&tiny, 100)?;
+    }
     for rep in 1..=reps {
         for section in &sections {
-            copy_db(&base, &cell)?;
-            let db = Database::open(&cell)?;
+            let (from, to) = if *section == "choice" {
+                (&tiny, &tiny_cell)
+            } else {
+                (&base, &cell)
+            };
+            copy_db(from, to)?;
+            let db = Database::open(to)?;
             match *section {
                 "repeat" => repeat(&db, rows, rep, &mut out)?,
                 "first" => first(&db, rows, rep, &mut out)?,
                 #[cfg(feature = "analytics")]
                 "large" => large(&db, rows, rep, &pending, &pairs, &mut out)?,
+                #[cfg(feature = "analytics")]
+                "choice" => choice(&db, 100, rep, CHOICE_TEXTS, &mut out)?,
                 s => return Err(format!("unknown section {s}").into()),
             }
             drop(db);
-            remove_db(&cell);
+            remove_db(to);
         }
     }
     remove_db(&base);
+    remove_db(&tiny);
     #[cfg(not(feature = "analytics"))]
     let _ = (&pending, &pairs);
     out.line("done", rows, 0, "\"ok\":true")?;

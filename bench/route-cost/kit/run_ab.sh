@@ -35,10 +35,10 @@ case "$OUT" in
     need_bin
     W="$COST_ROOT/work/smoke"; rm -rf -- "$W"; mkdir -p "$W"
     "$BIN_PL" "$W" 20000 "$OUT/smoke-plain.jsonl" 1 repeat,first 0 1,1,1 2>&1 | tee "$OUT/smoke-plain.log" | cut -c1-300
-    "$BIN_AN" "$W" 20000 "$OUT/smoke-analytics.jsonl" 1 repeat,first,large 0,1000 3,3,3 2>&1 | tee "$OUT/smoke-analytics.log" | cut -c1-300
+    "$BIN_AN" "$W" 20000 "$OUT/smoke-analytics.jsonl" 1 repeat,first,large,choice 0,1000 3,3,3 2>&1 | tee "$OUT/smoke-analytics.log" | cut -c1-300
     rm -rf -- "$W"
     summarize --check repeat,first "$OUT/smoke-plain.jsonl"
-    summarize --check repeat,first,large "$OUT/smoke-analytics.jsonl"
+    summarize --check repeat,first,large,choice "$OUT/smoke-analytics.jsonl"
     summarize "$OUT/smoke-plain.jsonl" "$OUT/smoke-analytics.jsonl" > "$OUT/summary.md"
     echo "SMOKE ok: scored rows on every arm of both builds (the numbers are not a result)" | tee "$OUT/smoke.txt"
     exit 0 ;;
@@ -46,7 +46,7 @@ esac
 case "$OUT" in
   cypher-plain)     BIN="$BIN_PL"; SECTIONS="repeat,first" ;;
   cypher-analytics) BIN="$BIN_AN"; SECTIONS="repeat,first" ;;
-  large-read)       BIN="$BIN_AN"; SECTIONS="large" ;;
+  large-read)       BIN="$BIN_AN"; SECTIONS="large,choice" ;;
   *) echo "unknown claim OUT=$OUT" >&2; exit 2 ;;
 esac
 [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] || { echo "the Worker did not give HUMEMOPS_RUN_SAMPLES (a timed claim never starts without a heat check)" >&2; exit 2; }

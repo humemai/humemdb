@@ -338,6 +338,9 @@ struct Shared {
     /// The analytical copy this process has open (#22).
     #[cfg(feature = "analytics")]
     analytics: analytics::State,
+    /// The savings that the copy would have given if it had been fresh (`worth.rs`, #688).
+    #[cfg(feature = "analytics")]
+    missed: worth::Missed,
     /// A database in memory lives while a connection to it is open: this one.
     _keep: Option<Mutex<rusqlite::Connection>>,
 }
@@ -544,6 +547,8 @@ impl Database {
                 foreign_keys: AtomicBool::new(true),
                 #[cfg(feature = "analytics")]
                 analytics: analytics::State::default(),
+                #[cfg(feature = "analytics")]
+                missed: worth::Missed::default(),
                 _keep: keep.map(Mutex::new),
             }),
         }

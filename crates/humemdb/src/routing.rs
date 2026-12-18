@@ -206,7 +206,7 @@ impl Database {
             };
             let verdict = std::cell::RefCell::new(None::<String>);
             let gate = |pending: i64| {
-                let v = worth::decide(est.as_ref()?, pending);
+                let v = worth::decide(est.as_ref()?, pending, self.shared.missed.get());
                 if v.duckdb {
                     *verdict.borrow_mut() = Some(v.reason);
                     None
@@ -221,6 +221,11 @@ impl Database {
                 Gated::Rows(rows, v) => (rows, v),
                 Gated::Refused(why) => return Err(why.into()),
             };
+            // the catch-up was tried (it may have failed): the sum starts again, so that a failing
+            // catch-up is not tried on every read
+            if verdict.borrow().is_some() {
+                self.shared.missed.reset();
+            }
             let reason = verdict.into_inner().map_or(first, Cow::Owned);
             // the schema facts, the column names and the copy must come from one schema (the version
             // only grows, so equal at both ends means no change between)
@@ -288,8 +293,12 @@ impl Database {
             }
         };
         let est = est.ok_or("SQLite: the plan names something the estimate cannot size")?;
-        let verdict = worth::decide(&est, pending);
+        let verdict = worth::decide(&est, pending, self.shared.missed.get());
         if !verdict.duckdb {
+            // a read that a fresh copy would have won adds its saving to the sum
+            if verdict.saving > 0.0 {
+                self.shared.missed.add(verdict.saving);
+            }
             return Err(verdict.reason);
         }
         match rebuild {
@@ -1140,6 +1149,8 @@ fn kind_of(
             Some(Tok::Word(q)) if q == "select" => match toks.get(s + 2) {
                 Some(Tok::Word(f))
                     if (f == "count" || f == "sum" || f == "avg")
+                        // (a compound select may return text from a later arm)
+                        && !toks[s..e].iter().any(|t| matches!(t, Tok::Word(w) if matches!(w.as_str(), "union" | "except" | "intersect")))
                         && toks.get(s + 3) == Some(&Tok::Punct("("))
                         && close_of(toks, s + 3).is_some_and(|c| {
                             matches!(toks.get(c + 1), Some(Tok::Word(w)) if w == "from")

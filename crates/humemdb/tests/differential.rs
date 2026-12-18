@@ -1495,6 +1495,10 @@ fn text_against_a_signed_or_computed_number_answers_as_sqlite_does() {
         ),
         ("SELECT id FROM e WHERE rowid = '5' ORDER BY 1", vec![]),
         (
+            "SELECT id FROM e WHERE (SELECT count(*) FROM e UNION ALL SELECT 'x') = 6 ORDER BY 1",
+            vec![],
+        ),
+        (
             "SELECT id FROM e WHERE i = ? ORDER BY 1",
             vec![Value::from("5")],
         ),

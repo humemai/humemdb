@@ -103,6 +103,14 @@ impl Connection {
             return Ok(Err("a placeholder of the compiled SQL has no number".into()));
         };
         let given = self.collect_params(program, params)?;
+        // a parameter that is not given is an error, not a null
+        if let Some(p) = program
+            .parameters
+            .iter()
+            .find(|p| given.get(&p.name).is_none())
+        {
+            return Err(Error::ParameterMissing(p.name.clone()));
+        }
         let values = bind_values(&given, binds);
         let values = order
             .into_iter()
@@ -194,13 +202,6 @@ impl Database {
         params: &[(&str, Value)],
         engine: Engine,
     ) -> Result<Routed> {
-        if engine == Engine::Sqlite {
-            return Ok(Routed {
-                rows: self.cypher_sqlite(query, params)?,
-                engine,
-                reason: "SQLite was asked for".into(),
-            });
-        }
         crate::check_params(params)?;
         let sh = &*self.shared;
         let made = |c: &Connection| -> Result<(Arc<Program>, Input)> {
@@ -216,6 +217,7 @@ impl Database {
             let input = c.route_input(&program, params)?;
             Ok((program, input))
         };
+        // a statement that is not a read is refused whatever the engine
         let (program, input) = if !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
@@ -223,6 +225,13 @@ impl Database {
         } else {
             self.on_writer(|c| made(c))?
         };
+        if engine == Engine::Sqlite {
+            return Ok(Routed {
+                rows: self.cypher_sqlite(query, params)?,
+                engine,
+                reason: "SQLite was asked for".into(),
+            });
+        }
         self.cypher_heavy(query, params, &program, input, false)
     }
 }

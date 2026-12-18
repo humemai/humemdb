@@ -298,3 +298,21 @@ fn the_automatic_choice_gives_sqlites_answer() {
         assert_eq!(db.cypher(q, &[]).unwrap().to_values(), want);
     }
 }
+
+#[test]
+fn a_write_is_refused_on_both_engines_and_a_missing_parameter_is_an_error() {
+    let db = graph("refused");
+    for engine in [Engine::Sqlite, Engine::DuckDb] {
+        assert!(
+            db.cypher_on("CREATE (:person {id: 70})", &[], engine)
+                .is_err()
+        );
+        let q = "MATCH (p:person) RETURN count($missing) AS n, count(*) AS m";
+        let err = db.cypher_on(q, &[], engine).unwrap_err().to_string();
+        assert!(err.contains("missing"), "{engine:?}: {err}");
+    }
+    let n = db
+        .query("SELECT count(*) FROM person WHERE id = 70", &[])
+        .unwrap();
+    assert_eq!(n.to_values()[0][0], Value::Integer(0));
+}

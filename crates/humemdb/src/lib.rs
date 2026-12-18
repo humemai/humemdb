@@ -3079,7 +3079,13 @@ impl Connection {
         // lookup pays nothing, #49)
         #[cfg(feature = "analytics")]
         if one_read && program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
-            return Ok(Some(Ran::Heavy(program)));
+            // the version of the mapping is checked first, as it is after a run: a program of
+            // another version is compiled again
+            if self.mapping_version().is_ok_and(|now| now == version) {
+                return Ok(Some(Ran::Heavy(program)));
+            }
+            lock(&sh.programs).retract_fast_hit();
+            return Ok(None);
         }
         #[cfg(not(feature = "analytics"))]
         let _ = reads_only;

@@ -10,7 +10,8 @@
  * or Enter shows it, and a tap outside or Esc closes it. This adds what it
  * lacks: placing the bubble by its button and keeping it on screen, following
  * it while the page or a panel scrolls, and hover with a mouse (it opens on
- * enter and closes on leave, unless it was clicked, which pins it). The
+ * enter and closes a moment after the pointer leaves both the button and the bubble, so a link in the bubble can
+ * be reached; a click pins it). The
  * listeners sit on the document, so hints rendered later -- by an app that
  * re-renders with innerHTML -- work with no per-render wiring. Call it once.
  *
@@ -75,19 +76,39 @@ export function bindHints(doc = document) {
   }
 
   // Hover is for a mouse only: a touch screen has no hover, and its tap is the click.
+  // The bubble stays open while the pointer is on the button or on the bubble (WCAG 1.4.13: hoverable), so a
+  // "Learn more" link in it can be reached. Leaving both closes it after a short delay, which also bridges the gap.
+  let closing = null;
+  const cancelClose = () => {
+    win.clearTimeout(closing);
+    closing = null;
+  };
+  const pairAt = (target) => {
+    const trigger = hintAt(target);
+    if (trigger) return { trigger, bubble: bubbleOf(trigger) };
+    const bubble = target?.closest ? target.closest(".hm-hint__bubble") : null;
+    return bubble ? { trigger: triggerOf(bubble), bubble } : null;
+  };
+
   function onOver(e) {
     if (e.pointerType !== "mouse") return;
-    const trigger = hintAt(e.target);
-    const bubble = trigger && bubbleOf(trigger);
-    if (bubble && !isOpen(bubble)) bubble.showPopover();
+    const pair = pairAt(e.target);
+    if (!pair?.bubble) return;
+    cancelClose();
+    if (!isOpen(pair.bubble)) pair.bubble.showPopover();
   }
 
   function onOut(e) {
     if (e.pointerType !== "mouse") return;
-    const trigger = hintAt(e.target);
-    if (!trigger || trigger.contains(e.relatedTarget)) return;
-    const bubble = bubbleOf(trigger);
-    if (bubble && isOpen(bubble) && !("pinned" in bubble.dataset)) bubble.hidePopover();
+    const pair = pairAt(e.target);
+    if (!pair?.bubble) return;
+    const to = e.relatedTarget;
+    if (pair.trigger?.contains(to) || pair.bubble.contains(to)) return;
+    cancelClose();
+    closing = win.setTimeout(() => {
+      closing = null;
+      if (isOpen(pair.bubble) && !("pinned" in pair.bubble.dataset)) pair.bubble.hidePopover();
+    }, 150);
   }
 
   function follow() {
@@ -108,6 +129,7 @@ export function bindHints(doc = document) {
     doc.removeEventListener("pointerout", onOut, true);
     win.removeEventListener("scroll", follow, true);
     win.removeEventListener("resize", follow);
+    cancelClose();
     bound = null;
   };
   return bound;

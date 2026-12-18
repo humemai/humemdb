@@ -102,7 +102,7 @@ fn a_text_whose_verdict_depends_on_the_bound_values_is_not_remembered() {
 fn the_map_of_texts_stays_bounded() {
     let (db, dir) = open("bounded", 2000);
     for i in 0..1500 {
-        db.query_routed(&format!("SELECT x FROM t WHERE id = {i}"), &[])
+        db.query_routed(&format!("SELECT x FROM t WHERE id > {i} AND id < 3"), &[])
             .unwrap();
     }
     assert!(db.route_memo_len() <= 1024, "{}", db.route_memo_len());
@@ -127,5 +127,45 @@ fn threads_share_the_memory_and_every_answer_is_right() {
         }
     });
     assert!(db.route_long_paths() <= 5, "{}", db.route_long_paths());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_value_written_into_the_text_shares_the_verdict_of_its_shape() {
+    let (db, dir) = open("inline", 5000);
+    db.set_route_window(Duration::from_secs(3600));
+    db.query_routed("SELECT x FROM t WHERE id = 7", &[])
+        .unwrap();
+    assert_eq!(db.route_long_paths(), 1);
+    for i in 1..200 {
+        let sql = format!("SELECT x FROM t WHERE id = {i}");
+        let r = db.query_routed(&sql, &[]).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite);
+        same_rows(&db, &sql, &[]);
+    }
+    // the bound form is the same shape
+    db.query_routed(LOOKUP, &[Value::Integer(3)]).unwrap();
+    assert_eq!(
+        db.route_long_paths(),
+        1,
+        "a masked equality ran the long path"
+    );
+    // a range, a string that looks like an equality, a LIMIT and a real are judged for their own text
+    let own = [
+        "SELECT x FROM t WHERE id > 5",
+        "SELECT x FROM t WHERE id > 6",
+        "SELECT '= 1', x FROM t WHERE id = 5",
+        "SELECT '= 2', x FROM t WHERE id = 5",
+        "SELECT x FROM t WHERE id = 5 LIMIT 1",
+        "SELECT x FROM t WHERE id = 5 LIMIT 2",
+        "SELECT x FROM t WHERE id = 5.0",
+    ];
+    for sql in own {
+        db.query_routed(sql, &[]).unwrap();
+    }
+    assert_eq!(db.route_long_paths(), 1 + own.len());
+    for sql in own {
+        same_rows(&db, sql, &[]);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

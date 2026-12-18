@@ -713,29 +713,18 @@ pub(crate) fn meaning_kept(
             );
         }
     }
-    // a REAL written as text (`r || s`): the two engines format the number differently (`1.0e+300`, `1e+300`)
+    // a REAL written as text: the two engines format the number differently (`1.0e+300`, `1e+300`). Each
+    // operand of `||` is read whole (a name, a call, a bracketed expression), not by its neighbouring token
+    let aliases: HashSet<String> = alias_names(&toks).into_iter().map(|(_, n)| n).collect();
     for (i, t) in toks.iter().enumerate() {
-        if *t == Tok::Punct("||") {
-            let real_name = |j: Option<usize>| match j.and_then(|j| toks.get(j)) {
-                Some(Tok::Word(w)) => maybe_real.contains(w),
-                Some(Tok::Quoted(q)) => maybe_real.contains(&q.to_lowercase()),
-                _ => false,
-            };
-            // a subquery or an aggregate beside `||` may be a REAL
-            let computed = toks.windows(2).any(|w| {
-                matches!((&w[0], &w[1]), (Tok::Punct("("), Tok::Word(s)) if s == "select")
-                    || matches!((&w[0], &w[1]), (Tok::Word(f), Tok::Punct("(")) if matches!(f.as_str(), "avg" | "sum" | "min" | "max"))
-            });
-            if real_name(i.checked_sub(1))
-                || real_name(Some(i + 1))
-                || real_name(Some(i + 3))
-                || computed
-            {
-                return Err("a REAL written as text has another form in DuckDB".into());
-            }
+        if *t == Tok::Punct("||")
+            && (may_be_real(&toks, operand_range(&toks, i, false), maybe_real, &aliases)
+                || may_be_real(&toks, operand_range(&toks, i, true), maybe_real, &aliases))
+        {
+            return Err("a REAL written as text has another form in DuckDB".into());
         }
     }
-    compare_ok(&toks, params, numeric, real, maybe_real)
+    compare_ok(&toks, params, numeric, real, maybe_real, &aliases)
 }
 
 /// A name the statement defines, spelled like a numeric column, may stand for the alias or for the
@@ -1053,6 +1042,7 @@ fn compare_ok(
     numeric: &HashSet<String>,
     real: &HashSet<String>,
     maybe_real: &HashSet<String>,
+    aliases: &HashSet<String>,
 ) -> std::result::Result<(), String> {
     let mut k = 0;
     let num_param: Vec<bool> = toks
@@ -1162,7 +1152,7 @@ fn compare_ok(
                 }
                 // arithmetic that holds a REAL (or maybe REAL) column on either side: the result is a REAL, and an
                 // INTEGER beside it is compared exactly in SQLite and as DOUBLE in DuckDB (`i = j + r`, #680)
-                if arithmetic_on_real(toks, i, maybe_real) {
+                if arithmetic_on_real(toks, i, maybe_real, aliases) {
                     return Err(
                         "arithmetic on a REAL column beside a comparison: SQLite compares an INTEGER with the result exactly, DuckDB as DOUBLE".into(),
                     );
@@ -1193,8 +1183,10 @@ fn compare_ok(
                 let int_col = |j: usize| {
                     column(j).is_some_and(|c| numeric.contains(&c) && !real.contains(&c))
                 };
-                if (int_col(i - 1) && may_be_real(toks, i + 1, true, maybe_real))
-                    || (int_col(right) && may_be_real(toks, i - 1, false, maybe_real))
+                if (int_col(i - 1)
+                    && may_be_real(toks, operand_range(toks, i, true), maybe_real, aliases))
+                    || (int_col(right)
+                        && may_be_real(toks, operand_range(toks, i, false), maybe_real, aliases))
                 {
                     return Err(
                         "an INTEGER column against a value that may be REAL is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
@@ -1332,10 +1324,150 @@ fn compare_ok(
     Ok(())
 }
 
-/// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over a column that is REAL in
-/// some table, or over an aggregate that may be REAL. A side runs to the nearest boundary: a keyword that
-/// separates predicates, a comma, another comparison, or an unbalanced parenthesis.
-fn arithmetic_on_real(toks: &[Tok], at: usize, maybe_real: &HashSet<String>) -> bool {
+/// The index of the `)` that closes the `(` at `open`.
+fn close_of(toks: &[Tok], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (j, t) in toks.iter().enumerate().skip(open) {
+        match t {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The index of the `(` that the `)` at `close` closes.
+fn open_of(toks: &[Tok], close: usize) -> Option<usize> {
+    let mut depth = 0;
+    for j in (0..=close).rev() {
+        match &toks[j] {
+            Tok::Punct(")") => depth += 1,
+            Tok::Punct("(") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The whole operand that starts after the operator at `at` (`forward`) or ends before it: a name
+/// (with its qualifier), a literal, a parameter, a function call, or a parenthesized group, and a sign in
+/// front on the right. The returned range is `start..end` over `toks`; an operand that cannot be read
+/// (an unbalanced bracket) is the rest of the statement on that side, so the caller refuses when unsure.
+fn operand_range(toks: &[Tok], at: usize, forward: bool) -> std::ops::Range<usize> {
+    if forward {
+        let mut s = at + 1;
+        while matches!(toks.get(s), Some(Tok::Punct("-" | "+"))) {
+            s += 1;
+        }
+        let end = match (toks.get(s), toks.get(s + 1)) {
+            (Some(Tok::Punct("(")), _) | (Some(Tok::Word(_)), Some(Tok::Punct("("))) => {
+                let open = if toks[s] == Tok::Punct("(") { s } else { s + 1 };
+                close_of(toks, open).map_or(toks.len(), |c| c + 1)
+            }
+            (Some(Tok::Word(_) | Tok::Quoted(_)), Some(Tok::Punct("."))) => (s + 3).min(toks.len()),
+            _ => (s + 1).min(toks.len()),
+        };
+        at + 1..end
+    } else {
+        let Some(e) = at.checked_sub(1) else {
+            return 0..0;
+        };
+        let start = match &toks[e] {
+            Tok::Punct(")") => match open_of(toks, e) {
+                // a function call takes its name with it
+                Some(o)
+                    if o > 0
+                        && matches!(&toks[o - 1], Tok::Word(w) if !SYNTAX.contains(&w.as_str())) =>
+                {
+                    o - 1
+                }
+                Some(o) => o,
+                None => 0,
+            },
+            _ if e >= 2 && toks[e - 1] == Tok::Punct(".") => e - 2,
+            _ => e,
+        };
+        start..at
+    }
+}
+
+/// THE question "may this operand be a REAL": for the `||` guard and the comparison guard. `columns` holds
+/// the columns that are REAL in some table, `aliases` the names the statement defines (an alias may
+/// stand for any expression, unless it is written after a dot). The operand may be a REAL when it names
+/// one of them, holds a decimal literal, a subquery that is not a `count`, or a call of anything but
+/// `count`, of `sum`, `min`, `max` over one column that cannot be REAL. Unsure is yes: the statement stays
+/// on SQLite. A name before a dot is a qualifier, not a column.
+fn may_be_real(
+    toks: &[Tok],
+    range: std::ops::Range<usize>,
+    columns: &HashSet<String>,
+    aliases: &HashSet<String>,
+) -> bool {
+    // after a dot the name is a column of the schema; elsewhere it may also be an alias of the statement
+    let named = |at: usize, name: &str| {
+        columns.contains(name)
+            || (at == 0 || toks[at - 1] != Tok::Punct(".")) && aliases.contains(name)
+    };
+    let mut j = range.start;
+    while j < range.end.min(toks.len()) {
+        let qualifier = toks.get(j + 1) == Some(&Tok::Punct("."));
+        match &toks[j] {
+            Tok::Num(true) => return true,
+            // a subquery: a `count` is an integer, anything else may be a REAL
+            Tok::Punct("(") if matches!(toks.get(j + 1), Some(Tok::Word(w)) if w == "select") => {
+                if matches!(toks.get(j + 2), Some(Tok::Word(c)) if c == "count") {
+                    j = close_of(toks, j).map_or(range.end, |c| c + 1);
+                    continue;
+                }
+                return true;
+            }
+            Tok::Word(f)
+                if toks.get(j + 1) == Some(&Tok::Punct("(")) && !SYNTAX.contains(&f.as_str()) =>
+            {
+                let close = close_of(toks, j + 1).unwrap_or(toks.len());
+                let integer_only = match f.as_str() {
+                    "count" => true,
+                    "sum" | "min" | "max" => matches!(
+                        (toks.get(j + 2), toks.get(j + 3)),
+                        (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if !named(j + 2, c)
+                    ),
+                    _ => false,
+                };
+                if !integer_only {
+                    return true;
+                }
+                j = close + 1;
+                continue;
+            }
+            Tok::Word(w) if !qualifier && named(j, w) => return true,
+            Tok::Quoted(q) if !qualifier && named(j, &q.to_lowercase()) => return true,
+            _ => {}
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over something that may be a
+/// REAL (`may_be_real`). A side runs to the nearest boundary: a keyword that separates predicates, a
+/// comma, another comparison, or an unbalanced parenthesis.
+fn arithmetic_on_real(
+    toks: &[Tok],
+    at: usize,
+    columns: &HashSet<String>,
+    aliases: &HashSet<String>,
+) -> bool {
     let boundary = |t: &Tok| match t {
         Tok::Punct("," | ";" | "=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") => true,
         Tok::Word(w) => matches!(
@@ -1374,7 +1506,8 @@ fn arithmetic_on_real(toks: &[Tok], at: usize, maybe_real: &HashSet<String>) -> 
         } else {
             (at + 1..toks.len()).collect()
         };
-        let (mut depth, mut arith, mut real) = (0i32, false, false);
+        let (mut depth, mut arith) = (0i32, false);
+        let mut extent = (usize::MAX, 0usize);
         for j in range {
             let (nest, leave) = if left { (")", "(") } else { ("(", ")") };
             match &toks[j] {
@@ -1387,61 +1520,13 @@ fn arithmetic_on_real(toks: &[Tok], at: usize, maybe_real: &HashSet<String>) -> 
                 }
                 t if boundary(t) && depth == 0 => break,
                 Tok::Punct("+" | "-" | "*" | "/" | "%") => arith = true,
-                Tok::Word(w) if maybe_real.contains(w) => real = true,
-                Tok::Quoted(q) if maybe_real.contains(&q.to_lowercase()) => real = true,
-                Tok::Word(w) if matches!(w.as_str(), "avg" | "sum" | "min" | "max") => real = true,
                 _ => {}
             }
+            extent = (extent.0.min(j), extent.1.max(j + 1));
         }
-        arith && real
+        arith && extent.0 < extent.1 && may_be_real(toks, extent.0..extent.1, columns, aliases)
     };
     side(true) || side(false)
-}
-
-/// Whether the operand that starts at `i` (`forward`) or ends at `i` may be a REAL: a scalar subquery
-/// that is not a `count`, `avg(...)`, or `sum`, `min`, `max` of a REAL column.
-fn may_be_real(toks: &[Tok], i: usize, forward: bool, maybe_real: &HashSet<String>) -> bool {
-    let call = |name: usize, open: usize| -> bool {
-        let f = match toks.get(name) {
-            Some(Tok::Word(f)) => f.as_str(),
-            _ => return false,
-        };
-        match f {
-            "avg" => true,
-            "sum" | "min" | "max" => !matches!(
-                (toks.get(open + 1), toks.get(open + 2)),
-                (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if !maybe_real.contains(c)
-            ),
-            _ => false,
-        }
-    };
-    if forward {
-        match (toks.get(i), toks.get(i + 1)) {
-            (Some(Tok::Punct("(")), Some(Tok::Word(s))) if s == "select" => {
-                !matches!(toks.get(i + 2), Some(Tok::Word(c)) if c == "count")
-            }
-            (Some(Tok::Word(_)), Some(Tok::Punct("("))) => call(i, i + 1),
-            _ => false,
-        }
-    } else {
-        if toks.get(i) != Some(&Tok::Punct(")")) {
-            return false;
-        }
-        let mut depth = 0;
-        for j in (0..=i).rev() {
-            match &toks[j] {
-                Tok::Punct(")") => depth += 1,
-                Tok::Punct("(") => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return may_be_real(toks, j, true, maybe_real) || (j > 0 && call(j - 1, j));
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
 }
 
 /// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:

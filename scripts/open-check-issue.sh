@@ -29,5 +29,5 @@ elif [ -n "$number" ]; then
 else
   labels=()
   for l in "$@"; do labels+=(--label "$l"); done
-  run gh issue create --repo "$repo" --title "$title" --body-file "$body" "${labels[@]}"
+  run gh issue create --repo "$repo" --assignee tae898 --title "$title" --body-file "$body" "${labels[@]}"
 fi

@@ -1096,3 +1096,48 @@ fn a_partial_index_over_two_lines_is_still_found() {
     assert_eq!(second.engine, Engine::DuckDb, "{}", second.reason);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #648, #649: a name the statement defines (an alias) is no column of the schema, so the type of a
+/// schema column of that name says nothing about it.
+#[test]
+fn a_name_the_statement_defines_takes_no_type_from_a_column_of_that_name() {
+    let dir = scratch("scope");
+    let db = Database::open(dir.join("s.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE m (hits INTEGER, w REAL, txt TEXT);
+         INSERT INTO m VALUES (1, 0.5, '5'), (2, 1.5, '05'), (3, 2.5, 'x');
+         CREATE TABLE big (hits INTEGER); INSERT INTO big VALUES (9223372036854775807), (1);
+         CREATE VIEW v AS SELECT hits AS w FROM m;",
+    )
+    .unwrap();
+    // the column itself is routed as before
+    let plain = db
+        .query_on("SELECT sum(w) FROM m", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(plain.engine, Engine::DuckDb);
+    for sql in [
+        // #648: the alias carries INTEGER values
+        "SELECT sum(w) FROM (SELECT hits AS w FROM m) s",
+        "SELECT sum(w) FROM (SELECT hits w FROM m) s",
+        "SELECT sum(w) FROM (SELECT hits AS \"w\" FROM m) s",
+        "SELECT sum(w) FROM (SELECT w FROM (SELECT hits AS w FROM m) a) b",
+        "SELECT sum(w) FROM (SELECT hits AS w FROM m) a JOIN (SELECT 1 AS k) b",
+        "SELECT sum(w) FROM v",
+        // #649: the alias carries text, compared as a number
+        "SELECT count(*) FROM (SELECT txt AS hits FROM m) s WHERE hits = 5",
+        "SELECT count(*) FROM (SELECT txt hits FROM m) s WHERE 5 = hits",
+        "SELECT count(*) FROM (SELECT txt AS w FROM m) s WHERE w > 1",
+        // a table alias named like a column
+        "SELECT count(*) FROM m AS hits WHERE hits.txt = 5",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+    }
+    // past 2^63 SQLite raises on an integer sum: the routed read must raise too
+    let over = "SELECT sum(w) FROM (SELECT hits AS w FROM big) s";
+    assert!(db.query(over, &[]).is_err());
+    assert!(db.query_on(over, &[], Engine::DuckDb).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

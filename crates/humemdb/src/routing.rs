@@ -500,6 +500,10 @@ pub(crate) fn meaning_kept(
         );
     }
     let toks = tokens(sql)?;
+    // a name the statement itself defines (an alias) is no column of the schema, whatever its spelling
+    let shadow = alias_names(&toks);
+    let numeric: HashSet<String> = facts.numeric.difference(&shadow).cloned().collect();
+    let real: HashSet<String> = facts.real.difference(&shadow).cloned().collect();
     decimals_ok(&toks, params)?;
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
@@ -531,7 +535,7 @@ pub(crate) fn meaning_kept(
                     if w == "sum"
                         && !matches!(
                             (toks.get(i + 2), toks.get(i + 3)),
-                            (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if facts.real.contains(c)
+                            (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if real.contains(c)
                         )
                     {
                         return Err("`sum` of anything but a REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into());
@@ -573,7 +577,43 @@ pub(crate) fn meaning_kept(
         }
     }
     concat_ok(&toks, params)?;
-    compare_ok(&toks, params, &facts.numeric, &facts.real)
+    compare_ok(&toks, params, &numeric, &real)
+}
+
+/// Words that may follow an operand without naming it.
+const NOT_ALIAS: [&str; 33] = [
+    "from", "where", "and", "or", "not", "in", "is", "isnull", "notnull", "null", "as", "on",
+    "using", "join", "left", "right", "full", "inner", "outer", "cross", "group", "order", "by",
+    "having", "limit", "offset", "union", "all", "distinct", "asc", "desc", "between", "else",
+];
+
+/// The lowercase names the statement gives to a column, a table or a subquery: the word after `AS`,
+/// and a word that follows an operand directly (`SELECT hits w`, `FROM (...) w`, `FROM m w`). A
+/// reference to such a name resolves to the alias, not to the schema column of that name, so its type
+/// is unknown here. Every word that is not a keyword after an operand counts, so a name that is also a
+/// column loses the column's type (the safe side: the statement stays on SQLite).
+fn alias_names(toks: &[Tok]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (i, t) in toks.iter().enumerate().skip(1) {
+        let name = match t {
+            Tok::Word(w) if !NOT_ALIAS.contains(&w.as_str()) && !SYNTAX.contains(&w.as_str()) => {
+                w.clone()
+            }
+            Tok::Quoted(q) => q.to_lowercase(),
+            _ => continue,
+        };
+        let after_operand = match &toks[i - 1] {
+            Tok::Word(p) => {
+                p == "as" || !(NOT_ALIAS.contains(&p.as_str()) || SYNTAX.contains(&p.as_str()))
+            }
+            Tok::Quoted(_) | Tok::Num(_) | Tok::Text | Tok::Param | Tok::Punct(")") => true,
+            _ => false,
+        };
+        if after_operand {
+            out.insert(name);
+        }
+    }
+    out
 }
 
 /// SQLite has no Boolean type: `(hits > 2) || ''` is the text `'0'` or `'1'`, where DuckDB's
@@ -1076,6 +1116,25 @@ mod tests {
             "",
         ] {
             assert!(!kept(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn an_alias_takes_no_type_from_a_column_of_its_name() {
+        let f = facts(&[], &["hits", "importance"]);
+        let run = |sql: &str| meaning_kept(sql, &[], &f).is_ok();
+        assert!(run("SELECT sum(importance) FROM t"));
+        assert!(run("SELECT a FROM t WHERE hits > 2"));
+        for sql in [
+            "SELECT sum(importance) FROM (SELECT hits AS importance FROM t) s",
+            "SELECT sum(importance) FROM (SELECT hits importance FROM t) s",
+            "SELECT sum(importance) FROM (SELECT 1 \"importance\") s",
+            "SELECT sum(importance) FROM (SELECT importance FROM (SELECT a AS importance FROM t) u) s",
+            "SELECT sum(importance) FROM t importance",
+            "SELECT a FROM (SELECT b AS hits FROM t) s WHERE hits > 2",
+            "SELECT a FROM (SELECT b hits FROM t) s WHERE 2 < hits",
+        ] {
+            assert!(!run(sql), "{sql}");
         }
     }
 

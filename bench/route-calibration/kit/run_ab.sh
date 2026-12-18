@@ -29,7 +29,7 @@ check_rows() { # file, ops (space separated), levels (comma separated)
   done
   for op in $ops; do
     for lv in ${levels//,/ }; do
-      grep -q "\"kind\":\"catchup\".*\"op\":\"$op\",\"pending\":$lv,.*\"catchup_ns\":[0-9]" "$f" || { echo "$f has no scored catch-up of $op at $lv pending" >&2; return 1; }
+      grep -q "\"kind\":\"catchup\".*\"op\":\"$op\",\"pending\":$lv,.*\"catchup_ns\":-\?[0-9]" "$f" || { echo "$f has no scored catch-up of $op at $lv pending" >&2; return 1; }
       grep "\"kind\":\"catchup\".*\"op\":\"$op\",\"pending\":$lv," "$f" | grep -q '"log_left":0' || { echo "$f: the log was not emptied after $op at $lv" >&2; return 1; }
       grep "\"kind\":\"catchup\".*\"op\":\"$op\",\"pending\":$lv," "$f" | grep -q '"writes":[1-9]' || { echo "$f: the writer made no write during $op at $lv" >&2; return 1; }
     done

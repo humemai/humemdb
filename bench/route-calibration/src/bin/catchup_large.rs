@@ -190,6 +190,10 @@ fn main() -> R<()> {
             "\"schema\":\"facts(id INTEGER PRIMARY KEY, grp INTEGER, v REAL, tag TEXT, code INTEGER UNIQUE)\"",
         )?;
     }
+    // the plain-write arm needs a file that no analytical read has opened (the triggers live in its schema)
+    let plain = work.join("plain.db");
+    remove_db(&plain);
+    std::fs::copy(&base, &plain)?;
     // the full rebuild of the copy at this size: nothing on disk, the first DuckDB read builds it
     for rep in 1..=reps {
         remove_copy(&base);
@@ -229,7 +233,8 @@ fn main() -> R<()> {
                     let w = s.spawn(|| -> Vec<f64> {
                         let mut v = Vec::new();
                         let mut i = 0i64;
-                        while !stop.load(Ordering::Relaxed) {
+                        // one write at least, before `stop` is looked at: a short cell must still have a sample
+                        loop {
                             i += 1;
                             let t = Instant::now();
                             let r = db.execute(
@@ -239,6 +244,9 @@ fn main() -> R<()> {
                             let ns = t.elapsed().as_nanos() as f64;
                             if r.is_ok() {
                                 v.push(ns);
+                            }
+                            if stop.load(Ordering::Relaxed) {
+                                break;
                             }
                             std::thread::sleep(Duration::from_millis(1));
                         }
@@ -332,9 +340,10 @@ fn main() -> R<()> {
         Ok(v)
     };
     {
-        copy_db(&base, &cell)?;
-        remove_copy(&cell);
-        let db = Database::open(&cell)?;
+        let db = Database::open(&plain)?;
+        if log_entries(&db).is_ok() {
+            return Err("the plain file has the change log: not a baseline".into());
+        }
         let v = inserts(&db, rows + 5_000_000)?;
         line(
             "writer_plain",
@@ -347,7 +356,7 @@ fn main() -> R<()> {
             ),
         )?;
         drop(db);
-        remove_db(&cell);
+        remove_db(&plain);
     }
     {
         copy_db(&base, &cell)?;

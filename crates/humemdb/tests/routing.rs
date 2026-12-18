@@ -1018,6 +1018,8 @@ fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_
 #[test]
 fn a_table_that_grew_without_a_copy_is_sized_again_and_starts_one_build() {
     let (db, dir) = unbuilt("auto-grown", 100);
+    // the verdict of the small table must not be remembered while the table grows (#616 remembers one for a second)
+    db.set_route_window(std::time::Duration::ZERO);
     let small = db.query_routed(AGG, &[]).unwrap();
     assert_eq!(small.engine, Engine::Sqlite);
     assert!(

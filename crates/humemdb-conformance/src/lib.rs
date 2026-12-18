@@ -22,7 +22,7 @@ pub mod tck;
 pub mod writes;
 
 /// The suites under `fixtures/`, in report order.
-pub const SUITES: [&str; 4] = ["agent-corpus", "graph-ab", "schema", "search"];
+pub const SUITES: [&str; 5] = ["agent-corpus", "graph-ab", "schema", "search", "paths"];
 
 /// The suite whose fixtures a suite uses: `schema` runs on the fixtures of `agent-corpus`.
 fn fixtures_of(suite: &str) -> &str {

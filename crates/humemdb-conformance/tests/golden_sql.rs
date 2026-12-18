@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use humemdb_conformance::Suite;
-use humemdb_conformance::cypher::{adapt, parameter_types};
+use humemdb_conformance::cypher::{adapt, declare_types, parameter_types};
 use humemdb_cypher::{Dialect, Error, Options, Step, compile_with_types};
 
 fn render(
@@ -113,7 +113,10 @@ fn the_compiled_sql_of_every_case_is_unchanged() {
     for suite in Suite::all().unwrap() {
         let mut text = String::new();
         for case in &suite.cases {
-            let ad = adapt(&suite.fixtures[&case.fixture].mapping);
+            let mut ad = adapt(&suite.fixtures[&case.fixture].mapping);
+            if let Ok(db) = suite.fixtures[&case.fixture].open() {
+                declare_types(&mut ad, &db);
+            }
             let _ = writeln!(text, "-- case {} (fixture {})", case.id, case.fixture);
             for (n, s) in case.setup.iter().enumerate() {
                 let _ = writeln!(text, "-- setup {}", n + 1);

@@ -645,6 +645,30 @@ Shortest path between 5 fixed pairs, bound 15, median (worst) in milliseconds. O
 - One recursive statement is fine for a typical shortest path and bad when there is none. The host-driven search from both sides stays flat: «sb» ms median on SQLite and «pb» on PostgreSQL at 100,000 persons.
 - **SQLite needs the join order forced.** The same two-sided search without `CROSS JOIN` took «plain» ms (median) at 100,000 persons.
 
+## Length and shortestPath, built (2026-12-18)
+
+`length(path)`, `size(relationships(path))`, and `shortestPath()` with an upper bound run on SQLite ([#668](https://github.com/humemai/humemdb/issues/668)). One recursive SQL statement does the search, so no host loop and no new step kind are needed: the search is a clause like any other, and a later `WHERE`, `WITH`, or `ORDER BY` composes with it. The state row is the node, its key, and the depth. The recursive select is ordered by the depth when the search can stop early (SQLite leaves the order of its queue undefined without an `ORDER BY`), so the rows leave the queue level by level and a `LIMIT 1` stops at the first arrival. `UNION` drops a row that was already reached at the same depth, so a node is expanded at most once for each depth (at most `bound` times), never once for each path to it. A pure SQL search that expands a node exactly once is not possible, because `UNION` compares the whole row and the depth is part of it; the bound on the work is `bound * nodes`, and the test below holds it.
+
+Rows visited, counted by the test `crates/humemdb-conformance/tests/paths_work.rs` (SQLite's own VM step counter for the statements; no timing). The graph has a hub of degree 2,000 (1,000 leaves joined both ways) and a chain of 20 nodes that nothing else reaches.
+
+| Statement | Paths it lists | Rows of the search | VM steps |
+|---|---|---|---|
+| list from a leaf, `*1..3` | 2,000 | | 38,053 |
+| list from a leaf, `*1..4` | 1,000,001 | | 19,030,080 |
+| list from the hub, `*1..3` | 1,001,000 | | 16,034,042 |
+| `min(length(path))` from a leaf, `*1..3` | | 1,003 | 128,254 |
+| `min(length(path))` from a leaf, `*0..3` | | 2,002 | 182,200 |
+| `min(length(path))` from a leaf, `*1..8` | | 4,005 | 322,360 |
+| `shortestPath` leaf to leaf, bound 8, stop at the first arrival | | | 35,133 |
+| the same without the stop | | | 221,281 |
+| `shortestPath` with no path, bound 8 | | 4,005 | 205,239 |
+
+The benchmark's G02 (`min(size(relationships(path)))` grouped by the end node, bound 3) and G03 (the same for one end, bound 8) both compile to the search. The listing grows with the paths: one more hop takes a leaf from 2,000 paths to 1,000,001. The rows of the search grow with the nodes and the bound: 1,003 at bound 3 and 4,005 at bound 8. On this small ball the search takes more VM steps than the listing at bound 3 (128,254 against 38,053), because it carries the depth and runs a second pass; it is the form that does not blow up. It is exact: the nine benchmark queries (G01 to G09) give the same rows as the SQL answers on a 60-person graph, and of the 109 cases of the conformance suite `paths` that Neo4j 2026.10.2 answered, 92 agree, 6 raise the same error, and 11 are refused with the fix.
+
+What the search does not do, and falls back to listing paths (which is correct, only costlier): an undirected `min(length(path))` (a closed walk over one relationship is not a trail), a lower bound above 1, a path read in `WHERE` or `ORDER BY`, and an aggregate that counts paths. `shortestPath()` is refused, with the fix, when the nodes were matched in an earlier clause, when the bound is above 64, and when a relationship does not hold the whole key of both tables under an enforced reference.
+
+The search also needs each reference column of a relationship to have the same type affinity as the key it references: SQLite compares an integer with a text that looks like it by the affinity of the column, and a state of the search is not a column, so a mismatch gives missing pairs, or one pair twice with two lengths. When a column is declared with another type than its key, `min(length(path))` lists the trails and `shortestPath()` is refused with the fix.
+
 ## Supported forms and limits (proposal)
 
 | form | version | plan | limit |

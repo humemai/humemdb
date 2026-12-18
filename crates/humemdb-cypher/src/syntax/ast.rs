@@ -145,6 +145,10 @@ pub struct Unwind {
 /// A node, then zero or more relationship and node pairs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathPattern {
+    /// The name of the path, as in `MATCH path = (a)-[*1..3]->(b)`; only a `MATCH` may name one.
+    pub variable: Option<Name>,
+    /// `shortestPath((a)-[*..n]->(b))`.
+    pub shortest: bool,
     pub start: NodePattern,
     pub steps: Vec<(RelationshipPattern, NodePattern)>,
     pub span: Span,
@@ -273,7 +277,7 @@ pub enum ExprKind {
         predicate: Box<Expr>,
     },
     /// A pattern used as a predicate in `WHERE`.
-    Pattern(PathPattern),
+    Pattern(Box<PathPattern>),
     /// `n {.a, .*, b: expr, c}`
     MapProjection {
         base: Name,

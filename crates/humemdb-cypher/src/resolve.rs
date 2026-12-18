@@ -164,6 +164,9 @@ pub struct Var {
     /// A vector column projected unchanged (`WITH d.embedding AS e`): it reads as floats, as
     /// the property does.
     pub vector: bool,
+    /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
+    /// the path, as an integer, and only `length(path)` and `size(relationships(path))` read it.
+    pub path: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +182,10 @@ pub struct Step {
 pub struct Path {
     pub start: VarId,
     pub steps: Vec<Step>,
+    /// The variable of a named path: an integer, the number of relationships of the path.
+    pub var: Option<VarId>,
+    /// `shortestPath(...)`: one step with a bound, and the length of the shortest path.
+    pub shortest: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -970,6 +977,9 @@ fn is_non_finite(s: &str) -> bool {
 }
 
 const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
+/// The fix of a named path that is returned or carried: only its length is built.
+const PATH_FIX: &str = "read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables";
+
 const SUBSTRING_FIX: &str = "pass a string, and the start and length as literal integers of 0 or more, as in substring(n.text, 0, 100); convert other values with toString()";
 const REPLACE_FIX: &str = "pass strings, and the text to replace as a literal that is not empty, as in replace(n.name, ' ', '_')";
 const SPLIT_FIX: &str =
@@ -1923,6 +1933,7 @@ impl Resolver<'_> {
             kind,
             hidden,
             vector: false,
+            path: false,
         });
         self.vars.len() - 1
     }
@@ -2327,7 +2338,21 @@ impl Resolver<'_> {
         let mut written: Vec<(VarId, Vec<String>)> = Vec::new();
         let mut paths = Vec::new();
         for p in patterns {
-            let start = self.node(&p.start, predicate, &mut labels, &mut fresh)?;
+            let start = self.node(&p.start, predicate, &mut labels, &mut fresh);
+            let start = match start {
+                // a named path that starts on a value that is no node (a null from WITH) is
+                // not matched by a node pattern: refuse it rather than raise a different error
+                Err(Error::Semantic(e))
+                    if p.variable.is_some() && e.message.ends_with("is not a node") =>
+                {
+                    return Err(self.refuse(
+                        "read.named_path",
+                        p.start.span,
+                        "start a named path on a node variable that a MATCH bound, not on a value such as null",
+                    ));
+                }
+                other => other?,
+            };
             written.push((
                 start,
                 p.start.labels.iter().map(|l| l.text.clone()).collect(),
@@ -2354,7 +2379,26 @@ impl Resolver<'_> {
                     node,
                 });
             }
-            paths.push(Path { start, steps });
+            let var = match &p.variable {
+                Some(n) => Some(self.path_var(n, p, predicate, &steps)?),
+                // an unnamed shortestPath() still searches: its length is a hidden variable
+                None if p.shortest => {
+                    let hidden = ast::Name {
+                        text: " path".into(),
+                        span: Span { start: 0, end: 0 },
+                    };
+                    let v = self.path_var(&hidden, p, predicate, &steps)?;
+                    self.scope.remove(" path");
+                    Some(v)
+                }
+                None => None,
+            };
+            paths.push(Path {
+                start,
+                steps,
+                var,
+                shortest: p.shortest,
+            });
         }
         self.narrow(&mut paths, &mut labels);
         for (v, span) in fresh {
@@ -2451,6 +2495,53 @@ impl Resolver<'_> {
             }
         }
         Ok((paths, filter))
+    }
+
+    /// The variable of a named path, which holds its length. A `shortestPath()` has one step
+    /// whose lower bound is 0 or 1 (a shortest path longer than that is a different search), and
+    /// no start and end that are the same node variable.
+    fn path_var(
+        &mut self,
+        n: &ast::Name,
+        p: &ast::PathPattern,
+        predicate: bool,
+        steps: &[Step],
+    ) -> Result<VarId, Error> {
+        if predicate {
+            return Err(self.semantic(
+                "SyntaxError",
+                "a pattern predicate cannot introduce a variable".into(),
+                n.span,
+            ));
+        }
+        if self.scope.contains_key(&n.text) {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("variable `{}` already declared", n.text),
+                n.span,
+            ));
+        }
+        if p.shortest {
+            let one = steps.len() == 1;
+            if !one {
+                return Err(self.refuse(
+                    "read.shortest_path",
+                    n.span,
+                    "shortestPath() takes one relationship pattern between two nodes, as in shortestPath((a)-[:KNOWS*..8]->(b))",
+                ));
+            }
+            if steps[0].length.is_some_and(|l| l.min > 1) {
+                return Err(self.refuse(
+                    "read.shortest_path",
+                    n.span,
+                    "start the bound at 0 or 1, as in *..8: the search finds the shortest path, and a lower bound above 1 asks for the shortest of the paths that are long enough",
+                ));
+            }
+        }
+        let v = self.push(&n.text, VarKind::Value(Type::Integer), false);
+        self.vars[v].path = true;
+        self.scope.insert(n.text.clone(), v);
+        Ok(v)
     }
 
     fn node(
@@ -2719,6 +2810,9 @@ impl Resolver<'_> {
         let mut written: Vec<(Expr, String)> = Vec::new();
         if p.star {
             for (name, &v) in &old {
+                if self.vars[v].path {
+                    return Err(self.refuse("read.named_path", p.span, PATH_FIX));
+                }
                 if !self.vars[v].hidden {
                     written.push((Expr::Var(v), name.clone()));
                 }
@@ -3020,7 +3114,13 @@ impl Resolver<'_> {
                 let t = self.param_types.get(name).cloned().unwrap_or(Type::Any);
                 Expr::Param(name.clone(), t)
             }
-            K::Variable(name) => Expr::Var(self.lookup(name, e.span)?),
+            K::Variable(name) => {
+                let v = self.lookup(name, e.span)?;
+                if self.vars[v].path {
+                    return Err(self.refuse("read.named_path", e.span, PATH_FIX));
+                }
+                Expr::Var(v)
+            }
             // `duration.inDays(date(a), date(b)).days`: the one use of a duration that is built
             K::Property(base, key)
                 if key.text == "days"
@@ -3161,7 +3261,7 @@ impl Resolver<'_> {
                 Expr::Case(subject, bs, otherwise)
             }
             K::Pattern(p) => {
-                let (paths, filter) = self.bind_paths(std::slice::from_ref(p), true)?;
+                let (paths, filter) = self.bind_paths(std::slice::from_ref(&**p), true)?;
                 Expr::Exists(paths, conjunction(filter).map(Box::new))
             }
             K::MapProjection { base, items } => {
@@ -3535,6 +3635,42 @@ impl Resolver<'_> {
         Ok(Expr::Param(parameter, ty))
     }
 
+    /// The variable that holds the length of a named path, for `length(path)` and
+    /// `size(relationships(path))`. Any other use of a path (`nodes(path)`, `relationships(path)`,
+    /// `length()` of anything else) is refused here, with the fix.
+    fn path_length(&mut self, lower: &str, args: &[ast::Expr]) -> Result<Option<VarId>, Error> {
+        use ast::ExprKind as K;
+        let named = |this: &Self, e: &ast::Expr| -> Option<VarId> {
+            match &e.kind {
+                K::Variable(n) => this.scope.get(n).copied().filter(|&v| this.vars[v].path),
+                _ => None,
+            }
+        };
+        let [arg] = args else { return Ok(None) };
+        match lower {
+            "length" => match named(self, arg) {
+                Some(v) => Ok(Some(v)),
+                None => Ok(None),
+            },
+            "size" => match &arg.kind {
+                K::Function {
+                    name,
+                    arguments,
+                    distinct: false,
+                    ..
+                } if name.text.eq_ignore_ascii_case("relationships") && arguments.len() == 1 => {
+                    Ok(named(self, &arguments[0]))
+                }
+                _ => Ok(None),
+            },
+            "nodes" | "relationships" => match named(self, arg) {
+                Some(_) => Err(self.refuse("read.named_path", arg.span, PATH_FIX)),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
     fn function(
         &mut self,
         name: &ast::Name,
@@ -3711,6 +3847,9 @@ impl Resolver<'_> {
         }
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));
+        }
+        if let Some(v) = self.path_length(&lower, args)? {
+            return Ok(Expr::Var(v));
         }
         let simple = match lower.as_str() {
             "coalesce" => Some(Func::Coalesce),

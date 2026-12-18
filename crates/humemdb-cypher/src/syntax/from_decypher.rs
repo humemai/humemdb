@@ -927,7 +927,7 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
                 .pattern
                 .parts
                 .iter()
-                .map(pattern_part)
+                .map(match_pattern_part)
                 .collect::<R<Vec<_>>>()?;
             Ok(Clause::Match(Match {
                 optional: m.optional,
@@ -1000,33 +1000,59 @@ fn search(s: &dc::Search) -> R<SearchSubclause> {
 const UNBOUNDED_FIX: &str = "give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables";
 
 fn pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
+    pattern_part_of(p, false)
+}
+
+/// A pattern of a `MATCH`, which may name its path and may be a `shortestPath()`.
+fn match_pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
+    pattern_part_of(p, true)
+}
+
+const SHORTEST_FIX: &str = "write shortestPath((a)-[:TYPE*..n]->(b)) with an upper bound, or match a bounded pattern, as in *1..5, and keep the shortest in the host";
+
+fn pattern_part_of(p: &dp::PatternPart, reading: bool) -> R<PathPattern> {
+    let mut shortest = false;
     if let Some(s) = &p.selector {
         use dp::PathSelectorKind as K;
-        return Err(match s.kind {
-            K::ShortestPathFunction | K::AnyShortest | K::Shortest { .. } => Refusal::Feature(
-                "read.shortest_path",
-                sp(s.span),
-                Some("match a bounded pattern, as in *1..5, and keep the shortest in the host"),
-            ),
-            K::AllShortestPathsFunction | K::AllShortest => Refusal::Feature(
-                "read.all_shortest",
-                sp(s.span),
-                Some("match a bounded pattern, as in *1..5, and keep the shortest in the host"),
-            ),
-            _ => Refusal::NotOpenCypher(
-                "path selectors are not openCypher; use shortestPath later",
-                sp(s.span),
-            ),
-        });
+        match s.kind {
+            K::ShortestPathFunction if reading => shortest = true,
+            K::ShortestPathFunction | K::AnyShortest | K::Shortest { .. } => {
+                return Err(Refusal::Feature(
+                    "read.shortest_path",
+                    sp(s.span),
+                    Some(SHORTEST_FIX),
+                ));
+            }
+            K::AllShortestPathsFunction | K::AllShortest => {
+                return Err(Refusal::Feature(
+                    "read.all_shortest",
+                    sp(s.span),
+                    Some("match a bounded pattern, as in *1..5, and keep the shortest in the host"),
+                ));
+            }
+            _ => {
+                return Err(Refusal::NotOpenCypher(
+                    "path selectors are not openCypher; use shortestPath",
+                    sp(s.span),
+                ));
+            }
+        }
     }
-    if let Some(v) = &p.variable {
-        return Err(Refusal::Feature(
-            "read.named_path",
-            sp(v.name.span),
-            Some("return the nodes and relationships by their own variables"),
-        ));
-    }
-    element(&p.anonymous.element, sp(p.span))
+    let variable = match &p.variable {
+        Some(v) if reading => Some(var(v)),
+        Some(v) => {
+            return Err(Refusal::Feature(
+                "read.named_path",
+                sp(v.name.span),
+                Some("name the nodes and relationships by their own variables"),
+            ));
+        }
+        None => None,
+    };
+    let mut out = element(&p.anonymous.element, sp(p.span))?;
+    out.variable = variable;
+    out.shortest = shortest;
+    Ok(out)
 }
 
 fn element(e: &dp::PatternElement, span: Span) -> R<PathPattern> {
@@ -1037,7 +1063,13 @@ fn element(e: &dp::PatternElement, span: Span) -> R<PathPattern> {
                 .iter()
                 .map(|c| Ok((relationship(&c.relationship)?, node(&c.node)?)))
                 .collect::<R<Vec<_>>>()?;
-            Ok(PathPattern { start, steps, span })
+            Ok(PathPattern {
+                variable: None,
+                shortest: false,
+                start,
+                steps,
+                span,
+            })
         }
         _ => Err(Refusal::NotOpenCypher(
             "parenthesized and quantified path patterns are not openCypher; use -[*m..n]->",
@@ -1425,11 +1457,13 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 .iter()
                 .map(|c| Ok((relationship(&c.relationship)?, node(&c.node)?)))
                 .collect::<R<Vec<_>>>()?;
-            ExprKind::Pattern(PathPattern {
+            ExprKind::Pattern(Box::new(PathPattern {
+                variable: None,
+                shortest: false,
                 start,
                 steps,
                 span: sp(p.span),
-            })
+            }))
         }
         E::Exists(_) => {
             return Err(Refusal::Feature(

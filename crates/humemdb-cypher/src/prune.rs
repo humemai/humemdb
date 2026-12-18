@@ -57,6 +57,7 @@ fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
         ),
         Plan::Union { inputs } => (Vec::new(), inputs.iter_mut().collect()),
         Plan::Derived { input, .. } => (Vec::new(), vec![input.as_mut()]),
+        Plan::Reach { .. } => (Vec::new(), Vec::new()),
         Plan::Search { search, .. } => (
             match search {
                 SearchPlan::FullText { query, limit, .. } => {

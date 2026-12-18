@@ -509,11 +509,11 @@ mod tests {
         let cases = [
             ("MATCH (a) RETURN a UNION MATCH (b) RETURN b", "read.union"),
             ("MATCH (a) WHERE a.n =~ 'x.*' RETURN a", "read.where.regex"),
-            ("MATCH p = (a)-->(b) RETURN p", "read.named_path"),
             (
-                "MATCH p = shortestPath((a)-[*..5]-(b)) RETURN p",
-                "read.shortest_path",
+                "MATCH p = allShortestPaths((a)-[*..5]-(b)) RETURN p",
+                "read.all_shortest",
             ),
+            ("CREATE p = (a)-[:R]->(b) RETURN a", "read.named_path"),
             ("MATCH (a:A|B) RETURN a", "read.match.multi_label"),
             ("RETURN [x IN [1, 2] | x * 2]", "read.list_comprehension"),
             (

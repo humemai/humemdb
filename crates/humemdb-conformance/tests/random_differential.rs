@@ -103,6 +103,9 @@ struct Graph {
     people: Vec<Person>,
     cities: Vec<City>,
     knows: Vec<Knows>,
+    /// `knows.a` and `knows.b` are declared TEXT while the key they reference is INTEGER (SQLite
+    /// allows it): a search must not run over them, or it compares by another rule than a join.
+    text_refs: bool,
 }
 
 fn sql_text(s: &str) -> String {
@@ -155,6 +158,7 @@ impl Graph {
             people,
             cities,
             knows,
+            text_refs: false,
         }
     }
 
@@ -163,10 +167,11 @@ impl Graph {
     }
 
     fn sql(&self) -> String {
-        let mut s = String::from(
+        let t = if self.text_refs { "TEXT" } else { "INTEGER" };
+        let mut s = format!(
             "CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
              CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, active INTEGER, city_id INTEGER REFERENCES city(id));
-             CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES person(id), b INTEGER NOT NULL REFERENCES person(id), since INTEGER);
+             CREATE TABLE knows(id INTEGER PRIMARY KEY, a {t} NOT NULL REFERENCES person(id), b {t} NOT NULL REFERENCES person(id), since INTEGER);
              CREATE INDEX knows_a ON knows(a);
              CREATE INDEX knows_b ON knows(b);\n",
         );
@@ -443,13 +448,81 @@ const AGG_TEXT: &str =
     "count(*) AS n, count(X) AS c, sum(X) AS s, min(X) AS lo, max(X) AS hi, count(DISTINCT X) AS d";
 const AGG_COLUMNS: [&str; 6] = ["n", "c", "s", "lo", "hi", "d"];
 
+/// Every trail (no relationship twice) of at most `hi` relationships from `from`, as the node it
+/// ends on and its length: `dir` 0 follows relationships, 1 goes against them, 2 either way (a
+/// self loop is one step).
+fn trails(g: &Graph, from: i64, dir: usize, hi: i64) -> Vec<(i64, i64)> {
+    fn walk(
+        g: &Graph,
+        at: i64,
+        dir: usize,
+        hi: i64,
+        used: &mut Vec<i64>,
+        out: &mut Vec<(i64, i64)>,
+    ) {
+        out.push((at, used.len() as i64));
+        if used.len() as i64 == hi {
+            return;
+        }
+        for k in &g.knows {
+            if used.contains(&k.id) {
+                continue;
+            }
+            let mut next = Vec::new();
+            if (dir == 0 || dir == 2) && k.a == at {
+                next.push(k.b);
+            }
+            if (dir == 1 || dir == 2) && k.b == at && !(dir == 2 && k.a == k.b) {
+                next.push(k.a);
+            }
+            for n in next {
+                used.push(k.id);
+                walk(g, n, dir, hi, used, out);
+                used.pop();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(g, from, dir, hi, &mut Vec::new(), &mut out);
+    out
+}
+
+/// The fewest relationships on a path from `from` to `to` that follows relationships, at most `hi`,
+/// by breadth first search.
+fn shortest_length(g: &Graph, from: i64, to: i64, hi: i64) -> Option<i64> {
+    let mut seen = vec![from];
+    let mut front = vec![from];
+    for depth in 1..=hi {
+        let mut next = Vec::new();
+        for at in &front {
+            for k in g.knows.iter().filter(|k| k.a == *at) {
+                if k.b == to {
+                    return Some(depth);
+                }
+                if !seen.contains(&k.b) {
+                    seen.push(k.b);
+                    next.push(k.b);
+                }
+            }
+        }
+        front = next;
+    }
+    None
+}
+
 fn query(g: &Graph, rng: &mut Rng) -> Query {
     let mut ctx = Ctx {
         params: serde_json::Map::new(),
     };
     let pa = Pred::random(rng, 2);
     let pb = Pred::random(rng, 1);
-    let family = rng.below(13);
+    // a graph with TEXT reference columns only runs the path families: the other families read
+    // the end of a relationship through the column and are not what this graph is about
+    let family = if g.text_refs {
+        13 + rng.below(3)
+    } else {
+        rng.below(16)
+    };
     let mut q = match family {
         0 => {
             let w = pa.text("p", &mut ctx, rng);
@@ -728,7 +801,72 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
                 ordered: true,
             }
         }
-        _ => {
+        13 => {
+            // the length of each path, listed: one row for each trail, in a direction
+            let dir = rng.below(3);
+            let (lo, hi) = [(1, 1), (1, 3), (0, 2), (1, 2), (2, 3)][rng.below(5)];
+            // a filter on the start of a listing over TEXT reference columns is compared by the
+            // wrong rule with or without a search (not this change), so that graph has none
+            let wa = if g.text_refs {
+                "true".to_owned()
+            } else {
+                pa.text("a", &mut ctx, rng)
+            };
+            let arrow = [
+                "-[:KNOWS*{lo}..{hi}]->",
+                "<-[:KNOWS*{lo}..{hi}]-",
+                "-[:KNOWS*{lo}..{hi}]-",
+            ][dir]
+                .replace("{lo}", &lo.to_string())
+                .replace("{hi}", &hi.to_string());
+            let mut rows = Vec::new();
+            for a in &g.people {
+                if g.text_refs || pa.holds(a) {
+                    for (end, n) in trails(g, a.id, dir, hi) {
+                        if n >= lo {
+                            rows.push(vec![json!(a.id), json!(end), json!(n)]);
+                        }
+                    }
+                }
+            }
+            Query {
+                family: "path-length-listed",
+                text: format!(
+                    "MATCH p = (a:Person){arrow}(b:Person) WHERE {wa} RETURN a.id AS a, b.id AS b, length(p) AS n"
+                ),
+                params: Value::Null,
+                columns: vec!["a", "b", "n"],
+                rows,
+                ordered: false,
+            }
+        }
+        14 => {
+            // the shortest length to each node: min over the trails, from one start, directed
+            let start = g.people[rng.below(g.people.len())].id;
+            let (lo, hi) = [(1, 2), (1, 4), (0, 3), (1, 5)][rng.below(4)];
+            // a length of 0 over reference columns of another type than their key is a listing
+            // that SQLite compares by the wrong rule, with or without a search (not this change)
+            let lo = if g.text_refs { lo.max(1) } else { lo };
+            let mut best: BTreeMap<i64, i64> = BTreeMap::new();
+            for (end, n) in trails(g, start, 0, hi) {
+                if n >= lo {
+                    let e = best.entry(end).or_insert(n);
+                    *e = (*e).min(n);
+                }
+            }
+            let rows = best.iter().map(|(b, n)| vec![json!(b), json!(n)]).collect();
+            Query {
+                family: "path-length-min",
+                text: format!(
+                    "MATCH p = (a:Person {{id: {start}}})-[:KNOWS*{lo}..{hi}]->(b:Person) RETURN b.id AS b, min(length(p)) AS n"
+                ),
+                params: Value::Null,
+                columns: vec!["b", "n"],
+                rows,
+                ordered: false,
+            }
+        }
+        12 => {
             let w = pa.text("p", &mut ctx, rng);
             let d = rng.pick(&[2, 3, -2, 5]);
             let rows = g
@@ -764,6 +902,31 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
                 ordered: false,
             }
         }
+        _ => {
+            // shortestPath between two people: the least length of a trail, no row without one;
+            // a start that is the end raises in Neo4j, so the two differ
+            let n = g.people.len();
+            let ia = rng.below(n);
+            let a = g.people[ia].id;
+            let b = g.people[(ia + 1 + rng.below(n.max(2) - 1)) % n].id;
+            let hi = [1, 2, 4, 8][rng.below(4)];
+            let least = if a == b {
+                None
+            } else {
+                shortest_length(g, a, b, hi)
+            };
+            let rows = least.map(|n| vec![vec![json!(n)]]).unwrap_or_default();
+            Query {
+                family: "shortest-path",
+                text: format!(
+                    "MATCH p = shortestPath((a:Person {{id: {a}}})-[:KNOWS*..{hi}]->(b:Person {{id: {b}}})) RETURN length(p) AS n"
+                ),
+                params: Value::Null,
+                columns: vec!["n"],
+                rows,
+                ordered: false,
+            }
+        }
     };
     q.params = Value::Object(ctx.params);
     q
@@ -787,14 +950,40 @@ struct Tally {
     by_family: BTreeMap<&'static str, [usize; 2]>,
 }
 
+/// `"12"` as `i12` in a rendered row: the cells of a reference column that is declared TEXT.
+fn digits_as_integers(row: &str) -> String {
+    let mut out = String::new();
+    let mut rest = row;
+    while let Some(i) = rest.find('"') {
+        let tail = &rest[i + 1..];
+        match tail.find('"') {
+            Some(j) if j > 0 && tail[..j].bytes().all(|b| b.is_ascii_digit()) => {
+                out.push_str(&rest[..i]);
+                out.push('i');
+                out.push_str(&tail[..j]);
+                rest = &tail[j + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=i]);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn run_seed(seed: u64, queries: usize, tally: &mut Tally) -> Vec<String> {
     let mut rng = Rng(seed);
-    let graph = Graph::random(&mut rng);
+    let mut graph = Graph::random(&mut rng);
+    // one graph in three declares the reference columns with another type than their key
+    graph.text_refs = seed.is_multiple_of(3);
     let db = Connection::open_in_memory().unwrap();
     humemdb_conformance::register_functions(&db).unwrap();
     db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     db.execute_batch(&graph.sql()).unwrap();
-    let ad = adapt(&mapping());
+    let mut ad = adapt(&mapping());
+    humemdb_conformance::cypher::prepare(&mut ad, &db).expect("the mapping prepares");
     let mut failures = Vec::new();
     for i in 0..queries {
         let q = query(&graph, &mut rng);
@@ -820,7 +1009,15 @@ fn run_seed(seed: u64, queries: usize, tally: &mut Tally) -> Vec<String> {
             Ok(Response::Error { class, message }) => Some(format!("error {class}: {message}")),
             Ok(Response::Rows { columns, rows }) => {
                 let want_columns: Vec<String> = q.columns.iter().map(|c| (*c).to_owned()).collect();
-                let (have, want) = (rows_text(&rows, q.ordered), rows_text(&q.rows, q.ordered));
+                let mut have = rows_text(&rows, q.ordered);
+                let want = rows_text(&q.rows, q.ordered);
+                if graph.text_refs {
+                    // an end node read through a TEXT reference column comes back as text
+                    have = have.iter().map(|r| digits_as_integers(r)).collect();
+                    if !q.ordered {
+                        have.sort();
+                    }
+                }
                 if columns != want_columns {
                     Some(format!("columns {columns:?}, the oracle {want_columns:?}"))
                 } else if have != want {

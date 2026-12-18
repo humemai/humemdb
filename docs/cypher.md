@@ -8,7 +8,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 
 | Area | What |
 |---|---|
-| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n` |
+| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
 | Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name` |
@@ -62,6 +62,36 @@ print(result.data())
 [{'name': 'Alan'}, {'name': 'Grace'}]
 [{'name': 'Ada', 'friends': 1}, {'name': 'Alan', 'friends': 0}, {'name': 'Grace', 'friends': 1}]
 ```
+
+## Path length and shortestPath
+
+Name a path to read how many relationships it has. `length(path)` and `size(relationships(path))` are the same number, and they work in `RETURN`, `WITH`, `WHERE`, `ORDER BY`, and inside aggregates. A path with an upper bound gives one row for each path, and no relationship is used twice in one path, as in Neo4j. `shortestPath()` finds the shortest path between two nodes, with an upper bound of 64 or less, any relationship types, and either direction or both.
+
+```python
+for query in (
+    """
+    MATCH path = (a:person {name: 'Ada'})-[:knows*1..2]->(b:person)
+    RETURN b.name AS name, length(path) AS steps ORDER BY name
+    """,
+    """
+    MATCH path = shortestPath((a:person {id: 1})-[:knows*..8]->(b:person {id: 3}))
+    RETURN length(path) AS steps
+    """,
+):
+    print(conn.cypher(query).data())
+```
+
+```text
+[{'name': 'Alan', 'steps': 2}, {'name': 'Grace', 'steps': 1}]
+[{'steps': 2}]
+```
+
+On `0.3.0` both statements were refused (`read.named_path` and `read.shortest_path`).
+
+- **Which search runs.** `shortestPath()`, and `min(length(path))` over a directed path with a lower bound of 0 or 1, run as a breadth-first search: a node is expanded once for each length, never once for each path to it, so a hub does not multiply the work. With a start and an end that are each named by the whole key, the search stops at the first arrival. Any other use of `length(path)` lists the paths, as a variable-length path always did, and costs what its paths cost. [The numbers](research/cypher-dialects-and-paths.md#length-and-shortestpath-built-2026-12-18).
+- **The ends.** Write both nodes inside `shortestPath()`, each with its label and its filter, as in the example. Nodes matched in an earlier clause are refused with this fix. A start that is also an end raises Neo4j's error (`ExecutionFailed`) unless the bound starts at 0, as in `*0..8`, which gives a path of length 0. No path gives no row, and `OPTIONAL MATCH` gives a null.
+- **The bounds.** `shortestPath()` takes a lower bound of 0 or 1 and an upper bound of 64 or less. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A test on the relationship, on a variable of an earlier clause, or on both ends is not applied before the shortest path is chosen, so `shortestPath()` refuses it too.
+- **Still refused, with the fix:** returning a path, `nodes(path)`, `relationships(path)`, a path carried through `WITH`, `allShortestPaths()`, and a path without an upper bound.
 
 ## Creating nodes
 
@@ -420,7 +450,7 @@ schema.show | SHOW INDEXES
 Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
-- Variable length without an upper bound, `shortestPath`, `allShortestPaths`, and named paths
+- Variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
 - List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
 - `EXISTS { }` subqueries and regular expressions with `=~`
 - `UNION` and `UNION ALL`

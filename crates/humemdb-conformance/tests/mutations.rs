@@ -156,6 +156,17 @@ const PIECES: &[&str] = &[
     "[:KNOWS*2..1]",
     "[*100000000]",
     "p = (a)-->(b)",
+    "p = (a)-[:KNOWS*1..3]->(b)",
+    "p = shortestPath((a)-[*..8]->(b))",
+    "p = shortestPath((a)-[*0..64]-(b))",
+    "p = shortestPath((a)-[*..65]->(b))",
+    "p = shortestPath((a)-[*2..4]->(b))",
+    "p = shortestPath((a)-[:KNOWS]->(a))",
+    "allShortestPaths((a)-[*..3]->(b))",
+    "length(p)",
+    "size(relationships(p))",
+    "min(length(p))",
+    "nodes(p)",
     "shortestPath(",
     "reduce(",
     "[x IN y | x]",
@@ -486,6 +497,35 @@ fn hostile_shapes_are_refused_or_compiled_and_never_crash() {
         shapes.push((
             format!("{d} hops"),
             format!("MATCH (n){}RETURN n", "-[]->()".repeat(d)),
+        ));
+        shapes.push((
+            format!("{d} named paths"),
+            format!(
+                "{}RETURN 1",
+                (0..d.min(12))
+                    .map(|i| format!("MATCH p{i} = (n{i})-[*..3]->() "))
+                    .collect::<String>()
+            ),
+        ));
+        shapes.push((
+            format!("{d} shortestPath patterns"),
+            format!(
+                "MATCH {} RETURN 1",
+                (0..d)
+                    .map(|i| format!("p{i} = shortestPath((a{i})-[*..9]->(b{i}))"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+        shapes.push((
+            format!("{d} lengths of one path"),
+            format!(
+                "MATCH p = (a)-[*..3]->(b) RETURN {}",
+                (0..d)
+                    .map(|i| format!("length(p) + {i} AS c{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         ));
         shapes.push((
             format!("{d} labels on one node"),

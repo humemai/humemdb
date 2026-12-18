@@ -269,6 +269,12 @@ fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
     Ok(rows)
 }
 
+/// The type a table declares a column with, for its affinity.
+fn declared_type(db: &Connection, table: &str, column: &str) -> Option<String> {
+    let (declared, ..) = db.column_metadata(Some("main"), table, column).ok()?;
+    declared.map(|c| c.to_string_lossy().into_owned())
+}
+
 /// The collation a table declares a column with. SQLite gives none for a column of a view (nor
 /// for a table or column that is not there, which the statement itself then reports).
 fn collation(db: &Connection, table: &str, column: &str) -> Option<String> {
@@ -464,6 +470,9 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
     for (table, column) in mapping.compared_columns() {
         let name = collation(db, &table, &column);
         mapping.collate(&table, &column, name.as_deref());
+        if let Some(d) = declared_type(db, &table, &column) {
+            mapping.declare(&table, &column, Some(&d));
+        }
     }
     Ok(mapping)
 }

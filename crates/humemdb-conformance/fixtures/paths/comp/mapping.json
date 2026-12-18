@@ -1,0 +1,58 @@
+{
+ "nodes": [
+  {
+   "table": "item",
+   "labels": [
+    "Item"
+   ],
+   "key": [
+    "k1",
+    "k2"
+   ],
+   "properties": [
+    {
+     "name": "k1",
+     "column": "k1",
+     "type": "integer"
+    },
+    {
+     "name": "k2",
+     "column": "k2",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "LINK",
+   "kind": "junction",
+   "table": "link",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "item",
+    "columns": [
+     "a1",
+     "a2"
+    ]
+   },
+   "to": {
+    "table": "item",
+    "columns": [
+     "b1",
+     "b2"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  }
+ ],
+ "needs": []
+}

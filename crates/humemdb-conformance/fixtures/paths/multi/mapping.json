@@ -1,0 +1,159 @@
+{
+ "nodes": [
+  {
+   "table": "person",
+   "labels": [
+    "Person",
+    "Actor"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  },
+  {
+   "table": "bot",
+   "labels": [
+    "Bot",
+    "Actor"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "FOLLOWS",
+   "kind": "junction",
+   "table": "follows_pp",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "FOLLOWS",
+   "kind": "junction",
+   "table": "follows_pb",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "bot",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "FOLLOWS",
+   "kind": "junction",
+   "table": "follows_bp",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "bot",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "FOLLOWS",
+   "kind": "junction",
+   "table": "follows_bb",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "bot",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "bot",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  }
+ ],
+ "needs": []
+}

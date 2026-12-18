@@ -372,7 +372,7 @@ schema	graphiti.get_range_indices.71	refused with a named fix	schema.index.creat
 schema	graphiti.get_fulltext_indices.102	same answer	0 rows
 schema	graphiti.get_fulltext_indices.104	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
 schema	graphiti.get_fulltext_indices.106	same answer	0 rows
-schema	graphiti.get_fulltext_indices.108	refused with a named fix	schema.index.vector_fulltext: a full-text or vector index on a relationship type is not built, since db.index.fulltext.queryRelationships and db.index.vector.queryRelationships are not (#119); index a node label
+schema	graphiti.get_fulltext_indices.108	refused with a named fix	schema.index.vector_fulltext: a full-text index on a relationship type is not built, since db.index.fulltext.queryRelationships is not (#119); index a node label, or make a vector index on the relationship type
 schema	llama-index.__init__.93	refused with a named fix	schema.constraint.unique: no table of the mapping carries this label or type; map a table to it first
 schema	llama-index.__init__.100	same error	SyntaxError
 schema	llama-index.__init__.202	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
@@ -469,7 +469,7 @@ search	search.return_node	same answer	2 rows
 search	search.then_match	same answer	3 rows
 search	search.limit_zero	same answer	0 rows
 search	search.no_index	same error	IndexNotFound
-search	search.wrong_label	refused with a named fix	read.search: give the label of the table that the index covers: the mapping's search list says which table that is
+search	search.wrong_label	refused with a named fix	read.search_clause: give the label of the table that the index covers: the mapping's search list says which table that is
 search	created.ft	same answer	3 rows
 search	created.ft_filter	same answer	2 rows
 search	created.cjk_zh3	same answer	2 rows
@@ -479,3 +479,112 @@ search	created.vec_match_after	same answer	4 rows
 search	created.vec_euclidean	same answer	3 rows
 search	created.dropped	same error	ProcedureCallFailed
 search	created.drop	same answer	0 rows
+paths	len.list.1	same answer	3 rows
+paths	len.list.2	same answer	9 rows
+paths	len.list.3	same answer	17 rows
+paths	len.size	same answer	17 rows
+paths	len.zero	same answer	10 rows
+paths	len.fixed	same answer	6 rows
+paths	len.mixed	same answer	14 rows
+paths	len.types	same answer	14 rows
+paths	len.undirected	same answer	35 rows
+paths	len.backward	same answer	8 rows
+paths	len.where	same answer	6 rows
+paths	len.order_by	same answer	5 rows
+paths	len.with	same answer	3 rows
+paths	len.sum_max	same answer	1 rows
+paths	len.expr	same answer	4 rows
+paths	len.start_is_end	same answer	3 rows
+paths	len.undirected_self	same answer	10 rows
+paths	len.optional	same answer	1 rows
+paths	len.no_rows	same answer	0 rows
+paths	len.bound_start	same answer	9 rows
+paths	len.two_paths	same answer	3 rows
+paths	min.out.1_3	same answer	4 rows
+paths	min.out.0_3	same answer	4 rows
+paths	min.out.1_4	same answer	4 rows
+paths	min.any.1_3	same answer	4 rows
+paths	min.in.1_3	same answer	4 rows
+paths	min.size	same answer	4 rows
+paths	min.types	same answer	7 rows
+paths	min.where_end	same answer	1 rows
+paths	min.where_start	same answer	2 rows
+paths	min.all_pairs	same answer	17 rows
+paths	min.scalar	same answer	1 rows
+paths	min.scalar_none	same answer	1 rows
+paths	min.with_count	same answer	4 rows
+paths	min.max	same answer	4 rows
+paths	min.distinct	same answer	4 rows
+paths	min.then_where	same answer	2 rows
+paths	min.limit	same answer	2 rows
+paths	min.second_match	same answer	2 rows
+paths	min.start_is_end	same answer	1 rows
+paths	sp.basic	same answer	1 rows
+paths	sp.ring	same answer	1 rows
+paths	sp.size	same answer	1 rows
+paths	sp.back_edge	same answer	1 rows
+paths	sp.no_path	same answer	0 rows
+paths	sp.no_path_other_type	same answer	0 rows
+paths	sp.two_types	same answer	1 rows
+paths	sp.any_type	same answer	1 rows
+paths	sp.too_short	same answer	0 rows
+paths	sp.exact_bound	same answer	1 rows
+paths	sp.one_short	same answer	1 rows
+paths	sp.undirected	same answer	1 rows
+paths	sp.undirected_long	same answer	1 rows
+paths	sp.undirected_none	same answer	0 rows
+paths	sp.backward	same answer	1 rows
+paths	sp.two_cycle	same answer	1 rows
+paths	sp.fixed_one	same answer	1 rows
+paths	sp.lo0_same	same answer	1 rows
+paths	sp.lo0_other	same answer	1 rows
+paths	sp.lo1_explicit	same answer	1 rows
+paths	sp.same_error	same error	ExecutionFailed
+paths	sp.same_error_undirected	same error	ExecutionFailed
+paths	sp.same_selfloop	same error	ExecutionFailed
+paths	sp.many_ends	same answer	4 rows
+paths	sp.many_ends_where	same answer	3 rows
+paths	sp.many_starts	same answer	2 rows
+paths	sp.all_pairs_error	same error	ExecutionFailed
+paths	sp.all_pairs_lo0	same answer	22 rows
+paths	sp.aggregate	same answer	1 rows
+paths	sp.optional_none	same answer	1 rows
+paths	sp.optional_found	same answer	1 rows
+paths	sp.no_such_node	same answer	0 rows
+paths	sp.with_next	same answer	1 rows
+paths	sp.param	same answer	1 rows
+paths	sp.bound_param	refused with a named fix	read.shortest_path: write both nodes inside shortestPath(), each with its label and its whole key in a map, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})); nodes matched in an earlier clause are not s
+paths	sp.too_long_bound	refused with a named fix	read.shortest_path: give an upper bound of 64 or less, as in shortestPath((a)-[*..8]->(b))
+paths	sp.high_bound	same answer	1 rows
+paths	sp.lo2	refused with a named fix	read.shortest_path: start the bound at 0 or 1, as in *..8: the search finds the shortest path, and a lower bound above 1 asks for the shortest of the paths that are long enough
+paths	sp.unbounded	refused with a named fix	read.var_length.unbounded: give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
+paths	sp.returns_path	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+paths	sp.all_shortest	refused with a named fix	read.all_shortest: match a bounded pattern, as in *1..5, and keep the shortest in the host
+paths	sp.unnamed	same answer	1 rows
+paths	len.returns_path	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+paths	len.nodes	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+paths	len.rels	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+paths	len.carried	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+paths	len.unbounded	refused with a named fix	read.var_length.unbounded: give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
+paths	multi.len	same answer	5 rows
+paths	multi.min	same answer	6 rows
+paths	multi.min_both_labels	same answer	6 rows
+paths	multi.min_all	same answer	20 rows
+paths	multi.sp_person_bot	same answer	1 rows
+paths	multi.sp_bot_person	same answer	0 rows
+paths	multi.sp_same_id	same answer	1 rows
+paths	multi.sp_actor	same answer	1 rows
+paths	multi.sp_actor_all	same answer	5 rows
+paths	multi.sp_same	same error	ExecutionFailed
+paths	multi.sp_same_lo0	same answer	1 rows
+paths	multi.sp_same_id_other_table	same answer	1 rows
+paths	multi.sp_undirected	same answer	1 rows
+paths	comp.len	same answer	6 rows
+paths	comp.min	same answer	4 rows
+paths	comp.min_all	same answer	12 rows
+paths	comp.sp	same answer	1 rows
+paths	comp.sp_one_half_key	same answer	1 rows
+paths	comp.sp_none	same answer	0 rows
+paths	comp.sp_same	same error	ExecutionFailed
+paths	comp.sp_all	same answer	4 rows
+paths	comp.sp_undirected	same answer	1 rows

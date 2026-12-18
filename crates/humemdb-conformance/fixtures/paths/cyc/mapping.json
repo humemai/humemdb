@@ -1,0 +1,82 @@
+{
+ "nodes": [
+  {
+   "table": "person",
+   "labels": [
+    "Person"
+   ],
+   "key": [
+    "id"
+   ],
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    },
+    {
+     "name": "name",
+     "column": "name",
+     "type": "string"
+    }
+   ]
+  }
+ ],
+ "relationships": [
+  {
+   "type": "KNOWS",
+   "kind": "junction",
+   "table": "knows",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  },
+  {
+   "type": "LIKES",
+   "kind": "junction",
+   "table": "likes",
+   "key": [
+    "id"
+   ],
+   "from": {
+    "table": "person",
+    "columns": [
+     "a"
+    ]
+   },
+   "to": {
+    "table": "person",
+    "columns": [
+     "b"
+    ]
+   },
+   "properties": [
+    {
+     "name": "id",
+     "column": "id",
+     "type": "integer"
+    }
+   ]
+  }
+ ],
+ "needs": []
+}

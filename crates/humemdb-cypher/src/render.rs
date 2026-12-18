@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::functions;
 use crate::mapping::{Collation, Similarity};
 use crate::plan::{
-    KeyTable, Plan, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
+    KeyTable, Plan, REACH, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
 };
 
 /// The SQL dialect to render.
@@ -425,7 +425,104 @@ impl Renderer {
             Plan::Search { search, alias } => {
                 format!("({}) AS {}", self.search(search), quote(alias))
             }
+            Plan::Reach { reach, alias } => {
+                format!("({}) AS {}", self.reach(reach), quote(alias))
+            }
             other => format!("({}) AS {}", self.select(other), quote("s")),
+        }
+    }
+
+    /// A breadth-first search as one recursive statement (see [`crate::plan::ReachPlan`]). The
+    /// order in which SQLite takes rows from the queue is not defined without an `ORDER BY`, so
+    /// a search that stops at the first state that passes the test orders the recursive select
+    /// by the depth: the rows leave the queue level by level, and a `LIMIT 1` over them stops
+    /// the search on the shortest way.
+    fn reach(&self, r: &crate::plan::ReachPlan) -> String {
+        let m = r.width;
+        let list = |prefix: &str, n: usize| -> Vec<String> {
+            (1..=n).map(|j| format!("{prefix}{j}")).collect()
+        };
+        let state: Vec<String> = list("s", m)
+            .into_iter()
+            .chain(["t".to_string()])
+            .chain(list("k", m))
+            .chain(["d".to_string()])
+            .collect();
+        let q = |c: &str| quote(c);
+        let cte = quote(REACH);
+        let mut text = format!(
+            "WITH RECURSIVE {cte}({}) AS ({}",
+            state.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
+            self.select(&r.seed)
+        );
+        for e in &r.edges {
+            let carried: Vec<String> = list("s", m)
+                .iter()
+                .map(|c| format!("{cte}.{}", q(c)))
+                .collect();
+            let mut on = vec![format!("{cte}.{} = {}", q("t"), e.from_label)];
+            for (j, c) in e.from.iter().enumerate() {
+                on.push(format!(
+                    "{cte}.{} = {}.{}",
+                    q(&format!("k{}", j + 1)),
+                    q("e"),
+                    q(c)
+                ));
+            }
+            let to: Vec<String> = (0..m)
+                .map(|j| {
+                    e.to.get(j)
+                        .map_or("NULL".to_string(), |c| format!("{}.{}", q("e"), q(c)))
+                })
+                .collect();
+            let present: Vec<String> =
+                e.to.iter()
+                    .map(|c| format!("{}.{} IS NOT NULL", q("e"), q(c)))
+                    .collect();
+            text.push_str(&format!(
+                " UNION SELECT {}, {}, {}, {cte}.{} + 1 FROM {cte} JOIN {} AS {} ON {} WHERE {cte}.{} < {} AND {}",
+                carried.join(", "),
+                e.to_label,
+                to.join(", "),
+                q("d"),
+                quote(&e.table),
+                q("e"),
+                on.join(" AND "),
+                q("d"),
+                r.hi,
+                present.join(" AND "),
+            ));
+        }
+        if r.stop.is_some() {
+            text.push_str(&format!(" ORDER BY {}", 2 * m + 2));
+        }
+        text.push(')');
+        let ends = format!(
+            "{cte}.{} = {} AND {cte}.{} >= {}",
+            q("t"),
+            r.end,
+            q("d"),
+            r.lo
+        );
+        let keys: Vec<String> = list("s", m)
+            .into_iter()
+            .chain(list("k", m))
+            .map(|c| format!("{cte}.{}", q(&c)))
+            .collect();
+        match &r.stop {
+            Some(stop) => format!(
+                "{text} SELECT {}, {cte}.{} FROM {cte} WHERE {ends} AND {} LIMIT 1",
+                keys.join(", "),
+                q("d"),
+                self.expr(stop)
+            ),
+            None => format!(
+                "{text} SELECT {}, MIN({cte}.{}) AS {} FROM {cte} WHERE {ends} GROUP BY {}",
+                keys.join(", "),
+                q("d"),
+                q("d"),
+                keys.join(", ")
+            ),
         }
     }
 
@@ -956,6 +1053,7 @@ impl Renderer {
             SqlFn::SumNan => named(functions::SUM_NAN),
             SqlFn::CheckedAvg => named(functions::AVG),
             SqlFn::CheckedNeg => named(functions::NEG),
+            SqlFn::SameEnds => named(functions::SAME_ENDS),
             SqlFn::TypeOf => named("typeof"),
             SqlFn::Keys => format!(
                 "CASE WHEN {0} IS NULL THEN NULL ELSE (SELECT json_group_array(key) FROM (SELECT key FROM json_each({0}) ORDER BY key)) END",

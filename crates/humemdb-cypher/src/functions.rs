@@ -59,6 +59,9 @@ pub const ARGUMENT_ERROR: &str = "Neo.ClientError.Statement.ArgumentError";
 /// Neo4j's code for an operand of the wrong type.
 pub const TYPE_ERROR: &str = "Neo.ClientError.Statement.TypeError";
 
+/// Neo4j's code for a `shortestPath()` whose start and end are the same node.
+pub const EXECUTION_FAILED: &str = "Neo.DatabaseError.Statement.ExecutionFailed";
+
 /// The code of a refusal that a function raises: [`crate::REFUSAL_PREFIX`] and the support matrix
 /// id.
 pub const SCALAR_REFUSED: &str = "HumemDB.Unsupported.read.functions.scalar";
@@ -79,8 +82,10 @@ pub fn raised(message: &str) -> Option<(&str, &str)> {
         return Some((ARITHMETIC_ERROR, "long overflow"));
     }
     let (code, message) = message.split_once(": ")?;
-    (code.starts_with("Neo.ClientError.") || code.starts_with(crate::REFUSAL_PREFIX))
-        .then_some((code, message))
+    (code.starts_with("Neo.ClientError.")
+        || code == EXECUTION_FAILED
+        || code.starts_with(crate::REFUSAL_PREFIX))
+    .then_some((code, message))
 }
 
 /// The error a function raises where Neo4j raises one: Neo4j's code, and a message. SQLite
@@ -131,6 +136,9 @@ pub const SUM_NAN: &str = "humemdb_sum_nan";
 pub const AVG: &str = "humemdb_avg";
 /// Unary minus of a value that is not known to be a float.
 pub const NEG: &str = "humemdb_neg";
+/// Over the test "the start of this `shortestPath()` is also an end": raises as Neo4j does when
+/// the test holds, and passes on 1 otherwise.
+pub const SAME_ENDS: &str = "humemdb_same_ends";
 
 /// `vector.similarity.cosine()`.
 pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
@@ -289,6 +297,19 @@ pub const FUNCTIONS: &[Function] = &[
             }
             (Arg::Integer(_) | Arg::Real(_), _) => Err(refused(POW_FIX)),
             _ => Err(type_error("^ takes numbers")),
+        },
+    },
+    Function {
+        name: SAME_ENDS,
+        arity: 1,
+        call: |a| {
+            match a[0] {
+            Arg::Integer(0) | Arg::Null => Ok(Out::Integer(1)),
+            _ => Err(Raised {
+                code: EXECUTION_FAILED,
+                message: "The shortest path algorithm does not work when the start and end nodes are the same: start the lower bound at 0, as in shortestPath((a)-[*0..8]->(b)), to get a path of length 0 for them".into(),
+            }),
+        }
         },
     },
     Function {

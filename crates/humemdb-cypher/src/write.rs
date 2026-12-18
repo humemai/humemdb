@@ -3581,6 +3581,8 @@ fn split_after_create(bound: &Bound, mapping: &Mapping) -> Option<(Bound, Bound)
         found.push(crate::resolve::Path {
             start: *v,
             steps: Vec::new(),
+            var: None,
+            shortest: false,
         });
         finds.extend(keys);
     }

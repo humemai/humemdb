@@ -1,9 +1,11 @@
 # Changes in 0.4.0
 
-The 57 pull requests merged from 2026-12-15T06:02:56+09:00 to `2a176cf`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).
+The 59 pull requests merged from 2026-12-15T06:02:56+09:00 to `b5d78627da740e55c433104422a5414a6b0be945`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).
 
 ## Language (Cypher and SQL)
 
+- Cypher: refuse a property map on a variable-length relationship with a fix (#671) ([#676](https://github.com/humemai/humemdb/pull/676)), 2026-12-18
+- Cypher: read the node's own key when a reference column has another type than its key (#670) ([#675](https://github.com/humemai/humemdb/pull/675)), 2026-12-18
 - Cypher: length(path) and shortestPath with an upper bound ([#669](https://github.com/humemai/humemdb/pull/669)), 2026-12-18
 - pgvector casts: charge every scan of cast peeling to one work budget (#638) ([#644](https://github.com/humemai/humemdb/pull/644)), 2026-12-16
 - EXPLAIN of a full-text search names the index and its tokenizer (#624) ([#639](https://github.com/humemai/humemdb/pull/639)), 2026-12-16

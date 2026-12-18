@@ -2553,3 +2553,118 @@ fn the_edge_values_of_627_answer_as_sqlite_does() {
         want_routed(&db, sql, &[], routed);
     }
 }
+
+/// `x IN (SELECT y ...)` compares as `=` does: an INTEGER beside a REAL is compared exactly in
+/// SQLite and as DOUBLE in DuckDB (9007199254740993 is not 9007199254740992.0), and text beside a number by
+/// affinity. Such a statement stays on SQLite; one type on both sides still reaches the copy.
+#[test]
+fn a_subquery_after_in_answers_as_sqlite_does() {
+    let dir = scratch("in_subquery");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, x INTEGER, y INTEGER, s TEXT);
+         INSERT INTO e (i, x, y, s) VALUES (9007199254740993, 9007199254740993, 1, '1'), (9007199254740992, 9007199254740992, 2, '1.0'),
+           (5, 5, 5, '5'), (NULL, NULL, NULL, NULL), (-9007199254740993, -9007199254740993, 3, 'a');
+         CREATE TABLE u (id INTEGER PRIMARY KEY, r REAL, x REAL, y INTEGER, n INTEGER, w TEXT);
+         INSERT INTO u (r, x, y, n, w) VALUES (9007199254740992.0, 9007199254740992.0, 1, 9007199254740993, '1'), (5.0, 5.0, 5, 5, '5.0'),
+           (-9007199254740992.0, -9007199254740992.0, 9, 1, '1.0'), (NULL, NULL, NULL, NULL, NULL);",
+    )
+    .unwrap();
+    for (sql, routed) in [
+        (
+            "SELECT id FROM e WHERE i IN (SELECT r FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i NOT IN (SELECT r FROM u WHERE r IS NOT NULL) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT DISTINCT r FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT r AS z FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT q.r FROM (SELECT r FROM u) q) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT a FROM (SELECT r AS a FROM u) q) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT max(r) FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i + 0 IN (SELECT r FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id, i IN (SELECT r FROM u) FROM e ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM u WHERE r IN (SELECT i FROM e) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM u WHERE r IN (SELECT i / 1 FROM e) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE s IN (SELECT n FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE s IN (SELECT r FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT w FROM u) ORDER BY id",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE (i, 1) IN (SELECT r, 1 FROM u) ORDER BY id",
+            false,
+        ),
+        // (`USING` is on no list, so it stays on SQLite whatever the types are)
+        ("SELECT e.id FROM e JOIN u USING (x) ORDER BY 1", false),
+        (
+            "SELECT e.id FROM e LEFT JOIN u USING (y, x) ORDER BY 1",
+            false,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT n FROM u) ORDER BY id",
+            true,
+        ),
+        (
+            "SELECT id FROM e WHERE i IN (SELECT DISTINCT n AS z FROM u WHERE n > 1) ORDER BY id",
+            true,
+        ),
+        (
+            "SELECT id FROM e WHERE s IN (SELECT w FROM u) ORDER BY id",
+            true,
+        ),
+        (
+            "SELECT id FROM u WHERE r IN (SELECT r FROM u WHERE r > 1) ORDER BY id",
+            true,
+        ),
+        ("SELECT e.id FROM e JOIN u USING (y) ORDER BY 1", false),
+    ] {
+        match check(&db, sql, &[]) {
+            Outcome::Routed => assert!(routed, "reached the copy, which was not expected: {sql}"),
+            Outcome::Kept => assert!(
+                !routed,
+                "stayed on SQLite, which was not expected: {sql}: {}",
+                db.query_on(sql, &[], Engine::DuckDb).unwrap().reason
+            ),
+            Outcome::Refused => panic!("both engines refuse it: {sql}"),
+            Outcome::Mismatch(m) => panic!("{m}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

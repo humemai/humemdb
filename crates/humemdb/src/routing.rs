@@ -1549,6 +1549,47 @@ fn compare_ok(
                     );
                 }
             }
+            // `x IN (SELECT y ...)` compares `x` with `y` as `=` does: the select list is one operand, read as a side
+            // of a comparison is
+            Tok::Word(w)
+                if w == "in"
+                    && toks.get(i + 1) == Some(&Tok::Punct("("))
+                    && matches!(toks.get(i + 2), Some(Tok::Word(s)) if s == "select") =>
+            {
+                let close = close_of(toks, i + 1).unwrap_or(toks.len());
+                let start = match toks.get(i + 3) {
+                    Some(Tok::Word(d)) if d == "distinct" || d == "all" => i + 4,
+                    _ => i + 3,
+                };
+                let mut depth = 0i32;
+                let end = (start..close)
+                    .find(|&j| {
+                        match &toks[j] {
+                            Tok::Punct("(") => depth += 1,
+                            Tok::Punct(")") => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                            && matches!(&toks[j], Tok::Word(k) if matches!(k.as_str(), "from" | "as" | "where" | "group" | "having" | "order" | "limit"))
+                    })
+                    .unwrap_or(close);
+                // (two columns, `*` and whatever else is no one operand have no kind)
+                let (left, item) = (side_extent(toks, i, true), start..end);
+                let k = kind(left.clone());
+                if k == Kind::Unsure || kind(item.clone()) != k {
+                    return fail("IN of a subquery");
+                }
+                let real_of =
+                    |r: &std::ops::Range<usize>| may_be_real(toks, r.clone(), maybe_real, aliases);
+                let int_of = |r: &std::ops::Range<usize>| {
+                    may_be_int(toks, r.clone(), numeric, real, maybe_real, aliases)
+                };
+                if (real_of(&left) && int_of(&item)) || (int_of(&left) && real_of(&item)) {
+                    return Err(
+                        "a REAL against an INTEGER in `IN (SELECT ...)` is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
+                    );
+                }
+            }
             Tok::Word(w) if w == "between" => {
                 // the value, the lower and the upper bound, each a whole operand
                 let mut depth = 0;

@@ -588,3 +588,17 @@ paths	comp.sp_none	same answer	0 rows
 paths	comp.sp_same	same error	ExecutionFailed
 paths	comp.sp_all	same answer	4 rows
 paths	comp.sp_undirected	same answer	1 rows
+paths	arrow.gt	same error	SyntaxError
+paths	arrow.lt	same error	SyntaxError
+paths	arrow.lt_gt	same error	SyntaxError
+paths	arrow.one_dash	same error	SyntaxError
+paths	arrow.dash_gt	same error	SyntaxError
+paths	arrow.lt_dash	same error	SyntaxError
+paths	arrow.detail_gt	same error	SyntaxError
+paths	arrow.lt_detail	same error	SyntaxError
+paths	arrow.detail_only	same error	SyntaxError
+paths	arrow.lt_dash_detail	same error	SyntaxError
+paths	arrow.star_gt	same error	SyntaxError
+paths	arrow.dash_star	same error	SyntaxError
+paths	arrow.after_hop	same error	SyntaxError
+paths	arrow.valid_control	same answer	6 rows

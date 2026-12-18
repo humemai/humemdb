@@ -801,6 +801,41 @@ def load(session, neo):
         session.run(f"MATCH (a:{fl}), (b:{tl}) WHERE {fw} AND {tw} CREATE (a)-[:{t}]->(b)", params).consume()
 
 
+# a relationship without a dash on one or both sides is not Cypher: a syntax error (#679)
+for name, arrow in (
+    ("gt", ">"),
+    ("lt", "<"),
+    ("lt_gt", "<>"),
+    ("one_dash", "-"),
+    ("dash_gt", "->"),
+    ("lt_dash", "<-"),
+    ("detail_gt", "-[:KNOWS]>"),
+    ("lt_detail", "<[:KNOWS]-"),
+    ("detail_only", "-[:KNOWS]"),
+    ("lt_dash_detail", "<-[:KNOWS]"),
+    ("star_gt", ">*"),
+    ("dash_star", "-*"),
+):
+    case(
+        f"arrow.{name}",
+        "malformed",
+        "cyc",
+        f"MATCH (a:Person {{id: 1}}){arrow}(b:Person) RETURN b.id AS b",
+    )
+case(
+    "arrow.after_hop",
+    "malformed",
+    "cyc",
+    "MATCH (a:Person {id: 1})-[:KNOWS]->(b:Person)>(c:Person) RETURN b.id AS b, c.id AS c",
+)
+case(
+    "arrow.valid_control",
+    "malformed",
+    "cyc",
+    "MATCH (a:Person {id: 1})-[:KNOWS]->(b:Person)-->(c:Person) RETURN b.id AS b, c.id AS c",
+)
+
+
 def main():
     url, password = sys.argv[1], sys.argv[2]
     OUT.mkdir(parents=True, exist_ok=True)

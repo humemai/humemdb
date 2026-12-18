@@ -935,6 +935,17 @@ impl Compiler {
     }
 }
 
+/// Tell the mapping the type that the database declares each compared column with, as HumemDB
+/// does: a search of a path needs to know that a reference column has its key's affinity.
+pub fn declare_types(ad: &mut Adapted, db: &Connection) {
+    for (table, column) in ad.mapping.compared_columns() {
+        if let Ok((Some(d), ..)) = db.column_metadata(None, table.as_str(), column.as_str()) {
+            ad.mapping
+                .declare(&table, &column, Some(&d.to_string_lossy()));
+        }
+    }
+}
+
 /// Make a mapping ready for the database it is used on, as HumemDB does: the record of the
 /// schema commands, the collation of each compared column, and the facts of each table of nodes
 /// and of relationships.
@@ -953,6 +964,7 @@ pub fn prepare(ad: &mut Adapted, db: &Connection) -> Result<(), Response> {
             .map(|c| c.to_string_lossy().into_owned());
         ad.mapping.collate(&table, &column, name.as_deref());
     }
+    declare_types(ad, db);
     let tables: BTreeSet<String> =
         ad.mapping
             .nodes

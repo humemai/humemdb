@@ -806,6 +806,10 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     driver = GraphDatabase.driver(url, auth=("neo4j", password))
     driver.verify_connectivity()
+    # load() deletes every node: run only on a database that holds nothing yet
+    with driver.session(default_access_mode="READ") as s:
+        if s.run("MATCH (n) RETURN count(n) AS n").single()["n"]:
+            sys.exit("the target database is not empty: record_paths.sh starts a fresh one")
     neos = {}
     for name, build in FIXTURES.items():
         schema, data, mapping, neo = build()
@@ -818,8 +822,6 @@ def main():
     lines = []
     loaded = None
     for id, group, fixture, statement, params, ordered in CASES:
-        with driver.session(default_access_mode="READ") as s:
-            pass
         if loaded != fixture:
             with driver.session() as s:
                 load(s, neos[fixture])
@@ -832,6 +834,9 @@ def main():
             expected = {"ok": True, "columns": columns, "rows": rows}
         except Neo4jError as e:
             code = e.code or ""
+            if "TransientError" in code:
+                # not an answer to the query: do not publish it as one
+                sys.exit(f"{id}: transient error from Neo4j, record again: {code}")
             expected = {"ok": False, "class": code.rsplit(".", 1)[-1], "code": code, "message": (e.message or "")[:300]}
         lines.append(
             json.dumps(

@@ -161,3 +161,33 @@ fn a_count_beside_the_length_keeps_every_trail() {
     let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) WHERE b.id <> 3 RETURN b.id AS id, min(length(path)) AS n ORDER BY count(*) DESC, id LIMIT 1";
     assert_eq!(ints(&db, q), vec![vec![4, 2]]);
 }
+
+#[test]
+fn a_test_the_search_cannot_apply_is_refused_or_listed() {
+    let db = graph();
+    // shortestPath() does not apply a property of the relationship, a variable of an earlier
+    // clause, or a pattern before it chooses: each is refused with the fix
+    for q in [
+        "MATCH path = shortestPath((a:Person {id: 4})-[:KNOWS {w: 1}]->(b:Person)) RETURN length(path)",
+        "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8 {w: 1}]->(b:Person {id: 4})) RETURN length(path)",
+        "UNWIND [2] AS target MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id = target RETURN length(path)",
+        "UNWIND [1] AS s MATCH path = shortestPath((a:Person)-[:KNOWS*..8]->(b:Person {id: 4})) WHERE a.id = s RETURN length(path)",
+        "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE (b)-[:KNOWS]->(:Person {id: 4}) RETURN length(path)",
+    ] {
+        let e = refusal(&db, q);
+        assert!(e.contains("read.shortest_path"), "{q}: {e}");
+    }
+    // a filter on one end with a value is pushed into the search, so the end that is the start
+    // does not raise
+    let q = "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id = 2 RETURN length(path)";
+    assert_eq!(ints(&db, q), vec![vec![1]]);
+}
+
+#[test]
+fn a_table_with_the_name_of_the_search_is_not_mapped() {
+    let db = graph();
+    db.execute_batch("CREATE TABLE humemdb_reach(id INTEGER PRIMARY KEY, x INTEGER)")
+        .unwrap();
+    let q = "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person {id: 4})) RETURN length(path)";
+    assert_eq!(ints(&db, q), vec![vec![2]]);
+}

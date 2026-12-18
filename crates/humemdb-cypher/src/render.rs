@@ -433,8 +433,10 @@ impl Renderer {
     }
 
     /// A breadth-first search as one recursive statement (see [`crate::plan::ReachPlan`]). The
-    /// queue is first in, first out, so the rows come level by level, and a `LIMIT 1` over them
-    /// stops the search at the first state that passes the test.
+    /// order in which SQLite takes rows from the queue is not defined without an `ORDER BY`, so
+    /// a search that stops at the first state that passes the test orders the recursive select
+    /// by the depth: the rows leave the queue level by level, and a `LIMIT 1` over them stops
+    /// the search on the shortest way.
     fn reach(&self, r: &crate::plan::ReachPlan) -> String {
         let m = r.width;
         let list = |prefix: &str, n: usize| -> Vec<String> {
@@ -490,6 +492,9 @@ impl Renderer {
                 r.hi,
                 present.join(" AND "),
             ));
+        }
+        if r.stop.is_some() {
+            text.push_str(&format!(" ORDER BY {}", 2 * m + 2));
         }
         text.push(')');
         let ends = format!(

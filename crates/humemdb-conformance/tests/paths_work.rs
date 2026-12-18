@@ -5,7 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use humemdb_conformance::{Fixture, cypher::adapt, register_functions};
+use humemdb_conformance::{
+    Fixture,
+    cypher::{adapt, prepare},
+    register_functions,
+};
 use humemdb_cypher::{Dialect, Options, Step, compile_with_types};
 use rusqlite::{Connection, StatementStatus};
 use serde_json::json;
@@ -54,8 +58,10 @@ fn hub(leaves: i64) -> (Connection, Fixture) {
     (db, fixture)
 }
 
-fn sql_of(fixture: &Fixture, statement: &str) -> String {
-    let m = adapt(&fixture.mapping).mapping;
+fn sql_of(db: &Connection, fixture: &Fixture, statement: &str) -> String {
+    let mut ad = adapt(&fixture.mapping);
+    prepare(&mut ad, db).unwrap_or_else(|_| panic!("the mapping does not prepare"));
+    let m = ad.mapping;
     let p = compile_with_types(
         statement,
         &m,
@@ -105,8 +111,10 @@ fn a_hub_costs_the_search_its_nodes_not_its_paths() {
     for (from, hi) in [(1, 3), (1, 4), (0, 2), (0, 3)] {
         let q =
             format!("MATCH (a:Person {{id: {from}}})-[:KNOWS*1..{hi}]->(b:Person) RETURN count(*)");
-        let (_, steps) = run(&db, &sql_of(&fx, &q));
-        let trails: i64 = db.query_row(&sql_of(&fx, &q), [], |r| r.get(0)).unwrap();
+        let (_, steps) = run(&db, &sql_of(&db, &fx, &q));
+        let trails: i64 = db
+            .query_row(&sql_of(&db, &fx, &q), [], |r| r.get(0))
+            .unwrap();
         table.push(format!(
             "trails from {from} up to {hi}: {trails} paths, {steps} steps"
         ));
@@ -116,7 +124,7 @@ fn a_hub_costs_the_search_its_nodes_not_its_paths() {
         let q = format!(
             "MATCH path = (a:Person {{id: {from}}})-[:KNOWS*1..{hi}]->(b:Person) RETURN b.id, min(length(path))"
         );
-        let sql = sql_of(&fx, &q);
+        let sql = sql_of(&db, &fx, &q);
         assert!(sql.contains("WITH RECURSIVE"), "{sql}");
         let rows = recursion_rows(&db, &sql);
         let (n, steps) = run(&db, &sql);
@@ -129,7 +137,7 @@ fn a_hub_costs_the_search_its_nodes_not_its_paths() {
     // shortestPath: found early, and not found
     let found = "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person {id: 500})) RETURN length(path)";
     let none = "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person {id: 2001})) RETURN length(path)";
-    let (sql_found, sql_none) = (sql_of(&fx, found), sql_of(&fx, none));
+    let (sql_found, sql_none) = (sql_of(&db, &fx, found), sql_of(&db, &fx, none));
     let (n, found_steps) = run(&db, &sql_found);
     assert_eq!(n, 1);
     let full_steps = run(&db, &sql_found.replace(" LIMIT 1", "")).1;
@@ -139,7 +147,10 @@ fn a_hub_costs_the_search_its_nodes_not_its_paths() {
     table.push(format!(
         "shortestPath leaf to leaf: {found_steps} steps, the search without its stop: {full_steps} steps; no path: {rows} rows of the search, {none_steps} steps"
     ));
-    assert!(found_steps < full_steps);
+    assert!(
+        found_steps * 3 < full_steps,
+        "the early stop saves most of the search"
+    );
     for line in table {
         eprintln!("{line}");
     }

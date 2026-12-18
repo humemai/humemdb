@@ -121,7 +121,7 @@ pub struct ReachPlan {
     pub end: usize,
     /// When the one start and the one end are known (both are named by their whole key), the
     /// test of the end over the state, `r` being the state: the search stops at the first state
-    /// that passes, which is on the shortest way, since the queue is first in, first out.
+    /// that passes, which is on the shortest way, since the recursive select is ordered by the depth.
     pub stop: Option<SExpr>,
 }
 
@@ -3507,13 +3507,14 @@ impl Planner<'_> {
 pub const MAX_REACH_BOUND: u32 = 64;
 
 const SHORTEST_ENDS_FIX: &str = "write both nodes inside shortestPath(), each with its label and its whole key in a map, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})); nodes matched in an earlier clause are not searched from";
-const SHORTEST_MAPPING_FIX: &str = "shortestPath() follows relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key";
+const SHORTEST_MAPPING_FIX: &str = "shortestPath() follows relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key, and declare each reference column with the type of the key that it references";
 const SHORTEST_BOUND_FIX: &str =
     "give an upper bound of 64 or less, as in shortestPath((a)-[*..8]->(b))";
 const SHORTEST_ONE_FIX: &str = "put shortestPath() in a MATCH of its own, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})), and join its rows to other patterns with WITH";
 
 /// What a path answered by the search needs to know.
 struct ReachSpec {
+    rel: VarId,
     start: VarId,
     end: VarId,
     var: VarId,
@@ -3557,8 +3558,8 @@ fn only_in_min(e: &Expr, v: VarId) -> bool {
     }
 }
 
-const SHORTEST_REL_FIX: &str = "leave the relationship in shortestPath() without a variable, as in shortestPath((a)-[:KNOWS*..8]->(b)): the search returns the length, and not the relationships";
-const SHORTEST_WHERE_FIX: &str = "filter each end on its own, in its map or in a WHERE that reads one end, as in shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id > 5; to filter on the length, read it after the search, as in MATCH path = shortestPath(...) WITH length(path) AS n WHERE n > 1, which filters the shortest path";
+const SHORTEST_REL_FIX: &str = "leave the relationship in shortestPath() without a variable and a property map, as in shortestPath((a)-[:KNOWS*..8]->(b)): the search returns the length, and not the relationships";
+const SHORTEST_WHERE_FIX: &str = "filter each end on its own, with values and parameters (a variable of an earlier clause, a pattern, or a test on the relationship is not applied before the shortest is chosen), in its map or in a WHERE that reads one end, as in shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id > 5; to filter on the length, read it after the search, as in MATCH path = shortestPath(...) WITH length(path) AS n WHERE n > 1, which filters the shortest path";
 /// The name of the recursive table of a search: no mapped table is called this.
 pub const REACH: &str = "humemdb_reach";
 
@@ -3675,22 +3676,22 @@ impl Planner<'_> {
             return no(SHORTEST_BOUND_FIX);
         }
         let end = step.node;
-        if shortest {
-            if !self.b.vars[step.rel].hidden {
-                return no(SHORTEST_REL_FIX);
-            }
-            let mut all = Vec::new();
-            if let Some(f) = &self.pushdown {
-                conjuncts(f, &mut all);
-            }
-            // a filter on the path, or on both ends, would run after the shortest is chosen,
-            // where Neo4j filters before it
-            if all.iter().any(|e| {
-                crate::resolve::mentions(e, var)
-                    || (crate::resolve::mentions(e, p.start) && crate::resolve::mentions(e, end))
-            }) {
-                return no(SHORTEST_WHERE_FIX);
-            }
+        // the search returns the length: a relationship variable, a test on the relationship, a
+        // test on the path, on both ends, or on anything but one end (a variable of an earlier
+        // clause, a pattern) is not applied to the paths it chooses among, where Neo4j filters
+        // before the shortest is chosen
+        if !self.b.vars[step.rel].hidden {
+            return no(SHORTEST_REL_FIX);
+        }
+        let mut all = Vec::new();
+        if let Some(f) = &self.pushdown {
+            conjuncts(f, &mut all);
+        }
+        if all
+            .iter()
+            .any(|e| !(reads_only(e, p.start) || reads_only(e, end)))
+        {
+            return no(SHORTEST_WHERE_FIX);
         }
         if p.start == end || self.cols.contains_key(&p.start) || self.cols.contains_key(&end) {
             return no(SHORTEST_ENDS_FIX);
@@ -3702,6 +3703,7 @@ impl Planner<'_> {
             start: p.start,
             end,
             var,
+            rel: step.rel,
             lo: len.min,
             hi: len.max,
             shortest,
@@ -3722,7 +3724,13 @@ impl Planner<'_> {
             .map(|k| {
                 let i = end.referenced.iter().position(|r| r == k)?;
                 let c = &end.columns[i];
-                (self.m.collation(holder, c) == Collation::Binary
+                // a column and the key it references must have the same, known affinity, or
+                // SQLite compares a state with an edge by another rule than a join does
+                let affinity =
+                    |t: &str, c: &str| self.m.affinities.get(&(t.to_owned(), c.to_owned()));
+                (affinity(holder, c).is_some()
+                    && affinity(holder, c) == affinity(&n.table, k)
+                    && self.m.collation(holder, c) == Collation::Binary
                     && self.m.collation(&n.table, k) == Collation::Binary)
                     .then(|| c.clone())
             })
@@ -3972,8 +3980,19 @@ impl Planner<'_> {
                 Layout::value(col(&rq, "d"))
             } else if s.var == spec.start {
                 self.node_layout(s.var, &na, ls)
-            } else {
+            } else if s.var == spec.end || s.var == spec.rel {
+                // the relationship is hidden and has no test (see `reach_spec`): nothing reads it
                 self.node_layout(s.var, &nb, le)
+            } else {
+                // the resolver gives the search no other variable: a fault of the planner
+                let (line, column) = Span::default().line_column(self.text);
+                return Err(Error::Semantic(crate::Semantic {
+                    code: "InternalError",
+                    message: format!("the search has no columns for variable {}", s.var),
+                    span: Span::default(),
+                    line,
+                    column,
+                }));
             };
             out.push((lay.id, s.id.clone()));
             out.push((lay.label, s.label.clone()));

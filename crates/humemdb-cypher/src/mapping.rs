@@ -128,6 +128,33 @@ impl ValueType {
     }
 }
 
+/// SQLite's column affinity, from the declared type (section 3.1 of its datatype page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Affinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+impl Affinity {
+    pub fn of(t: &str) -> Self {
+        let t = t.to_ascii_uppercase();
+        if t.contains("INT") {
+            Affinity::Integer
+        } else if t.contains("CHAR") || t.contains("CLOB") || t.contains("TEXT") {
+            Affinity::Text
+        } else if t.is_empty() || t.contains("BLOB") {
+            Affinity::Blob
+        } else if t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB") {
+            Affinity::Real
+        } else {
+            Affinity::Numeric
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Property {
     pub name: String,
@@ -189,6 +216,10 @@ pub struct Mapping {
     /// that leaves a column's collation out gets that collation's answers from SQL, which
     /// are not Cypher's.
     pub collations: BTreeMap<(String, String), Collation>,
+    /// The type affinity of each `(table, column)` as the database declares it, set by
+    /// [`Mapping::declare`]. A column that is not listed has an unknown affinity: the search of
+    /// a path needs both sides of a reference to be known and the same.
+    pub affinities: BTreeMap<(String, String), Affinity>,
     /// What the database says of each node table that a write needs, set by
     /// [`Mapping::describe`]. A write to a table that is not described is refused.
     pub tables: BTreeMap<String, TableFacts>,
@@ -568,6 +599,15 @@ impl Mapping {
         out
     }
 
+    /// Say what type the database declares a column with (the `declared_type` that
+    /// `sqlite3_table_column_metadata` gives), `None` when it gives none.
+    pub fn declare(&mut self, table: &str, column: &str, declared: Option<&str>) {
+        self.affinities.insert(
+            (table.to_owned(), column.to_owned()),
+            Affinity::of(declared.unwrap_or("")),
+        );
+    }
+
     /// Say what collation the database declares a column with: the name that
     /// `sqlite3_table_column_metadata` gives, or `None` when it gives none for this column, as
     /// for a column of a view.
@@ -718,6 +758,7 @@ impl Mapping {
             // the record and the search tables (with their FTS5 and vec1 shadow tables) that the
             // schema commands create are HumemDB's own, not the user's data
             if t.name == RECORD_TABLE
+                || t.name == crate::plan::REACH
                 || t.name.starts_with(ANALYTICS_PREFIX)
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
                 || t.name.starts_with(crate::schema::VEC_PREFIX)

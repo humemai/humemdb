@@ -33,6 +33,7 @@ HumemDB ships its own SQLite, with FTS5 and `vec1` built in, so search never loa
 
 - [Build from source](install.md)
 - [Quickstart in Python](quickstart-python.md) and [quickstart in Rust](quickstart-rust.md)
+- [Using each data model](data-models.md): table, document, key-value, time series, text, vector, and graph, with tested examples
 - [Tables as a graph](mapping.md)
 - [Limits](limits.md)
 

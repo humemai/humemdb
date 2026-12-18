@@ -1,0 +1,418 @@
+# Using each data model
+
+HumemDB has one file and one engine, SQLite. Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph) that you can read, change, and run in another SQLite program. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
+
+Every block on this page runs in CI against the wheel of the pull request, and each one also ran on the released `0.3.0` (`uv run --no-project --with humemdb==0.3.0 python ...`), with the output shown. Install it with `uv add humemdb`. What is only on `main` is said in the text and is not shown as code; the last section lists it.
+
+| Model | What to create | Language | The one rule |
+|---|---|---|---|
+| [Table](#table) | your own `CREATE TABLE` | SQL | give every table a primary key, so the graph mapping can see it |
+| [Document](#document) | a `TEXT` column of JSON and an index on each field you filter | SQL | never filter on a field without an index, and write the query the way the index is written |
+| [Key-value](#key-value) | `(ns, k, v)` as `WITHOUT ROWID` | SQL | scan a prefix with a range, never with `LIKE` |
+| [Time series](#time-series) | `(series, ts, value)` as `WITHOUT ROWID` | SQL | one transaction for many points; delete old rows yourself |
+| [Text search](#text-search) | an FTS5 table, or `CREATE FULLTEXT INDEX` | SQL or Cypher | the index holds a copy: write both in one transaction |
+| [Vector](#vector) | a `BLOB` of 32-bit floats | SQL or Cypher | the dimension is fixed, and a row without a vector must be left out of the distance |
+| [Graph](#graph) | tables with foreign keys, or `CREATE NODE TABLE` | Cypher | a relationship table has a key of exactly two references |
+
+The figures below come from [the storage study](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md). They ran in Python's own SQLite (3.46.1 for the storage study, 3.53.1 for the multi-model note), not the SQLite 3.54.1 inside HumemDB, so read them as the shape of the answer, not as a speed you will see.
+
+## Table
+
+The user's own tables are the base of everything else. HumemDB maps to them and does not own them: it adds no hidden columns. Open an existing SQLite file and its tables are already there.
+
+```python
+import humemdb
+
+conn = humemdb.connect("models.db")
+conn.executescript(
+    """
+    CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE knows(
+        src INTEGER REFERENCES person(id),
+        dst INTEGER REFERENCES person(id),
+        PRIMARY KEY (src, dst)
+    );
+    """
+)
+conn.executemany("INSERT INTO person(name) VALUES (?)", [("Ada",), ("Grace",), ("Linus",)])
+conn.executemany("INSERT INTO knows VALUES (?, ?)", [(1, 2), (1, 3)])
+print(conn.execute("SELECT name FROM person ORDER BY id").fetchall())
+```
+
+```text
+[('Ada',), ('Grace',), ('Linus',)]
+```
+
+Statements outside a `with conn.transaction():` block commit one by one, and each commit under `durability="strict"` costs one disk sync, so put many writes in one block ([transactions](transactions.md)).
+
+## Document
+
+Store the document as JSON text in a `TEXT` column, and put an index on each field that you filter. The index is an expression index: it stores the value of `json_extract` for every row.
+
+```python
+import json
+
+conn.executescript(
+    """
+    CREATE TABLE event(
+        id INTEGER PRIMARY KEY,
+        doc TEXT NOT NULL CHECK (json_valid(doc))
+    );
+    CREATE INDEX event_user ON event(json_extract(doc, '$.user'));
+    """
+)
+events = [
+    {"user": f"u{i % 5}", "kind": "click" if i % 3 else "view", "tags": ["web", f"t{i % 4}"]}
+    for i in range(20)
+]
+with conn.transaction():
+    conn.executemany("INSERT INTO event(doc) VALUES (?)", [(json.dumps(e),) for e in events])
+
+# read: a field, and a document by id
+print(conn.execute("SELECT count(*) FROM event WHERE json_extract(doc, '$.user') = ?", ("u3",)).fetchone())
+print(conn.execute("SELECT json_extract(doc, '$.kind') FROM event WHERE id = 4").fetchone())
+
+# update one field of one document
+conn.execute("UPDATE event SET doc = json_set(doc, '$.kind', 'purchase') WHERE id = 4")
+print(conn.execute("SELECT doc ->> '$.kind' FROM event WHERE id = 4").fetchone())
+```
+
+```text
+(4,)
+('view',)
+('purchase',)
+```
+
+`->>` is fine for reading a value out. It is the filter where the form matters. See with `EXPLAIN QUERY PLAN` whether SQLite uses the index: a line that starts `SEARCH ... USING ... INDEX` uses it, and `SCAN` reads the whole table.
+
+```python
+def plan(sql, *args):
+    return [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, args).fetchall()]
+
+print(plan("SELECT id FROM event WHERE json_extract(doc, '$.user') = ?", "u3"))
+print(plan("SELECT id FROM event WHERE doc ->> '$.user' = ?", "u3"))
+print(plan("SELECT id FROM event WHERE json_extract(doc, '$.kind') = ?", "click"))
+```
+
+```text
+['SEARCH event USING COVERING INDEX event_user (<expr>=?)']
+['SCAN event']
+['SCAN event']
+```
+
+The index serves only the expression it was made from. `doc ->> '$.user'` means the same as `json_extract(doc, '$.user')`, and SQLite still does not use the index for it (checked on `0.3.0`, SQLite 3.54.1; the [multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md#22-json-and-key-value) found the same: 0.01 ms against 134.46 ms on 500,000 documents). The third query filters a field with no index, so it scans. If you like `->>`, write the index with it and filter with it:
+
+```python
+conn.execute("CREATE INDEX event_kind ON event((doc ->> '$.kind'))")
+print(plan("SELECT id FROM event WHERE doc ->> '$.kind' = ?", "click"))
+print(plan("SELECT id FROM event WHERE json_extract(doc, '$.kind') = ?", "click"))
+```
+
+```text
+['SEARCH event USING COVERING INDEX event_kind (<expr>=?)']
+['SCAN event']
+```
+
+Pick one form for each field and use it everywhere. A reading of a field with no index is a scan, and the cost grows with the table.
+
+A member of an array has no index in SQLite. Finding the documents whose `tags` hold a value is a scan with `json_each`:
+
+```python
+sql = """
+    SELECT count(*) FROM event, json_each(event.doc, '$.tags') AS tag
+    WHERE tag.value = ?
+"""
+print(plan(sql, "t1"))
+print(conn.execute(sql, ("t1",)).fetchone())
+```
+
+```text
+['SCAN event', 'SCAN tag VIRTUAL TABLE INDEX 3:']
+(5,)
+```
+
+If you search tags often, keep them in a table of their own, `event_tag(tag, event_id)` with a primary key on both, written in the same transaction as the document, and join it. That is SQL you write; HumemDB does not do it for you.
+
+Why this layout: in the storage study an indexed filter was 13,634 times faster than an unindexed one at 100,000 rows and 121,186 times at 1,000,000. A side table that splits the document into one row per field was about 3 times the file and slower to update (3.03 and 3.04 times the size), so the study did not choose it ([storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md)). `jsonb()` instead of text makes the file about 0.76 to 0.79 of the size and a read by id 1.18 times slower; use it only when size matters.
+
+## Key-value
+
+HumemDB has no key-value API. A key-value store is a convention: one table of key and `BLOB` value, declared `WITHOUT ROWID`, with a column for the namespace and one for expiry ([#383](https://github.com/humemai/humemdb/issues/383)). A test of agent-written code found this form and a `kv(namespace)` handle equal. The storage study found `WITHOUT ROWID` smaller (0.85 of the file) and faster (`get` 0.78 and 0.88 of the time) than an ordinary table with a key index.
+
+```python
+import time
+
+conn.execute(
+    "CREATE TABLE IF NOT EXISTS kv ("
+    "ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, expires REAL, "
+    "PRIMARY KEY (ns, k)) WITHOUT ROWID"
+)
+
+# put: an upsert, so the second put replaces the first
+put = (
+    "INSERT INTO kv(ns, k, v, expires) VALUES (?, ?, ?, ?) "
+    "ON CONFLICT (ns, k) DO UPDATE SET v = excluded.v, expires = excluded.expires"
+)
+with conn.transaction():  # many writes: one transaction, one sync
+    conn.execute(put, ("app", b"user:7", b"Ada", None))
+    conn.execute(put, ("app", b"user:7", b"Ada L.", None))
+    conn.execute(put, ("app", b"user:9", b"Grace", None))
+    conn.execute(put, ("app", b"user;1", b"not a user: key", None))  # the trap
+
+# get: an expired row is invisible to the read, whether or not it was swept
+live = "(expires IS NULL OR expires > ?)"
+get = f"SELECT v FROM kv WHERE ns = ? AND k = ? AND {live}"
+print(conn.execute(get, ("app", b"user:7", time.time())).fetchone())
+
+# delete one key
+conn.execute("DELETE FROM kv WHERE ns = ? AND k = ?", ("app", b"user;1"))
+
+# range scan: every key from a to b, in key order
+rng = f"SELECT k FROM kv WHERE ns = ? AND k >= ? AND k < ? AND {live} ORDER BY k"
+print(conn.execute(rng, ("app", b"user:7", b"user:9", time.time())).fetchall())
+
+
+# prefix scan: k >= prefix AND k < the prefix with its last byte incremented
+def upper_bound(prefix: bytes) -> bytes | None:
+    p = bytearray(prefix)
+    while p and p[-1] == 0xFF:  # 0xFF cannot be incremented: drop it, carry
+        p.pop()
+    if not p:
+        return None  # every key from the prefix on matches
+    p[-1] += 1
+    return bytes(p)
+
+
+prefix = b"user:"
+hi = upper_bound(prefix)  # b"user;", since ";" follows ":" in ASCII
+print(hi)
+print(conn.execute(rng, ("app", prefix, hi, time.time())).fetchall())
+
+# counter: one upsert, so two writers never lose an update
+bump = (
+    "INSERT INTO kv(ns, k, v) VALUES (?, ?, 1) "
+    "ON CONFLICT (ns, k) DO UPDATE SET v = v + 1 RETURNING v"
+)
+for _ in range(3):
+    n = conn.execute(bump, ("app", b"hits")).fetchone()
+print(n)
+
+# expiry: a column (epoch seconds), the filter above, and a sweep that deletes
+conn.execute(put, ("app", b"session:1", b"tok", time.time() + 1))
+print(conn.execute(get, ("app", b"session:1", time.time())).fetchone())
+time.sleep(1.1)
+print(conn.execute(get, ("app", b"session:1", time.time())).fetchone())
+print(conn.execute("DELETE FROM kv WHERE expires <= ?", (time.time(),)).rowcount)
+```
+
+```text
+(b'Ada L.',)
+[(b'user:7',)]
+b'user;'
+[(b'user:7',), (b'user:9',)]
+(3,)
+(b'tok',)
+None
+1
+```
+
+- Do not scan a prefix with `LIKE`: `_` and `%` in the prefix are wildcards, and ASCII letters match in either case, so `k LIKE 'a_b%'` also returns `axb` and `A_b`. A range on the primary key returns exactly the keys that start with the prefix.
+- The upper bound is the prefix with its last byte incremented, which is `user;` for `user:`. The key `user;1` sorts just after every `user:` key and is not in the range. A bound written by hand (`user:~`, say) leaves out keys such as `user:\xff`.
+- SQLite has no time to live. Expiry is the column, the filter in every read, and a sweep (`DELETE ... WHERE expires <= ?`) that you run when you like. The filter keeps the answer right even before the sweep.
+- Under `durability="strict"` every commit costs one sync, about 5 ms for a single-row write on one laptop ([measurement](https://github.com/humemai/humemdb/issues/383#issuecomment-7414225343)). The default is relaxed.
+
+## Time series
+
+A time series is a table with the key `(series, ts)`, declared `WITHOUT ROWID`, so the points of one series are stored together in time order. Use whole seconds (or milliseconds) in an integer column for `ts`.
+
+```python
+t0 = 1767225600  # 2026-01-01T00:00:00Z
+
+conn.execute(
+    "CREATE TABLE point(series TEXT NOT NULL, ts INTEGER NOT NULL, value REAL NOT NULL, "
+    "PRIMARY KEY (series, ts)) WITHOUT ROWID"
+)
+with conn.transaction():
+    conn.executemany(
+        "INSERT INTO point VALUES (?, ?, ?)",
+        [("cpu", t0 + 600 * i, float(i % 10)) for i in range(288)]  # two days, every 10 minutes
+        + [("mem", t0 + 600 * i, 50.0 + i % 3) for i in range(288)],
+    )
+
+# latest value of one series
+print(conn.execute("SELECT ts, value FROM point WHERE series = ? ORDER BY ts DESC LIMIT 1", ("cpu",)).fetchone())
+
+# a recent range: the last hour before the newest point
+newest = t0 + 600 * 287
+print(
+    conn.execute(
+        "SELECT ts, value FROM point WHERE series = ? AND ts > ? ORDER BY ts", ("cpu", newest - 3600)
+    ).fetchall()
+)
+
+# average per hour: integer division is the bucket
+hourly = (
+    "SELECT ts / 3600 * 3600 AS hour, avg(value), count(*) FROM point "
+    "WHERE series = ? AND ts >= ? AND ts < ? GROUP BY hour ORDER BY hour"
+)
+print(conn.execute(hourly, ("cpu", t0, t0 + 3 * 3600)).fetchall())
+
+# the latest point of every series
+print(conn.execute("SELECT series, max(ts), value FROM point GROUP BY series ORDER BY series").fetchall())
+```
+
+```text
+(1767397800, 7.0)
+[(1767394800, 2.0), (1767395400, 3.0), (1767396000, 4.0), (1767396600, 5.0), (1767397200, 6.0), (1767397800, 7.0)]
+[(1767225600, 2.5, 6), (1767229200, 5.166666666666667, 6), (1767232800, 4.5, 6)]
+[('cpu', 1767397800, 7.0), ('mem', 1767397800, 52.0)]
+```
+
+Keeping hourly averages and deleting old data is two statements in one transaction, run when you choose. The rollup table has the same key shape. `DELETE` frees pages for reuse and does not shrink the file; `VACUUM` does.
+
+```python
+conn.execute(
+    "CREATE TABLE point_hourly(series TEXT NOT NULL, hour INTEGER NOT NULL, avg REAL NOT NULL, n INTEGER NOT NULL, "
+    "PRIMARY KEY (series, hour)) WITHOUT ROWID"
+)
+cutoff = t0 + 24 * 3600  # raw points older than one day go
+with conn.transaction():
+    conn.execute(
+        "INSERT INTO point_hourly SELECT series, ts / 3600 * 3600, avg(value), count(*) FROM point "
+        "WHERE ts < ? GROUP BY series, ts / 3600 * 3600",
+        (cutoff,),
+    )
+    print(conn.execute("DELETE FROM point WHERE ts < ?", (cutoff,)).rowcount)
+print(conn.execute("SELECT count(*) FROM point_hourly").fetchone(), conn.execute("SELECT count(*) FROM point").fetchone())
+```
+
+```text
+288
+(48,) (288,)
+```
+
+The value of a point at a time, as of an event (an as-of join), is a correlated subquery that uses the key once for each event:
+
+```python
+conn.execute("CREATE TABLE alert(id INTEGER PRIMARY KEY, at INTEGER NOT NULL)")
+conn.executemany("INSERT INTO alert(at) VALUES (?)", [(t0 + 90000,), (t0 + 100000,)])
+asof = """
+    SELECT a.id, (SELECT p.value FROM point p WHERE p.series = 'cpu' AND p.ts <= a.at ORDER BY p.ts DESC LIMIT 1)
+    FROM alert a ORDER BY a.id
+"""
+print(conn.execute(asof).fetchall())
+print(plan(asof))
+```
+
+```text
+[(1, 0.0), (2, 6.0)]
+['SCAN a', 'CORRELATED SCALAR SUBQUERY 1', 'SEARCH p USING PRIMARY KEY (series=? AND ts<?)']
+```
+
+What SQLite does not have, and HumemDB does not add: an `ASOF JOIN` syntax (the subquery above is the form, about 111 ms for 100,000 events against 1,000,000 points in the multi-model note), `time_bucket` (integer division does the job and was about twice as fast as `strftime`), compression, and automatic retention. Cutting a series into blocks of 1,000 points in one row gave half the file (0.53 and 0.55) but an append 3.65 and 5.17 times as slow, so the study did not choose it; and compressing hourly blocks in your own code shrank a test series by a factor of 17 more, on data that is easy to compress. Retention is the `DELETE` above, or one table for each period that you `DROP`, which frees its pages at once. The figures are from [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md) (window 0.59 and 0.38 of the time, file 0.47 of an ordinary table with an index) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md#27-time-series). DuckDB has `ASOF JOIN` and `time_bucket`, but HumemDB's DuckDB copy is behind a build feature and is not in the wheel ([limits](limits.md)).
+
+## Text search
+
+A full-text index is an FTS5 table. The simplest form is a table of your own, with the row id of the row it indexes, written in the same transaction as the row:
+
+```python
+conn.executescript(
+    """
+    CREATE TABLE memory(id INTEGER PRIMARY KEY, person_id INTEGER REFERENCES person(id), body TEXT, embedding BLOB);
+    CREATE VIRTUAL TABLE memory_fts USING fts5(body, tokenize = 'porter unicode61');
+    """
+)
+rows = [
+    (1, 1, "red apple pie recipe", "[1, 0, 0]"),
+    (2, 2, "green pear tart", "[0, 1, 0]"),
+    (3, 2, "apple orchard visit", "[0.7, 0.7, 0]"),
+    (4, 3, "plum jam and apples", "[0.9, 0.1, 0]"),
+]
+with conn.transaction():
+    for id_, person, body, vec in rows:
+        conn.execute("INSERT INTO memory VALUES (?, ?, ?, vec1_from_json(?))", (id_, person, body, vec))
+        conn.execute("INSERT INTO memory_fts(rowid, body) VALUES (?, ?)", (id_, body))
+print(conn.execute("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ? ORDER BY bm25(memory_fts)", ("apple",)).fetchall())
+```
+
+```text
+[(3,), (1,), (4,)]
+```
+
+`porter` makes `apples` match `apple`. `CREATE FULLTEXT INDEX` in Cypher makes the same table and keeps it in step with triggers, so you write no second insert; it is described with the search procedures in [Keyword and vector search](cypher.md#keyword-and-vector-search). On `0.3.0` its tokenizer is `unicode61`, with no stemming. On `main` it is `porter unicode61`, since the [FTS5 quality study](https://github.com/humemai/humemdb/blob/main/docs/research/fts-quality.md) found it ranks at least as well on five test sets.
+
+## Vector
+
+A vector is a `BLOB` of packed 32-bit floats. `vec1_from_json` makes one, and `vec1_cos_distance` and `vec1_l2_distance` (the squared distance) compare two. The query below reads every row, so its time grows with the table; an index is made with Cypher.
+
+```python
+query = "[0.1, 0.9, 0]"
+print(
+    conn.execute(
+        "SELECT id, round(vec1_cos_distance(embedding, vec1_from_json(?)), 3) AS d "
+        "FROM memory WHERE embedding IS NOT NULL ORDER BY d LIMIT 2",
+        (query,),
+    ).fetchall()
+)
+```
+
+```text
+[(2, 0.006), (3, 0.219)]
+```
+
+Rows with a null vector are left out, since the distance of a null is an error. `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes an index, and a search can filter inside it: see [Keyword and vector search](cypher.md#keyword-and-vector-search) and [a filter inside a vector search](cypher.md#a-filter-inside-a-vector-search). Use the metric that the model which made the vectors names, usually cosine or `l2`. `main` also takes `vector_distance(a, b, metric)` and `CREATE VECTOR INDEX ... ON table(column)` in SQL ([Vector search in SQL](cypher.md#vector-search-in-sql)); `0.3.0` does not.
+
+## Graph
+
+The tables of the first section are already a graph: `person` is a node label, and `knows`, a table whose key is two references, is a relationship type. Read it with Cypher, in the same file and the same transactions.
+
+```python
+print(
+    conn.cypher(
+        "MATCH (a:person {name: 'Ada'})-[:knows]->(b:person) RETURN b.name AS name ORDER BY name"
+    ).data()
+)
+```
+
+```text
+[{'name': 'Grace'}, {'name': 'Linus'}]
+```
+
+To start from the graph instead, `CREATE NODE TABLE` and `CREATE REL TABLE` make the tables for you. [Tables as a graph](mapping.md) says how names become labels, and [Cypher support](cypher.md) lists what is read, written, and refused.
+
+## Join the models in one query
+
+All of this is one file, so one statement can use several models. The query below takes the people that Ada knows (graph tables), keeps their memories that match a word (text), keeps only people who have an event document for the same user (document), and ranks what is left by distance to a vector (vector).
+
+```python
+sql = """
+    SELECT m.id, p.name, round(vec1_cos_distance(m.embedding, vec1_from_json(?)), 3) AS d
+    FROM knows k
+    JOIN person p ON p.id = k.dst
+    JOIN memory m ON m.person_id = p.id
+    JOIN memory_fts f ON f.rowid = m.id
+    WHERE k.src = (SELECT id FROM person WHERE name = ?)
+      AND memory_fts MATCH ?
+      AND EXISTS (SELECT 1 FROM event e WHERE json_extract(e.doc, '$.user') = 'u' || p.id)
+    ORDER BY d
+    LIMIT 3
+"""
+print(conn.execute(sql, ("[1, 0, 0]", "Ada", "apple")).fetchall())
+```
+
+```text
+[(4, 'Linus', 0.006), (3, 'Grace', 0.293)]
+```
+
+Write the rows of all the models in one `with conn.transaction():` block and they commit together.
+
+## What the released version does
+
+| | `0.3.0` (on PyPI) | only on `main` |
+|---|---|---|
+| Table, document, key-value, time series | everything above | |
+| Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher with `unicode61` | the Cypher index defaults to `porter unicode61` |
+| Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search | `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL |
+| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements | |
+
+Nothing on this page promises a later version. The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

@@ -104,6 +104,7 @@ nav:
       - Quickstart in Python: quickstart-python.md
       - Quickstart in Rust: quickstart-rust.md
   - Guide:
+      - Using each data model: data-models.md
       - Tables as a graph: mapping.md
       - Cypher support: cypher.md
       - Dates and datetimes: dates.md

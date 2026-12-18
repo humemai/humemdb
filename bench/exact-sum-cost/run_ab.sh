@@ -14,9 +14,9 @@ set -a; . ./config.env; set +a
 COMMIT="$(cat COMMIT)"
 mkdir -p "$OUT" "$SCEN_ROOT/results"
 SRC="$SCEN_ROOT/src-$COMMIT"
-if [ ! -d "$SRC/.git" ]; then
+if [ "$(git -C "$SRC" rev-parse -q --verify HEAD 2>/dev/null || true)" != "$COMMIT" ]; then
   mkdir -p "$SRC"
-  git -C "$SRC" init -q
+  [ -d "$SRC/.git" ] || git -C "$SRC" init -q
   git -C "$SRC" fetch -q --depth 1 "$REPO_URL" "$COMMIT"
   git -C "$SRC" checkout -q FETCH_HEAD
 fi

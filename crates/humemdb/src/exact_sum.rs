@@ -539,10 +539,21 @@ impl Duck {
         let fail = |text: String| {
             duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), Some(text))
         };
+        // the raw bytes on Unix, as the `duckdb` crate passes them; elsewhere a path that is not UTF-8 is refused
+        #[cfg(unix)]
+        fn path_bytes(p: &std::path::Path) -> Option<Vec<u8>> {
+            use std::os::unix::ffi::OsStrExt;
+            Some(p.as_os_str().as_bytes().to_vec())
+        }
+        #[cfg(not(unix))]
+        fn path_bytes(p: &std::path::Path) -> Option<Vec<u8>> {
+            p.to_str().map(|t| t.as_bytes().to_vec())
+        }
         let c_path = match path {
             Some(p) => Some(
-                CString::new(p.as_os_str().to_string_lossy().into_owned())
-                    .map_err(|_| fail("the path has a NUL character".into()))?,
+                path_bytes(p)
+                    .and_then(|b| CString::new(b).ok())
+                    .ok_or_else(|| fail("the path is not valid or has a NUL character".into()))?,
             ),
             None => None,
         };

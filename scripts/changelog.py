@@ -1,6 +1,6 @@
 """Write CHANGELOG.md from the merged pull requests of `git log` (first parent of a ref).
 
-    uv run --no-project python scripts/changelog.py --since 2026-12-03T20:37:21+09:00 --until 458090f --version 0.3.0 > CHANGELOG.md
+    uv run --no-project python scripts/changelog.py --since 2026-12-15T06:02:56+09:00 --until HEAD --version 0.4.0 > CHANGELOG.md
 
 Each pull request is a line of its subject, with its number linked, put in one group by the
 first rule that matches its subject (RULES below). Nothing is typed by hand: a subject that
@@ -19,6 +19,7 @@ REPO = "https://github.com/humemai/humemdb"
 # (group, pattern on the subject), first match wins; the groups print in this order.
 GROUPS = [
     "Language (Cypher and SQL)",
+    "DuckDB copy and routing (behind the analytics feature, not in the wheel)",
     "Safety",
     "Speed",
     "Python and install",
@@ -29,6 +30,10 @@ GROUPS = [
     "Other",
 ]
 RULES = [
+    (
+        "DuckDB copy and routing (behind the analytics feature, not in the wheel)",
+        r"^(DuckDB copy|Routing|Database::query|Take the rebuild lock|analytics:)",
+    ),
     ("Evidence (agent tasks)", r"^Agent tasks"),
     (
         "Safety",
@@ -38,30 +43,30 @@ RULES = [
     ),
     (
         "Research and benchmark kits",
-        r"^(graph-scale|filtered-vector-timing|bench/|Research|Graph-schema study|Edge search timing|Vector values note|"
+        r"^(graph-scale|filtered-vector-timing|bench/|bench\(|Study:|SQL forms kit|Fence test|Research|Graph-schema study|Edge search timing|Vector values note|"
         r"Mixed edge|Add the harness|Add the cold-rebuild|Kit for|Pre-register|test: recall|Filtered-vector tests)",
     ),
     (
         "CI and dependencies",
-        r"^(Bump|CI:|Add the house|Keep CodeRabbit|Add CodeRabbit|Move serde|conformance-neo4j|test_interrupt)",
+        r"^(Bump|CI:|ci:|Vendor|CodeRabbit:|Add the house|Keep CodeRabbit|Add CodeRabbit|Move serde|conformance-neo4j|test_interrupt)",
     ),
     (
         "Speed",
-        r"^(Fixed cost|Pool|Node values|Rows no longer|Value::Entity|RETURN n as typed|Release profile|"
+        r"^(Vector search: AVX2|executemany|Fixed cost|Pool|Node values|Rows no longer|Value::Entity|RETURN n as typed|Release profile|"
         r"Cypher call:|Cypher path:|Python binding:|Python: (a node|SQL rows|counters)|bench:|Python binding note)",
     ),
     (
         "Python and install",
-        r"^(Release|wheels:|Ctrl-C|Python:|A free-threaded|install-from-index|Python Cypher results)",
+        r"^(Release|wheels:|Ctrl-C|Python:|python:|python -m|A free-threaded|install-from-index|Python Cypher results)",
     ),
     (
         "Language (Cypher and SQL)",
-        r"^(Cypher|Parser|SEARCH|A list or a datetime|Notice for|Rows|SQL:|Declare the graph|Make the traversal|"
+        r"^(Cypher|Parser|SEARCH|SQL vector|vector_distance|pgvector|vec1:|CREATE FULLTEXT|CREATE batch|Schema tokenizer|Vector follow-ups|Digit-first|decypher|EXPLAIN of|A list or a datetime|Notice for|Rows|SQL:|Declare the graph|Make the traversal|"
         r"Traversal indexes|Resolve each|A key constraint|Mapping|Filtered vector search|Vector indexes|"
         r"Relationship|repair2|Store vectors|Refuse legacy|Check a legacy|Send a list|Write the JSON|Keep the held|"
         r"Test the stored type|type_of)",
     ),
-    ("Docs and notes", r"^(Docs|docs|README)"),
+    ("Docs and notes", r"^(Docs|docs|README|STRICT migration)"),
 ]
 
 

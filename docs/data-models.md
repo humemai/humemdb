@@ -2,7 +2,7 @@
 
 HumemDB has one file and one engine, SQLite. Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the `vec1` functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
-Every block on this page runs in CI against the wheel of the pull request, and each one also ran on the released `0.3.0` (`uv run --no-project --with humemdb==0.3.0 python ...`), with the output shown. Install it with `uv add humemdb`. What is only on `main` is said in the text and is not shown as code; the last section lists it.
+Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.4.0` added to `0.3.0`.
 
 | Model | What to create | Language | The one rule |
 |---|---|---|---|
@@ -341,7 +341,7 @@ print(conn.execute("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ? ORDER 
 [(3,), (1,), (4,)]
 ```
 
-`porter` makes `apples` match `apple`. `CREATE FULLTEXT INDEX` in Cypher makes the same table and keeps it in step with triggers, so you write no second insert; it is described with the search procedures in [Keyword and vector search](cypher.md#keyword-and-vector-search). On `0.3.0` its tokenizer is `unicode61`, with no stemming. On `main` it is `porter unicode61`, since the [FTS5 quality study](https://github.com/humemai/humemdb/blob/main/docs/research/fts-quality.md) found it ranks at least as well on five test sets.
+`porter` makes `apples` match `apple`. `CREATE FULLTEXT INDEX` in Cypher makes the same table and keeps it in step with triggers, so you write no second insert; it is described with the search procedures in [Keyword and vector search](cypher.md#keyword-and-vector-search). Since `0.4.0` its tokenizer is `porter unicode61`, since the [FTS5 quality study](https://github.com/humemai/humemdb/blob/main/docs/research/fts-quality.md) found it ranks at least as well on five test sets. An index that `0.3.0` made keeps `unicode61`, with no stemming; `explain` names the tokenizer of each index a statement reads.
 
 ## Vector
 
@@ -363,7 +363,30 @@ print(
 [(2, 0.006), (3, 0.219)]
 ```
 
-Sort by the distance itself, as here, and round only what you show. Rows with a null vector are left out, since the distance of a null is an error. `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes an index, and a search can filter inside it: see [Keyword and vector search](cypher.md#keyword-and-vector-search) and [a filter inside a vector search](cypher.md#a-filter-inside-a-vector-search). Use the metric that the model which made the vectors names, usually cosine or `l2`. `main` also takes `vector_distance(a, b, metric)` and `CREATE VECTOR INDEX ... ON table(column)` in SQL ([Vector search in SQL](cypher.md#vector-search-in-sql)); `0.3.0` does not.
+```python
+conn.execute("CREATE VECTOR INDEX IF NOT EXISTS memory_embedding ON memory(embedding) WITH (metric = 'cosine')")
+print(
+    conn.execute(
+        "SELECT id, round(vector_distance(embedding, vec1_from_json(?1), 'cosine'), 3) AS distance FROM memory "
+        "ORDER BY vector_distance(embedding, vec1_from_json(?1), 'cosine') LIMIT 2",
+        (query,),
+    ).fetchall()
+)
+print(
+    conn.execute(
+        "SELECT id, round(embedding <=> vec1_from_json(?1), 3) AS distance FROM memory "
+        "ORDER BY embedding <=> vec1_from_json(?1) LIMIT 2",
+        (query,),
+    ).fetchall()
+)
+```
+
+```text
+[(2, 0.006), (3, 0.219)]
+[(2, 0.006), (3, 0.219)]
+```
+
+Sort by the distance itself, as here, and round only what you show. Rows with a null vector are left out, since the distance of a null is an error. `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes an index, and a search can filter inside it: see [Keyword and vector search](cypher.md#keyword-and-vector-search) and [a filter inside a vector search](cypher.md#a-filter-inside-a-vector-search). Use the metric that the model which made the vectors names, usually cosine or `l2`. SQL has the same two things without Cypher: `vector_distance(a, b, metric)` and `CREATE VECTOR INDEX ... ON table(column)` ([Vector search in SQL](cypher.md#vector-search-in-sql)), and pgvector's `<=>`, `<->`, and `<#>` read as `vector_distance` ([pgvector operators](cypher.md#pgvector-operators)). Both forms below ask the index for the nearest rows and give the same answer as the scan above.
 
 ## Graph
 
@@ -379,6 +402,21 @@ print(
 
 ```text
 [{'name': 'Grace'}, {'name': 'Linus'}]
+```
+
+Name a path to read its length, and `shortestPath()` finds the shortest path between two nodes, with an upper bound on the length ([path length and shortestPath](cypher.md#path-length-and-shortestpath)).
+
+```python
+print(
+    conn.cypher(
+        "MATCH path = shortestPath((a:person {name: 'Ada'})-[:knows*..4]->(b:person {name: 'Linus'})) "
+        "RETURN length(path) AS steps"
+    ).data()
+)
+```
+
+```text
+[{'steps': 1}]
 ```
 
 To start from the graph instead, `CREATE NODE TABLE` and `CREATE REL TABLE` make the tables for you. [Tables as a graph](mapping.md) says how names become labels, and [Cypher support](cypher.md) lists what is read, written, and refused.
@@ -412,11 +450,11 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 ## What the released version does
 
-| | `0.3.0` (on PyPI) | only on `main` |
+| | `0.4.0` (on PyPI) | added since `0.3.0` |
 |---|---|---|
 | Table, document, key-value, time series | everything above | |
-| Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher with `unicode61` | the Cypher index defaults to `porter unicode61` |
-| Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search | `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL |
-| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements | |
+| Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher | the Cypher index defaults to `porter unicode61` (`unicode61` before) |
+| Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL | `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, pgvector operators and `CREATE INDEX ... USING hnsw` |
+| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()` with an upper bound | `length(path)` and `shortestPath()` |
 
 The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

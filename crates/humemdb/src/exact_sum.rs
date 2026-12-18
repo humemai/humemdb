@@ -50,7 +50,17 @@
 //!    the gaps are those from `vh` toward larger and toward smaller magnitude, exact doubles (half the
 //!    gap below a power of two), and `vl` has the sign of `vh` taken out. The comparison `2 (vl + W) < gap` is
 //!    made with the exact two-sum of `vl + W`, so it has no rounding. Then `vh` is SQLite's `sum`, and
-//!    `vh / n` is its `avg`. Otherwise the function raises.
+//!    `vh / n` is its `avg`. Otherwise 7b is tried, and when it does not hold either, the function raises.
+//!
+//!    7b. The second proof, for values with a coarse smallest step (#719). Let `q = 2^k` be the smallest set bit
+//!    of any value, so every value is a multiple of `q`. A double sum or difference of multiples of `q` is a
+//!    multiple of `q` (rounding drops low bits, it never makes lower ones), so every `e_i`, every partial sum of
+//!    them, and `hi`, `mid`, `lo` and the parts of the collapse are multiples of `q` too, and a multiple of `q`
+//!    below `2^53 q` in magnitude is a double. When `4 m u A_up < 2^53 q`, nothing that is added plainly is ever
+//!    rounded: the partial sums of the `e_i` stay under `1.001 n u A` (2), `lo` under `1.01 m^2 u^2 A`, and
+//!    `vl = e3 + e2` under `2.01 u A` (for `m = 1` both are zero). The factor 4 also covers the roundings of the
+//!    test itself. So `s + c = T` and `vh + vl = T` exactly, and SQLite's `fl(s + c)` is `fl(vh + vl)`: the exact
+//!    sum rounded once, a tie included (ties to even, in both). This holds in any order of the rows.
 //! 8. Raised without a proof: `n > 2^40` (or `m > 2^40`); any part not finite (an input that is infinite or NaN
 //!    makes `A` or the sum not finite; NaN cannot be in a SQLite column, it is stored as NULL); `A_up > 2^1022`,
 //!    because then a partial sum could overflow in SQLite (below it, `|s_i| <= A` stays under the largest
@@ -107,6 +117,21 @@ pub(crate) struct RealState {
     lo: f64,
     ah: f64,
     al: f64,
+    /// The exponent of the smallest set bit of any value (`k` of 7b); `i32::MAX` while every value is zero.
+    low: i32,
+}
+
+/// The exponent of the smallest set bit of `x`: `x` is an odd multiple of `2^k`. `i32::MAX` for zero. (An infinite
+/// value or NaN gives some number; `verdict` refuses the state before it is read.)
+#[inline]
+fn lowest_bit(x: f64) -> i32 {
+    let bits = x.to_bits();
+    let e = (bits >> 52) as i32 & 0x7FF;
+    let man = (bits & ((1 << 52) - 1)) | (u64::from(e != 0) << 52);
+    if man == 0 {
+        return i32::MAX;
+    }
+    e.max(1) - 1075 + man.trailing_zeros() as i32
 }
 
 impl RealState {
@@ -119,6 +144,7 @@ impl RealState {
             lo: 0.0,
             ah: 0.0,
             al: 0.0,
+            low: i32::MAX,
         }
     }
 
@@ -143,6 +169,7 @@ impl RealState {
     pub(crate) fn update(&mut self, x: f64) {
         self.n = self.n.saturating_add(1);
         self.m = self.m.saturating_add(1);
+        self.low = self.low.min(lowest_bit(x));
         self.add_sum(x);
         self.add_abs(x.abs());
     }
@@ -151,6 +178,7 @@ impl RealState {
     pub(crate) fn combine(&mut self, other: &RealState) {
         self.n = self.n.saturating_add(other.n);
         self.m = self.m.saturating_add(other.m).saturating_add(3);
+        self.low = self.low.min(other.low);
         for x in [other.hi, other.mid, other.lo] {
             self.add_sum(x);
         }
@@ -165,6 +193,13 @@ impl RealState {
         let (n, m) = (self.n as f64, self.m as f64);
         let c1 = 1.001 * n * n * pow2(-106) + 1.01 * m * m * m * pow2(-159) + 4.0 * pow2(-106);
         (a_up, (c1 * a_up) * (1.0 + pow2(-40)) + FLOOR)
+    }
+
+    /// Whether no addition of rounding errors was itself rounded, in SQLite or here (module comment, 7b).
+    fn nothing_lost(&self, a_up: f64) -> bool {
+        // `A_up <= 2^1022` was checked, so a bound of `2^1024` and more always holds
+        let top = self.low.saturating_add(53);
+        top > 1023 || 4.0 * self.m as f64 * pow2(-53) * a_up < pow2(top)
     }
 
     /// `Ok(None)`: no value (NULL). `Ok(Some((sum, n)))`: SQLite's `sum` is `sum`. `Err`: SQLite answers.
@@ -205,6 +240,9 @@ impl RealState {
             let (s, err) = two_sum(d, w);
             let twice = 2.0 * s;
             if !(twice < gap || (twice == gap && err < 0.0)) {
+                if self.nothing_lost(a_up) {
+                    return Ok(Some((vh + vl + 0.0, self.n)));
+                }
                 return Err(c"SQLite's sum may differ in the last digit (the sum is too close to the middle of two doubles)");
             }
         }
@@ -644,7 +682,14 @@ mod tests {
                     1e-300,
                     -9007199254740992.0,
                 ][rng.below(5)],
-                _ => [5e-324, -5e-324, 1e-310, 0.5, -0.5][rng.below(5)],
+                5 => [5e-324, -5e-324, 1e-310, 0.5, -0.5][rng.below(5)],
+                // a coarse smallest step: sums fall on the middle of two doubles often (7b)
+                6 => rng.below(100_000_001) as f64 / 100.0 - 500_000.0,
+                _ => {
+                    (rng.below(1 << 30) as f64 - (1 << 29) as f64)
+                        * [1.0, 1024.0, 0.0078125][rng.below(3)]
+                        + [0.0, 2f64.powi(52)][usize::from(rng.below(50) == 0)]
+                }
             })
             .collect()
     }
@@ -677,9 +722,9 @@ mod tests {
     fn a_yes_is_sqlites_answer_whatever_the_split() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let (mut yes, mut no) = (0, 0);
-        for round in 0..600 {
+        for round in 0..800 {
             let n = [3, 10, 100, 1000, 5000][round % 5];
-            let xs = data(round % 6, &mut rng, n);
+            let xs = data(round % 8, &mut rng, n);
             let (sum, avg) = sqlite(&xs);
             // one state, and the same values cut into pieces that are combined in a shuffled order
             let mut parts = Vec::new();
@@ -701,12 +746,16 @@ mod tests {
                         assert!(
                             same(v, sum.unwrap()),
                             "sum {v} != {sum:?} (kind {})",
-                            round % 6
+                            round % 8
                         );
-                        assert!(same(v / k as f64, avg.unwrap()), "avg (kind {})", round % 6);
+                        assert!(same(v / k as f64, avg.unwrap()), "avg (kind {})", round % 8);
                     }
                     Ok(None) => panic!("no values"),
-                    Err(_) => no += 1,
+                    Err(e) => {
+                        // values with a coarse step are always proven at these sizes (#719)
+                        assert!(round % 8 < 6, "kind {} raised: {e:?}", round % 8);
+                        no += 1;
+                    }
                 }
             }
         }
@@ -738,8 +787,29 @@ mod tests {
         if let Ok(Some((v, _))) = state(&[1.5, -1.5]).verdict() {
             assert!(same(v, 0.0));
         }
-        // a sum exactly half way between two doubles goes to SQLite
-        assert!(state(&[1.0, f64::EPSILON / 2.0]).verdict().is_err());
+        // a sum exactly half way between two doubles is proven when nothing was lost: ties to even, as in SQLite
+        for xs in [
+            [1.0, f64::EPSILON / 2.0],
+            [1.0 + f64::EPSILON, f64::EPSILON / 2.0],
+            [-1.0, -f64::EPSILON / 2.0],
+        ] {
+            let (v, _) = state(&xs).verdict().unwrap().unwrap();
+            assert!(same(v, sqlite(&xs).0.unwrap()), "{xs:?} gave {v:?}");
+        }
+        // and goes to SQLite when a value holds a bit too small for that proof
+        assert!(state(&[1.0, f64::EPSILON / 2.0, 1e-300]).verdict().is_err());
+        // the smallest set bit, from the smallest subnormal to the largest double
+        for (x, k) in [
+            (1.0, 0),
+            (-0.75, -2),
+            (5e-324, -1074),
+            (f64::MIN_POSITIVE, -1022),
+            (f64::MAX, 971),
+            (0.0, i32::MAX),
+            (-0.0, i32::MAX),
+        ] {
+            assert_eq!(lowest_bit(x), k, "{x:?}");
+        }
         // subnormals: a yes is SQLite's answer
         if let Ok(Some((v, _))) = state(&[5e-324, 5e-324]).verdict() {
             assert!(same(v, sqlite(&[5e-324, 5e-324]).0.unwrap()));

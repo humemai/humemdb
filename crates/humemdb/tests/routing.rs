@@ -700,6 +700,53 @@ fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn reads_that_missed_the_copy_add_up_until_one_pays_the_catch_up() {
+    // a scan saves about 27 ms, and a catch-up of 5 000 changes waits about 160 ms (#688)
+    let (db, dir) = sized("auto-missed", 60_000);
+    let sql = "SELECT grp, sum(amount) FROM big GROUP BY grp ORDER BY grp";
+    let fresh = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000) INSERT INTO scratch (x) SELECT x FROM c",
+        &[],
+    )
+    .unwrap();
+    let first = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite, "{}", first.reason);
+    let mut sqlite_reads = 1;
+    let caught_up = loop {
+        let got = db.query_routed(sql, &[]).unwrap();
+        same(sql, &fresh.rows, &got.rows);
+        if got.engine == Engine::DuckDb {
+            break got;
+        }
+        sqlite_reads += 1;
+        assert!(sqlite_reads < 40, "never caught up: {}", got.reason);
+    };
+    assert!(
+        caught_up.reason.contains("missed before"),
+        "{}",
+        caught_up.reason
+    );
+    assert!(
+        (3..20).contains(&sqlite_reads),
+        "{sqlite_reads} reads on SQLite"
+    );
+    // the sum started again: the copy is fresh, and the next read pays nothing
+    assert_eq!(db.query_routed(sql, &[]).unwrap().engine, Engine::DuckDb);
+    // a lookup never adds to the sum, so it never causes a catch-up
+    db.execute("INSERT INTO scratch (x) VALUES (1)", &[])
+        .unwrap();
+    for i in 1..200 {
+        let got = db
+            .query_routed("SELECT amount FROM big WHERE id = ?", &[Value::Integer(i)])
+            .unwrap();
+        assert_eq!(got.engine, Engine::Sqlite);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A file with `n` rows in `big` and no copy: nothing has asked for one.
 fn unbuilt(name: &str, n: i64) -> (Database, PathBuf) {
     let dir = scratch(name);

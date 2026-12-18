@@ -108,7 +108,7 @@ impl Database {
 
     /// What [`Database::query`] does, with the engine that ran the statement and why: the rows from
     /// the copy when the answer is certain to be SQLite's (the closed list), the copy is there and
-    /// needs no rebuild, and the predicted time saved is larger than the predicted wait to catch up
+    /// needs no rebuild, and the predicted time saved, with the savings missed before it, is larger than the predicted wait to catch up
     /// (`worth.rs`, W2); otherwise from SQLite.
     pub fn query_routed(&self, sql: &str, params: &[Value]) -> Result<Routed> {
         self.route(sql, params, true)
@@ -206,21 +206,29 @@ impl Database {
             };
             let verdict = std::cell::RefCell::new(None::<String>);
             let gate = |pending: i64| {
-                let v = worth::decide(est.as_ref()?, pending);
+                let v = worth::decide(est.as_ref()?, pending, self.shared.missed.get());
                 if v.duckdb {
                     *verdict.borrow_mut() = Some(v.reason);
                     None
                 } else {
+                    // the backlog grew since the check above: this read stays on SQLite, a miss too
+                    if v.saving > 0.0 {
+                        self.shared.missed.add(v.saving);
+                    }
                     Some(v.reason)
                 }
             };
-            let gated = self
-                .analytical_gated(sql, params, est.as_ref().map(|_| &gate as Gate<'_>))
-                .map_err(|e| format!("the copy could not answer: {e}"))?;
-            let (rows, answered_at) = match gated {
-                Gated::Rows(rows, v) => (rows, v),
-                Gated::Refused(why) => return Err(why.into()),
-            };
+            let gated = self.analytical_gated(sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
+            // the catch-up was tried, or a forced read made one (it may have failed): the sum starts
+            // again, so that a failing catch-up is not tried on every read
+            if est.is_none() || verdict.borrow().is_some() {
+                self.shared.missed.reset();
+            }
+            let (rows, answered_at) =
+                match gated.map_err(|e| format!("the copy could not answer: {e}"))? {
+                    Gated::Rows(rows, v) => (rows, v),
+                    Gated::Refused(why) => return Err(why.into()),
+                };
             let reason = verdict.into_inner().map_or(first, Cow::Owned);
             // the schema facts, the column names and the copy must come from one schema (the version
             // only grows, so equal at both ends means no change between)
@@ -288,8 +296,12 @@ impl Database {
             }
         };
         let est = est.ok_or("SQLite: the plan names something the estimate cannot size")?;
-        let verdict = worth::decide(&est, pending);
+        let verdict = worth::decide(&est, pending, self.shared.missed.get());
         if !verdict.duckdb {
+            // a read that a fresh copy would have won adds its saving to the sum
+            if verdict.saving > 0.0 {
+                self.shared.missed.add(verdict.saving);
+            }
             return Err(verdict.reason);
         }
         match rebuild {
@@ -1140,6 +1152,8 @@ fn kind_of(
             Some(Tok::Word(q)) if q == "select" => match toks.get(s + 2) {
                 Some(Tok::Word(f))
                     if (f == "count" || f == "sum" || f == "avg")
+                        // (a compound select may return text from a later arm)
+                        && !toks[s..e].iter().any(|t| matches!(t, Tok::Word(w) if matches!(w.as_str(), "union" | "except" | "intersect")))
                         && toks.get(s + 3) == Some(&Tok::Punct("("))
                         && close_of(toks, s + 3).is_some_and(|c| {
                             matches!(toks.get(c + 1), Some(Tok::Word(w)) if w == "from")

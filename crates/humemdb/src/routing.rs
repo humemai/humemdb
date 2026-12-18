@@ -218,8 +218,8 @@ impl Database {
                     Some(v.reason)
                 }
             };
-            // `sum` and `avg` of a REAL column are asked of DuckDB as `fsum`, which adds as SQLite does (#678)
-            let duck_sql = fsum_form(sql, &facts.real);
+            // `avg` of an INTEGER column is asked of DuckDB as an exact sum and one division (#678)
+            let duck_sql = avg_form(sql, &facts.numeric, &facts.maybe_real);
             let gated =
                 self.analytical_gated(&duck_sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
             // the catch-up was tried, or a forced read made one (it may have failed): the sum starts
@@ -654,25 +654,25 @@ pub(crate) fn meaning_kept(
                             "function `{w}` is not on the list that keep SQLite's meaning"
                         ));
                     }
-                    if w == "sum"
-                        && !matches!(
-                            (toks.get(i + 2), toks.get(i + 3)),
-                            (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if real.contains(c)
-                        )
-                    {
-                        return Err("`sum` of anything but a REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into());
+                    // `sum` stays on SQLite (#678): a REAL sum is added in another order by DuckDB, so that its
+                    // last digits differ (and `inf` appears on one side only) unless the values and their count
+                    // are bounded by a rule that holds for no large sum, and an INTEGER sum raises on overflow
+                    // in SQLite where DuckDB widens
+                    if w == "sum" {
+                        return Err("`sum` of REAL values is added in another order by DuckDB, which changes its last digits, and of integers may overflow in SQLite, which raises where DuckDB widens".into());
                     }
-                    // `avg` of a REAL column is sent to DuckDB as `fsum(x) / count(x)` (`fsum_form`), of an INTEGER
-                    // column as it is; of anything else (an expression, `DISTINCT`, a qualified name, a column that
-                    // is REAL in one table and INTEGER in another) it stays on SQLite (#678)
+                    // `avg` of one INTEGER column is asked of DuckDB as an exact sum and one division
+                    // (`avg_form`, which also refuses a read whose partial sums could pass 64 bits); of anything else
+                    // (a REAL column, an expression, `DISTINCT`, a qualified name, a column that is REAL in one
+                    // table and INTEGER in another) it stays on SQLite
                     if w == "avg"
                         && !matches!(
                             (toks.get(i + 2), toks.get(i + 3)),
                             (Some(Tok::Word(c)), Some(Tok::Punct(")")))
-                                if numeric.contains(c) && (real.contains(c) || !maybe_real.contains(c))
+                                if numeric.contains(c) && !maybe_real.contains(c)
                         )
                     {
-                        return Err("`avg` of anything but one numeric column differs in the last digits between the engines".into());
+                        return Err("`avg` of anything but one INTEGER column differs in the last digits between the engines".into());
                     }
                     if (w == "min" || w == "max") && top_level_comma(&toks, i + 1) {
                         return Err(format!(
@@ -1705,14 +1705,34 @@ fn limit_comma(toks: &[Tok], at: usize) -> bool {
     false
 }
 
-/// The statement as DuckDB gets it: `sum(x)` of a REAL column becomes `fsum(x)` and `avg(x)` becomes
-/// `(fsum(x) / count(x))`, each with a NaN (`inf` and `-inf` together) turned into NULL, which is what SQLite
-/// answers. SQLite adds REAL values with compensation (Kahan-Babuska) and DuckDB's `sum`
-/// plainly, so the two differ in whole units for values that cancel or pass 2^53; `fsum` gives SQLite's
-/// bits (measured on #678). The names of the result columns are SQLite's, not DuckDB's (`same_shape`).
-/// Only the forms that `meaning_kept` lets through are looked for: one bare column, which is REAL in
-/// every table that has it.
-pub(crate) fn fsum_form(sql: &str, real: &HashSet<String>) -> String {
+/// DuckDB text that is true when no partial sum of `column`, added in any order, can pass 64 bits: the
+/// count of the values times the largest absolute value is at most `i64::MAX` (a sum of `n` integers
+/// of absolute value at most `m` is at most `n * m`, in whatever order they are added), or there is no
+/// value at all. Computed in 128 bits, so it cannot itself overflow. SQLite adds integers exactly in 64
+/// bits until one partial sum overflows, then switches to an approximate sum of a different order, so
+/// while this holds its integer sum is the exact one, whatever the order of the rows or the split over
+/// threads. Not measured: what this costs per query is the extra `count`, `min` and `max` DuckDB
+/// computes beside the sum, not a check of the router.
+pub(crate) fn partial_sums_fit(column: &str) -> String {
+    format!(
+        "(count({column}) = 0 OR CAST(count({column}) AS HUGEINT) * greatest(CAST(max({column}) AS HUGEINT), -CAST(min({column}) AS HUGEINT)) <= 9223372036854775807)"
+    )
+}
+
+/// The statement as DuckDB gets it: `avg(x)` of an INTEGER column becomes the exact sum, converted to a
+/// double once, divided by the count, which is what SQLite does (`(double)iSum / cnt`). DuckDB's own
+/// `avg` of integers adds as doubles and differs from SQLite's in the last digit once the values pass 2^53
+/// (#678). When `partial_sums_fit` does not hold, the statement raises and SQLite answers it. The names of
+/// the result columns are SQLite's, not DuckDB's (`same_shape`). Only the form that `meaning_kept` lets
+/// through is looked for: one bare column that is INTEGER in every table that has it.
+pub(crate) fn avg_form(
+    sql: &str,
+    numeric: &HashSet<String>,
+    maybe_real: &HashSet<String>,
+) -> String {
+    if !sql.to_ascii_lowercase().contains("avg") {
+        return sql.to_string();
+    }
     let Ok((toks, starts)) = lex(sql) else {
         return sql.to_string();
     };
@@ -1724,24 +1744,23 @@ pub(crate) fn fsum_form(sql: &str, real: &HashSet<String>) -> String {
         else {
             continue;
         };
-        if !real.contains(c) || (i > 0 && toks[i - 1] == Tok::Punct(".")) {
+        if f != "avg"
+            || !numeric.contains(c)
+            || maybe_real.contains(c)
+            || (i > 0 && toks[i - 1] == Tok::Punct("."))
+        {
             continue;
         }
         let column: String = chars[starts[i + 2]..starts[i + 3]].iter().collect();
         let column = column.trim();
-        match f.as_str() {
-            "sum" => edits.push((
-                starts[i],
-                starts[i + 3] + 1,
-                format!("nullif(fsum({column}), 'NaN'::DOUBLE)"),
-            )),
-            "avg" => edits.push((
-                starts[i],
-                starts[i + 3] + 1,
-                format!("(nullif(fsum({column}), 'NaN'::DOUBLE) / count({column}))"),
-            )),
-            _ => {}
-        }
+        let fit = partial_sums_fit(column);
+        edits.push((
+            starts[i],
+            starts[i + 3] + 1,
+            format!(
+                "(CASE WHEN {fit} THEN CAST(CAST(sum({column}) AS BIGINT) AS DOUBLE) / count({column}) ELSE error('a partial sum of the integers may pass 64 bits, which SQLite adds in another way') END)"
+            ),
+        ));
     }
     let mut out = chars;
     for (from, to, text) in edits.into_iter().rev() {
@@ -1899,9 +1918,36 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-            real: ["importance"].iter().map(|s| s.to_string()).collect(),
-            maybe_real: ["importance"].iter().map(|s| s.to_string()).collect(),
+            real: Default::default(),
+            maybe_real: Default::default(),
             plans: Default::default(),
+        }
+    }
+
+    #[test]
+    fn only_the_avg_of_one_integer_column_is_rewritten() {
+        let set =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
+        let (numeric, maybe_real) = (set(&["i", "r"]), set(&["r"]));
+        let form = |sql: &str| avg_form(sql, &numeric, &maybe_real);
+        let rewritten =
+            form("SELECT g, AVG( i ) AS m, count(*) FROM t GROUP BY g HAVING avg(i) > 1");
+        assert_eq!(
+            rewritten.matches("CAST(sum(i) AS BIGINT)").count(),
+            2,
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("AS m, count(*)"), "{rewritten}");
+        assert!(rewritten.contains(&partial_sums_fit("i")), "{rewritten}");
+        for same in [
+            "SELECT avg(r) FROM t",
+            "SELECT avg(i + 1) FROM t",
+            "SELECT avg(DISTINCT i) FROM t",
+            "SELECT avg(t.i) FROM t",
+            "SELECT sum(i), count(i) FROM t",
+            "SELECT 1",
+        ] {
+            assert_eq!(form(same), same);
         }
     }
 
@@ -1963,15 +2009,15 @@ mod tests {
     fn an_alias_takes_no_type_from_a_column_of_its_name() {
         let f = facts(&[], &["hits", "importance", "offset"]);
         let run = |sql: &str| meaning_kept(sql, &[], &f).is_ok();
-        assert!(run("SELECT sum(importance) FROM t"));
+        assert!(run("SELECT avg(importance) FROM t"));
         assert!(run("SELECT a FROM t WHERE hits > 2"));
         // defined in the select list of the outermost SELECT: the select list, WHERE, ON and a bare
         // ORDER BY term are the same in both engines
         for sql in [
-            "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY importance DESC",
-            "SELECT a, sum(importance) importance FROM t GROUP BY a ORDER BY 2 DESC, importance NULLS LAST LIMIT 3",
+            "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance DESC",
+            "SELECT a, avg(importance) importance FROM t GROUP BY a ORDER BY 2 DESC, importance NULLS LAST LIMIT 3",
             "SELECT a, count(*) AS \"hits\" FROM t WHERE hits > 1 GROUP BY a ORDER BY hits DESC LIMIT 2",
-            "SELECT (SELECT sum(importance) AS importance FROM t) AS q",
+            "SELECT (SELECT avg(importance) AS importance FROM t) AS q",
         ] {
             assert!(run(sql), "{sql}");
         }
@@ -1981,20 +2027,20 @@ mod tests {
             "SELECT count(*) FROM (SELECT b AS hits WHERE hits > 1) s",
             "SELECT b AS hits FROM t ORDER BY 5 IN (0, hits, 2), b",
             "SELECT count(*) AS hits FROM t GROUP BY hits",
-            "SELECT a, sum(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
-            "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
-            "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY -importance",
+            "SELECT a, avg(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
+            "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
+            "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY -importance",
             "SELECT count(*) AS hits FROM t WHERE a > (SELECT avg(hits) FROM t)",
-            "SELECT (SELECT sum(importance) AS importance FROM t) AS q, importance FROM t",
+            "SELECT (SELECT avg(importance) AS importance FROM t) AS q, importance FROM t",
         ] {
             assert!(!run(sql), "{sql}");
         }
         for sql in [
-            "SELECT sum(importance) FROM (SELECT hits AS importance FROM t) s",
-            "SELECT sum(importance) FROM (SELECT hits importance FROM t) s",
-            "SELECT sum(importance) FROM (SELECT 1 \"importance\") s",
-            "SELECT sum(importance) FROM (SELECT importance FROM (SELECT a AS importance FROM t) u) s",
-            "SELECT sum(importance) FROM t importance",
+            "SELECT avg(importance) FROM (SELECT hits AS importance FROM t) s",
+            "SELECT avg(importance) FROM (SELECT hits importance FROM t) s",
+            "SELECT avg(importance) FROM (SELECT 1 \"importance\") s",
+            "SELECT avg(importance) FROM (SELECT importance FROM (SELECT a AS importance FROM t) u) s",
+            "SELECT avg(importance) FROM t importance",
             "SELECT a FROM (SELECT b AS hits FROM t) s WHERE hits > 2",
             "SELECT a FROM (SELECT b hits FROM t) s WHERE 2 < hits",
             "SELECT a FROM (SELECT b AS offset FROM t) s WHERE offset > 2",
@@ -2014,7 +2060,7 @@ mod tests {
             &[]
         ));
         assert!(run(
-            "SELECT a FROM t GROUP BY a HAVING count(*) > 1 AND sum(importance) >= 10",
+            "SELECT a FROM t GROUP BY a HAVING count(*) > 1 AND avg(importance) >= 10",
             &[]
         ));
         assert!(run(

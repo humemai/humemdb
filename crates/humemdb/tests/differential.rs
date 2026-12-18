@@ -1,8 +1,7 @@
 //! Differential tests of the routed read (#651): every statement that the router sends to DuckDB is
 //! also run on SQLite, and the answers must be the same, cell by cell: the same type and the same
 //! value (a REAL by its bits, the sign of a zero aside: SQLite does not keep `-0.0`), and for a statement SQLite refuses, no answer from the copy. There is no
-//! tolerance: a REAL is compared by its bits (`sum` and `avg` of a REAL are asked of the copy as `fsum`, which
-//! adds as SQLite does). A statement that stays on SQLite is trivially the same, so each part counts how
+//! tolerance: a REAL is compared by its bits (`sum` and `avg` of a REAL stay on SQLite, #678). A statement that stays on SQLite is trivially the same, so each part counts how
 //! many statements reached the copy and fails when too few did (a generator that never routes
 //! proves nothing).
 //!
@@ -472,8 +471,8 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
         1 => {
             let agg = |g: &mut Lcg, p: &mut Vec<Value>| {
                 let f = *g.pick(&AGGS);
-                // sum and avg of the REAL column `r` (magnitudes from 1e-300 to 1e308) differ beyond rounding:
-                // SQLite adds with compensation, DuckDB does not (see `a_sum_of_reals_beyond_2_53...`)
+                // sum and avg of the REAL column `r` (magnitudes from 1e-300 to 1e308) stay on SQLite, which
+                // adds in an order that DuckDB does not (see `a_sum_of_reals_beyond_2_53...`)
                 let arg = match f {
                     "sum" | "avg" | "total" => g.pick(&["i", "j", "s", "id", "r"]).to_string(),
                     _ if g.next(5) == 0 => operand(g, 1, p, ""),
@@ -678,9 +677,9 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
 }
 
 /// A bug found by the fuzz (#651): `sum` and `avg` of REAL values of very different magnitude or
-/// beyond 2^53. SQLite adds with compensation, DuckDB adds plainly. The router asks the copy for `fsum`,
-/// which gives SQLite's bits, and `avg` of a REAL column as `fsum(x) / count(x)`; the comparison has no
-/// tolerance.
+/// beyond 2^53. SQLite adds with compensation, DuckDB adds in another order (and in parallel), so the
+/// last digits differ and one side can reach `inf` where the other does not. They stay on SQLite (#678):
+/// no rule on the values that holds for a large sum makes the two orders agree.
 #[test]
 fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
     let dir = scratch("cancel");
@@ -703,40 +702,77 @@ fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
         }
         diff(&db, &format!("SELECT {f}(amount) FROM y"), &[], &mut t);
     }
+    assert_eq!(
+        t.routed, 0,
+        "a sum or average of a REAL column reached the copy"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// #678: the forms around `sum` and `avg` of a REAL column that the rewrite to `fsum` must keep equal to
-/// SQLite's: NULLs, all NULL, an empty table, infinities, GROUP BY, HAVING, ORDER BY, aliases, a window, a
-/// `DISTINCT`, an expression. A form that the router does not rewrite stays on SQLite; none may differ.
+/// #678: `sum` and `avg` in every form, over REAL and INTEGER columns: NULLs, all NULL, an empty table,
+/// infinities, values beyond 2^53 and 2^63, GROUP BY, HAVING, ORDER BY, aliases, a window, a `DISTINCT`,
+/// an expression. The `avg` of one INTEGER column is asked of the copy as an exact sum and one division,
+/// and raises there (so SQLite answers) when a partial sum could pass 64 bits; nothing else with `sum` or
+/// of a REAL column reaches the copy. None may differ in a bit.
 #[test]
-fn sum_and_avg_of_a_real_column_in_every_form_answer_as_sqlite_does() {
+fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
     let dir = scratch("fsum678");
     let db = Database::open(dir.join("a.db")).unwrap();
     db.execute_batch(
-        "CREATE TABLE y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, other REAL);
-         CREATE TABLE empty_y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
-         CREATE TABLE nulls (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
-         INSERT INTO nulls (g, amount) VALUES (1, NULL), (1, NULL), (2, NULL);
+        "CREATE TABLE y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, other REAL, big INTEGER, huge INTEGER);
+         CREATE TABLE empty_y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, big INTEGER);
+         CREATE TABLE nulls (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, big INTEGER);
+         INSERT INTO nulls (g, amount, big) VALUES (1, NULL, NULL), (1, NULL, NULL), (2, NULL, NULL);
          CREATE TABLE inf (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
          INSERT INTO inf (g, amount) VALUES (1, 1e999), (1, -1e999), (2, 1e999), (2, 5.5), (3, -1e999), (3, 2.5);",
     )
     .unwrap();
-    let rows: [(i64, Option<f64>, f64); 9] = [
-        (1, Some(1e300), 1.0),
-        (1, Some(1.0), 2.0),
-        (1, Some(-1e300), 3.0),
-        (2, None, 0.5),
-        (2, Some(9_007_199_254_740_992.0), 4.0),
-        (2, Some(1.0), 5.0),
-        (2, Some(1.0), 6.0),
-        (3, Some(0.1), 7.0),
-        (3, Some(0.2), 8.0),
+    // `big` passes 2^53 but its partial sums stay in 64 bits; `huge` does not
+    let rows: [(i64, Option<f64>, f64, Option<i64>, Option<i64>); 9] = [
+        (
+            1,
+            Some(1e300),
+            1.0,
+            Some(9_007_199_254_740_993),
+            Some(i64::MAX),
+        ),
+        (
+            1,
+            Some(1.0),
+            2.0,
+            Some(9_007_199_254_740_993),
+            Some(i64::MAX),
+        ),
+        (
+            1,
+            Some(-1e300),
+            3.0,
+            Some(9_007_199_254_740_993),
+            Some(i64::MIN),
+        ),
+        (2, None, 0.5, None, None),
+        (
+            2,
+            Some(9_007_199_254_740_992.0),
+            4.0,
+            Some(-9_007_199_254_740_993),
+            Some(3),
+        ),
+        (2, Some(1.0), 5.0, Some(1), Some(-4)),
+        (2, Some(1.0), 6.0, Some(2), Some(0)),
+        (3, Some(0.1), 7.0, Some(3), Some(7)),
+        (3, Some(0.2), 8.0, Some(3), Some(i64::MAX)),
     ];
-    for (g, a, o) in rows {
+    for (g, a, o, b, h) in rows {
         db.execute(
-            "INSERT INTO y (g, amount, other) VALUES (?, ?, ?)",
-            &[int(g), a.map_or(Value::Null, Value::Real), Value::Real(o)],
+            "INSERT INTO y (g, amount, other, big, huge) VALUES (?, ?, ?, ?, ?)",
+            &[
+                int(g),
+                a.map_or(Value::Null, Value::Real),
+                Value::Real(o),
+                b.map_or(Value::Null, int),
+                h.map_or(Value::Null, int),
+            ],
         )
         .unwrap();
     }
@@ -746,24 +782,30 @@ fn sum_and_avg_of_a_real_column_in_every_form_answer_as_sqlite_does() {
         "SELECT sum(amount), avg(amount) FROM y",
         "SELECT SUM(amount), AVG( amount ) FROM y",
         "SELECT g, sum(amount), avg(amount), count(amount) FROM y GROUP BY g ORDER BY g",
-        "SELECT g, sum(amount) AS total, avg(amount) AS mean FROM y GROUP BY g ORDER BY total, g",
         "SELECT g FROM y GROUP BY g HAVING sum(amount) > 1 ORDER BY g",
-        "SELECT g FROM y GROUP BY g HAVING avg(amount) < 100 ORDER BY avg(amount), g",
-        "SELECT g, sum(amount) FROM y WHERE other > 1.5 GROUP BY g ORDER BY 2 DESC, 1",
-        "SELECT sum(other), avg(other), sum(amount) + 1, avg(amount) * 2 FROM y",
-        "SELECT sum(amount), avg(amount) FROM empty_y",
-        "SELECT g, sum(amount), avg(amount) FROM empty_y GROUP BY g",
-        "SELECT sum(amount), avg(amount), count(*) FROM nulls",
-        "SELECT g, sum(amount), avg(amount) FROM nulls GROUP BY g ORDER BY g",
         "SELECT sum(amount), avg(amount) FROM inf",
         "SELECT g, sum(amount), avg(amount) FROM inf GROUP BY g ORDER BY g",
         "SELECT sum(DISTINCT amount), avg(DISTINCT amount) FROM y",
         "SELECT sum(amount * other), avg(amount * other) FROM y",
         "SELECT sum(amount) OVER (), g FROM y ORDER BY g, id",
-        "SELECT sum(y.amount), avg(y.amount) FROM y",
-        "SELECT sum(amount), avg(amount) FROM y a JOIN empty_y b ON a.id = b.id",
-        "SELECT sum(g), avg(g) FROM y",
+        "SELECT sum(g), sum(big) FROM y",
         "SELECT count(*) FROM y WHERE amount > (SELECT avg(amount) FROM y)",
+        "SELECT avg(big) FROM y",
+        "SELECT AVG( big ), count(*) FROM y",
+        "SELECT g, avg(big), avg(g), count(*) FROM y GROUP BY g ORDER BY g",
+        "SELECT g, avg(big) AS mean FROM y GROUP BY g HAVING avg(big) > 0 ORDER BY mean, g",
+        "SELECT g FROM y GROUP BY g ORDER BY avg(big), g",
+        "SELECT avg(big), avg(g) FROM empty_y",
+        "SELECT g, avg(big) FROM empty_y GROUP BY g",
+        "SELECT avg(big), count(*) FROM nulls",
+        "SELECT g, avg(big) FROM nulls GROUP BY g ORDER BY g",
+        "SELECT avg(huge), avg(g) FROM y",
+        "SELECT g, avg(huge) FROM y GROUP BY g ORDER BY g",
+        "SELECT avg(DISTINCT big) FROM y",
+        "SELECT avg(big + 0) FROM y",
+        "SELECT avg(y.big) FROM y",
+        "SELECT avg(big) FROM y a JOIN empty_y b ON a.id = b.id",
+        "SELECT count(*) FROM y WHERE big > (SELECT avg(big) FROM y)",
     ] {
         match check(&db, sql, &[]) {
             Outcome::Routed => {
@@ -777,10 +819,369 @@ fn sum_and_avg_of_a_real_column_in_every_form_answer_as_sqlite_does() {
     }
     eprintln!("routed {} of {}: {routed:#?}", t.routed, t.routed + t.kept);
     assert!(
-        t.routed >= 12,
-        "the rewritten forms must reach the copy: {routed:?}"
+        routed.contains(&"SELECT avg(big) FROM y")
+            && routed
+                .contains(&"SELECT g, avg(big), avg(g), count(*) FROM y GROUP BY g ORDER BY g"),
+        "the avg of an INTEGER column must reach the copy: {routed:?}"
+    );
+    assert!(
+        !routed
+            .iter()
+            .any(|s| s.contains("amount") || s.contains("huge") || s.contains("sum(")),
+        "a REAL sum or average, or a sum that may pass 64 bits, reached the copy: {routed:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Statements that the soak found different on the first form of #678 (`fsum`, which is not SQLite's sum
+/// in every order), each with the rows it shrank to: the `avg` of an INTEGER column with values beyond 2^53
+/// (DuckDB adds them as doubles), and a REAL `sum` or `avg` with values of mixed extremes (`inf` on one
+/// side only, or the last digit).
+const SOAK_FINDINGS: [(&str, &str); 16] = [
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (17, 6, 5, 0.0, -98.5, '5', '2026-05-10'),
+  (18, 5, 2, 0.0, 353.75, '5.0', NULL),
+  (36, 2, 9007199254740992, 0.0, 379.75, ' 5', '2026-04-18');"####,
+        r####"SELECT r, avg(j), count(*) FROM e WHERE (NULL IS NULL OR (SELECT avg(i) FROM e) IS NOT NULL) GROUP BY r ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (5, NULL, 10, 2.875, 37.375, 'a%', '2026-01-17'),
+  (13, -5, 4, NULL, 350.875, 'a%', NULL),
+  (26, 10, 9007199254740991, 5.875, 121.625, 'a%', NULL);"####,
+        r####"SELECT t, avg(j), count(*) FROM e WHERE (SELECT avg(i) FROM e) IS NOT NULL GROUP BY t ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (6, -1, 2, NULL, 0.0, NULL, '2026-02-11'),
+  (12, 9007199254740993, 2, 1.0, 408.25, '5.0', '2026-08-17'),
+  (16, 5, 2, 1.5, NULL, '1e3', '2026-03-11');"####,
+        r####"SELECT j, avg(i), count(*) FROM e WHERE (SELECT min(i) FROM e) IS NOT NULL GROUP BY j ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (7, 2, 1, 5.625, 164.625, 'É', '2026-05-10'),
+  (8, 2, -1, NULL, -58.625, 'Abc', '2026-09-11'),
+  (33, 2, -9007199254740993, 1e300, NULL, 'a%', '2026-04-12');"####,
+        r####"SELECT i, avg(j), count(*) FROM e WHERE (SELECT max(id) FROM e) IS NOT NULL GROUP BY i ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (64, 2, 9223372036854775806, NULL, 267.125, '5.0', '2026-09-11'),
+  (90, -9007199254740993, 8, 1e300, 51.625, '5.0', '2026-07-15'),
+  (105, -4, 0, 5.25, 86.5, '5.0', NULL);"####,
+        r####"SELECT t, avg(i), count(*) FROM e WHERE t != (i || (SELECT count(t) FROM e)) GROUP BY t ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (83, -9007199254740993, 1, 4.0, 0.0, '', '2026-03-16'),
+  (90, -9007199254740993, 0, 4.25, 0.0, NULL, '2026-01-15'),
+  (97, -9007199254740993, 5, 5.75, -8.5, '5', '2026-04-15');"####,
+        r####"SELECT i, avg(i), count(*) FROM e WHERE ('1e3' >= '' OR (SELECT avg(j) FROM e) IS NOT NULL) GROUP BY i ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (56, -9007199254740993, 12, 1e300, NULL, 'é', '2026-09-15'),
+  (95, 9007199254740993, 4, 1e300, 26.75, '1e3', '2026-09-15'),
+  (102, -9007199254740993, 5, 1e300, 39.375, 'é', '2026-05-15');"####,
+        r####"SELECT r, avg(i), count(*) FROM e WHERE (SELECT min(r) FROM e) IS NOT NULL GROUP BY r ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (30, 2, 9007199254740993, 3.875, NULL, '-0', '2026-01-10'),
+  (42, 2, 9007199254740993, 1e16, 0.0, 'abc', NULL),
+  (59, 9223372036854775807, 9007199254740993, 9007199254740994.0, 6.5, NULL, '2026-03-14');"####,
+        r####"SELECT j, avg(j), count(*) FROM e WHERE -(SELECT min(i) FROM e) IS NOT NULL GROUP BY j ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (29, 1, -1, 1e-300, NULL, '', '2026-08-10'),
+  (39, 5, -1, 3.0, NULL, '-0', '2026-06-11'),
+  (53, NULL, -1, NULL, -30.875, '', '2026-05-13'),
+  (55, 9007199254740991, 1, 9007199254740992.0, NULL, '1e3', '2026-05-17');"####,
+        r####"SELECT s, avg(i), count(*) FROM e WHERE NOT (i IS NULL) GROUP BY s ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (23, 9007199254740991, NULL, 0.5, 339.125, '', NULL),
+  (37, 2, NULL, 0.5, NULL, NULL, '2026-09-11'),
+  (45, 2, 7, 0.5, -83.75, 'É', '2026-09-14');"####,
+        r####"SELECT r, avg(i), count(*) FROM e WHERE NOT (r >= (SELECT sum(s) FROM e)) GROUP BY r ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (60, 2, NULL, 1.7976931348623157e308, 188.125, ' 5', '2026-02-18'),
+  (72, 12, 11, 4.25, 137.625, ' 5', '2026-05-13'),
+  (92, 9007199254740993, 7, NULL, 129.5, ' 5', '2026-09-10');"####,
+        r####"SELECT t, avg(i), count(*) FROM e WHERE NOT ((s + (SELECT avg(s) FROM e)) <= -s) GROUP BY t ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (15, 2, -9007199254740993, 0.5, 305.125, NULL, '2026-05-18'),
+  (39, 9007199254740993, -9007199254740993, 1e300, 331.5, '1e3', '2026-04-13'),
+  (45, 9007199254740993, -9007199254740993, 3.5, 0.0, 'Abc', '2026-06-16');"####,
+        r####"SELECT j, avg(j), count(*) FROM e WHERE NOT (s < -(SELECT sum(s) FROM e)) GROUP BY j ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (1, -9223372036854775808, 6, 4.75, NULL, 'a%', '2026-05-17'),
+  (2, 1, NULL, NULL, 55.5, '1e3', '2026-01-17'),
+  (3, 11, 9223372036854775807, 5.25, 211.875, NULL, '2026-08-17'),
+  (4, NULL, 7, 1.7976931348623157e308, 294.875, '5', '2026-03-12'),
+  (5, 1, 4, NULL, 178.375, 'a%', '2026-01-11'),
+  (6, 11, 5, 1.625, 322.625, NULL, '2026-03-15'),
+  (7, NULL, 9223372036854775806, 1e300, 0.0, 'é', NULL),
+  (8, -9223372036854775808, -2, -1e300, 0.0, 'É', '2026-03-15'),
+  (9, NULL, 5, 0.25, 308.0, NULL, NULL),
+  (10, NULL, -3, 4.25, NULL, NULL, '2026-02-18'),
+  (11, 10, NULL, 5.0, 0.0, '1e3', '2026-07-12'),
+  (12, 1, -9223372036854775808, 1.7976931348623157e308, 0.0, '-0', '2026-05-10'),
+  (13, 10, NULL, 1.7976931348623157e308, 62.125, 'abc', '2026-05-15'),
+  (14, NULL, 2, 0.625, 0.0, '-0', NULL),
+  (15, -9223372036854775808, 10, NULL, -58.125, NULL, NULL),
+  (16, -1, NULL, 5.125, 411.0, 'a%', '2026-08-11'),
+  (17, -9223372036854775808, 0, 5000000000000000.0, -57.375, '5.0', '2026-01-18'),
+  (18, 5, -2, 0.5, 0.0, 'abc', '2026-03-12'),
+  (19, 1, 9223372036854775806, 0.0, 0.0, '5', '2026-01-12'),
+  (20, NULL, 0, 1e16, 0.0, '', '2026-09-15'),
+  (21, 9007199254740993, 9, 0.25, NULL, '', '2026-01-12'),
+  (22, -9223372036854775808, -1, 6.5, 106.875, '5', '2026-01-10'),
+  (23, 2, 3, 5000000000000000.0, 3.25, '', '2026-02-11'),
+  (24, NULL, 9007199254740992, 2.25, -57.875, 'é', '2026-03-12'),
+  (25, 3, NULL, 0.5, 0.0, '1e3', '2026-01-15'),
+  (26, 1, 9007199254740991, 1e300, 20.25, '-0', '2026-03-12'),
+  (27, 5, 10, 4.875, 240.75, 'é', '2026-06-12'),
+  (28, 5, -1, 5000000000000000.0, 113.625, 'É', NULL),
+  (29, -9223372036854775808, 1, 5000000000000000.0, 0.0, '-0', NULL),
+  (30, 5, -1, 1e16, 0.0, '05', '2026-01-16'),
+  (31, 6, 5, NULL, 0.0, '05', '2026-01-13'),
+  (32, 10, 9007199254740993, 0.0, 97.75, 'É', NULL),
+  (33, 1, 0, 4.5, 347.625, '-0', '2026-02-11'),
+  (34, -4, NULL, 3.875, 339.875, '05', NULL),
+  (35, NULL, -1, NULL, 221.375, '5', '2026-07-13'),
+  (36, -9223372036854775808, 9223372036854775806, 3.0, 127.5, 'É', '2026-06-11'),
+  (37, -2, 9007199254740992, 6.125, 98.75, NULL, '2026-04-13'),
+  (38, -9223372036854775808, 3, 0.0, -89.125, '', '2026-07-18'),
+  (39, 1, NULL, 4.25, NULL, NULL, '2026-05-11'),
+  (40, 1, 5, 7.0, 0.0, ' 5', '2026-05-17'),
+  (41, 12, 9007199254740991, 1e-300, 79.0, 'Abc', '2026-01-17'),
+  (42, NULL, 5, 0.0, NULL, 'É', '2026-05-14'),
+  (43, -9223372036854775808, 1, 1.875, 259.0, 'Abc', '2026-05-13'),
+  (44, NULL, 0, 5000000000000000.0, NULL, '5', NULL),
+  (45, 11, NULL, 5000000000000000.0, -2.625, '-0', '2026-07-18'),
+  (46, NULL, 9007199254740992, 6.0, 345.5, 'a%', '2026-02-11');"####,
+        r####"SELECT s, avg(r), count(*) FROM e WHERE NULL IS NULL GROUP BY s ORDER BY 1, 2, 3"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (1, 11, 6, 0.5, 0.0, NULL, NULL),
+  (2, 0, -5, 1e-300, 0.0, 'Abc', '2026-09-17'),
+  (3, -3, NULL, NULL, 72.5, '', '2026-07-15'),
+  (4, 10, 8, 9007199254740992.0, 95.0, '', '2026-01-10'),
+  (5, 9007199254740991, 2, 0.0, NULL, NULL, '2026-06-14'),
+  (6, -9007199254740993, -3, 5.0, -81.625, 'Abc', '2026-07-11'),
+  (7, 9007199254740993, 2, 1e-300, 0.0, '5', '2026-02-12'),
+  (8, 10, 3, NULL, 353.125, '5', '2026-08-14'),
+  (9, 1, -5, 0.0, 293.375, 'a%', '2026-01-15'),
+  (10, 2, 9223372036854775807, 9007199254740994.0, -54.0, 'é', NULL),
+  (11, 10, 9007199254740993, -1e300, 0.0, 'Abc', '2026-07-18'),
+  (12, 1, 10, 5.0, 0.0, 'a%', '2026-03-10'),
+  (13, 1, 1, 0.375, 336.0, '05', '2026-04-13'),
+  (14, 5, NULL, 1.7976931348623157e308, 242.5, NULL, '2026-03-18'),
+  (15, 5, 2, NULL, -82.75, 'É', '2026-05-15'),
+  (16, 5, -9007199254740993, 0.0, 110.0, ' 5', '2026-04-17'),
+  (17, -2, 11, NULL, 103.125, '5', '2026-04-14'),
+  (18, 10, 2, NULL, -58.5, NULL, '2026-08-16'),
+  (19, 1, 1, 0.0, 387.75, '1e3', '2026-02-17'),
+  (20, -9007199254740993, 9223372036854775807, 0.125, -35.0, 'abc', NULL),
+  (21, -9007199254740993, 0, 5000000000000000.0, NULL, ' 5', NULL),
+  (22, 9007199254740993, 4, 1.7976931348623157e308, 264.875, '', '2026-08-11'),
+  (23, NULL, 0, 1.75, 309.375, '5', '2026-03-16'),
+  (24, 10, -9007199254740993, 0.0, 410.0, ' 5', NULL),
+  (25, 10, 9007199254740991, NULL, 69.125, ' 5', '2026-01-12'),
+  (26, 9223372036854775807, 9223372036854775807, 1e300, 298.375, ' 5', '2026-06-13'),
+  (27, -9007199254740993, 8, 1e-300, 0.0, 'é', '2026-02-10'),
+  (28, 12, 12, NULL, NULL, '1e3', '2026-06-18'),
+  (29, 10, 10, 0.0, 85.25, 'É', NULL),
+  (30, NULL, 5, 1.7976931348623157e308, 179.0, 'abc', '2026-03-15'),
+  (31, 2, 7, 7.625, 260.25, 'é', '2026-05-15'),
+  (32, 10, NULL, 4.25, 347.125, '05', '2026-08-17'),
+  (33, 9223372036854775806, 9007199254740992, NULL, NULL, NULL, NULL),
+  (34, 5, NULL, 5000000000000000.0, 225.375, '-0', NULL),
+  (35, 9007199254740993, 4, 0.5, NULL, 'Abc', '2026-04-13'),
+  (36, 6, 9007199254740992, 0.0, 189.0, ' 5', '2026-01-16'),
+  (37, 1, 9007199254740993, 0.1, 0.0, 'é', NULL),
+  (38, 9007199254740991, NULL, 2.5, NULL, '5', '2026-03-11'),
+  (39, 10, 9007199254740992, 9007199254740994.0, 140.75, ' 5', '2026-05-11'),
+  (40, NULL, 13, 3.5, -21.5, '', '2026-09-12'),
+  (41, -9223372036854775808, 9223372036854775806, 9007199254740994.0, 259.25, 'abc', '2026-05-15'),
+  (42, 4611686018427387904, -1, -1e300, 267.625, 'a%', '2026-03-11'),
+  (43, 2, -2, 1e300, 208.125, 'é', '2026-02-10'),
+  (44, NULL, 0, 6.875, 359.375, 'abc', '2026-01-18'),
+  (45, NULL, -9223372036854775808, 1.5, 120.0, '', '2026-04-10'),
+  (46, 10, 14, 1.25, -98.125, '1e3', '2026-06-15');"####,
+        r####"SELECT count(*), avg(id), avg(r) FROM e WHERE id > i"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (1, -9007199254740993, 9223372036854775807, 0.0, 128.0, '5', '2026-07-15'),
+  (2, 9007199254740993, NULL, 4.375, 333.375, NULL, '2026-07-14'),
+  (3, 2, -9223372036854775808, 9007199254740992.0, -3.25, '05', NULL),
+  (4, 1, NULL, 3.125, 0.0, ' 5', '2026-02-18'),
+  (5, 8, 0, -1e300, 286.75, NULL, '2026-06-16'),
+  (6, 9007199254740992, 0, 5.75, -66.625, '05', '2026-07-10'),
+  (7, -4, 14, 9007199254740994.0, 295.375, '1e3', '2026-02-15'),
+  (8, -9007199254740993, 0, NULL, -29.375, NULL, '2026-09-12'),
+  (9, 9007199254740993, 9223372036854775807, 5.0, -81.375, NULL, '2026-01-14'),
+  (10, 2, 11, 0.625, 74.875, '5', '2026-03-13'),
+  (11, 1, 9223372036854775806, 7.25, 58.625, 'É', '2026-07-18'),
+  (12, NULL, 0, 1.375, -56.875, 'a%', '2026-02-15'),
+  (13, 2, 10, 9007199254740994.0, 314.25, 'Abc', '2026-08-16'),
+  (14, 11, -1, 1.75, 94.25, ' 5', NULL),
+  (15, -9007199254740993, NULL, NULL, 102.25, NULL, '2026-01-11'),
+  (16, 9007199254740993, 14, 1e-300, 208.125, 'Abc', '2026-07-16'),
+  (17, 2, -1, 0.125, 42.375, NULL, '2026-03-14'),
+  (18, 1, NULL, 0.0, NULL, 'a%', '2026-02-18'),
+  (19, NULL, 7, 1e-300, 354.75, '1e3', '2026-01-18'),
+  (20, 4, 13, 5.0, 76.0, NULL, '2026-01-18'),
+  (21, 2, -3, 5.125, 122.375, '5.0', '2026-01-16'),
+  (22, -9007199254740993, 6, 3.0, NULL, '5.0', '2026-09-16'),
+  (23, 9007199254740993, 1, 0.1, 406.25, NULL, NULL),
+  (24, 2, -9007199254740993, NULL, 352.5, 'Abc', '2026-01-15'),
+  (25, 1, NULL, 5000000000000000.0, NULL, 'é', '2026-09-10'),
+  (26, 1, NULL, 3.0, 135.625, 'É', '2026-01-11'),
+  (27, 9007199254740992, 1, 1e300, 327.0, NULL, '2026-06-13'),
+  (28, 8, -9007199254740993, NULL, -25.625, 'Abc', '2026-09-15'),
+  (29, -9007199254740993, 1, 1e16, -81.875, 'É', '2026-02-17'),
+  (30, 9007199254740993, -1, NULL, 245.625, 'abc', '2026-02-16'),
+  (31, 2, -5, 9007199254740994.0, 366.125, '', '2026-09-17'),
+  (32, 1, 6, 1.0, 153.75, NULL, '2026-08-11'),
+  (33, 5, 9223372036854775807, 1e300, 8.875, '05', NULL),
+  (34, 9223372036854775806, 5, 3.5, 18.0, ' 5', '2026-07-11'),
+  (35, NULL, -3, 0.0, 254.5, NULL, NULL),
+  (36, -9007199254740993, 2, NULL, -10.625, 'É', '2026-02-14'),
+  (37, 9007199254740993, -2, 3.5, 0.0, '5', '2026-04-10'),
+  (38, 2, 5, 1.0, 130.875, '', '2026-04-11'),
+  (39, 1, -9223372036854775808, 3.25, 0.0, 'é', '2026-02-13'),
+  (40, 10, 9223372036854775806, 5.375, 32.625, '-0', '2026-02-18'),
+  (41, 5, 0, 1.25, 115.625, 'é', '2026-06-11'),
+  (42, NULL, 9223372036854775806, 0.0, -96.625, '5.0', '2026-01-14'),
+  (43, -9007199254740993, -9007199254740993, -1e300, 388.5, '5', '2026-03-13'),
+  (44, 9007199254740993, 0, 1e16, NULL, '5.0', '2026-08-11'),
+  (45, 2, NULL, 0.0, -56.875, '-0', NULL),
+  (46, 1, 6, 1.7976931348623157e308, -52.25, NULL, '2026-02-11'),
+  (47, -9223372036854775808, 5, 7.875, 11.5, '-0', '2026-08-12'),
+  (48, 10, -1, 1e-300, 319.375, '5', '2026-07-18'),
+  (49, 0, 11, 2.875, 411.125, 'É', '2026-08-17'),
+  (50, 10, NULL, 1e300, -86.375, 'abc', '2026-03-16'),
+  (51, NULL, -2, -1e300, 339.375, 'abc', '2026-02-17'),
+  (52, 2, -2, 5.875, -54.625, 'a%', '2026-02-11'),
+  (53, 1, -1, NULL, NULL, '-0', '2026-02-18'),
+  (54, 1, 0, 0.0, -81.0, '-0', '2026-02-16'),
+  (55, 6, -9007199254740993, NULL, 97.5, 'É', '2026-04-12');"####,
+        r####"SELECT count(*), max(id), sum(r) FROM e WHERE NOT ('Abc' > t)"####,
+    ),
+    (
+        r####"CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (1, 2, 14, -1e300, 39.75, '5', NULL),
+  (2, 9223372036854775806, 9007199254740992, 1.7976931348623157e308, 11.0, '1e3', '2026-08-13'),
+  (3, 9007199254740992, -3, 5.0, 0.0, ' 5', '2026-02-12'),
+  (4, 9007199254740991, NULL, 0.0, 32.875, '', NULL),
+  (5, -9223372036854775808, 5, 0.5, 95.125, '', NULL),
+  (6, 10, 9007199254740993, 9007199254740994.0, NULL, '', '2026-09-16'),
+  (7, -1, 7, 9007199254740994.0, -58.0, '-0', NULL),
+  (8, 2, NULL, 1e16, 410.5, '1e3', NULL),
+  (9, 2, 1, 6.375, 96.5, 'É', '2026-03-13'),
+  (10, 9007199254740992, 3, NULL, 275.25, '5.0', NULL),
+  (11, 9007199254740993, 13, 4.0, 118.875, NULL, '2026-02-14'),
+  (12, -9223372036854775808, 1, 1e-300, -79.375, '5', '2026-05-10'),
+  (13, 0, 1, 3.5, -77.375, ' 5', '2026-09-16'),
+  (14, -1, -1, 5.625, 0.0, NULL, '2026-03-12'),
+  (15, 2, 1, NULL, 0.0, NULL, '2026-02-15'),
+  (16, 1, 9223372036854775807, 1e300, 0.0, NULL, '2026-07-13'),
+  (17, 9007199254740992, -9223372036854775808, 2.75, 197.375, 'É', '2026-02-13'),
+  (18, 2, 10, 1e-300, 106.375, '', '2026-01-12'),
+  (19, -9223372036854775808, 2, 6.75, 0.0, 'abc', '2026-07-12'),
+  (20, 9007199254740992, 0, 1e-300, NULL, NULL, '2026-05-11'),
+  (21, -1, 9007199254740992, 3.625, 206.0, '05', NULL),
+  (22, 2, -1, 1.375, 314.125, ' 5', NULL),
+  (23, 10, -5, 3.0, -78.125, '', '2026-09-14'),
+  (24, 9007199254740992, 5, 6.375, 0.0, 'abc', '2026-02-10'),
+  (25, NULL, 0, 0.5, 0.0, NULL, '2026-01-16'),
+  (26, -9223372036854775808, -5, 0.0, -95.125, '', '2026-08-17'),
+  (27, 9223372036854775807, 10, 1.25, -71.25, '-0', NULL),
+  (28, -1, 10, NULL, 105.375, 'é', '2026-06-10'),
+  (29, 2, 9007199254740992, 4.75, 316.75, '05', '2026-09-14'),
+  (30, NULL, 5, NULL, 0.0, 'a%', '2026-02-11'),
+  (31, 9007199254740992, 9007199254740993, 5000000000000000.0, 126.5, '05', '2026-01-15'),
+  (32, 4611686018427387904, 8, NULL, 33.125, 'Abc', NULL),
+  (33, -9223372036854775808, -9007199254740993, 6.125, 188.625, 'a%', '2026-01-16'),
+  (34, NULL, 5, 7.5, 161.375, '-0', NULL),
+  (35, -1, -4, 4.75, 47.0, 'é', NULL),
+  (36, 2, NULL, 1e-300, 392.125, 'É', '2026-01-11'),
+  (37, 10, 5, 0.1, 54.375, '-0', '2026-06-15'),
+  (38, 9007199254740992, -1, 5000000000000000.0, 238.875, '', '2026-08-15'),
+  (39, -2, 14, 0.0, 0.0, '', '2026-01-17'),
+  (40, -9223372036854775808, 1, 0.875, 144.75, NULL, NULL),
+  (41, 10, 11, 7.25, -3.5, 'É', '2026-08-12'),
+  (42, -1, 4611686018427387904, 0.0, 0.0, '1e3', NULL),
+  (43, 2, 2, NULL, 58.625, '1e3', '2026-09-18'),
+  (44, 2, 4611686018427387904, 2.375, 189.125, 'é', NULL),
+  (45, 9007199254740992, 10, 5.0, 352.5, NULL, '2026-08-18'),
+  (46, -1, 9007199254740991, 9007199254740994.0, 86.375, NULL, '2026-02-16'),
+  (47, 4611686018427387904, 9007199254740993, 0.1, 280.75, '-0', '2026-06-11'),
+  (48, 12, 5, 5.0, 102.125, '-0', '2026-09-11'),
+  (49, -1, -1, NULL, -34.5, 'a%', '2026-03-10'),
+  (50, 2, NULL, 1e-300, 52.125, 'É', '2026-04-17'),
+  (51, 9007199254740991, -2, NULL, 203.0, '5', '2026-08-14'),
+  (52, 10, NULL, 0.0, NULL, 'abc', '2026-06-12'),
+  (53, 7, 2, 5.75, NULL, '05', '2026-03-15'),
+  (54, -9223372036854775808, 10, -1e300, 104.375, ' 5', '2026-08-10'),
+  (55, 9, 1, 0.0, 354.75, '-0', '2026-05-12'),
+  (56, -1, 9007199254740991, 9007199254740992.0, 0.0, '05', '2026-08-10'),
+  (57, 0, 4, 7.125, 185.75, '1e3', '2026-01-18'),
+  (58, 0, 9223372036854775807, 1.75, 149.5, NULL, '2026-01-10');"####,
+        r####"SELECT count(*), min(s), sum(r) FROM e WHERE ' 5' IS NOT NULL"####,
+    ),
+];
+
+fn run_findings(cases: &[(&str, &str)], tag: &str) -> Tally {
+    let mut t = Tally::default();
+    for (n, (setup, sql)) in cases.iter().enumerate() {
+        let dir = scratch(&format!("{tag}{n}"));
+        let db = Database::open(dir.join("f.db")).unwrap();
+        db.execute_batch(setup).unwrap();
+        diff(&db, sql, &[], &mut t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    t
+}
+
+#[test]
+fn the_findings_of_the_soak_on_sum_and_avg_answer_as_sqlite_does() {
+    let t = run_findings(&SOAK_FINDINGS, "soakfind");
+    eprintln!("routed {} of {}", t.routed, t.routed + t.kept);
+    assert!(
+        t.routed > 0,
+        "no finding reached the copy: they test nothing"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1411,7 +1812,7 @@ fn the_shrinker_keeps_only_the_rows_that_matter() {
     rows[1] = row(2, 1e300);
     rows[4] = row(5, 1.0);
     rows[7] = row(8, -1e300);
-    // the plain DuckDB `sum`, as hand-written SQL, against SQLite's (the router asks for `fsum`, #678)
+    // the plain DuckDB `sum`, as hand-written SQL, against SQLite's (the router keeps `sum` of a REAL on SQLite, #678)
     let sql = "SELECT sum(r) FROM e";
     let kept = shrink(rows, &|db| {
         let want = db.query_on(sql, &[], Engine::Sqlite).unwrap().rows;

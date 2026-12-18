@@ -1,8 +1,9 @@
-"""Cost of fsum against sum in DuckDB over 10M REAL rows (humemai/humemdb#678): one claim, prints JSON lines.
+"""Cost of the exact `avg` of an INTEGER column against DuckDB's `avg` over 10M rows (humemai/humemdb#678): one claim, prints JSON lines.
 
-The router asks the copy for `nullif(fsum(x), 'NaN'::DOUBLE)` where SQLite's `sum(x)` is meant; this measures
-that form against plain `sum(x)`, for the whole table and for 1,000 groups, at 1 and 4 threads. The data is
-deterministic. A first part checks, on the first 1,000,000 rows, that the form gives SQLite's bits.
+The router asks the copy for an exact sum, one division and a guard where SQLite's `avg(x)` is meant; this
+measures that form against plain `avg(x)` and plain `sum(x)`, for the whole table and for 1,000 groups, at 1
+and 4 threads. The data is deterministic. A first part checks, on the first 1,000,000 rows, that the form gives
+SQLite's bits.
 """
 
 import json
@@ -16,15 +17,15 @@ import time
 
 import duckdb
 
-ROWS = int(os.environ.get("FSUM_ROWS", "10000000"))  # a smoke run sets it small; the claim never does
+ROWS = int(os.environ.get("AVGINT_ROWS", "10000000"))  # a smoke run sets it small; the claim never does
 CHECK_ROWS = min(1_000_000, ROWS)
 REPEATS = 7
+FIT = "(count(x) = 0 OR CAST(count(x) AS HUGEINT) * greatest(CAST(max(x) AS HUGEINT), -CAST(min(x) AS HUGEINT)) <= 9223372036854775807)"
 FORMS = {
     "sum": "sum(x)",
-    "fsum": "fsum(x)",
-    "router_sum": "nullif(fsum(x), 'NaN'::DOUBLE)",
     "avg": "avg(x)",
-    "router_avg": "(nullif(fsum(x), 'NaN'::DOUBLE) / count(x))",
+    "guard": FIT,
+    "router_avg": f"(CASE WHEN {FIT} THEN CAST(CAST(sum(x) AS BIGINT) AS DOUBLE) / count(x) ELSE error('no') END)",
 }
 
 
@@ -44,11 +45,11 @@ emit(
     python=sys.version.split()[0],
     machine=platform.node(),
 )
-# magnitudes from 1e-6 to 1e6 in both signs, 1% NULL, 1,000 groups
+# values from -5e8 to 5e8 (10M of them fit in 64 bits, so the guard passes), 1% NULL, 1,000 groups
 con.execute(
     f"""CREATE TABLE t AS SELECT i AS id, i % 1000 AS g,
         CASE WHEN hash(i) % 100 = 0 THEN NULL
-             ELSE ((hash(i) % 2000000001)::DOUBLE / 1000.0 - 1000000.0) * power(10.0, (hash(i + 7) % 13)::INTEGER - 6) END::DOUBLE AS x
+             ELSE (hash(i) % 1000000001)::BIGINT - 500000000 END::BIGINT AS x
         FROM range({ROWS}) r(i)"""
 )
 emit(
@@ -59,21 +60,19 @@ emit(
 
 # the form gives SQLite's bits
 lite = sqlite3.connect(":memory:")
-lite.execute("CREATE TABLE t (id INTEGER, g INTEGER, x REAL)")
+lite.execute("CREATE TABLE t (id INTEGER, g INTEGER, x INTEGER)")
 lite.executemany(
     "INSERT INTO t VALUES (?, ?, ?)",
     con.execute(f"SELECT id, g, x FROM t WHERE id < {CHECK_ROWS} ORDER BY id").fetchall(),
 )
-want = lite.execute("SELECT sum(x), avg(x) FROM t").fetchone()
-got = con.execute(f"SELECT {FORMS['router_sum']}, {FORMS['router_avg']} FROM t WHERE id < {CHECK_ROWS}").fetchone()
-plain = con.execute(f"SELECT sum(x), avg(x) FROM t WHERE id < {CHECK_ROWS}").fetchone()
+want = lite.execute("SELECT avg(x) FROM t").fetchone()
+got = con.execute(f"SELECT {FORMS['router_avg']} FROM t WHERE id < {CHECK_ROWS}").fetchone()
+plain = con.execute(f"SELECT avg(x) FROM t WHERE id < {CHECK_ROWS}").fetchone()
 emit(
     kind="check",
     rows=CHECK_ROWS,
-    router_sum_same_bits=bits(want[0]) == bits(got[0]),
-    router_avg_same_bits=bits(want[1]) == bits(got[1]),
-    plain_sum_same_bits=bits(want[0]) == bits(plain[0]),
-    plain_avg_same_bits=bits(want[1]) == bits(plain[1]),
+    router_avg_same_bits=bits(want[0]) == bits(got[0]),
+    plain_avg_same_bits=bits(want[0]) == bits(plain[0]),
 )
 
 for threads in (1, 4):

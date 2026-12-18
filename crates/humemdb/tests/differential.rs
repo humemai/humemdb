@@ -471,7 +471,7 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
 fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(9) {
+    let sql = match g.next(10) {
         0 => {
             let (a, b) = (operand(g, 2, &mut p, ""), operand(g, 1, &mut p, ""));
             let w = predicate(g, 1, &mut p, "");
@@ -558,6 +558,53 @@ fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
             };
             let w = predicate(g, 0, &mut p, "");
             format!("SELECT ({a} || {b}), id FROM e WHERE {w} ORDER BY 1, 2")
+        }
+        8 => {
+            // text against a signed, computed or function number, in a comparison, `IN` or `BETWEEN`:
+            // SQLite compares by what is stored, DuckDB casts the text (#651, found by the soak)
+            let text = |g: &mut Lcg, p: &mut Vec<Value>| match g.next(5) {
+                0 => "t".to_string(),
+                1 => format!("('' || {})", g.pick(&INT_COLS)),
+                2 => "(t || 'a')".to_string(),
+                3 => "'5'".to_string(),
+                _ => {
+                    p.push(Value::from(*g.pick(&["5", " 5", "Abc", ""])));
+                    "?".to_string()
+                }
+            };
+            let number = |g: &mut Lcg| {
+                let (x, y) = (*g.pick(&INT_COLS), *g.pick(&INT_COLS));
+                match g.next(8) {
+                    0 => format!("-{x}"),
+                    1 => format!("+{x}"),
+                    2 => format!("({x} + {y})"),
+                    3 => format!("abs({x})"),
+                    4 => "length(t)".to_string(),
+                    5 => format!("{x} * 2"),
+                    6 => format!("(- {x})"),
+                    _ => x.to_string(),
+                }
+            };
+            // one in four of each kind pairs alike, so that the template also reaches the copy
+            let (a, b) = match g.next(4) {
+                0 => (text(g, &mut p), text(g, &mut p)),
+                1 => (number(g), number(g)),
+                2 => {
+                    // the same column as text and as a signed number: they are equal on a row of 0
+                    let x = *g.pick(&INT_COLS);
+                    (format!("('' || {x})"), format!("-{x}"))
+                }
+                _ => (text(g, &mut p), number(g)),
+            };
+            let op = *g.pick(&CMP);
+            let w = match g.next(5) {
+                0 => format!("{a} {op} {b}"),
+                1 => format!("{b} {op} {a}"),
+                2 => format!("{a} IN ({b}, 5)"),
+                3 => format!("{a} BETWEEN {b} AND 9"),
+                _ => format!("{b} BETWEEN {a} AND 'zz'"),
+            };
+            format!("SELECT j, count(s), count(*) FROM e WHERE {w} GROUP BY j ORDER BY 1, 2, 3")
         }
         6 => {
             // an INTEGER column against arithmetic over a REAL column (#680)
@@ -1372,6 +1419,135 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
             .query_on(sql, &params, Engine::DuckDb)
             .unwrap_or_else(|e| panic!("{sql} must answer on SQLite: {e}"));
         assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Text against a number that is signed, computed or a function result: SQLite compares by what is
+/// stored (text is above any number), DuckDB casts the text, so `('' || j) != -i` differs on rows where
+/// `j = -i`. Found by the soak (seed 310601). Every operand is classed as a number, as text or as unsure;
+/// a comparison, `IN` and `BETWEEN` are routed only when all operands are numbers or all are text.
+#[test]
+fn text_against_a_signed_or_computed_number_answers_as_sqlite_does() {
+    let dir = scratch("textnum");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(FUZZ_SCHEMA).unwrap();
+    for (i, j, t) in [
+        (-5, 5, "5"),
+        (5, -5, " 5"),
+        (0, 0, "Abc"),
+        (3, 4, ""),
+        (-7, 7, "-7"),
+        (2, 2, "x"),
+    ] {
+        db.execute(
+            "INSERT INTO e (i, j, r, s, t, d) VALUES (?1, ?2, 1.5, 2.5, ?3, '2026-01-01')",
+            &[int(i), int(j), Value::from(t)],
+        )
+        .unwrap();
+    }
+    let must_stay = [
+        (
+            "SELECT j, count(s), count(*) FROM e WHERE ('' || j) != -i GROUP BY j ORDER BY 1, 2, 3",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE ('' || j) = -i ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t = -i ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE -i = t ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t = +j ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t = (i + j) ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t = i * 2 ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t = abs(i) ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t = length(t) ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE (t || 'a') = length(t) ORDER BY 1",
+            vec![],
+        ),
+        (
+            "SELECT id FROM e WHERE t = (SELECT max(i) FROM e) ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE ('' || j) < - -i ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE t IN (-i, 5) ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE ('' || j) IN (5, -5) ORDER BY 1",
+            vec![],
+        ),
+        (
+            "SELECT id FROM e WHERE ('' || j) BETWEEN -i AND 9 ORDER BY 1",
+            vec![],
+        ),
+        (
+            "SELECT id FROM e WHERE -i BETWEEN t AND 'zz' ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE t = ? ORDER BY 1", vec![int(5)]),
+        // review: brackets and qualifiers around an INTEGER against a REAL, and a subquery that is not a number
+        ("SELECT id FROM e WHERE (i) = r ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE e.i BETWEEN r AND r ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE main.e.i = (r) ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE (SELECT count(*) || 'a' FROM e) = '6a' ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE rowid = '5' ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE i = ? ORDER BY 1",
+            vec![Value::from("5")],
+        ),
+        (
+            "SELECT j, count(*) FROM e GROUP BY j HAVING ('' || j) != -j ORDER BY 1",
+            vec![],
+        ),
+        (
+            "SELECT a.id, b.id FROM e a JOIN e b ON ('' || a.j) = -b.i ORDER BY 1, 2",
+            vec![],
+        ),
+    ];
+    let must_route = [
+        ("SELECT id FROM e WHERE t = 'x' ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE t = ? ORDER BY 1",
+            vec![Value::from("5")],
+        ),
+        ("SELECT id FROM e WHERE ('' || j) != '5' ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE t IN ('x', 'Abc') ORDER BY 1",
+            vec![],
+        ),
+        (
+            "SELECT id FROM e WHERE t BETWEEN 'a' AND 'z' ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE t >= 'a' ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE i = -j ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE i < j + 1 ORDER BY 1", vec![]),
+        ("SELECT id FROM e WHERE i = ? ORDER BY 1", vec![int(5)]),
+        ("SELECT id FROM e WHERE i IN (1, -5) ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE i BETWEEN -5 AND j ORDER BY 1",
+            vec![],
+        ),
+        (
+            "SELECT j, count(*) FROM e GROUP BY j HAVING count(*) > 0 ORDER BY 1",
+            vec![],
+        ),
+    ];
+    let mut t = Tally::default();
+    for (sql, params) in must_stay {
+        diff(&db, sql, &params, &mut t);
+        let r = db
+            .query_on(sql, &params, Engine::DuckDb)
+            .unwrap_or_else(|e| panic!("{sql} must answer on SQLite: {e}"));
+        assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+    }
+    for (sql, params) in must_route {
+        let before = t.routed;
+        diff(&db, sql, &params, &mut t);
+        assert_eq!(t.routed, before + 1, "{sql} must reach the copy");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

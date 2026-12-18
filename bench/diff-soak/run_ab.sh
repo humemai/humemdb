@@ -9,6 +9,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=config.env
 . "$HERE/config.env"
+# the Worker starts jobs with a short PATH that does not hold cargo
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 CLAIM="${OUT:?OUT=<claim> (smoke, g1 or g2)}"
 # OUT names the claim and is the folder of its files; made absolute, because the build changes the directory
 mkdir -p "$OUT"

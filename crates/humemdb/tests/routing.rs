@@ -702,13 +702,13 @@ fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
 
 #[test]
 fn reads_that_missed_the_copy_add_up_until_one_pays_the_catch_up() {
-    // a scan saves about 27 ms, and a catch-up of 5 000 changes waits about 160 ms (#688)
+    // a scan saves about 27 ms, and a catch-up of 50 000 changes waits about 250 ms (#688, refit of its constants)
     let (db, dir) = sized("auto-missed", 60_000);
     let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
     db.execute(
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000) INSERT INTO scratch (x) SELECT x FROM c",
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000) INSERT INTO scratch (x) SELECT x FROM c",
         &[],
     )
     .unwrap();

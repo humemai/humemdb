@@ -47,11 +47,27 @@ pub(crate) mod cost {
     /// setting, and turning the result back into SQLite's types. `mem-count` 0.509 ms, the fastest
     /// lookups on the copy 0.7 ms.
     pub const DUCK_FIXED_NS: f64 = 500_000.0;
-    /// The wait to catch up when anything is pending, and per pending change (a log entry): a line
-    /// through the two end points of the freshness arms, 7.5 ms at about 5 changes between queries
-    /// and 22.3 ms at about 500.
-    pub const CATCHUP_FIXED_NS: f64 = 7_350_000.0;
-    pub const CATCHUP_NS_PER_CHANGE: f64 = 29_900.0;
+    /// The wait to catch up when anything is pending: a base, a price for each row of the tables the
+    /// statement reads (the copy deletes the changed rowids from a table with no index, so that scan
+    /// grows with the table), and a price for each pending change (a log entry). From the kit
+    /// `humemdb-route-catchup-20261218` (commit e3743840, EX63, 4 DuckDB threads, `bench/route-calibration`,
+    /// humemdb#688): 36 cells of 100 to 1,000,000 inserts, updates and a mix of deletes, updates and
+    /// inserts at 1M and 10M rows, each the median of 3. The line over rows and changes is within a factor of
+    /// 1.45 above and 1.39 below every cell (`bench/route-fit/fit_catchup.py` checks it). The per-change price
+    /// is rounded up from 4.4 to 4.9 us measured above 10,000 changes. The wait of the unique-index count that
+    /// follows a catch-up (`counts_agree`) is not in these cells and is not charged.
+    pub const CATCHUP_BASE_NS: f64 = 300_000.0;
+    pub const CATCHUP_NS_PER_ROW: f64 = 2.3;
+    pub const CATCHUP_NS_PER_CHANGE: f64 = 5_000.0;
+
+    /// The wait to catch up `pending` changes on tables of `rows` rows in all, ns; zero when none are pending.
+    pub fn catchup_ns(rows: f64, pending: i64) -> f64 {
+        if pending > 0 {
+            CATCHUP_BASE_NS + CATCHUP_NS_PER_ROW * rows + CATCHUP_NS_PER_CHANGE * pending as f64
+        } else {
+            0.0
+        }
+    }
     /// Rows SQLite finds by an equality on an index with no statistics (its own default guess), and
     /// the share of a table a range on an index returns (its own default, one in four).
     pub const DEFAULT_EQ_ROWS: f64 = 10.0;
@@ -115,11 +131,7 @@ impl Missed {
 pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
     let duck_ns = cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
     let saving = cost::SQLITE_FIXED_NS + e.sqlite_ns - duck_ns;
-    let wait = if pending > 0 {
-        cost::CATCHUP_FIXED_NS + pending as f64 * cost::CATCHUP_NS_PER_CHANGE
-    } else {
-        0.0
-    };
+    let wait = cost::catchup_ns(e.duck_rows, pending);
     let duckdb = saving > 0.0 && saving + missed > wait;
     let ms = |ns: f64| ns / 1e6;
     let reason = format!(
@@ -405,10 +417,10 @@ mod tests {
     #[test]
     fn the_rule() {
         assert!(decide(&heavy(), 0, 0.0).duckdb);
-        // 450 ms saved, 20 000 changes pending: 0.6 s of catch-up, so one read does not pay it
-        assert!(!decide(&heavy(), 20_000, 0.0).duckdb);
-        // but with 200 ms missed before it, the sum does
-        assert!(decide(&heavy(), 20_000, 200e6).duckdb);
+        // 440 ms saved, 200 000 changes pending: 1 s of catch-up, so one read does not pay it
+        assert!(!decide(&heavy(), 200_000, 0.0).duckdb);
+        // but with 600 ms missed before it, the sum does
+        assert!(decide(&heavy(), 200_000, 600e6).duckdb);
         // a read that DuckDB would not win never goes there, whatever was missed
         assert!(!decide(&lookup(), 0, 1e12).duckdb);
         assert!(decide(&lookup(), 0, 0.0).saving < 0.0);
@@ -424,7 +436,7 @@ mod tests {
             let duck = cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
             if v.duckdb {
                 if pending > 0 {
-                    total += cost::CATCHUP_FIXED_NS + pending as f64 * cost::CATCHUP_NS_PER_CHANGE;
+                    total += cost::catchup_ns(e.duck_rows, pending);
                     pending = 0;
                 }
                 missed.reset();
@@ -447,7 +459,9 @@ mod tests {
             .map(|e| cost::SQLITE_FIXED_NS + e.sqlite_ns)
             .sum();
         let duck = |e: &Estimate| cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
-        let wait = cost::CATCHUP_FIXED_NS + pending as f64 * cost::CATCHUP_NS_PER_CHANGE;
+        let wait = reads
+            .first()
+            .map_or(0.0, |e| cost::catchup_ns(e.duck_rows, pending));
         let first: f64 = wait
             + reads
                 .iter()
@@ -458,7 +472,7 @@ mod tests {
 
     #[test]
     fn the_rule_never_costs_more_than_twice_the_best_choice() {
-        // a backlog of 20 000 changes (0.6 s) and reads that each save 157 ms: the fourth pays it
+        // a backlog of 20 000 changes (0.1 s) and reads that each save 157 ms: the fourth pays it
         for pending in [1, 500, 20_000, 1_000_006] {
             for n in [1, 2, 3, 4, 5, 8, 40, 400] {
                 let reads = vec![
@@ -488,7 +502,7 @@ mod tests {
 
     #[test]
     fn a_growing_backlog_is_caught_up_once_enough_was_missed() {
-        // 1,000,006 changes pending: 30 s of catch-up; each heavy read saves 450 ms
+        // 1,000,006 changes pending: 5 s of catch-up (kit of #688); each heavy read saves 440 ms
         let missed = Missed::default();
         let mut reads = 0;
         loop {
@@ -500,8 +514,8 @@ mod tests {
             }
             missed.add(v.saving);
         }
-        // 30 s / 0.45 s: after about 66 reads, and not before the sum passes the wait
-        assert!((60..80).contains(&reads), "{reads}");
+        // 5 s / 0.44 s: after about 12 reads, and not before the sum passes the wait
+        assert!((10..15).contains(&reads), "{reads}");
     }
 
     #[test]

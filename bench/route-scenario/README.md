@@ -116,7 +116,7 @@ A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for exampl
 
 About 8 hours of claims for r1 on one host if they ran one at a time; the Tower packs them, so they may run beside each other and beside other jobs (see "Side by side"). Sources, not measurements of this study:
 
-* the scan costs are the constants of `crates/humemdb/src/worth.rs` (450 ns a row for an SQLite scan, 8 ns for DuckDB, catch-up 7.35 ms plus 29.9 microseconds a change), themselves from the 2026-12-01 run of #22: a heavy read at the full 10M is about 20 s on SQLite, about 10 s over the whole growth on average, 40 checkpoints (80 for `held`);
+* the scan costs are the constants of `crates/humemdb/src/worth.rs` (450 ns a row for an SQLite scan, 8 ns for DuckDB, catch-up 7.35 ms plus 29.9 microseconds a change at the time of that kit, refitted in humemdb#688), themselves from the 2026-12-01 run of #22: a heavy read at the full 10M is about 20 s on SQLite, about 10 s over the whole growth on average, 40 checkpoints (80 for `held`);
 * the always-DuckDB arm pays the catch-up fixed cost on every lookup it runs (one every 20 ticks, about 90,000 at 10M on `tune`): about 12 minutes, the largest term of that arm;
 * the CPU count follows the calibration kit (`humemdb-route-calib-20261216`: one process of at most 4 DuckDB threads plus SQLite and the harness, 6 CPUs); the memory is smaller than its 12 and 24 GiB because there is one copy and no sample copies: the SQLite file at 10M is about 3 GiB, the copy about 2 GiB, DuckDB's working set for the triangle join and 1.5M documents about 3 GiB.
 

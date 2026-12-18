@@ -97,31 +97,54 @@ fn cells(sql: &str, mut a: Vec<Vec<Value>>, mut b: Vec<Vec<Value>>) -> Option<St
     None
 }
 
-/// Run `sql` on SQLite and through the router with DuckDB asked for; panic with the statement when
-/// they differ.
-fn diff(db: &Database, sql: &str, params: &[Value], t: &mut Tally) {
+/// What one statement did on the two engines.
+enum Outcome {
+    /// The same answer, and the copy ran it.
+    Routed,
+    /// The same answer, and the router kept it on SQLite.
+    Kept,
+    /// Both refuse it.
+    Refused,
+    /// A different answer, or one engine raises where the other answers; the text says which.
+    Mismatch(String),
+}
+
+/// Run `sql` on SQLite and through the router with DuckDB asked for.
+fn check(db: &Database, sql: &str, params: &[Value]) -> Outcome {
     let want = db.query_on(sql, params, Engine::Sqlite);
     let got = db.query_on(sql, params, Engine::DuckDb);
     match (want, got) {
-        (Err(_), Err(_)) => t.refused += 1,
-        (Err(e), Ok(g)) => panic!(
+        (Err(_), Err(_)) => Outcome::Refused,
+        (Err(e), Ok(g)) => Outcome::Mismatch(format!(
             "SQLite raises `{e}` and the router answers on {:?}: {sql} {params:?}",
             g.engine
-        ),
-        (Ok(_), Err(e)) => panic!("SQLite answers and the router raises `{e}`: {sql} {params:?}"),
+        )),
+        (Ok(_), Err(e)) => Outcome::Mismatch(format!(
+            "SQLite answers and the router raises `{e}`: {sql} {params:?}"
+        )),
         (Ok(w), Ok(g)) => {
             if let Some(why) = disagreement(sql, &w.rows, &g.rows) {
-                panic!(
+                return Outcome::Mismatch(format!(
                     "DIFFERENT ANSWER on {:?}: {sql} {params:?}: {why}",
                     g.engine
-                );
+                ));
             }
             if g.engine == Engine::DuckDb {
-                t.routed += 1;
+                Outcome::Routed
             } else {
-                t.kept += 1;
+                Outcome::Kept
             }
         }
+    }
+}
+
+/// `check`, and panic with the statement when the engines differ.
+fn diff(db: &Database, sql: &str, params: &[Value], t: &mut Tally) {
+    match check(db, sql, params) {
+        Outcome::Routed => t.routed += 1,
+        Outcome::Kept => t.kept += 1,
+        Outcome::Refused => t.refused += 1,
+        Outcome::Mismatch(m) => panic!("{m}"),
     }
 }
 
@@ -460,6 +483,9 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
                 // sum and avg of the REAL column `r` (magnitudes from 1e-300 to 1e308) differ beyond rounding:
                 // SQLite adds with compensation, DuckDB does not (see `a_sum_of_reals_beyond_2_53...`)
                 let arg = match f {
+                    "sum" | "avg" | "total" if soak_real_aggregates() => {
+                        g.pick(&["i", "j", "s", "id", "r"]).to_string()
+                    }
                     "sum" | "avg" | "total" => g.pick(&["i", "j", "s", "id"]).to_string(),
                     _ if g.next(5) == 0 => operand(g, 1, p, ""),
                     _ => g.pick(&["i", "j", "r", "s", "t", "id", "d"]).to_string(),
@@ -473,7 +499,9 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
         2 => {
             let key = *g.pick(&["i", "j", "r", "s", "t", "d"]);
             let f = *g.pick(&["sum", "avg", "min", "max", "count"]);
-            let col = if f == "avg" || f == "sum" {
+            let col = if (f == "avg" || f == "sum") && soak_real_aggregates() {
+                *g.pick(&["i", "j", "s", "r"])
+            } else if f == "avg" || f == "sum" {
                 *g.pick(&["i", "j", "s"])
             } else {
                 *g.pick(&["i", "j", "r", "s", "t"])
@@ -914,4 +942,257 @@ fn an_integer_against_arithmetic_on_a_real_column_answers_as_sqlite_does() {
         }
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// the soak run: hours of the seeded fuzz, for the slow tier and the study kit (#651)
+// ---------------------------------------------------------------------------------------------
+
+static REAL_AGGREGATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SHRINK_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The soak lets `sum`, `avg` and `total` run over the REAL column that holds the extremes, which the
+/// short fuzz keeps away from (#678); the mismatches that rule explains are counted as known.
+fn soak_real_aggregates() -> bool {
+    REAL_AGGREGATES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The named rule for a known kind of mismatch. `678`: `sum`, `avg` or `total` of a REAL value of very
+/// different magnitude (SQLite adds with compensation, DuckDB plainly; `fsum` would agree). The other
+/// known kind, #680, is fixed in the router, so nothing is excluded for it.
+fn known_kind(sql: &str) -> Option<&'static str> {
+    let l = sql.to_lowercase();
+    ["sum(r)", "avg(r)", "total(r)"]
+        .iter()
+        .any(|p| l.contains(p))
+        .then_some("678")
+}
+
+/// The statement with its numbers masked: what counts as one distinct mismatch.
+fn shape(sql: &str) -> String {
+    let mut out = String::new();
+    let mut digits = false;
+    for c in sql.chars() {
+        if c.is_ascii_digit() {
+            if !digits {
+                out.push('#');
+            }
+            digits = true;
+        } else {
+            digits = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn sql_literal(v: &Value) -> String {
+    match v {
+        Value::Null => "NULL".into(),
+        Value::Integer(i) => i.to_string(),
+        Value::Real(x) => format!("{x:?}"),
+        Value::Text(t) => format!("'{}'", t.replace('\'', "''")),
+        other => format!("'{}'", format!("{other:?}").replace('\'', "''")),
+    }
+}
+
+const E_COLUMNS: &str = "id, i, j, r, s, t, d";
+
+/// A fresh database holding exactly these rows of `e`.
+fn database_with(rows: &[Vec<Value>]) -> (Database, PathBuf) {
+    let n = SHRINK_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = scratch(&format!("shrink{n}"));
+    let db = Database::open(dir.join("s.db")).unwrap();
+    db.execute_batch(FUZZ_SCHEMA).unwrap();
+    for r in rows {
+        db.execute(
+            &format!("INSERT INTO e ({E_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"),
+            r,
+        )
+        .unwrap();
+    }
+    (db, dir)
+}
+
+/// The fewest rows (removing chunks that halve down to single rows) that still make `sql` differ on a
+/// fresh copy. `None` when the mismatch does not reproduce on a fresh copy (it needed the history of the
+/// run: writes and catch-ups in between).
+fn shrink(rows: Vec<Vec<Value>>, sql: &str, params: &[Value]) -> Option<Vec<Vec<Value>>> {
+    let still = |rs: &[Vec<Value>]| {
+        let (db, dir) = database_with(rs);
+        let bad = matches!(check(&db, sql, params), Outcome::Mismatch(_));
+        let _ = std::fs::remove_dir_all(dir);
+        bad
+    };
+    if !still(&rows) {
+        return None;
+    }
+    let mut cur = rows;
+    let mut n = (cur.len() / 2).max(1);
+    loop {
+        let mut changed = false;
+        let mut i = 0;
+        while i < cur.len() {
+            let mut t = cur.clone();
+            t.drain(i..(i + n).min(cur.len()));
+            if still(&t) {
+                cur = t;
+                changed = true;
+            } else {
+                i += n;
+            }
+        }
+        if n == 1 && !changed {
+            return Some(cur);
+        }
+        if n > 1 {
+            n /= 2;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Soak {
+    cases: usize,
+    batches: usize,
+    mismatches: usize,
+    known: usize,
+    distinct: std::collections::BTreeSet<String>,
+}
+
+/// One seed: a database, its statements, and at the first mismatch that no named rule explains, a shrunk
+/// finding appended to `findings`; the batch then stops.
+fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut Soak) {
+    use std::io::Write;
+    let dir = scratch(&format!("soak{seed}"));
+    let db = Database::open(dir.join("f.db")).unwrap();
+    db.execute_batch(FUZZ_SCHEMA).unwrap();
+    let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    fuzz_data(&db, &mut g, 40);
+    st.batches += 1;
+    for n in 0..statements {
+        if n % 50 == 49 {
+            fuzz_data(&db, &mut g, 3);
+            db.execute(
+                "UPDATE e SET i = ?1 WHERE id % 7 = ?2",
+                &[int(*g.pick(&INT_EDGES)), int(g.next(7) as i64)],
+            )
+            .unwrap();
+        }
+        let (sql, params) = statement(&mut g);
+        st.cases += 1;
+        let Outcome::Mismatch(why) = check(&db, &sql, &params) else {
+            continue;
+        };
+        if known_kind(&sql).is_some() {
+            st.known += 1;
+            continue;
+        }
+        st.mismatches += 1;
+        let all = db
+            .query_on(
+                &format!("SELECT {E_COLUMNS} FROM e ORDER BY id"),
+                &[],
+                Engine::Sqlite,
+            )
+            .unwrap()
+            .rows
+            .to_values();
+        let total = all.len();
+        let kept = shrink(all.clone(), &sql, &params);
+        let new = st.distinct.insert(shape(&sql));
+        let rows = kept.as_ref().unwrap_or(&all);
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(findings)
+            .unwrap();
+        writeln!(
+            f,
+            "=== seed {seed} statement {n}: {} ===\n{why}\nrows: {} of {total}{}\n{}\nINSERT INTO e ({E_COLUMNS}) VALUES\n  {};\n",
+            if new { "NEW SHAPE" } else { "repeat of a shape" },
+            rows.len(),
+            if kept.is_some() {
+                " (shrunk, reproduced on a fresh copy)"
+            } else {
+                " (not reproduced on a fresh copy: needs the run's history; all rows kept)"
+            },
+            FUZZ_SCHEMA.trim(),
+            rows.iter()
+                .map(|r| format!(
+                    "({})",
+                    r.iter().map(sql_literal).collect::<Vec<_>>().join(", ")
+                ))
+                .collect::<Vec<_>>()
+                .join(",\n  ")
+        )
+        .unwrap();
+        println!(
+            "MISMATCH seed={seed} statement={n} {} rows={}",
+            if new { "new-shape" } else { "repeat" },
+            rows.len()
+        );
+        break;
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Seeds `HUMEMDB_SOAK_FIRST_SEED`, +1, ... for `HUMEMDB_SOAK_SECONDS` (default 60), each a batch of
+/// `HUMEMDB_SOAK_STATEMENTS` (default 2000). Prints `BATCH seed=N` for every batch and one `FINAL` line.
+/// A batch stops at its first mismatch (shrunk into `HUMEMDB_SOAK_FINDINGS`) and the run goes on with the
+/// next seed. Run with `--ignored`.
+#[test]
+#[ignore = "a soak run: HUMEMDB_SOAK_SECONDS, HUMEMDB_SOAK_FIRST_SEED, HUMEMDB_SOAK_STATEMENTS, HUMEMDB_SOAK_FINDINGS"]
+fn soak() {
+    REAL_AGGREGATES.store(true, std::sync::atomic::Ordering::Relaxed);
+    let seconds = env_num("HUMEMDB_SOAK_SECONDS", 60);
+    let first = env_num("HUMEMDB_SOAK_FIRST_SEED", 1);
+    let statements = env_num("HUMEMDB_SOAK_STATEMENTS", 2000);
+    assert!(statements > 0, "no statements: the run would prove nothing");
+    let findings = std::env::var("HUMEMDB_SOAK_FINDINGS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| scratch("findings").join("findings.txt"));
+    let start = std::time::Instant::now();
+    let mut st = Soak::default();
+    let mut seed = first;
+    while start.elapsed().as_secs() < seconds {
+        println!("BATCH seed={seed}");
+        soak_batch(seed, statements, &findings, &mut st);
+        seed += 1;
+    }
+    println!(
+        "FINAL cases={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} known_678={} seconds={}",
+        st.cases,
+        st.batches,
+        st.mismatches,
+        st.distinct.len(),
+        st.known,
+        start.elapsed().as_secs()
+    );
+}
+
+#[test]
+fn the_shrinker_keeps_only_the_rows_that_matter() {
+    // `sum(r)` of 1e300, 1, -1e300 is 1.0 in SQLite and 0.0 on the copy (#678); the other rows do not matter
+    let real = |x: f64| Value::Real(x);
+    let row = |id: i64, r: f64| {
+        vec![
+            int(id),
+            int(id),
+            int(0),
+            real(r),
+            real(0.5),
+            Value::Null,
+            Value::Null,
+        ]
+    };
+    let mut rows: Vec<Vec<Value>> = (1..=9).map(|k| row(k, 0.0)).collect();
+    rows[1] = row(2, 1e300);
+    rows[4] = row(5, 1.0);
+    rows[7] = row(8, -1e300);
+    let kept = shrink(rows, "SELECT sum(r) FROM e", &[]).expect("the mismatch reproduces");
+    let ids: Vec<&Value> = kept.iter().map(|r| &r[0]).collect();
+    assert_eq!(ids, [&int(2), &int(5), &int(8)]);
+    assert_eq!(known_kind("SELECT count(*), sum(r) FROM e"), Some("678"));
+    assert_eq!(known_kind("SELECT sum(s) FROM e"), None);
 }

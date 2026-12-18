@@ -593,9 +593,12 @@ pub(crate) fn meaning_kept(
 ///
 /// * in a subquery, or as a table or subquery alias after `FROM` or `JOIN`: any bare use outside its
 ///   own select list may be the alias, so the statement stays on SQLite;
-/// * in the select list of the outermost `SELECT`: a use in the select list, `WHERE`, or `ON` is the
-///   column in both engines, and a bare `ORDER BY` term is the alias in both; a use in `GROUP BY`,
-///   `HAVING`, `LIMIT`, a larger `ORDER BY` expression or a subquery is not the same in both.
+/// * in the select list of the outermost `SELECT`: a use inside its own item (`sum(score) AS score`)
+///   is the column, and a bare `ORDER BY` term is the alias in both engines. A use in the select
+///   list, `WHERE` or `ON` is the column only when a table of the statement has one of that name,
+///   which is not known here, so it is eligible only when the alias is a `count`, `sum` or `avg`
+///   (a number either way); a use in `GROUP BY`, `HAVING`, `LIMIT`, a larger `ORDER BY` expression,
+///   inside a parenthesis of `ORDER BY`, or in a subquery stays on SQLite.
 ///
 /// A qualified use (`n.agent`) names a table, not the alias.
 fn alias_scope_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Result<(), String> {
@@ -616,7 +619,20 @@ fn alias_scope_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Resul
     let (mut depth, mut clause) = (Vec::new(), Vec::new());
     let (mut d, mut c) = (0usize, "");
     let mut open = Vec::new();
+    // the nesting of every parenthesis, a function call or a subquery
+    let (mut paren, mut pnest) = (0usize, Vec::new());
     for (i, t) in toks.iter().enumerate() {
+        pnest.push(match t {
+            Tok::Punct("(") => {
+                paren += 1;
+                paren - 1
+            }
+            Tok::Punct(")") => {
+                paren = paren.saturating_sub(1);
+                paren
+            }
+            _ => paren,
+        });
         match t {
             Tok::Punct("(") => {
                 depth.push(d);
@@ -666,30 +682,76 @@ fn alias_scope_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Resul
             .unwrap_or(toks.len());
         start < i && i < end
     };
+    // a term of the outermost ORDER BY: not inside any parenthesis, between commas or the ends
     let whole_order_term = |i: usize| {
-        matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Word(w)) if w == "by")
-            || matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Punct(",")))
+        pnest[i] == 0
+            && (matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Word(w)) if w == "by")
+                || matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Punct(","))))
     } && match toks.get(i + 1) {
         None | Some(Tok::Punct("," | ";")) => true,
         Some(Tok::Word(w)) => matches!(w.as_str(), "asc" | "desc" | "nulls" | "limit" | "offset"),
         _ => false,
     };
+    // the first token of the select item that holds the definition `d0`
+    let item_start = |d0: usize| {
+        let mut nest = 0usize;
+        for j in (0..d0).rev() {
+            match &toks[j] {
+                Tok::Punct(")") => nest += 1,
+                Tok::Punct("(") if nest == 0 => return j + 1,
+                Tok::Punct("(") => nest -= 1,
+                Tok::Punct(",") if nest == 0 => return j + 1,
+                Tok::Word(w) if nest == 0 && (w == "select" || w == "distinct") => return j + 1,
+                _ => {}
+            }
+        }
+        0
+    };
+    // the item is one call of `count`, `sum` or `avg`: a number whatever the column of that name holds
+    let counts = |d0: usize| {
+        let start = item_start(d0);
+        let end = if is_word(d0 - 1, "as") {
+            d0 - 2
+        } else {
+            d0 - 1
+        };
+        if end <= start || toks[end] != Tok::Punct(")") {
+            return false;
+        }
+        let mut nest = 0usize;
+        for j in (start..=end).rev() {
+            match &toks[j] {
+                Tok::Punct(")") => nest += 1,
+                Tok::Punct("(") => {
+                    nest -= 1;
+                    if nest == 0 {
+                        return j == start + 1
+                            && matches!(&toks[start], Tok::Word(f) if matches!(f.as_str(), "count" | "sum" | "avg"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    };
+    let def_at: HashSet<usize> = defined.iter().map(|(j, _)| *j).collect();
     for (d0, name) in &defined {
         let outer = depth[*d0] == 0 && clause[*d0] == "select";
         for (i, t) in toks.iter().enumerate() {
             if name_of(t).as_ref() != Some(name)
                 || toks.get(i + 1) == Some(&Tok::Punct("."))
-                || defined.iter().any(|(j, n)| n == name && *j == i)
+                || def_at.contains(&i)
             {
                 continue;
             }
             let fine = if outer {
-                depth[i] == 0
-                    && match clause[i] {
-                        "select" | "from" | "where" => true,
-                        "order" => whole_order_term(i),
-                        _ => false,
-                    }
+                (item_start(*d0)..*d0).contains(&i)
+                    || (depth[i] == 0
+                        && match clause[i] {
+                            "select" | "from" | "where" => counts(*d0),
+                            "order" => whole_order_term(i),
+                            _ => false,
+                        })
             } else {
                 same_select_list(*d0, i)
             };
@@ -1264,6 +1326,8 @@ mod tests {
         }
         // GROUP BY, HAVING, a larger ORDER BY term, a subquery use and the outer use of an inner alias
         for sql in [
+            "SELECT b AS hits FROM t WHERE hits = 5",
+            "SELECT b AS hits FROM t ORDER BY 5 IN (0, hits, 2), b",
             "SELECT count(*) AS hits FROM t GROUP BY hits",
             "SELECT a, sum(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
             "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",

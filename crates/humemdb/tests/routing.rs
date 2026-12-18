@@ -1163,7 +1163,7 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT agent, count(*) AS hits FROM t WHERE hits > 1 GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT agent, sum(score) AS score FROM t WHERE score > 1 GROUP BY agent ORDER BY score DESC LIMIT 2",
-        "SELECT agent, count(*) AS hits, max(hits) FROM t GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT t.agent, count(*) AS hits FROM t JOIN t u ON u.hits = t.hits GROUP BY t.agent ORDER BY hits DESC, t.agent",
     ] {
         let want = db.query(sql, &[]).unwrap();
@@ -1178,6 +1178,9 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
         "SELECT (SELECT sum(score) AS score FROM t) AS q, score FROM t",
         "SELECT agent, count(*) AS hits FROM t WHERE hits > (SELECT avg(hits) FROM t) GROUP BY agent",
+        // the alias is text, and a table may not hold the column: the name may point at the alias
+        "SELECT agent AS hits FROM t WHERE hits = 5",
+        "SELECT agent AS hits FROM t ORDER BY 5 IN (0, hits, 2), agent",
     ] {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();

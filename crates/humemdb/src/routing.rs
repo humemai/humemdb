@@ -1178,11 +1178,7 @@ fn compare_ok(
                     _ => None,
                 };
                 // the right operand may be qualified (`b.r`): its column is what follows the dot
-                let right = if toks.get(i + 2) == Some(&Tok::Punct(".")) {
-                    i + 3
-                } else {
-                    i + 1
-                };
+                let right = name_end(toks, i + 1) - 1;
                 if let (Some(a), Some(b)) = (column(i - 1), column(right))
                     && ((real.contains(&a) && numeric.contains(&b) && !real.contains(&b))
                         || (real.contains(&b) && numeric.contains(&a) && !real.contains(&a)))
@@ -1373,6 +1369,17 @@ fn open_of(toks: &[Tok], close: usize) -> Option<usize> {
     None
 }
 
+/// The end (exclusive) of the dotted name that starts at `s` (`r`, `e.r`, `main.e.r`).
+fn name_end(toks: &[Tok], s: usize) -> usize {
+    let mut end = s + 1;
+    while toks.get(end) == Some(&Tok::Punct("."))
+        && matches!(toks.get(end + 1), Some(Tok::Word(_) | Tok::Quoted(_)))
+    {
+        end += 2;
+    }
+    end.min(toks.len())
+}
+
 /// The whole operand that starts after the operator at `at` (`forward`) or ends before it: a name
 /// (with its qualifier), a literal, a parameter, a function call, or a parenthesized group, and a sign in
 /// front on the right. The returned range is `start..end` over `toks`; an operand that cannot be read
@@ -1388,7 +1395,7 @@ fn operand_range(toks: &[Tok], at: usize, forward: bool) -> std::ops::Range<usiz
                 let open = if toks[s] == Tok::Punct("(") { s } else { s + 1 };
                 close_of(toks, open).map_or(toks.len(), |c| c + 1)
             }
-            (Some(Tok::Word(_) | Tok::Quoted(_)), Some(Tok::Punct("."))) => (s + 3).min(toks.len()),
+            (Some(Tok::Word(_) | Tok::Quoted(_)), Some(Tok::Punct("."))) => name_end(toks, s),
             _ => (s + 1).min(toks.len()),
         };
         at + 1..end
@@ -1408,8 +1415,14 @@ fn operand_range(toks: &[Tok], at: usize, forward: bool) -> std::ops::Range<usiz
                 Some(o) => o,
                 None => 0,
             },
-            _ if e >= 2 && toks[e - 1] == Tok::Punct(".") => e - 2,
-            _ => e,
+            _ => {
+                // a qualified name (`main.e.r`) is one operand
+                let mut b = e;
+                while b >= 2 && toks[b - 1] == Tok::Punct(".") {
+                    b -= 2;
+                }
+                b
+            }
         };
         start..at
     }
@@ -1476,6 +1489,8 @@ fn may_be_real(
             }
             Tok::Word(w) if !qualifier && named(j, w) => return true,
             Tok::Quoted(q) if !qualifier && named(j, &q.to_lowercase()) => return true,
+            // the column of a derived table that was an unnamed aggregate (`"max(r)"`) may be a REAL
+            Tok::Quoted(q) if !qualifier && q.contains('(') => return true,
             _ => {}
         }
         j += 1;

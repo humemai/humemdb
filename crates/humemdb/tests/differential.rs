@@ -1285,8 +1285,9 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
         "SELECT ((i + j) || (j || id)), NULL FROM e ORDER BY 1, 2",
         "SELECT (i * 2) || '-' FROM e ORDER BY 1",
         "SELECT t || '-' || id FROM e ORDER BY 1",
-        "SELECT 'n' || (SELECT count(*) FROM e)",
+        "SELECT 'a' || main.e.id FROM main.e ORDER BY 1",
     ];
+    let count_alone = "SELECT 'n' || (SELECT count(*) FROM e)";
     let must_stay = [
         (
             "SELECT ((j * r) || id), '1e3' FROM e WHERE r <= 4 ORDER BY 1, 2",
@@ -1329,7 +1330,7 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
         ),
         ("SELECT 'a' || max(r) FROM e", vec![]),
         ("SELECT 'a' || avg(i) FROM e", vec![]),
-        ("SELECT r + 0 AS x, x || 'a' FROM e ORDER BY 1, 2", vec![]),
+        ("SELECT r + 0 AS x FROM e ORDER BY x || 'a', id", vec![]),
         ("SELECT r + 0 x FROM e ORDER BY x || 'a'", vec![]),
         (
             "SELECT 'a' || (SELECT max(r) FROM e) FROM e ORDER BY 1",
@@ -1341,6 +1342,13 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
             "SELECT q.x || 'a' FROM (SELECT r AS x FROM e) q ORDER BY 1",
             vec![],
         ),
+        // review round 2: a schema-qualified name, and a derived table column named after an aggregate
+        ("SELECT 'a' || main.e.r FROM main.e ORDER BY 1", vec![]),
+        ("SELECT main.e.r || 'a' FROM main.e ORDER BY 1", vec![]),
+        (
+            "SELECT q.\"max(r)\" || 'a' FROM (SELECT max(r) FROM e) q",
+            vec![],
+        ),
         (
             "SELECT id FROM e WHERE (r * 1) || 'a' = '1e+300a' ORDER BY 1",
             vec![],
@@ -1350,6 +1358,9 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
     for sql in int_only {
         diff(&db, sql, &[], &mut t);
     }
+    let before = t.routed;
+    diff(&db, count_alone, &[], &mut t);
+    assert_eq!(t.routed, before + 1, "{count_alone} must reach the copy");
     assert!(
         t.routed > 0,
         "a `||` over integers must still reach the copy: {} routed",
@@ -1357,9 +1368,10 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
     );
     for (sql, params) in must_stay {
         diff(&db, sql, &params, &mut t);
-        if let Ok(r) = db.query_on(sql, &params, Engine::DuckDb) {
-            assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
-        }
+        let r = db
+            .query_on(sql, &params, Engine::DuckDb)
+            .unwrap_or_else(|e| panic!("{sql} must answer on SQLite: {e}"));
+        assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

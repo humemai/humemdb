@@ -48,7 +48,7 @@ const ELIGIBLE: [&str; 14] = [
     "SELECT count(*), max(agent) FROM notes WHERE score >= 10",
     "SELECT agent, avg(score) FROM notes GROUP BY agent ORDER BY agent",
     "SELECT m.agent, count(*) FROM memories m JOIN notes n ON n.agent = m.agent GROUP BY m.agent ORDER BY m.agent",
-    "SELECT agent FROM memories WHERE hits > (SELECT avg(hits) FROM memories) ORDER BY id LIMIT 10",
+    "SELECT agent FROM memories WHERE hits > (SELECT count(*) FROM notes) ORDER BY id LIMIT 10",
     "SELECT hits + 1, hits * 2, -hits, importance * 2 FROM memories ORDER BY id LIMIT 10",
     "SELECT agent || '-' || kind FROM memories WHERE kind IS NOT NULL ORDER BY id LIMIT 10",
     "SELECT count(*) FROM memories WHERE agent IN ('ada', 'bo') OR kind = 'plan' ORDER BY 1",
@@ -958,7 +958,7 @@ fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_
     }
     // what is still routed
     for sql in [
-        "SELECT count(*) FROM words WHERE hits > (SELECT avg(hits) FROM words)",
+        "SELECT count(*) FROM words WHERE hits > (SELECT count(*) FROM words)",
         "SELECT count(*) FROM words WHERE code = 'x'",
         "SELECT count(*) FROM pairs WHERE a > 0",
     ] {

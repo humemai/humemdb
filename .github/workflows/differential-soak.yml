@@ -1,0 +1,110 @@
+name: differential-soak
+
+# The correctness gate of the DuckDB path (#651): every statement that the router sends to DuckDB also
+# runs on SQLite, and the answers must be the same. The short seeded part is
+# `crates/humemdb/tests/differential.rs` in the pull-request tier (analytics.yml: 3 seeds of 300
+# statements). This workflow is the long part:
+#   fuzz:   the same test with many seeds and many statements, in shards (each shard owns its seeds)
+#   shadow: the whole test suite of `humemdb` with `HUMEMDB_SHADOW=1`, which makes `Database::query` try
+#           the copy for every read and compare with SQLite (routing.rs, `shadow_mode`); a difference
+#           is an error in the test that made the call (its first run found that `sqlite_schema` went
+#           to DuckDB's view of that name).
+# Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the code
+# under test, on the schedule, by hand, and on a pull request only when the label `run-slow` is put on it.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "crates/humemdb/src/routing.rs"
+      - "crates/humemdb/src/worth.rs"
+      - "crates/humemdb/src/analytics.rs"
+      - "crates/humemdb/tests/differential.rs"
+      - ".github/workflows/differential-soak.yml"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: shards of the fuzz (jobs in parallel, 1 to 20)
+        default: "8"
+      statements:
+        description: statements per seed
+        default: "2000"
+      seeds:
+        description: seeds per shard
+        default: "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: differential-soak${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fuzz:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: differential-fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Differential fuzz, this shard's seeds
+        env:
+          STATEMENTS: ${{ inputs.statements || '2000' }}
+          SEEDS: ${{ inputs.seeds || '10' }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          case "$STATEMENTS$SEEDS" in '' | *[!0-9]*) echo "numbers only" >&2; exit 1 ;; esac
+          first=$(( 1000 + SHARD * SEEDS ))
+          export HUMEMDB_DIFF_STATEMENTS="$STATEMENTS" HUMEMDB_DIFF_SEEDS="$first..$(( first + SEEDS ))"
+          echo "shard $SHARD: seeds $HUMEMDB_DIFF_SEEDS, $STATEMENTS statements each" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo test -p humemdb --features analytics --locked --test differential -- --nocapture
+
+  shadow:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: differential-shadow
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The whole suite of humemdb with the copy shadowing every read
+        env:
+          HUMEMDB_SHADOW: "1"
+        # not routing.rs and analytics.rs: they assert the automatic rule itself (the break-even choice, the
+        # state of the log), which the shadow mode replaces; differential.rs is the fuzz job's
+        run: |
+          targets=()
+          for f in crates/humemdb/tests/*.rs; do
+            n=$(basename "$f" .rs)
+            case "$n" in routing | analytics | differential) continue ;; esac
+            targets+=(--test "$n")
+          done
+          # one test reads the whole catalog before and after: the copy's triggers, made by the first forced read, are
+          # the difference it sees (the schema of a file with a copy), not a wrong answer
+          cargo test -p humemdb --features analytics --locked --lib "${targets[@]}" -- --skip if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table

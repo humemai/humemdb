@@ -112,12 +112,25 @@ impl Database {
     fn route(&self, sql: &str, params: &[Value], automatic: bool) -> Result<Routed> {
         // the choice is made on SQLite's form of a pgvector operator (#611), as the read runs
         let sql = &*crate::pgvector(sql)?;
-        match self.try_copy(sql, params, automatic) {
-            Ok((rows, reason)) => Ok(Routed {
-                rows,
-                engine: Engine::DuckDb,
-                reason,
-            }),
+        // shadow mode (#651): the automatic choice tries the copy for every read, whatever it is
+        // worth, and the answer is checked against SQLite's
+        let shadow = automatic && shadow_mode();
+        match self.try_copy(sql, params, automatic && !shadow) {
+            Ok((rows, reason)) => {
+                if shadow {
+                    let want = self.query_sqlite(sql, params);
+                    if let Some(why) = disagreement(sql, &want, &rows) {
+                        return Err(crate::Error::Misuse(format!(
+                            "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
+                        )));
+                    }
+                }
+                Ok(Routed {
+                    rows,
+                    engine: Engine::DuckDb,
+                    reason,
+                })
+            }
             Err(reason) => Ok(Routed {
                 rows: self.query_sqlite(sql, params)?,
                 engine: Engine::Sqlite,
@@ -373,6 +386,61 @@ impl Database {
     }
 }
 
+/// Shadow mode, for CI (#651): `HUMEMDB_SHADOW=1` makes `Database::query` try the copy for every read
+/// (the break-even rule is skipped) and compare the answer with SQLite's; a difference is an error that
+/// fails the test that made the call. Nothing else reads the variable.
+fn shadow_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("HUMEMDB_SHADOW").is_ok_and(|v| v == "1"))
+}
+
+/// How the copy's answer differs from SQLite's, `None` when it is the same: the same error or no error,
+/// the same columns, and the same cells by type and value (a REAL by its bits, `-0.0` is not `0.0`).
+/// The rows are compared in order when the statement has `ORDER BY`, as a set otherwise (the order is
+/// unspecified). The one tolerance is a REAL under `sum` or `avg`, which DuckDB adds in parallel and
+/// SQLite adds with compensation: a relative `1e-9`.
+pub(crate) fn disagreement(sql: &str, want: &Result<Rows>, got: &Rows) -> Option<String> {
+    let want = match want {
+        Ok(w) => w,
+        Err(e) => return Some(format!("SQLite raises `{e}` and the copy answers")),
+    };
+    if want.columns != got.columns {
+        return Some(format!(
+            "columns {:?} against {:?}",
+            want.columns, got.columns
+        ));
+    }
+    let lower = sql.to_lowercase();
+    let loose = lower.contains("sum(") || lower.contains("avg(");
+    let (mut a, mut b) = (want.to_values(), got.to_values());
+    if a.len() != b.len() {
+        return Some(format!("{} rows against {}", a.len(), b.len()));
+    }
+    if !lower.contains("order by") {
+        a.sort_by_cached_key(|r| format!("{r:?}"));
+        b.sort_by_cached_key(|r| format!("{r:?}"));
+    }
+    for (ra, rb) in a.iter().zip(&b) {
+        for (x, y) in ra.iter().zip(rb) {
+            let same = match (x, y) {
+                (Value::Real(p), Value::Real(q)) if loose => {
+                    p.to_bits() == q.to_bits()
+                        || (*p == 0.0 && *q == 0.0)
+                        || (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0)
+                }
+                (Value::Real(p), Value::Real(q)) => {
+                    p.to_bits() == q.to_bits() || (*p == 0.0 && *q == 0.0)
+                }
+                (p, q) => std::mem::discriminant(p) == std::mem::discriminant(q) && p == q,
+            };
+            if !same {
+                return Some(format!("{x:?} against {y:?} in {ra:?} against {rb:?}"));
+            }
+        }
+    }
+    None
+}
+
 /// The copy's rows under SQLite's column names, with values as SQLite returns them.
 fn same_shape(rows: Rows, names: Vec<String>) -> std::result::Result<Rows, String> {
     let width = rows.columns.len();
@@ -526,6 +594,20 @@ pub(crate) fn meaning_kept(
         let next_is_paren = toks.get(i + 1) == Some(&Tok::Punct("("));
         match t {
             Tok::Word(w) => {
+                // `sqlite_schema` and its kin are SQLite's own tables: DuckDB has views of those names that list
+                // its own catalog, and answered `SELECT ... FROM sqlite_schema` with 24 rows for SQLite's 5 (#651)
+                if w.starts_with("sqlite_") {
+                    return Err(format!(
+                        "`{w}` is a SQLite system table, which the copy does not mirror"
+                    ));
+                }
+                // `sqlite_schema` and its kin are SQLite's own tables: DuckDB has views of those names that list
+                // its own catalog, and answered `SELECT ... FROM sqlite_schema` with 24 rows for SQLite's 5 (#651)
+                if w.starts_with("sqlite_") {
+                    return Err(format!(
+                        "`{w}` is a SQLite system table, which the copy does not mirror"
+                    ));
+                }
                 if REFUSED.contains(&w.as_str()) {
                     return Err(format!("`{w}` does not mean the same in DuckDB"));
                 }
@@ -554,9 +636,33 @@ pub(crate) fn meaning_kept(
                         ));
                     }
                 }
+                // `IS [NOT] DISTINCT FROM` compares with none of the rules of the operators above (#651)
+                if w == "distinct"
+                    && matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Word(p)) if p == "is" || p == "not")
+                    && matches!(toks.get(i + 1), Some(Tok::Word(f)) if f == "from")
+                {
+                    return Err("`IS DISTINCT FROM` compares as DOUBLE or by cast in DuckDB, which SQLite does not".into());
+                }
                 if w == "limit" && limit_comma(&toks, i) {
                     return Err("`LIMIT a, b` has its offset first in SQLite".into());
                 }
+                // SQLite raises a datatype error for a NULL, text, REAL or computed count (`LIMIT NULL`),
+                // where DuckDB answers: only an integer literal or an integer parameter is routed (#651)
+                if (w == "limit" || w == "offset") && !integer_count(&toks, params, i) {
+                    return Err(format!(
+                        "`{w}` is not an integer literal or an integer parameter, which SQLite checks and DuckDB does not"
+                    ));
+                }
+            }
+            Tok::Quoted(name) if name.to_lowercase().starts_with("sqlite_") => {
+                return Err(format!(
+                    "`{name}` is a SQLite system table, which the copy does not mirror"
+                ));
+            }
+            Tok::Quoted(name) if name.to_lowercase().starts_with("sqlite_") => {
+                return Err(format!(
+                    "`{name}` is a SQLite system table, which the copy does not mirror"
+                ));
             }
             Tok::Quoted(name) if next_is_paren => {
                 return Err(format!(
@@ -585,6 +691,49 @@ pub(crate) fn meaning_kept(
         }
     }
     concat_ok(&toks, params)?;
+    // arithmetic on text: SQLite reads the number in it (`? - '5.0'` is REAL), DuckDB casts to another type (#651)
+    let mut k = 0;
+    for (i, t) in toks.iter().enumerate() {
+        let text = match t {
+            Tok::Text => true,
+            Tok::Param => {
+                k += 1;
+                !matches!(
+                    params.get(k - 1),
+                    Some(Value::Integer(_) | Value::Real(_) | Value::Boolean(_) | Value::Null)
+                )
+            }
+            _ => false,
+        };
+        let op = |j: Option<&Tok>| matches!(j, Some(Tok::Punct("-" | "+" | "*")));
+        if text && (op(i.checked_sub(1).map(|j| &toks[j])) || op(toks.get(i + 1))) {
+            return Err(
+                "arithmetic on text reads the number in it differently in SQLite and DuckDB".into(),
+            );
+        }
+    }
+    // a REAL written as text (`r || s`): the two engines format the number differently (`1.0e+300`, `1e+300`)
+    for (i, t) in toks.iter().enumerate() {
+        if *t == Tok::Punct("||") {
+            let real_name = |j: Option<usize>| match j.and_then(|j| toks.get(j)) {
+                Some(Tok::Word(w)) => real.contains(w),
+                Some(Tok::Quoted(q)) => real.contains(&q.to_lowercase()),
+                _ => false,
+            };
+            // a subquery or an aggregate beside `||` may be a REAL
+            let computed = toks.windows(2).any(|w| {
+                matches!((&w[0], &w[1]), (Tok::Punct("("), Tok::Word(s)) if s == "select")
+                    || matches!((&w[0], &w[1]), (Tok::Word(f), Tok::Punct("(")) if matches!(f.as_str(), "avg" | "sum" | "min" | "max"))
+            });
+            if real_name(i.checked_sub(1))
+                || real_name(Some(i + 1))
+                || real_name(Some(i + 3))
+                || computed
+            {
+                return Err("a REAL written as text has another form in DuckDB".into());
+            }
+        }
+    }
     compare_ok(&toks, params, numeric, real)
 }
 
@@ -994,6 +1143,21 @@ fn compare_ok(
                         "a comparison of text with a number differs between SQLite's affinity and DuckDB's cast".into(),
                     );
                 }
+                // text against arithmetic (`' 5' <= -j`): the result is a number in SQLite, and DuckDB casts the text
+                if (is_text(i + 1) && i >= 2 && matches!(toks[i - 2], Tok::Punct("-" | "+" | "*")))
+                    || (is_text(i - 1) && matches!(toks.get(i + 1), Some(Tok::Punct("-" | "+"))))
+                {
+                    return Err("text against arithmetic: SQLite compares the number as stored, DuckDB casts the text".into());
+                }
+                // text against a parenthesis (a subquery, `max(...)`, `min(...)`): SQLite compares the value as
+                // it is (a number is below any text), DuckDB casts the text to the number (#651)
+                if (is_text(i + 1) && toks[i - 1] == Tok::Punct(")"))
+                    || (is_text(i - 1) && toks.get(i + 1) == Some(&Tok::Punct("(")))
+                {
+                    return Err(
+                        "text against a subquery or a function result: SQLite compares as stored, DuckDB casts the text".into(),
+                    );
+                }
                 // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
                 // integer beyond 2^53, which SQLite compares exactly
                 let column = |j: usize| match toks.get(j) {
@@ -1001,12 +1165,30 @@ fn compare_ok(
                     Some(Tok::Quoted(q)) => Some(q.to_lowercase()),
                     _ => None,
                 };
-                if let (Some(a), Some(b)) = (column(i - 1), column(i + 1))
+                // the right operand may be qualified (`b.r`): its column is what follows the dot
+                let right = if toks.get(i + 2) == Some(&Tok::Punct(".")) {
+                    i + 3
+                } else {
+                    i + 1
+                };
+                if let (Some(a), Some(b)) = (column(i - 1), column(right))
                     && ((real.contains(&a) && numeric.contains(&b) && !real.contains(&b))
                         || (real.contains(&b) && numeric.contains(&a) && !real.contains(&a)))
                 {
                     return Err(
                         "an INTEGER column against a REAL column is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
+                    );
+                }
+                // an INTEGER column against an operand that may be REAL (a scalar subquery that is not a
+                // `count`, `avg`, or an aggregate of a REAL column): the same loss beyond 2^53 (#651)
+                let int_col = |j: usize| {
+                    column(j).is_some_and(|c| numeric.contains(&c) && !real.contains(&c))
+                };
+                if (int_col(i - 1) && may_be_real(toks, i + 1, true, real))
+                    || (int_col(right) && may_be_real(toks, i - 1, false, real))
+                {
+                    return Err(
+                        "an INTEGER column against a value that may be REAL is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
                     );
                 }
                 // the whole operand decides the affinity, not the token beside the operator: a
@@ -1037,6 +1219,7 @@ fn compare_ok(
                 let mut depth = 0;
                 let mut numbers = false;
                 let mut texts = false;
+                let mut any_words = false;
                 for (j, u) in toks.iter().enumerate().skip(i + 1) {
                     match u {
                         Tok::Punct("(") => depth += 1,
@@ -1047,11 +1230,17 @@ fn compare_ok(
                             }
                         }
                         Tok::Num(_) => numbers = true,
+                        Tok::Word(_) | Tok::Quoted(_) => any_words = true,
                         Tok::Text => texts = true,
                         Tok::Param if is_text(j) => texts = true,
                         Tok::Param if num_param[j] => numbers = true,
                         _ => {}
                     }
+                }
+                // a column in the list is compared by its affinity in SQLite and by a cast or as DOUBLE in
+                // DuckDB: only a list of literals and parameters is routed (#651)
+                if any_words {
+                    return fail("an IN list that holds a column");
                 }
                 if texts && i > 0 && ends_numeric(i - 1) {
                     return fail("an IN list of text");
@@ -1064,9 +1253,48 @@ fn compare_ok(
                 if w == "between"
                     && (is_text(i + 1) || is_text(i + 3))
                     && i > 0
-                    && ends_numeric(i - 1) =>
+                    && (ends_numeric(i - 1) || toks[i - 1] == Tok::Punct(")")) =>
             {
                 return fail("BETWEEN with text");
+            }
+            // bounds or a value that are not one token each cannot be typed here (a subquery may be REAL or
+            // text); and an INTEGER column beside a REAL one is compared as DOUBLE in DuckDB (#651)
+            Tok::Word(w)
+                if w == "between"
+                    && (i == 0
+                        || toks[i - 1] == Tok::Punct(")")
+                        || !matches!(toks.get(i + 2), Some(Tok::Word(a)) if a == "and")
+                        || matches!(toks.get(i + 1), Some(Tok::Punct(_)))
+                        || matches!(toks.get(i + 3), Some(Tok::Punct(_)))) =>
+            {
+                return fail("BETWEEN with computed operands");
+            }
+            Tok::Word(w)
+                if w == "between" && {
+                    let names: Vec<String> = [i - 1, i + 1, i + 3]
+                        .iter()
+                        .filter_map(|&j| match toks.get(j) {
+                            Some(Tok::Word(n)) => Some(n.clone()),
+                            Some(Tok::Quoted(n)) => Some(n.to_lowercase()),
+                            _ => None,
+                        })
+                        .collect();
+                    names.iter().any(|n| real.contains(n))
+                        && names
+                            .iter()
+                            .any(|n| numeric.contains(n) && !real.contains(n))
+                } =>
+            {
+                return fail("BETWEEN of an INTEGER and a REAL column");
+            }
+            // a text value between bounds that are not both text: SQLite compares by what is stored, DuckDB casts (#651)
+            Tok::Word(w)
+                if w == "between"
+                    && i > 0
+                    && is_text(i - 1)
+                    && !(is_text(i + 1) && is_text(i + 3)) =>
+            {
+                return fail("BETWEEN with a text value");
             }
             Tok::Word(w)
                 if w == "between"
@@ -1079,6 +1307,52 @@ fn compare_ok(
         }
     }
     Ok(())
+}
+
+/// Whether the operand that starts at `i` (`forward`) or ends at `i` may be a REAL: a scalar subquery
+/// that is not a `count`, `avg(...)`, or `sum`, `min`, `max` of a REAL column.
+fn may_be_real(toks: &[Tok], i: usize, forward: bool, real: &HashSet<String>) -> bool {
+    let call = |name: usize, open: usize| -> bool {
+        let f = match toks.get(name) {
+            Some(Tok::Word(f)) => f.as_str(),
+            _ => return false,
+        };
+        match f {
+            "avg" => true,
+            "sum" | "min" | "max" => !matches!(
+                (toks.get(open + 1), toks.get(open + 2)),
+                (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if !real.contains(c)
+            ),
+            _ => false,
+        }
+    };
+    if forward {
+        match (toks.get(i), toks.get(i + 1)) {
+            (Some(Tok::Punct("(")), Some(Tok::Word(s))) if s == "select" => {
+                !matches!(toks.get(i + 2), Some(Tok::Word(c)) if c == "count")
+            }
+            (Some(Tok::Word(_)), Some(Tok::Punct("("))) => call(i, i + 1),
+            _ => false,
+        }
+    } else {
+        if toks.get(i) != Some(&Tok::Punct(")")) {
+            return false;
+        }
+        let mut depth = 0;
+        for j in (0..=i).rev() {
+            match &toks[j] {
+                Tok::Punct(")") => depth += 1,
+                Tok::Punct("(") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return may_be_real(toks, j, true, real) || (j > 0 && call(j - 1, j));
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
 }
 
 /// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:
@@ -1114,6 +1388,25 @@ fn top_level_comma(toks: &[Tok], open: usize) -> bool {
         }
     }
     false
+}
+
+/// Whether the word at `at` (`LIMIT` or `OFFSET`) is followed by one integer literal or one integer
+/// parameter and then the end of the count.
+fn integer_count(toks: &[Tok], params: &[Value], at: usize) -> bool {
+    let first = match toks.get(at + 1) {
+        Some(Tok::Num(false)) => true,
+        Some(Tok::Param) => {
+            let k = toks[..=at + 1].iter().filter(|t| **t == Tok::Param).count() - 1;
+            matches!(params.get(k), Some(Value::Integer(_)))
+        }
+        _ => false,
+    };
+    first
+        && match toks.get(at + 2) {
+            None | Some(Tok::Punct(")" | ";")) => true,
+            Some(Tok::Word(w)) => w == "offset",
+            _ => false,
+        }
 }
 
 /// Whether a comma follows `LIMIT` at its own depth before the statement or the subquery ends.

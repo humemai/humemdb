@@ -678,7 +678,13 @@ fn alias_scope_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Resul
         }
         let Some(start) = start else { return false };
         let end = (d0 + 1..toks.len())
-            .find(|&j| depth[j] < depth[d0] || (depth[j] == depth[d0] && is_word(j, "from")))
+            .find(|&j| {
+                depth[j] < depth[d0]
+                    || (depth[j] == depth[d0]
+                        && ["from", "where", "group", "having", "order", "limit"]
+                            .iter()
+                            .any(|k| is_word(j, k)))
+            })
             .unwrap_or(toks.len());
         start < i && i < end
     };
@@ -1327,6 +1333,7 @@ mod tests {
         // GROUP BY, HAVING, a larger ORDER BY term, a subquery use and the outer use of an inner alias
         for sql in [
             "SELECT b AS hits FROM t WHERE hits = 5",
+            "SELECT count(*) FROM (SELECT b AS hits WHERE hits > 1) s",
             "SELECT b AS hits FROM t ORDER BY 5 IN (0, hits, 2), b",
             "SELECT count(*) AS hits FROM t GROUP BY hits",
             "SELECT a, sum(importance) AS importance FROM t GROUP BY a HAVING importance > 1",

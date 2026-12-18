@@ -23,6 +23,7 @@ out_path = sys.argv[1]
 smoke = int(sys.argv[sys.argv.index("--smoke") + 1]) if "--smoke" in sys.argv else 0
 lock = threading.Lock()
 spent = 0.0
+reserved = 0.0
 done = set()
 if os.path.exists(out_path):
     for line in open(out_path):
@@ -38,12 +39,23 @@ def cost(model, tin, tout):
 
 
 def one(job):
-    global spent
+    global reserved
     task, model, prompt, sample = job
     worst = cost(model, 2500, prompts.MAX_TOKENS)
     with lock:
-        if spent + worst > prompts.BUDGET_USD:
+        if spent + reserved + worst > prompts.BUDGET_USD:
             return "budget"
+        reserved += worst  # held until the call is paid or fails
+    try:
+        return call(task, model, prompt, sample, worst)
+    except BaseException:
+        with lock:
+            reserved -= worst
+        raise
+
+
+def call(task, model, prompt, sample, worst):
+    global spent, reserved
     msg = client.messages.create(
         model=prompts.MODELS[model],
         max_tokens=prompts.MAX_TOKENS,
@@ -57,6 +69,7 @@ def one(job):
                tin=msg.usage.input_tokens, tout=msg.usage.output_tokens, usd=usd)
     with lock:
         spent += usd
+        reserved -= worst
         with open(out_path, "a") as f:
             f.write(json.dumps(rec) + "\n")
     return "ok"

@@ -169,7 +169,7 @@ No piece reached "common", so none is chosen. For the one piece that was seen:
 |---|---|---|---|---|---|
 | `GROUP BY ROLLUP (a, b)` | yes, `no such function: ROLLUP` | yes (both give subtotals, with NULL) | not tested here; DuckDB answered both statements right | 2 of 1,200, one task | rare: nothing changes |
 
-The same table also shows what DuckDB does with the statements agents write for SQLite: 158 of the 1,186 statements that are right on 0.4.0 are not right on DuckDB (for instance `ts / 600 * 600` is integer division in SQLite and a float in DuckDB, `julianday` and `json_each` do not exist in DuckDB). I did not diagnose each. That is the other side of point 3, for the routing work of [#616](https://github.com/humemai/humemdb/issues/616): it is the SQLite forms that need care on DuckDB, more than DuckDB forms on SQLite.
+The same table also shows what DuckDB does with the statements agents write for SQLite: 158 of the 1,186 statements that are right on 0.4.0 are not right on DuckDB (for instance `ts / 600 * 600` is integer division in SQLite and a float in DuckDB, and `julianday` does not exist in DuckDB). I did not diagnose each. That is the other side of point 3, for the routing work of [#616](https://github.com/humemai/humemdb/issues/616): it is the SQLite forms that need care on DuckDB, more than DuckDB forms on SQLite.
 
 ## Recommendation
 

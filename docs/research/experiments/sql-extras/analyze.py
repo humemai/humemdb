@@ -28,21 +28,34 @@ COMMON_TASKS = 3  # the limit for "common" in the plan: distinct tasks, in both 
 
 
 def extract(text):
-    m = re.search(r"```(?:sql)?\s*\n(.*?)```", text, re.S)
-    body = m.group(1) if m else text
+    blocks = re.findall(r"```(?:sql)?\s*\n(.*?)```", text, re.S)
+    if len(blocks) > 1:
+        return None, "multi"
+    body = blocks[0] if blocks else text
     parts = classify.split_statements(body)
     if len(parts) != 1:
         return None, "multi" if parts else "empty"
     return parts[0], None
 
 
+def ident(src, label):
+    import hashlib
+
+    h = hashlib.sha256(open(src, "rb").read() + open(os.path.join(HERE, "run_sql.py"), "rb").read())
+    h.update((wheel if label == "main" else label).encode())
+    if label == "main":
+        h.update(open(wheel, "rb").read())
+    return h.hexdigest()
+
+
 def run(engine, label, src, dst):
-    if os.path.exists(dst):
+    if os.path.exists(dst) and os.path.exists(dst + ".src") and open(dst + ".src").read() == ident(src, label):
         return
     cmd = ["uv", "run", "--no-project", "--python", "3.12"]
     cmd += ["--with", {"v040": "humemdb==0.4.0", "main": wheel, "duck": "duckdb"}[label]]
     cmd += ["python", "-I", os.path.join(HERE, "run_sql.py"), engine, src, dst]
     subprocess.run(cmd, check=True)
+    open(dst + ".src", "w").write(ident(src, label))
 
 
 rows = [json.loads(line) for line in open(raw)]
@@ -113,7 +126,7 @@ def table(head, body):
     out.append("| " + " | ".join(head) + " |")
     out.append("|" + "|".join("---" if i == 0 else "---:" for i in range(len(head))) + "|")
     for r in body:
-        out.append("| " + " | ".join(str(c) for c in r) + " |")
+        out.append("| " + " | ".join(" ".join(str(c).split()).replace("|", "\\|") for c in r) + " |")
     out.append("")
 
 

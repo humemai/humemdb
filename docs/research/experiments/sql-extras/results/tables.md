@@ -58,21 +58,16 @@
 |---|---:|---:|
 | wrong | `m10` | 20 |
 | refused | `Conversion Error: Malformed JSON at byte 0 of input: unexpected charac` | 20 |
-| refused | `Catalog Error: Scalar Function with name julianday does not exist!
-Did` | 20 |
+| refused | `Catalog Error: Scalar Function with name julianday does not exist! Did` | 20 |
 | wrong | `t03` | 20 |
 | wrong | `m15` | 19 |
-| refused | `Binder Error: aggregate function calls cannot be nested
-
-LINE 1: SELEC` | 17 |
+| refused | `Binder Error: aggregate function calls cannot be nested LINE 1: SELEC` | 17 |
 | wrong | `t06` | 14 |
 | refused | `Binder Error: Could not choose a best candidate function for the funct` | 10 |
 | wrong | `e01` | 7 |
 | wrong | `m01` | 5 |
 | refused | `Binder Error: No function matches the given name and argument types 's` | 5 |
-| refused | `Binder Error: aggregate function calls cannot be nested
-
-LINE 2:      ` | 1 |
+| refused | `Binder Error: aggregate function calls cannot be nested LINE 2: ` | 1 |
 
 158 of 1186 statements that are right on 0.4.0 are not right on DuckDB.
 

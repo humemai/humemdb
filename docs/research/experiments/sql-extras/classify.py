@@ -28,7 +28,7 @@ FUNCS = {
     "bool_and", "every", "string_to_array", "array_length", "len", "lpad", "rpad", "repeat",
     "reverse", "isnan", "trunc", "ceil", "ceiling", "floor", "log", "ln", "power", "sign", "mod",
     "bit_count", "md5", "hash", "listagg", "str_agg", "to_json", "json_group_array_agg", "exp", "sqrt",
-    "cbrt", "random", "setseed", "strftime_pg", "generate_subscripts", "array_position", "contains",
+    "cbrt", "strftime_pg", "generate_subscripts", "array_position", "contains",
     "starts_with", "ends_with", "prefix", "suffix", "initcap", "title", "ucase", "lcase", "if", "iff",
     "nullif_pg", "coalesce_pg", "cardinality", "date_part", "dayofweek", "dow", "hour", "minute",
     "month", "year", "day", "week", "weekofyear", "quarter", "dayname", "monthname", "last_day",
@@ -97,7 +97,7 @@ def classes(sql):
             found.add("distinct_on")
         if w == "ilike":
             found.add("ilike")
-        if w in ("~", "~*", "!~", "!~*"):
+        if w in ("~", "~*", "!~", "!~*") and (at(i - 1) in ("STR", "QID", ")") or re.fullmatch(r"[a-z_][a-z_0-9$]*", at(i - 1) or "")):
             found.add("regex_operator")
         if w == "similar" and nxt == "to":
             found.add("similar_to")
@@ -121,8 +121,6 @@ def classes(sql):
             found.add("lateral")
         if w == "within" and nxt == "group":
             found.add("within_group")
-        if w == "is" and nxt == "distinct" and nxt2 == "from" or w == "is" and nxt == "not" and nxt2 == "distinct":
-            found.add("is_distinct_from")
         if w == "using" and nxt == "sample":
             found.add("using_sample")
         if w == "interval" and nxt in ("STR", "(") or w == "interval" and re.fullmatch(r"\d+", nxt or ""):
@@ -169,6 +167,8 @@ def _selftest():
         "SELECT * FROM generate_series(1, 5)": {"from_generate_series", "fn:generate_series"},
         "SELECT left(name, 2) FROM t": {"fn:left"},
         "SELECT a FROM t1 LEFT JOIN t2 ON 1": set(),
+        "SELECT random(), ~1, 1 IS DISTINCT FROM 2": set(),
+        "SELECT a FROM t WHERE b ~ 'x'": {"regex_operator"},
     }
     bad = 0
     for sql, want in ok.items():

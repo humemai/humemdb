@@ -22,6 +22,8 @@ def norm(v):
         return round(float(v), 6)
     if isinstance(v, (datetime.date, datetime.datetime)):
         return str(v)
+    if isinstance(v, (bytes, bytearray)):
+        return "0x" + bytes(v).hex()
     return v
 
 
@@ -55,7 +57,7 @@ def main():
             try:
                 cur = conn.execute(r["sql"])
                 rows = [[norm(v) for v in row] for row in cur.fetchall()]
-                o = {"key": r["key"], "ok": True, "rows": rows}
+                o = {"key": r["key"], "ok": True, "rows": json.loads(json.dumps(rows))}
             except Exception as e:  # noqa: BLE001
                 o = {"key": r["key"], "ok": False, "error": f"{type(e).__name__}: {e}"[:400]}
             out.write(json.dumps(o) + "\n")

@@ -23,3 +23,7 @@ lto = "fat"
 [[bin]]
 name = "route-calibration"
 path = "src/main.rs"
+
+[[bin]]
+name = "catchup-large"
+path = "src/bin/catchup_large.rs"

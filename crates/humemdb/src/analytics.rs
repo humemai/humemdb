@@ -17,6 +17,9 @@
 //!   stays gone), and the new watermark is written in the same DuckDB transaction. Applying a log
 //!   entry twice gives the same copy, so a crash anywhere leaves a copy that the next call catches
 //!   up, and none that is wrong.
+//! * Counts: the rows of a table with a unique index are counted in SQLite and in the copy after a catch-up,
+//!   but only when the log has moved since the counts last agreed (a replace by a program without
+//!   recursive triggers logs its insert in the same commit, so it always moves the log; #695).
 //! * Rebuild, from SQLite, when the copy is missing, damaged, from another file, from another schema
 //!   (any DDL, `VACUUM` included, moves SQLite's schema version), further on than the log reaches,
 //!   or has a different row count than SQLite in a table with a unique index (a program that
@@ -90,6 +93,8 @@ pub(crate) struct State(
     std::sync::atomic::AtomicUsize,
     /// Page starts and abandonments of this database's background builds.
     std::sync::Arc<BuildProbe>,
+    /// How many times the row counts of the guarded tables were taken, copy rebuilds included (the tests read it).
+    std::sync::atomic::AtomicUsize,
 );
 
 /// What the builds of one database did, for the tests: `checks` counts the page starts of the
@@ -205,6 +210,9 @@ struct Sidecar {
     epoch: String,
     schema_version: i64,
     watermark: i64,
+    /// The log position at which the row counts of the guarded tables last agreed between SQLite
+    /// and the copy (see `step`); `None` until a count has agreed on this copy.
+    counted: Option<i64>,
 }
 
 /// The type a SQLite column has in the copy, by SQLite's rules for the declared type.
@@ -504,6 +512,16 @@ impl Database {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many times the open copy took the row counts of its guarded tables (for the tests): a
+    /// read with nothing changed since the last agreeing count takes none.
+    #[doc(hidden)]
+    pub fn copy_count_checks(&self) -> usize {
+        self.shared
+            .analytics
+            .5
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The counts of this database's background builds (for the tests); it outlives the database.
     #[doc(hidden)]
     pub fn copy_build_probe(&self) -> std::sync::Arc<BuildProbe> {
@@ -666,7 +684,7 @@ impl Database {
         gate: Option<Gate<'_>>,
     ) -> Result<Option<String>> {
         for _ in 0..4 {
-            match self.snapshot(|c| step(c, path, slot, abandon, gate))? {
+            match self.snapshot(|c| step(c, path, slot, abandon, gate, &self.shared.analytics.5))? {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
@@ -870,6 +888,7 @@ fn step(
     slot: &mut Option<Sidecar>,
     abandon: &dyn Fn() -> bool,
     gate: Option<Gate<'_>>,
+    counts: &std::sync::atomic::AtomicUsize,
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
@@ -941,7 +960,15 @@ fn step(
     if usable {
         let side = slot.as_mut().expect("usable");
         let applied = catch_up(c, side, &tables, high)?;
-        if counts_agree(c, side, &tables)? {
+        // The counts are taken again only when the log has moved since they last agreed. A program
+        // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but
+        // the insert (or update) of the same statement is logged, in the same commit, so such a
+        // change always moves `high`. `high` is read in this snapshot, as the counts are, and the
+        // copy is at `high` after the catch-up, so equal positions mean no commit changed a row
+        // between the two snapshots. The first call on a copy has `counted == None` and counts.
+        let skip = side.counted == Some(high);
+        if skip || counts_agree(c, side, &tables, counts)? {
+            side.counted = Some(high);
             // entries at or below the watermark that are still there (a trim that failed before)
             // are taken again; a log that is already clear is not written
             return Ok(Step::Done {
@@ -1043,6 +1070,7 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
             epoch,
             schema_version,
             watermark,
+            counted: None,
         })),
         None => {
             // its own, by the format row: another version, or one that did not finish
@@ -1133,7 +1161,14 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
 }
 
 /// Whether each guarded table has as many rows in the copy as in SQLite.
-fn counts_agree(c: &Connection, side: &Sidecar, tables: &[Table]) -> Result<bool> {
+fn counts_agree(
+    c: &Connection,
+    side: &mut Sidecar,
+    tables: &[Table],
+    counts: &std::sync::atomic::AtomicUsize,
+) -> Result<bool> {
+    counts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    side.counted = None;
     for t in tables.iter().filter(|t| t.guarded) {
         let in_sqlite: i64 = c.conn.query_row(
             &format!("SELECT count(*) FROM main.{}", quote(&t.name)),
@@ -1331,6 +1366,8 @@ fn rebuild(
         epoch: epoch.to_owned(),
         schema_version,
         watermark: high,
+        // built from this snapshot of SQLite: its rows are the copy's rows
+        counted: Some(high),
     });
     Ok(())
 }
@@ -1610,6 +1647,178 @@ mod tests {
             Gated::Refused(why) => panic!("{why}"),
         }
         assert_eq!(ready_pending(&db), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The skipped count (#695): the rows of a table with a unique index are counted in SQLite and in
+    // the copy only when the log has moved since they last agreed.
+
+    const SUM: &str = "SELECT count(*), sum(x), max(u) FROM t";
+
+    /// A database with a guarded table, and the copy built by a first read.
+    fn guarded(name: &str) -> (Database, std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("humemdb-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("g.db");
+        let db = Database::open(&file).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, u INTEGER UNIQUE, x INTEGER);
+             INSERT INTO t VALUES (1, 10, 1), (2, 20, 2), (3, 30, 3)",
+        )
+        .unwrap();
+        (db, dir, file)
+    }
+
+    /// The copy's answer, which must be SQLite's.
+    fn agrees(db: &Database) {
+        let copy = db.analytical_internal(SUM, &[]).unwrap().to_values();
+        let sqlite = db
+            .query_on(SUM, &[], crate::routing::Engine::Sqlite)
+            .unwrap()
+            .rows
+            .to_values();
+        assert_eq!(copy, sqlite);
+    }
+
+    /// Another program: its own connection, `recursive_triggers` off (SQLite's default).
+    fn foreign(file: &Path) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open(file).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(30)).unwrap();
+        c.execute_batch("PRAGMA recursive_triggers = OFF").unwrap();
+        let on: i64 = c
+            .query_row("PRAGMA recursive_triggers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(on, 0, "the other program must not have recursive triggers");
+        c
+    }
+
+    /// A replace through the second unique column: row 2 goes, row 10 comes, and no trigger sees the delete.
+    const REPLACE: &str = "INSERT OR REPLACE INTO t VALUES (10, 20, 99)";
+
+    #[test]
+    fn reads_with_nothing_changed_do_not_count_rows() {
+        let (db, dir, _) = guarded("count-quiet");
+        agrees(&db);
+        let after_first = db.copy_count_checks();
+        for _ in 0..5 {
+            agrees(&db);
+        }
+        assert_eq!(db.copy_count_checks(), after_first, "a quiet read counted");
+        // a change of our own moves the log: one count, then quiet again
+        db.execute("INSERT INTO t VALUES (4, 40, 4)", &[]).unwrap();
+        agrees(&db);
+        assert_eq!(db.copy_count_checks(), after_first + 1);
+        for _ in 0..3 {
+            agrees(&db);
+        }
+        assert_eq!(db.copy_count_checks(), after_first + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_by_another_program_before_the_first_read_is_found() {
+        let (db, dir, file) = guarded("replace-before");
+        drop(db);
+        // no triggers exist yet: the first read sets them up and builds from SQLite
+        foreign(&file).execute_batch(REPLACE).unwrap();
+        let db = Database::open(&file).unwrap();
+        agrees(&db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_by_another_program_between_two_reads_is_found() {
+        let (db, dir, file) = guarded("replace-between");
+        agrees(&db);
+        agrees(&db);
+        let quiet = db.copy_count_checks();
+        let other = foreign(&file);
+        other.execute_batch(REPLACE).unwrap();
+        // the copy still holds the replaced row until the read: the answer must be SQLite's, and the counts were taken
+        agrees(&db);
+        assert_eq!(
+            db.copy_count_checks(),
+            quiet + 1,
+            "the replace was not counted"
+        );
+        // again, from the same open connection of the other program
+        other
+            .execute_batch("INSERT OR REPLACE INTO t VALUES (11, 30, 7)")
+            .unwrap();
+        agrees(&db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_between_logged_writes_is_found() {
+        let (db, dir, file) = guarded("replace-mixed");
+        agrees(&db);
+        db.execute("INSERT INTO t VALUES (4, 40, 4)", &[]).unwrap();
+        foreign(&file).execute_batch(REPLACE).unwrap();
+        db.execute("INSERT INTO t VALUES (5, 50, 5)", &[]).unwrap();
+        agrees(&db);
+        // and a replace by the other program that is the only change since the last agreeing read
+        agrees(&db);
+        foreign(&file)
+            .execute_batch("INSERT OR REPLACE INTO t VALUES (12, 40, 1)")
+            .unwrap();
+        agrees(&db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_is_found_whichever_reader_took_the_last_count() {
+        let (db, dir, file) = guarded("replace-readers");
+        agrees(&db);
+        // several reads at once, so that more than one reader connection of the pool has taken a count
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..10 {
+                        agrees(&db);
+                    }
+                });
+            }
+        });
+        foreign(&file).execute_batch(REPLACE).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| agrees(&db));
+            }
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ddl_vacuum_and_a_reopen_count_again() {
+        let (db, dir, file) = guarded("count-again");
+        agrees(&db);
+        let other = foreign(&file);
+        // DDL moves the schema version: the copy is rebuilt, from SQLite
+        other
+            .execute_batch("ALTER TABLE t ADD COLUMN z INTEGER")
+            .unwrap();
+        agrees(&db);
+        other
+            .execute_batch("INSERT OR REPLACE INTO t (id, u, x) VALUES (10, 20, 99)")
+            .unwrap();
+        agrees(&db);
+        other.execute_batch("VACUUM").unwrap();
+        agrees(&db);
+        agrees(&db);
+        let quiet = db.copy_count_checks();
+        agrees(&db);
+        assert_eq!(db.copy_count_checks(), quiet);
+        drop(other);
+        drop(db);
+        // a replace while the database is closed, then a reopen: the first read counts
+        foreign(&file)
+            .execute_batch("INSERT OR REPLACE INTO t (id, u, x) VALUES (20, 10, 5)")
+            .unwrap();
+        let db = Database::open(&file).unwrap();
+        agrees(&db);
+        assert!(db.copy_count_checks() >= 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

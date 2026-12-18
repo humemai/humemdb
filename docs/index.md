@@ -7,7 +7,7 @@ HumemDB is an embedded database for agent memory. It runs inside your process, k
 HumemDB is an early release. `0.4.0` is on PyPI and installs with `uv add humemdb`; the first release of this database was `0.2.0`. The install of `0.2.0` was run in a clean project on all six wheel targets with no compiler, and [a workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week on the version that `uv add humemdb` resolves to. The Rust crates are not on crates.io: [build them from source](install.md).
 
 !!! warning "The `humemdb` package on PyPI is something else, for now"
-    The versions of `humemdb` on PyPI (0.0.0 and 0.1.0.dev0 to 0.1.0.dev4) are an earlier, pure Python HumemDB from the same project, not the database these pages describe, and all of them are yanked, so `uv add humemdb` never resolves to them. The first release of this database was `0.2.0` ([#285](https://github.com/humemai/humemdb/issues/285)); `uv add humemdb` takes the latest, `0.3.0`. The version selector of this site lists the documentation of the old versions too.
+    The versions of `humemdb` on PyPI (0.0.0 and 0.1.0.dev0 to 0.1.0.dev4) are an earlier, pure Python HumemDB from the same project, not the database these pages describe, and all of them are yanked, so `uv add humemdb` never resolves to them. The first release of this database was `0.2.0` ([#285](https://github.com/humemai/humemdb/issues/285)); `uv add humemdb` takes the latest, `0.4.0`. The version selector of this site lists the documentation of the old versions too.
 
 ## What this release does and does not do
 

@@ -64,7 +64,10 @@ fn pct(sorted: &[f64], q: f64) -> f64 {
 }
 
 /// `threads` threads, each `CALLS` calls of `f` on ids spread over the table; the sorted latencies.
-fn run(threads: usize, rows: i64, f: &(dyn Fn(i64) -> R<()> + Sync)) -> R<Vec<f64>> {
+type Call<'a> = &'a (dyn Fn(i64) -> R<humemdb::Routed> + Sync);
+type Verify<'a> = &'a (dyn Fn(i64, &humemdb::Routed) -> R<()> + Sync);
+
+fn run(threads: usize, rows: i64, f: Call, verify: Verify) -> R<Vec<f64>> {
     let out = std::thread::scope(|s| -> R<Vec<f64>> {
         let hs: Vec<_> = (0..threads)
             .map(|k| {
@@ -73,8 +76,10 @@ fn run(threads: usize, rows: i64, f: &(dyn Fn(i64) -> R<()> + Sync)) -> R<Vec<f6
                     for i in 0..CALLS {
                         let id = 1 + ((i * 7919 + k as i64 * 104_729) % rows);
                         let t = Instant::now();
-                        f(id)?;
+                        let got = f(id)?;
                         v.push(t.elapsed().as_nanos() as f64);
+                        // the answer is checked outside the timed interval
+                        verify(id, &got)?;
                     }
                     Ok(v)
                 })
@@ -163,12 +168,7 @@ fn main() -> R<()> {
                     "routed_first",
                     &format!("{head},\"n\":1,\"p50_ns\":{first_ns:.0},\"p99_ns\":{first_ns:.0}"),
                 )?;
-                let check = |id: i64, e: Engine| -> R<()> {
-                    let got = if e == Engine::Sqlite {
-                        db.query_on(LOOKUP, &[Value::Integer(id)], Engine::Sqlite)?
-                    } else {
-                        db.query_routed(LOOKUP, &[Value::Integer(id)])?
-                    };
+                let verify = |id: i64, got: &humemdb::Routed| -> R<()> {
                     let want = if id > rows {
                         (id - rows) as f64 * 0.5
                     } else {
@@ -198,8 +198,14 @@ fn main() -> R<()> {
                     } else {
                         Duration::from_secs(1)
                     });
-                    let p = |id: i64| check(id, e);
-                    let v = run(t, rows, &p)?;
+                    let call = |id: i64| -> R<humemdb::Routed> {
+                        Ok(if e == Engine::Sqlite {
+                            db.query_on(LOOKUP, &[Value::Integer(id)], Engine::Sqlite)?
+                        } else {
+                            db.query_routed(LOOKUP, &[Value::Integer(id)])?
+                        })
+                    };
+                    let v = run(t, rows, &call, &verify)?;
                     line(
                         arm,
                         &format!(

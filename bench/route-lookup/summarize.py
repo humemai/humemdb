@@ -20,7 +20,12 @@ for r in rows:
 print("| rows | pending | threads | arm | p50 us | p99 us | over SQLite p50 | mark |\n|---:|---:|---:|---|---:|---:|---:|---|")
 for key in sorted(cells):
     c = cells[key]
-    med = lambda arm, f: st.median(x[f] for x in c[arm]) if c[arm] else None
+    def med(arm, f):
+        # one value per repetition first (an arm may run twice in a repetition), then the median over repetitions
+        by_rep = defaultdict(list)
+        for x in c[arm]:
+            by_rep[x["rep"]].append(x[f])
+        return st.median(st.median(v) for v in by_rep.values()) if by_rep else None
     base = med("sqlite", "p50_ns")
     for arm in ("sqlite", "routed", "routed_long", "routed_first"):
         p50, p99 = med(arm, "p50_ns"), med(arm, "p99_ns")

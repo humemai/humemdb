@@ -6,6 +6,6 @@ At the first mismatch of a batch: the batch stops, the rows of `e` are shrunk (c
 
 Nothing is excluded by a named rule: `sum` and `avg` of a REAL column are asked of the copy as `fsum` (humemai/humemdb#678), which adds as SQLite does, and #680 is fixed in the router. No REAL column is dropped.
 
-Claims, in order: smoke (build, then 2 minutes on one shard; untimed), g1 and g2 (about 2 hours each after the build; different seeds: g1 from 1,000,000, g2 from 2,000,000; shard k starts 100,000 seeds above shard k-1). Shards = HUMEM_HOST_CPU, at most 6, one process each. The build runs once into work/target (two compile jobs) and the claims after the smoke reuse it.
+Claims, in order: smoke (build, then 2 minutes on one shard; untimed), g1 to g99 (about 2 hours each after the build; each with its own seeds: gN from N x 1,000,000; shard k starts 100,000 seeds above shard k-1). Shards = HUMEM_HOST_CPU, at most 6, one process each. The build runs once into work/target (one compile job for each 3 GB of the claim) and the claims after the smoke reuse it.
 Sizes: cpu 6 (smoke 1), memory 6 GB including the build (the DuckDB build with `-j 2` is the peak, about 4 to 5 GB; a shard is about 0.3 GB), disk about 15 GB for work/target. Untimed: no heat rule, no core pinning.
 Output of a claim (OUT): run.log (every BATCH, MISMATCH and the FINAL line), findings.txt, FINAL (one line: shards, cases, batches, mismatches, distinct_mismatches, seconds), shard<k>.log.

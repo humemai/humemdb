@@ -392,6 +392,7 @@ enum Kind {
 /// `sql` with pgvector's distance operators (`<=>`, `<->`, `<#>`) rewritten to `vector_distance`,
 /// or the refusal that names the fix (#566).
 fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
+    vector_sql::duckdb_join_hint(sql).map_err(Error::Misuse)?;
     vector_sql::pgvector_operators(sql).map_err(Error::Misuse)
 }
 

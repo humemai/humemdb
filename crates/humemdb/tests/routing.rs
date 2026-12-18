@@ -1096,3 +1096,100 @@ fn a_partial_index_over_two_lines_is_still_found() {
     assert_eq!(second.engine, Engine::DuckDb, "{}", second.reason);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #648, #649: a name the statement defines (an alias) is no column of the schema, so the type of a
+/// schema column of that name says nothing about it.
+#[test]
+fn a_name_the_statement_defines_takes_no_type_from_a_column_of_that_name() {
+    let dir = scratch("scope");
+    let db = Database::open(dir.join("s.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE m (hits INTEGER, w REAL, txt TEXT);
+         INSERT INTO m VALUES (1, 0.5, '5'), (2, 1.5, '05'), (3, 2.5, 'x');
+         CREATE TABLE big (hits INTEGER); INSERT INTO big VALUES (9223372036854775807), (1);
+         CREATE VIEW v AS SELECT hits AS w FROM m;",
+    )
+    .unwrap();
+    // the column itself is routed as before
+    let plain = db
+        .query_on("SELECT sum(w) FROM m", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(plain.engine, Engine::DuckDb);
+    for sql in [
+        // #648: the alias carries INTEGER values
+        "SELECT sum(w) FROM (SELECT hits AS w FROM m) s",
+        "SELECT sum(w) FROM (SELECT hits w FROM m) s",
+        "SELECT sum(w) FROM (SELECT hits AS \"w\" FROM m) s",
+        "SELECT sum(w) FROM (SELECT w FROM (SELECT hits AS w FROM m) a) b",
+        "SELECT sum(w) FROM (SELECT hits AS w FROM m) a JOIN (SELECT 1 AS k) b",
+        "SELECT sum(w) FROM v",
+        // #649: the alias carries text, compared as a number
+        "SELECT count(*) FROM (SELECT txt AS hits FROM m) s WHERE hits = 5",
+        "SELECT count(*) FROM (SELECT txt hits FROM m) s WHERE 5 = hits",
+        "SELECT count(*) FROM (SELECT txt AS w FROM m) s WHERE w > 1",
+        // a table alias named like a column
+        "SELECT count(*) FROM m AS hits WHERE hits.txt = 5",
+        "SELECT count(*) FROM (SELECT txt AS 'hits' FROM m) s WHERE hits = 5",
+        "SELECT count(*) FROM m AS hits WHERE hits.hits = '1.1'",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+    }
+    // past 2^63 SQLite raises on an integer sum: the routed read must raise too
+    let over = "SELECT sum(w) FROM (SELECT hits AS w FROM big) s";
+    assert!(db.query(over, &[]).is_err());
+    assert!(db.query_on(over, &[], Engine::DuckDb).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An alias defined in the select list of the outermost SELECT and spelled like a numeric column: the
+/// uses that mean the same in both engines stay eligible (checked here on data where the alias and the
+/// column differ), the ones that do not stay on SQLite.
+#[test]
+fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
+    let dir = scratch("outer-alias");
+    let db = Database::open(dir.join("o.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (agent TEXT, score REAL, hits INTEGER);
+         INSERT INTO t VALUES ('a', 1.5, 10), ('a', 2.5, 1), ('b', 4.0, 7), ('b', 0.5, 2), ('c', 9.0, 3), ('c', 1.0, 1);",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY score DESC",
+        "SELECT agent, sum(score) score FROM t GROUP BY agent ORDER BY score DESC, agent",
+        "SELECT agent, sum(score) AS \"score\" FROM t GROUP BY agent ORDER BY score DESC",
+        "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT agent, count(*) AS hits FROM t WHERE hits > 1 GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT agent, sum(score) AS score FROM t WHERE score > 1 GROUP BY agent ORDER BY score DESC, agent LIMIT 2",
+        "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT t.agent, count(*) AS hits FROM t JOIN t u ON u.hits = t.hits GROUP BY t.agent ORDER BY hits DESC, t.agent",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+    }
+    for sql in [
+        "SELECT count(*) AS hits FROM t GROUP BY hits",
+        "SELECT agent, count(*) AS hits FROM t GROUP BY agent HAVING hits > 1 ORDER BY agent",
+        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY score + 1",
+        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
+        "SELECT (SELECT sum(score) AS score FROM t) AS q, score FROM t",
+        "SELECT agent, count(*) AS hits FROM t WHERE hits > (SELECT avg(hits) FROM t) GROUP BY agent",
+        // the alias is text, and a table may not hold the column: the name may point at the alias
+        "SELECT agent AS hits FROM t WHERE hits = 5",
+        "SELECT agent AS hits FROM t ORDER BY 5 IN (0, hits, 2), agent",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        same(sql, &want, &got.rows);
+    }
+    // a subquery that defines the name keeps the outer use on SQLite
+    let sql = "SELECT sum(score) FROM (SELECT sum(score) AS score FROM t) s";
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    let _ = std::fs::remove_dir_all(dir);
+}

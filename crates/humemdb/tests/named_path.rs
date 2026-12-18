@@ -169,7 +169,6 @@ fn a_test_the_search_cannot_apply_is_refused_or_listed() {
     // clause, or a pattern before it chooses: each is refused with the fix
     for q in [
         "MATCH path = shortestPath((a:Person {id: 4})-[:KNOWS {w: 1}]->(b:Person)) RETURN length(path)",
-        "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8 {w: 1}]->(b:Person {id: 4})) RETURN length(path)",
         "UNWIND [2] AS target MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id = target RETURN length(path)",
         "UNWIND [1] AS s MATCH path = shortestPath((a:Person)-[:KNOWS*..8]->(b:Person {id: 4})) WHERE a.id = s RETURN length(path)",
         "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE (b)-[:KNOWS]->(:Person {id: 4}) RETURN length(path)",
@@ -190,4 +189,21 @@ fn a_table_with_the_name_of_the_search_is_not_mapped() {
         .unwrap();
     let q = "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person {id: 4})) RETURN length(path)";
     assert_eq!(ints(&db, q), vec![vec![2]]);
+}
+
+#[test]
+fn a_property_map_on_a_variable_length_relationship_is_refused() {
+    let db = graph();
+    for q in [
+        "MATCH (a:Person {id: 1})-[:KNOWS*1..3 {w: 1}]->(b:Person) RETURN b.id",
+        "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3 {w: 1}]->(b:Person) RETURN length(path)",
+        "MATCH path = shortestPath((a:Person {id: 1})-[:KNOWS*..8 {w: 1}]->(b:Person {id: 4})) RETURN length(path)",
+    ] {
+        let e = refusal(&db, q);
+        assert!(e.contains("read.var_length.properties"), "{q}: {e}");
+        assert!(e.contains("a fixed number of hops"), "{q}: {e}");
+    }
+    // the map on each relationship of a fixed number of hops is built
+    let q = "MATCH (a:Person {id: 1})-[:KNOWS {w: 1}]->()-[:KNOWS {w: 1}]->(b:Person) RETURN b.id ORDER BY b.id";
+    assert_eq!(ints(&db, q), vec![vec![3], vec![4]]);
 }

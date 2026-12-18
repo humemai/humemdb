@@ -2364,6 +2364,13 @@ impl Resolver<'_> {
             for (rp, np) in &p.steps {
                 let rel = self.rel(rp, predicate)?;
                 if let Some(props) = &rp.properties {
+                    if rp.length.is_some() {
+                        return Err(self.refuse(
+                            "read.var_length.properties",
+                            rp.span,
+                            "test the relationships of a variable-length path by their ends, or match a fixed number of hops with the map on each relationship, as in (a)-[:KNOWS {w: 1}]->()-[:KNOWS {w: 1}]->(b)",
+                        ));
+                    }
                     maps.push((rel, props));
                 }
                 let choices = self.choices(rp)?;

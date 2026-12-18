@@ -10,6 +10,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=config.env
 . "$HERE/config.env"
 CLAIM="${OUT:?OUT=<claim> (smoke, g1 or g2)}"
+# OUT names the claim and is the folder of its files; made absolute, because the build changes the directory
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+CLAIM="$(basename "$OUT")"
 case "$CLAIM" in
   smoke) FIRST=1; SECONDS_PER_SHARD="$SOAK_SMOKE_SECONDS" ;;
   g1) FIRST=1000000; SECONDS_PER_SHARD="$SOAK_SECONDS" ;;
@@ -23,7 +27,7 @@ CPUS="${CPUS:-1}"
 case "$CPUS" in ''|*[!0-9]*) echo "HUMEM_HOST_CPU is not a number: $CPUS" >&2; exit 2 ;; esac
 SHARDS=$CPUS; [ "$SHARDS" -le 6 ] || SHARDS=6
 [ "$CLAIM" != smoke ] || SHARDS=1
-mkdir -p "$OUT" "$SOAK_WORK"
+mkdir -p "$SOAK_WORK"
 export CARGO_TARGET_DIR="$SOAK_WORK/target"
 # the build is part of the 6 GB: two compile jobs (the DuckDB sources need about 2.5 GB each)
 BUILD_LOG="$SOAK_WORK/build.log"

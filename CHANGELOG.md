@@ -1,126 +1,84 @@
-# Changes in 0.3.0
+# Changes in 0.4.0
 
-The 104 pull requests merged from 2026-12-03T20:37:21+09:00 to `458090f`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).
+The 59 pull requests merged from 2026-12-15T06:02:56+09:00 to `b5d78627da740e55c433104422a5414a6b0be945`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).
 
 ## Language (Cypher and SQL)
 
-- Cypher: read a vector column as a typed vector (float32 NumPy array in Python) (#539) ([#555](https://github.com/humemai/humemdb/pull/555)), 2026-12-15
-- SQL: refuse a list bound to a ? placeholder, with the fix named (#544) ([#549](https://github.com/humemai/humemdb/pull/549)), 2026-12-14
-- repair2: render the whole composite key group in node_def ([#550](https://github.com/humemai/humemdb/pull/550)), 2026-12-14
-- Cypher: vector(value, dimension, FLOAT32) and vector_dimension_count(), as in Neo4j 2025.10 (#488) ([#536](https://github.com/humemai/humemdb/pull/536)), 2026-12-12
-- Cypher vector values note: time tolist() without freeing, repo-relative commands, word the binding figure as binding plus engine (#492) ([#534](https://github.com/humemai/humemdb/pull/534)), 2026-12-12
-- A key constraint that leaves its column untyped says so ([#531](https://github.com/humemai/humemdb/pull/531)), 2026-12-12
-- Traversal indexes: collation from main, notice state kept with the held mapping ([#530](https://github.com/humemai/humemdb/pull/530)), 2026-12-12
-- Filtered vector search: score from the node row, not from vec1 by rowid ([#529](https://github.com/humemai/humemdb/pull/529)), 2026-12-12
-- Filtered vector search: parse the query vector once, not per row ([#526](https://github.com/humemai/humemdb/pull/526)), 2026-12-11
-- Resolve each property of a node constraint through the mapping ([#522](https://github.com/humemai/humemdb/pull/522)), 2026-12-11
-- Declare the graph schema in graph terms (CREATE NODE/REL TABLE, constraints) ([#519](https://github.com/humemai/humemdb/pull/519)), 2026-12-11
-- Make the traversal indexes from the schema (#510) ([#517](https://github.com/humemai/humemdb/pull/517)), 2026-12-11
-- Keep the held table between Cypher writes so no call changes the schema (#490) ([#513](https://github.com/humemai/humemdb/pull/513)), 2026-12-11
-- Relationship search: document the unindexed-key cost, name the node index in the overlap error (#504) ([#509](https://github.com/humemai/humemdb/pull/509)), 2026-12-11
-- Send a list of numbers to a vector property as the float32 blob (#490) ([#507](https://github.com/humemai/humemdb/pull/507)), 2026-12-10
-- Write the JSON text of a list of numbers straight into one buffer (#490) ([#506](https://github.com/humemai/humemdb/pull/506)), 2026-12-10
-- Relationship vector search: only edges that MATCH binds; refuse an edge index on a node table ([#501](https://github.com/humemai/humemdb/pull/501)), 2026-12-10
-- Check a legacy vector index per row in a MERGE's ON MATCH SET ([#500](https://github.com/humemai/humemdb/pull/500)), 2026-12-10
-- Refuse legacy vector indexes and bad BLOBs, keep vector equality through WITH ([#497](https://github.com/humemai/humemdb/pull/497)), 2026-12-10
-- Store vectors as float32 blobs instead of JSON text ([#484](https://github.com/humemai/humemdb/pull/484)), 2026-12-10
-- Vector indexes on relationships (edge tables) ([#483](https://github.com/humemai/humemdb/pull/483)), 2026-12-09
-- Test the stored type with one comparison, and in a WHERE after the comparison (Refs #432) ([#478](https://github.com/humemai/humemdb/pull/478)), 2026-12-09
-- Cypher writes on DYNAMIC PROPERTIES tables: SET += with unlisted keys and MERGE ON CREATE SET (#475) ([#476](https://github.com/humemai/humemdb/pull/476)), 2026-12-09
-- Cypher writes on DYNAMIC LABEL and DYNAMIC PROPERTIES tables ([#469](https://github.com/humemai/humemdb/pull/469)), 2026-12-09
-- Parser note: decypher 0.5.0 figures, TCK and manual coverage by feature, and a ratchet on the parser outside version 0 ([#458](https://github.com/humemai/humemdb/pull/458)), 2026-12-08
-- Mapping: DYNAMIC LABEL and DYNAMIC PROPERTIES on a node table ([#451](https://github.com/humemai/humemdb/pull/451)), 2026-12-08
-- Mapping overrides use the standard CREATE PROPERTY GRAPH (closes #444) ([#449](https://github.com/humemai/humemdb/pull/449)), 2026-12-08
-- Cypher: a column that cannot hold text (INTEGER or REAL in a STRICT table, the rowid) is compared and ordered without the test of its stored type (part of #432) ([#433](https://github.com/humemai/humemdb/pull/433)), 2026-12-08
-- type_of: compute the type of a subscript's base once (#406) ([#407](https://github.com/humemai/humemdb/pull/407)), 2026-12-07
-- Cypher: the unread, unconnected node patterns of all the MATCH clauses of a statement are counted together against MAX_UNREAD_PRODUCT (Closes #404) ([#405](https://github.com/humemai/humemdb/pull/405)), 2026-12-07
-- Cypher: a state with no way to match is keyed by the labels the later steps use, so a chain of anonymous hops ending in a labelled node is walked once per step (Closes #402) ([#403](https://github.com/humemai/humemdb/pull/403)), 2026-12-07
-- Cypher: a state of the match enumeration with no way is walked once, so a chain of untyped hops whose last hop cannot match takes time linear in its hops (Closes #399) ([#400](https://github.com/humemai/humemdb/pull/400)), 2026-12-07
-- Cypher: floor and round of the smallest integer answer the float of it (Closes #395) ([#398](https://github.com/humemai/humemdb/pull/398)), 2026-12-07
-- Cypher: substring with a start of the largest integer answers an empty string (Closes #394) ([#397](https://github.com/humemai/humemdb/pull/397)), 2026-12-07
-- Cypher: unread, unconnected node patterns are existence tests under DISTINCT, and a product over a million repeats is refused (Closes #389) ([#396](https://github.com/humemai/humemdb/pull/396)), 2026-12-07
-- Cypher: render the base of a power once, so a chain of ^ compiles to SQL that grows with the chain (Closes #390) ([#393](https://github.com/humemai/humemdb/pull/393)), 2026-12-07
-- Cypher: negating the smallest integer raises long overflow (Closes #391) ([#392](https://github.com/humemai/humemdb/pull/392)), 2026-12-07
+- Cypher: refuse a property map on a variable-length relationship with a fix (#671) ([#676](https://github.com/humemai/humemdb/pull/676)), 2026-12-18
+- Cypher: read the node's own key when a reference column has another type than its key (#670) ([#675](https://github.com/humemai/humemdb/pull/675)), 2026-12-18
+- Cypher: length(path) and shortestPath with an upper bound ([#669](https://github.com/humemai/humemdb/pull/669)), 2026-12-18
+- pgvector casts: charge every scan of cast peeling to one work budget (#638) ([#644](https://github.com/humemai/humemdb/pull/644)), 2026-12-16
+- EXPLAIN of a full-text search names the index and its tokenizer (#624) ([#639](https://github.com/humemai/humemdb/pull/639)), 2026-12-16
+- pgvector forms: normalize casts inside parentheses and nested casts ([#637](https://github.com/humemai/humemdb/pull/637)), 2026-12-16
+- pgvector alias: a second unnamed CREATE INDEX takes the next free name ([#635](https://github.com/humemai/humemdb/pull/635)), 2026-12-16
+- SQL: read pgvector's CREATE INDEX ... USING hnsw|ivfflat as CREATE VECTOR INDEX (#617) ([#626](https://github.com/humemai/humemdb/pull/626)), 2026-12-16
+- SQL: a ::type cast of a non-vector value names the SQLite form (#618) ([#628](https://github.com/humemai/humemdb/pull/628)), 2026-12-15
+- CREATE FULLTEXT INDEX: porter unicode61 is the default tokenizer (#620) ([#621](https://github.com/humemai/humemdb/pull/621)), 2026-12-15
+- SQL: pgvector distance operators <=>, <->, <#> as a rewrite to vector_distance ([#611](https://github.com/humemai/humemdb/pull/611)), 2026-12-15
+- Cypher writes: fewer SQL steps per statement (CREATE 12 to 7, UNWIND CREATE 13 to 8) ([#609](https://github.com/humemai/humemdb/pull/609)), 2026-12-15
+- decypher 0.6.1: parameter names that start with a digit parse ([#612](https://github.com/humemai/humemdb/pull/612)), 2026-12-15
+- Filtered vector search: pin the node-row score of the index plan, correct the plan doc (#525, #160) ([#610](https://github.com/humemai/humemdb/pull/610)), 2026-12-15
+- Cypher: over a UNION ALL subquery, write the stored-type test before the comparison (Refs #432) ([#613](https://github.com/humemai/humemdb/pull/613)), 2026-12-15
+- vec1: two tiny vectors whose squared norms multiply to an underflow keep their cosine distance (#606) ([#607](https://github.com/humemai/humemdb/pull/607)), 2026-12-15
+- vec1: sum a tiny vector's norm in double so cosine ranks it by direction (#601) ([#604](https://github.com/humemai/humemdb/pull/604)), 2026-12-15
+- vector_distance: an indexed top-k no longer misses a row in a float32 near-tie ([#598](https://github.com/humemai/humemdb/pull/598)), 2026-12-15
+- CREATE batch: row by row on tables with triggers, flags read in pages ([#599](https://github.com/humemai/humemdb/pull/599)), 2026-12-15
+- Schema tokenizer: skip only the white space SQLite's tokenizer skips ([#596](https://github.com/humemai/humemdb/pull/596)), 2026-12-15
+- Vector follow-ups: temp-shadowed target, shared labels, BOM in the PRAGMA fence, fit after rollback ([#592](https://github.com/humemai/humemdb/pull/592)), 2026-12-15
+- Cypher CREATE: insert the held rows of one node in runs, keep Execute statements prepared (part of #575) ([#589](https://github.com/humemai/humemdb/pull/589)), 2026-12-15
+- Digit-first parameter names: record the decypher refusal, test $0, ignored test for $0hello (#587) ([#590](https://github.com/humemai/humemdb/pull/590)), 2026-12-15
+- Parser: move decypher from 0.5.0 to 0.6.0 ([#560](https://github.com/humemai/humemdb/pull/560)), 2026-12-15
+- Cypher writes: schema facts once per schema version, keep the DELETE temp table (#575, #577) ([#584](https://github.com/humemai/humemdb/pull/584)), 2026-12-15
+- SQL vector search: vector_distance() in ORDER BY answered from the index, and CREATE VECTOR INDEX (#480 form B) ([#568](https://github.com/humemai/humemdb/pull/568)), 2026-12-15
 
-## Safety
+## DuckDB copy and routing (behind the analytics feature, not in the wheel)
 
-- Torn-write test: remove its temp folder before the assert (#493) ([#494](https://github.com/humemai/humemdb/pull/494)), 2026-12-10
-- repair_checksums: make the checksum open error's fix runnable ([#477](https://github.com/humemai/humemdb/pull/477)), 2026-12-09
-- Litestream beside the library in CI, and an outside INSERT OR REPLACE with recursive triggers off (#158) ([#473](https://github.com/humemai/humemdb/pull/473)), 2026-12-09
-- Crash tests: timing of the second-process busy test on macOS (#446) ([#467](https://github.com/humemai/humemdb/pull/467)), 2026-12-09
-- Crash tests: an outside writer in a process of its own (#158) ([#470](https://github.com/humemai/humemdb/pull/470)), 2026-12-09
-- Crash tests on macOS and Windows beside Linux (part of #158) ([#436](https://github.com/humemai/humemdb/pull/436)), 2026-12-08
-- Default durability: WAL with synchronous=NORMAL; strict stays explicit (#434) ([#437](https://github.com/humemai/humemdb/pull/437)), 2026-12-08
-- Crash test: a backup put back beside the log of a newer state (part of #158) ([#426](https://github.com/humemai/humemdb/pull/426)), 2026-12-08
-- Remove the page map; keep the checksums and document the stale-page limit (Closes #422) ([#423](https://github.com/humemai/humemdb/pull/423)), 2026-12-07
-- Page map: a file keeps the checksum each page must have in FILE-pages, so a page put back from an older state is refused (Closes #418, #415) ([#421](https://github.com/humemai/humemdb/pull/421)), 2026-12-07
-- Coverage-guided fuzzing of the Cypher path with libFuzzer, nightly, with each crash minimized and kept (Part of #107) ([#412](https://github.com/humemai/humemdb/pull/412)), 2026-12-07
-- Torn, lost, and stale writes at random places: seeded damage to the log and the database file, and an expected failure for a stale page (Part of #158, #415) ([#416](https://github.com/humemai/humemdb/pull/416)), 2026-12-07
-- I/O errors: a failed fsync that loses its pages (fsyncgate) never loses an acknowledged commit (Part of #158) ([#414](https://github.com/humemai/humemdb/pull/414)), 2026-12-07
-- Named points inside the crate: the feature failpoints aborts the process or fails a call at nine points of the write path, and a test runs each hit with both actions (Part of #158) ([#413](https://github.com/humemai/humemdb/pull/413)), 2026-12-07
-- Random graphs and random queries, each answer checked against a naive evaluator; fixed seeds on every PR, fresh seeds nightly (Part of #107) ([#411](https://github.com/humemai/humemdb/pull/411)), 2026-12-07
-- TCK: a JSON report of every scenario (PASS, FAIL, SKIP with its reason), a regression check against the committed outcomes, and the nightly workflow (Part of #107) ([#409](https://github.com/humemai/humemdb/pull/409)), 2026-12-07
-- crash-soak: the crash tests of #18 and #158 at many times the size of crash.yml, as parallel shards of rounds with new seeds, by hand or with run-slow ([#387](https://github.com/humemai/humemdb/pull/387)), 2026-12-07
-- Fuzz soak: bench/fuzz and a slow-tier workflow that runs it as parallel shards (Refs #107) ([#386](https://github.com/humemai/humemdb/pull/386)), 2026-12-07
+- Routing: a name the statement defines takes no type from a schema column of that name (#648, #649) ([#666](https://github.com/humemai/humemdb/pull/666)), 2026-12-18
+- Routing tests from #634: detect a removed invalidation, no wait on a slow runner ([#642](https://github.com/humemai/humemdb/pull/642)), 2026-12-16
+- Take the rebuild lock before removing a copy of another format, and read the format again under it (#629) ([#641](https://github.com/humemai/humemdb/pull/641)), 2026-12-16
+- Routing follow-ups of #622: break-even on the catch-up snapshot, sizing, calibration bench ([#634](https://github.com/humemai/humemdb/pull/634)), 2026-12-16
+- analytics: lint and test in parallel with a Cargo cache ([#633](https://github.com/humemai/humemdb/pull/633)), 2026-12-16
+- Database::query chooses SQLite or the DuckDB copy per read, with a calibration kit (#616) ([#622](https://github.com/humemai/humemdb/pull/622)), 2026-12-16
+- DuckDB copy: route a read to it when SQLite's answer is certain, else SQLite with the reason (#22) ([#614](https://github.com/humemai/humemdb/pull/614)), 2026-12-15
+- DuckDB copy: change-log triggers and sidecar file, groundwork for routing (first slice of #22) ([#567](https://github.com/humemai/humemdb/pull/567)), 2026-12-15
+
+## Speed
+
+- Vector search: AVX2 vec1 beside the baseline, and a page cache that fits the index ([#586](https://github.com/humemai/humemdb/pull/586)), 2026-12-15
+- executemany: prepare and check once per batch, not once per row (#579) ([#582](https://github.com/humemai/humemdb/pull/582)), 2026-12-15
 
 ## Python and install
 
-- Python: bind an unaligned float32 buffer, list buffers in the stubs ([#508](https://github.com/humemai/humemdb/pull/508)), 2026-12-10
-- Python: accept a float32 buffer (NumPy array) as a vector parameter ([#502](https://github.com/humemai/humemdb/pull/502)), 2026-12-10
-- A free-threaded cp314t wheel job and the Ctrl-C timing script (#468) ([#474](https://github.com/humemai/humemdb/pull/474)), 2026-12-09
-- install-from-index: run the docs of the installed release's tag ([#455](https://github.com/humemai/humemdb/pull/455)), 2026-12-08
-- Python Cypher results: the collector is paused only for results of plain columns, not for nodes, maps or lists (#380) ([#381](https://github.com/humemai/humemdb/pull/381)), 2026-12-03
+- python -m humemdb: run each statement as its own transaction so VACUUM works (#660) ([#663](https://github.com/humemai/humemdb/pull/663)), 2026-12-17
+- python: keep a cursor's rows when the Arrow stream fails; poll signals on the main thread only ([#662](https://github.com/humemai/humemdb/pull/662)), 2026-12-17
 
 ## Research and benchmark kits
 
-- graph-scale kit: make_fixtures.sh smoke sizes, data-dir lock, complete manifest ([#554](https://github.com/humemai/humemdb/pull/554)), 2026-12-14
-- graph-scale: fixed kit starting point (flock, fresh output, end counters, A/A) and a V2 that compares start with end ([#552](https://github.com/humemai/humemdb/pull/552)), 2026-12-14
-- Vector values note: re-run the make rows without freeing (#492) ([#551](https://github.com/humemai/humemdb/pull/551)), 2026-12-14
-- Research: the graph storage scale study (#429), six kits, raw results, note, and the generic tables row ([#540](https://github.com/humemai/humemdb/pull/540)), 2026-12-12
-- graph-scale: V5 compares the answer checksums again (the check was skipped since #445) and a mismatch is reported wrong and not timed ([#538](https://github.com/humemai/humemdb/pull/538)), 2026-12-12
-- filtered-vector-timing: host line names limits, not a lane (part of #160) ([#535](https://github.com/humemai/humemdb/pull/535)), 2026-12-12
-- Graph-schema study scripts: close the five gaps and score types against the data (#515) ([#532](https://github.com/humemai/humemdb/pull/532)), 2026-12-12
-- Edge search timing tests: one command per test, endpoint keys drawn across the whole vertex range (#516) ([#533](https://github.com/humemai/humemdb/pull/533)), 2026-12-12
-- Filtered-vector tests: store the vector as a float32 blob; run their workflows on library changes ([#524](https://github.com/humemai/humemdb/pull/524)), 2026-12-11
-- Research: graph schema DDL syntax (#511) ([#514](https://github.com/humemai/humemdb/pull/514)), 2026-12-11
-- Research: vector values in Cypher (Neo4j VECTOR, other engines, list cost) ([#489](https://github.com/humemai/humemdb/pull/489)), 2026-12-09
-- bench/storage-models: pre-registered rules and script for the timed storage screenings (#430) ([#471](https://github.com/humemai/humemdb/pull/471)), 2026-12-09
-- Mixed edge prototype: registry against table-and-key pair, measured (#427) ([#466](https://github.com/humemai/humemdb/pull/466)), 2026-12-09
-- filtered-vector-timing: host line is laptop lane compare4 beside other lanes (part of #160) ([#447](https://github.com/humemai/humemdb/pull/447)), 2026-12-08
-- graph-scale: the designs of the prior art survey, shortest path, and the type-count arm (part of #429) ([#445](https://github.com/humemai/humemdb/pull/445)), 2026-12-08
-- Kit for the timing of the two plans of a filtered vector search, pre-registration first (part of #160) ([#442](https://github.com/humemai/humemdb/pull/442)), 2026-12-08
-- Research notes: remove Kuzu, name LadybugDB where it is the subject (closes #440) ([#441](https://github.com/humemai/humemdb/pull/441)), 2026-12-08
-- Add the harness of the graph storage designs at scale: A, B in five property storages, C, C2 on SQLite, with a schema-growth arm (part of #429) ([#435](https://github.com/humemai/humemdb/pull/435)), 2026-12-08
-- Add the cold-rebuild harness of the DuckDB copy: SQLite through humemdb into a fresh DuckDB file, timed to the first answer (part of #22) ([#431](https://github.com/humemai/humemdb/pull/431)), 2026-12-08
-- test: recall of a filtered vector search on 20,000 generated 768-dimension vectors: exact scan and SEARCH ... WHERE find every row, a vec1 IVF search with the filter in a join after it finds about a tenth; dispatch workflow reads recall only (Part of #160) ([#419](https://github.com/humemai/humemdb/pull/419)), 2026-12-07
-- Research note: agent-task measurement for #383 (SQL convention against a kv handle), tasks, checkers, 60 solutions, raw results ([#408](https://github.com/humemai/humemdb/pull/408)), 2026-12-07
-- Pre-register the fifth timed run of the overhead study, on main at a8ddfed7e9 (Refs #96) ([#382](https://github.com/humemai/humemdb/pull/382)), 2026-12-06
+- Kit for the rerun of the Python overhead audit (#575) ([#652](https://github.com/humemai/humemdb/pull/652)), 2026-12-17
+- Study: FTS5 unicode61 vs porter on five BEIR sets (#615) ([#619](https://github.com/humemai/humemdb/pull/619)), 2026-12-15
+- Fence test: template-database statements as DO blocks that reach the permission check (#602) ([#603](https://github.com/humemai/humemdb/pull/603)), 2026-12-15
+- SQL forms kit (#480): score each answer in its own database, keep the time limit on the role ([#600](https://github.com/humemai/humemdb/pull/600)), 2026-12-15
+- bench(96): file-backed audit of the Python binding against plain sqlite3 ([#580](https://github.com/humemai/humemdb/pull/580)), 2026-12-15
 
 ## CI and dependencies
 
-- Bump taiki-e/install-action from 2.90.14 to 2.90.18 ([#547](https://github.com/humemai/humemdb/pull/547)), 2026-12-15
-- CI: runners on ubuntu-26.04 (GA, what ubuntu-latest points to); actionlint 1.7.12 ([#548](https://github.com/humemai/humemdb/pull/548)), 2026-12-13
-- Add the house code-style gate: ruff, shellcheck, actionlint, pre-commit hygiene ([#546](https://github.com/humemai/humemdb/pull/546)), 2026-12-13
-- test_interrupt: compare the other thread's rate with a GIL-free burner, not with idle (#527) ([#528](https://github.com/humemai/humemdb/pull/528)), 2026-12-11
-- Move serde off the yanked 1.0.229 ([#503](https://github.com/humemai/humemdb/pull/503)), 2026-12-10
-- Bump cc from 1.12.0 to 1.13.0 ([#460](https://github.com/humemai/humemdb/pull/460)), 2026-12-09
-- conformance-neo4j: do not record the row value in two error messages ([#465](https://github.com/humemai/humemdb/pull/465)), 2026-12-09
-- Bump taiki-e/install-action from 2.90.12 to 2.90.14 ([#459](https://github.com/humemai/humemdb/pull/459)), 2026-12-08
-- Keep CodeRabbit reviewing every push ([#464](https://github.com/humemai/humemdb/pull/464)), 2026-12-08
-- Add CodeRabbit review settings ([#463](https://github.com/humemai/humemdb/pull/463)), 2026-12-08
-- CI: run the DuckPGQ check of docs/mapping.md as a slow job ([#453](https://github.com/humemai/humemdb/pull/453)), 2026-12-08
-- CI: drop the 20-slot caps, cancel only superseded PR runs, run bench workflows on main ([#448](https://github.com/humemai/humemdb/pull/448)), 2026-12-08
-- Move serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#425](https://github.com/humemai/humemdb/pull/425)), 2026-12-08
-- CI: run the scheduled checks and every wheel platform more often ([#385](https://github.com/humemai/humemdb/pull/385)), 2026-12-06
+- Bump taiki-e/install-action from 2.91.1 to 2.91.2 ([#664](https://github.com/humemai/humemdb/pull/664)), 2026-12-18
+- ci: assign every new issue and pull request to the maintainer ([#667](https://github.com/humemai/humemdb/pull/667)), 2026-12-18
+- Vendor design system 0.3.2 ([#665](https://github.com/humemai/humemdb/pull/665)), 2026-12-18
+- Vendor design-system 0.3.1 (hint bubble clamp, formatting) ([#661](https://github.com/humemai/humemdb/pull/661)), 2026-12-17
+- CodeRabbit: no auto-review on the owner's PRs (reviewed with the CLI before push) ([#659](https://github.com/humemai/humemdb/pull/659)), 2026-12-17
+- CI: cache the duckdb-rebuild Cargo build and run lint beside smoke ([#647](https://github.com/humemai/humemdb/pull/647)), 2026-12-16
+- Bump chrono from 0.4.45 to 0.4.46 ([#563](https://github.com/humemai/humemdb/pull/563)), 2026-12-15
+- Bump cc from 1.13.0 to 1.14.0 ([#562](https://github.com/humemai/humemdb/pull/562)), 2026-12-15
+- Bump taiki-e/install-action from 2.90.18 to 2.91.1 ([#561](https://github.com/humemai/humemdb/pull/561)), 2026-12-15
 
 ## Docs and notes
 
-- Docs: record the 2026-12-10 decisions on traversal indexes and a graph schema in graph terms ([#512](https://github.com/humemai/humemdb/pull/512)), 2026-12-11
-- Docs sweep 2026-12-09: vector backend decisions ([#491](https://github.com/humemai/humemdb/pull/491)), 2026-12-09
-- Docs: storage prior art, graph in established database products (SQL Server, Spanner, Oracle, HANA, Cosmos DB) and DuckPGQ in depth, with answers on CREATE PROPERTY GRAPH and per-query CSR (part of #430) ([#443](https://github.com/humemai/humemdb/pull/443)), 2026-12-08
-- docs: record the other connection settings of #437 in the decisions table ([#439](https://github.com/humemai/humemdb/pull/439)), 2026-12-08
-- Docs: storage prior art, an outside survey of how other systems store each data model on relational and embedded engines (part of #430) ([#438](https://github.com/humemai/humemdb/pull/438)), 2026-12-08
-- Docs: M4 and M5 no longer wait for outside users (owner, 2026-12-08) ([#428](https://github.com/humemai/humemdb/pull/428)), 2026-12-08
-- Docs: a page checksum cannot see a page that is whole but old; the measured cases and what to do (Refs #415) ([#417](https://github.com/humemai/humemdb/pull/417)), 2026-12-07
-- README: document the key-value SQL convention (decision on #383) ([#410](https://github.com/humemai/humemdb/pull/410)), 2026-12-07
+- Docs: one page that shows how to use each data model ([#673](https://github.com/humemai/humemdb/pull/673)), 2026-12-18
+- docs: tiervec is Rust only (Java removed 2026-12-17, humemai/tiervec#651); past Java-era status marked ([#657](https://github.com/humemai/humemdb/pull/657)), 2026-12-18
+- Docs: storage per data model, the timed confirmation and the decision of each row (#430) ([#655](https://github.com/humemai/humemdb/pull/655)), 2026-12-17
+- Docs: DuckDB copy and routing exist behind the analytics feature, not in the wheel ([#654](https://github.com/humemai/humemdb/pull/654)), 2026-12-17
+- Docs: routing is not built yet, and the full-text default tokenizer ([#625](https://github.com/humemai/humemdb/pull/625)), 2026-12-15
+- STRICT migration recipe: run it as one transaction ([#597](https://github.com/humemai/humemdb/pull/597)), 2026-12-15
+- docs: STRICT migration recipe drops and recreates uniqueness constraints ([#591](https://github.com/humemai/humemdb/pull/591)), 2026-12-15
 

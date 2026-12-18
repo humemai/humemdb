@@ -1,6 +1,6 @@
 # Build from source
 
-The latest release is `0.3.0`; the first release was `0.2.0` ([#285](https://github.com/humemai/humemdb/issues/285), [#226](https://github.com/humemai/humemdb/issues/226)). The Python binding installs with `uv add humemdb`, and uv takes `0.3.0` over `0.2.0` and the development versions, which stay on PyPI. The install of `0.2.0` was run in a clean `uv init` project, with no compiler, on all six wheel targets (manylinux x86-64 and aarch64, musllinux, macOS arm64 and x86-64, Windows): the quickstart example and the snippets of these pages passed on each. [A workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week, on the version that `uv add humemdb` resolves to. The old `0.0.0` and `0.1.0.dev0` to `0.1.0.dev4` on PyPI are an earlier, different package and are yanked. Upgrading from `0.2.0`: on a vector index made by `0.2.0`, a Cypher write to its vector, `CREATE VECTOR INDEX` on its column, and a Cypher vector search of it are refused until the index is made again, and SQL writes to that column are not checked, so migrate before any of them, see [the vector storage change](cypher.md#upgrading-from-020-vectors-are-stored-as-float32-blobs).
+The latest release is `0.4.0`; the first release was `0.2.0` ([#285](https://github.com/humemai/humemdb/issues/285), [#226](https://github.com/humemai/humemdb/issues/226)). The Python binding installs with `uv add humemdb`, and uv takes `0.4.0` over `0.3.0`, `0.2.0`, and the development versions, which stay on PyPI. The install of `0.2.0` was run in a clean `uv init` project, with no compiler, on all six wheel targets (manylinux x86-64 and aarch64, musllinux, macOS arm64 and x86-64, Windows): the quickstart example and the snippets of these pages passed on each. [A workflow](https://github.com/humemai/humemdb/blob/main/.github/workflows/install-from-index.yml) repeats it every week, on the version that `uv add humemdb` resolves to. The old `0.0.0` and `0.1.0.dev0` to `0.1.0.dev4` on PyPI are an earlier, different package and are yanked. Upgrading from `0.2.0`: on a vector index made by `0.2.0`, a Cypher write to its vector, `CREATE VECTOR INDEX` on its column, and a Cypher vector search of it are refused until the index is made again, and SQL writes to that column are not checked, so migrate before any of them, see [the vector storage change](cypher.md#upgrading-from-020-vectors-are-stored-as-float32-blobs). Upgrading from `0.3.0` needs no migration: a file that `0.3.0` made opens in `0.4.0` with the same answers, a full-text index made by `0.3.0` keeps its tokenizer (`unicode61`; only indexes made by `0.4.0` default to `porter unicode61`), and `0.3.0` opens a file that `0.4.0` wrote.
 
 To build it from source instead, you need:
 
@@ -48,7 +48,7 @@ print(humemdb.__version__)
 ```
 
 ```text
-0.3.0
+0.4.0
 ```
 
 ## Rust

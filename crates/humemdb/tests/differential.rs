@@ -464,7 +464,7 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
 fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(14) {
+    let sql = match g.next(16) {
         0 => {
             let (a, b) = (operand(g, 2, &mut p, ""), operand(g, 1, &mut p, ""));
             let w = predicate(g, 1, &mut p, "");
@@ -733,6 +733,61 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
                 ),
                 _ => format!(
                     "SELECT c3, count(*) FROM ({inner}) q WHERE {w} GROUP BY c3 ORDER BY 1, 2"
+                ),
+            }
+        }
+        14 => {
+            // `IN (SELECT ...)` (#715): the select list is compared with the left side as `=` compares, so every
+            // pair of types, and every way to write the list, must give SQLite's answer
+            let cols = ["id", "i", "j", "r", "s", "t", "d"];
+            let left = match g.next(4) {
+                0 => operand(g, 1, &mut p, ""),
+                _ => g.pick(&cols).to_string(),
+            };
+            let not = if g.next(4) == 0 { "NOT " } else { "" };
+            let col = *g.pick(&cols);
+            let inner = match g.next(7) {
+                0 => format!("SELECT DISTINCT {col} FROM e"),
+                1 => format!(
+                    "SELECT {}({col}) FROM e",
+                    g.pick(&["min", "max", "count", "sum", "avg"])
+                ),
+                2 => format!(
+                    "SELECT {}({col}) FROM e GROUP BY j",
+                    g.pick(&["min", "max", "count"])
+                ),
+                3 => format!("SELECT q.c0 FROM (SELECT {col} AS c0, id FROM e) q WHERE q.id < 20"),
+                4 => format!("SELECT {} FROM e", operand(g, 1, &mut p, "")),
+                5 => format!("SELECT {col} AS z FROM e WHERE id > {}", g.next(30)),
+                _ => format!("SELECT {col} FROM e WHERE {col} IS NOT NULL"),
+            };
+            match g.next(3) {
+                0 => format!("SELECT id, {left} {not}IN ({inner}) FROM e ORDER BY id"),
+                1 => format!("SELECT count(*), min(id) FROM e WHERE {left} {not}IN ({inner})"),
+                _ => format!("SELECT id FROM e WHERE {left} {not}IN ({inner}) ORDER BY id"),
+            }
+        }
+        15 => {
+            // what a program writes around two tables: `EXISTS`, a correlated subquery, an outer join
+            let cols = ["id", "i", "j", "r", "s", "t", "d"];
+            // the same column on both sides half of the time, so that the template also reaches the copy
+            let x = *g.pick(&cols);
+            let y = if g.next(2) == 0 { x } else { *g.pick(&cols) };
+            let op = *g.pick(&["=", "=", "<", ">", "<>"]);
+            let not = if g.next(2) == 0 { "NOT " } else { "" };
+            let f = *g.pick(&["count", "min", "max", "sum", "avg"]);
+            match g.next(4) {
+                0 => format!(
+                    "SELECT a.id FROM e a WHERE {not}EXISTS (SELECT 1 FROM e b WHERE b.{x} {op} a.{y} AND b.id <> a.id) ORDER BY a.id"
+                ),
+                1 => format!(
+                    "SELECT a.id, (SELECT {f}(b.{x}) FROM e b WHERE b.j = a.j) FROM e a ORDER BY a.id"
+                ),
+                2 => format!(
+                    "SELECT a.id, count(b.id), {f}(b.{x}) FROM e a LEFT JOIN e b ON a.{x} {op} b.{y} AND b.id < 9 GROUP BY a.id ORDER BY a.id"
+                ),
+                _ => format!(
+                    "SELECT a.id FROM e a WHERE a.{x} {op} (SELECT {f}(b.{y}) FROM e b WHERE b.id <> a.id) ORDER BY a.id"
                 ),
             }
         }

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
 // sum of a REAL column: the copy takes `sum` of an INTEGER column only when SQLite cannot overflow, and a read it refuses runs on SQLite
-const Q: &str = "SELECT count(*), sum(v) FROM facts";
+const Q: &str = "SELECT count(*), sum(amount) FROM facts";
 
 fn int(db: &Database, sql: &str) -> R<i64> {
     match db.query_on(sql, &[], Engine::Sqlite)?.rows.to_values()[0][0] {
@@ -121,13 +121,13 @@ fn write(db: &Database, op: &str, rows: i64, k: i64) -> R<()> {
              INSERT INTO facts SELECT {rows} + x, x % 1000, x * 0.5, 't' || (x % 977), {rows} + x FROM c"
         ),
         // the first k rows by rowid: a value that changes, so the copy really reads them again
-        "update" => format!("UPDATE facts SET v = v + 1 WHERE id <= {k}"),
+        "update" => format!("UPDATE facts SET amount = amount + 1 WHERE id <= {k}"),
         // a third each of deletes (the first rows), updates (the next rows) and inserts, one transaction: the log holds
         // 3 * (k / 3) entries, in the order of a trace that mixes the three
         "mix" => {
             let a = k / 3;
             db.execute_batch(&format!(
-                "BEGIN; DELETE FROM facts WHERE id <= {a}; UPDATE facts SET v = v + 1 WHERE id > {a} AND id <= {}; \
+                "BEGIN; DELETE FROM facts WHERE id <= {a}; UPDATE facts SET amount = amount + 1 WHERE id > {a} AND id <= {}; \
                  WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {a}) \
                  INSERT INTO facts SELECT {rows} + x, x % 1000, x * 0.5, 't' || (x % 977), {rows} + x FROM c; COMMIT",
                 2 * a
@@ -180,7 +180,7 @@ fn main() -> R<()> {
     {
         let db = Database::open(&base)?;
         db.execute(
-            "CREATE TABLE facts (id INTEGER PRIMARY KEY, grp INTEGER, v REAL, tag TEXT, code INTEGER UNIQUE)",
+            "CREATE TABLE facts (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL, tag TEXT, code INTEGER UNIQUE)",
             &[],
         )?;
         db.execute(
@@ -196,7 +196,7 @@ fn main() -> R<()> {
         )?;
         line(
             "table",
-            "\"schema\":\"facts(id INTEGER PRIMARY KEY, grp INTEGER, v REAL, tag TEXT, code INTEGER UNIQUE)\"",
+            "\"schema\":\"facts(id INTEGER PRIMARY KEY, grp INTEGER, amount REAL, tag TEXT, code INTEGER UNIQUE)\"",
         )?;
     }
     // the plain-write arm needs a file that no analytical read has opened (the triggers live in its schema)
@@ -384,7 +384,7 @@ fn main() -> R<()> {
             ),
         )?;
         // a lookup that stays on SQLite, with 1000 changes pending on the copy: plain SQLite against the engine choice
-        let sql = "SELECT v FROM facts WHERE id = ?";
+        let sql = "SELECT amount FROM facts WHERE id = ?";
         let (mut s, mut r) = (Vec::new(), Vec::new());
         let mut engine = String::new();
         for i in 0..3000i64 {

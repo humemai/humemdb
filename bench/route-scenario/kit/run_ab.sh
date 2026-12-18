@@ -51,13 +51,18 @@ need_bin
 free_gib=$(df -BG --output=avail "$SCEN_ROOT" | tail -1 | tr -dc 0-9)
 [ "$free_gib" -ge "$SCEN_MIN_FREE_GIB" ] || { echo "only $free_gib GiB free in $SCEN_ROOT, $SCEN_MIN_FREE_GIB needed" >&2; exit 2; }
 CLAIM="${OUT%-r$RUN}"
-throttle() { tail -n 1 "$HUMEMOPS_RUN_SAMPLES" | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || echo 0; }
+throttle() {
+  local v
+  v=$(tail -n 1 "$HUMEMOPS_RUN_SAMPLES" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$') || true
+  [ -n "$v" ] || { echo "cannot read throttle_ms from $HUMEMOPS_RUN_SAMPLES: no heat check, no timed claim" >&2; return 1; }
+  printf '%s\n' "$v"
+}
 counted=""
 for ATT in 1 2 3; do
   A="$OUT/attempt-$ATT"; mkdir -p "$A"
-  before="$(throttle)"; t0=$(date +%s%N)
+  before="$(throttle)" || exit 2; t0=$(date +%s%N)
   "$BIN" "$TRACE" "$ROWS" "$ARM" "$THREADS" "$SCEN_ROOT/work/run.db" "$A/$CLAIM.jsonl" 2>&1 | tee "$A/run.log" | cut -c1-300
-  t1=$(date +%s%N); after="$(throttle)"
+  t1=$(date +%s%N); after="$(throttle)" || exit 2
   rm -f "$SCEN_ROOT"/work/run.db*
   grep -q '"k":"done".*"heavy_reads":[1-9]' "$A/$CLAIM.jsonl" || { echo "attempt $ATT has no scored reads: not a result" >&2; exit 1; }
   # throttled share of the attempt's own wall time, in parts per 100,000 (1% = 1000)

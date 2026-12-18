@@ -10,10 +10,10 @@ DEST="${2:?a destination}"
 [ ! -e "$DEST" ] || { echo "$DEST exists: a kit is made once, never reused" >&2; exit 1; }
 mkdir -p "$DEST/src"
 git -C "$REPO" archive "$COMMIT" Cargo.toml Cargo.lock rust-toolchain.toml crates bench/route-scenario | tar -x -C "$DEST/src"
-cp "$HERE/kit/run_ab.sh" "$HERE/kit/config.env" "$DEST/"
+for f in run_ab.sh config.env; do git -C "$REPO" show "$COMMIT:bench/route-scenario/kit/$f" > "$DEST/$f"; done
 chmod +x "$DEST/run_ab.sh"
 printf '%s\n' "$COMMIT" > "$DEST/COMMIT"
-sed "s/@COMMIT@/$COMMIT/" "$HERE/kit/README.txt" > "$DEST/README.txt"
+git -C "$REPO" show "$COMMIT:bench/route-scenario/kit/README.txt" | sed "s/@COMMIT@/$COMMIT/" > "$DEST/README.txt"
 (cd "$DEST" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
 bash -n "$DEST/run_ab.sh"
 echo "kit at $DEST, commit $COMMIT, $(wc -l < "$DEST/SHA256SUMS") files hashed"

@@ -258,8 +258,9 @@ fn trails_sql(k: usize) -> String {
 }
 
 fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64) -> Vec<Q> {
-    let ts_now = T0 + (done[1] as i64) * 20 + 1;
-    let ts_from = T0 + (done[1] as i64) * 20 * 6 / 10;
+    let span = ((done[1] / 1000) as i64) * 20;
+    let ts_now = T0 + span + 1;
+    let ts_from = T0 + span * 6 / 10;
     let range = || vec![Value::Integer(ts_from), Value::Integer(ts_now)];
     let hourly = |t: &str| {
         format!(
@@ -339,7 +340,7 @@ fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64) -> Vec<Q> {
             class: "graph_paths",
             lite: String::new(),
             duck: Some(trails_sql(5)),
-            params: vec![Value::Integer(id)],
+            params: vec![Value::Integer(id); 5],
             cypher: Some((
                 "MATCH (a:person {id: $id})-[:knows*1..5]->(b:person) RETURN count(*) AS n".into(),
                 vec![("id", Value::Integer(id))],
@@ -385,7 +386,7 @@ fn lookup(done: &[u64; 5], persons: i64, g: u64) -> Option<Q> {
         )),
         85..=99 if done[1] > 0 => {
             let s = pick(1000, 7) - 1;
-            let from = T0 + (mix(g, 8) % (done[1] * 20 + 1)) as i64;
+            let from = T0 + (mix(g, 8) % ((done[1] / 1000) * 20 + 1)) as i64;
             Some(q(
                 "lookup_series",
                 "SELECT ts, val FROM readings_wr WHERE series = ? AND ts >= ? AND ts < ?",
@@ -460,6 +461,7 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
         })
     };
     // the `duckdb` arm of a heavy read brings the copy up to date first, alone, so that the sync cost is its own number
+    let t_all = Instant::now();
     let mut sync_ns = 0;
     if probe && arm == Arm::DuckDb {
         let t = Instant::now();
@@ -476,12 +478,11 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
                 // a table that the copy does not hold (WITHOUT ROWID): SQLite answers, the read is marked
                 Err(e) => {
                     let why = format!("{e}");
-                    let t2 = Instant::now();
                     let r = sqlite(db)?;
                     return Ok(Ran {
                         engine: "sqlite",
                         avail: false,
-                        ns: t2.elapsed().as_nanos() as u64,
+                        ns: t_all.elapsed().as_nanos() as u64,
                         sum: checksum(key, &r),
                         reason: why.chars().take(120).collect(),
                         sync_ns,
@@ -540,7 +541,7 @@ fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64) -> R<()> {
                     ])?;
                 }
                 1 => {
-                    let p = [Value::Integer((x % 1000) as i64), Value::Integer(T0 + (i as i64) * 20), Value::Real((mix(x, 5) % 64000) as f64 / 16.0)];
+                    let p = [Value::Integer((i % 1000) as i64), Value::Integer(T0 + ((i / 1000) as i64) * 20), Value::Real((mix(x, 5) % 64000) as f64 / 16.0)];
                     tx.execute("INSERT INTO readings (series, ts, val) VALUES (?, ?, ?)", &p)?;
                     tx.execute("INSERT INTO readings_wr (series, ts, val) VALUES (?, ?, ?)", &p)?;
                 }

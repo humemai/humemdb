@@ -23,6 +23,10 @@ for f in "$WORK"/smoke/*.jsonl; do
   for class in $classes; do
     grep -q "\"k\":\"heavy\".*\"class\":\"$class\"" "$f" || { echo "smoke: no scored read of $class in $f" >&2; exit 1; }
   done
+  case "$f" in */*-duckdb.jsonl)
+    bad=$(grep '"k":"heavy"' "$f" | grep '"avail":false' | grep -v '_wr"' | head -1 | cut -c1-400 || true)
+    [ -z "$bad" ] || { echo "smoke: a read the copy should hold ran on SQLite: $bad" >&2; exit 1; } ;;
+  esac
   grep -q '"k":"done".*"heavy_reads":[1-9]' "$f" || { echo "smoke: $f did not finish" >&2; exit 1; }
 done
 uv run --no-project python -I -B "$HERE/summarize.py" "$WORK/smoke" --threads 2 --strict | tee "$WORK/smoke/summary.md"

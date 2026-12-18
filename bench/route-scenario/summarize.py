@@ -15,7 +15,7 @@ import sys
 PAYS_AT_10M = 0.5  # DuckDB heavy-read time over SQLite's, at the large size, on both traces
 PAYS_AT_1M = 1.0  # and not slower at the small size, on both traces
 ROUTER_P99 = 1.1  # router lookup p99 over always-SQLite's
-ROUTER_GAP = 0.10  # the router within this share of the oracle's total (all heavy reads)
+ROUTER_GAP = 0.10  # the router leaves at most this share of the oracle's gain over SQLite untaken (heavy reads)
 
 MODEL = {
     "table_agg": "table",
@@ -34,13 +34,15 @@ MODELS = ["table", "time series (rowid table)", "time series (WITHOUT ROWID)", "
 
 
 def load(folder):
-    runs = {}
+    runs, seen = {}, {}
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".jsonl"):
             continue
         for line in open(os.path.join(folder, name)):
             d = json.loads(line)
             key = (d["trace"], d["rows"], d["arm"], d["threads"] if d["arm"] != "sqlite" else 0)
+            if seen.setdefault(key, name) != name:
+                sys.exit(f"two result files for one claim {key}: {seen[key]} and {name}")
             runs.setdefault(key, collections.defaultdict(list))[d["k"]].append(d)
     return runs
 
@@ -63,6 +65,10 @@ def main():
     out = []
     p = out.append
     problems = []
+    incomplete = False
+    if not runs:
+        problems.append("no result files: nothing to decide")
+        incomplete = True
 
     p("## Validity\n")
     p(
@@ -83,6 +89,17 @@ def main():
                 if (h["cp"], h["class"]) in ref and ref[(h["cp"], h["class"])] != h["sum"]:
                     wrong.append(f"{a}:{h['class']}")
                     wrong_by[(t, r, MODEL.get(h["class"], "series"))] += 1
+        reads = {a: {(h["cp"], h["class"]) for h in v["heavy"]} for a, v in A.items() if v}
+        for a in ("sqlite", "duckdb", "router"):
+            if not A[a]:
+                problems.append(f"{t} {r}: the {a} arm is missing")
+                incomplete = True
+            elif not A[a]["done"]:
+                problems.append(f"{t} {r}: the {a} arm has no done record (a truncated run)")
+                incomplete = True
+            elif a != "sqlite" and A["sqlite"] and reads.get(a) != reads.get("sqlite"):
+                problems.append(f"{t} {r}: the {a} arm did not run the same heavy reads as sqlite")
+                incomplete = True
         if not same or not samerows:
             problems.append(f"{t} {r}: the arms did not replay the same trace")
         if wrong:
@@ -168,7 +185,7 @@ def main():
 
     p("\n## Verdict per model (the reading rule of README.md)\n")
     p(
-        f"Pays: DuckDB heavy-read time at most {PAYS_AT_10M} of SQLite's at the largest size on every trace, at most {PAYS_AT_1M} at the smallest, and no wrong answer on any run of the model's reads. Not worth it: any of those fails. Reaches DuckDB today: the router arm's heavy-read time for the model within {ROUTER_GAP:.0%} of the oracle's.\n"
+        f"Pays: DuckDB heavy-read time at most {PAYS_AT_10M} of SQLite's at the largest size on every trace, at most {PAYS_AT_1M} at the smallest, and no wrong answer on any run of the model's reads. Not worth it: any of those fails. Reaches DuckDB today: the router arm's heavy-read time for the model leaves at most {ROUTER_GAP:.0%} of the oracle's gain over SQLite untaken.\n"
     )
     p("| model | pays on DuckDB | wrong answers | reaches DuckDB today | numbers |")
     p("|---|---|---|---|---|")
@@ -194,8 +211,8 @@ def main():
                 x = totals.get((t, r, m))
                 if x and x[3] is not None and x[0] > x[2]:
                     reach.append((x[3] - x[2]) / (x[0] - x[2]) <= ROUTER_GAP)
-        if not known:
-            verdict = "NOT DECIDED (a run is missing)"
+        if not known or incomplete:
+            verdict = "NOT DECIDED (a run is missing or incomplete)"
         elif wrong:
             verdict = "NO (wrong answers)"
         else:
@@ -258,7 +275,7 @@ def main():
             ok = ok and ratio <= (PAYS_AT_10M if r == sizes_s[-1] else PAYS_AT_1M)
             notes.append(f"{r // 1000000}M {ratio:.2f}")
         p(
-            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known else ('yes' if ok else 'NO')} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
+            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('yes' if ok else 'NO')} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
         )
 
     p("\n## Router against always-SQLite on lookups\n")

@@ -68,6 +68,8 @@ pub(crate) struct Facts {
     /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
     /// widens).
     real: HashSet<String>,
+    /// Names that are REAL in at least one table (`real` keeps only those REAL in every table).
+    maybe_real: HashSet<String>,
     /// Some index is partial, or the database has `sqlite_stat4`: SQLite's plan can then depend on
     /// the bound values, so an estimate is kept per binding.
     by_binding: bool,
@@ -348,6 +350,7 @@ impl Database {
             let mut unfaithful = HashSet::new();
             let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
             let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
+            let mut maybe_real = HashSet::new();
             let mut st = c.conn.prepare(
                 "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
                  JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
@@ -361,6 +364,7 @@ impl Database {
                 }
                 if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Real {
                     real.insert(name.clone());
+                    maybe_real.insert(name.clone());
                 } else {
                     not_real.insert(name.clone());
                 }
@@ -378,6 +382,7 @@ impl Database {
                 unfaithful,
                 numeric,
                 real,
+                maybe_real,
                 plans: Default::default(),
             });
             *slot = Some((version, facts.clone()));
@@ -587,7 +592,7 @@ pub(crate) fn meaning_kept(
         return Err("an alias written as a string literal is not read".into());
     }
     alias_scope_ok(&toks, &facts.numeric)?;
-    let (numeric, real) = (&facts.numeric, &facts.real);
+    let (numeric, real, maybe_real) = (&facts.numeric, &facts.real, &facts.maybe_real);
     decimals_ok(&toks, params)?;
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
@@ -602,13 +607,6 @@ pub(crate) fn meaning_kept(
         let next_is_paren = toks.get(i + 1) == Some(&Tok::Punct("("));
         match t {
             Tok::Word(w) => {
-                // `sqlite_schema` and its kin are SQLite's own tables: DuckDB has views of those names that list
-                // its own catalog, and answered `SELECT ... FROM sqlite_schema` with 24 rows for SQLite's 5 (#651)
-                if w.starts_with("sqlite_") {
-                    return Err(format!(
-                        "`{w}` is a SQLite system table, which the copy does not mirror"
-                    ));
-                }
                 // `sqlite_schema` and its kin are SQLite's own tables: DuckDB has views of those names that list
                 // its own catalog, and answered `SELECT ... FROM sqlite_schema` with 24 rows for SQLite's 5 (#651)
                 if w.starts_with("sqlite_") {
@@ -667,11 +665,6 @@ pub(crate) fn meaning_kept(
                     "`{name}` is a SQLite system table, which the copy does not mirror"
                 ));
             }
-            Tok::Quoted(name) if name.to_lowercase().starts_with("sqlite_") => {
-                return Err(format!(
-                    "`{name}` is a SQLite system table, which the copy does not mirror"
-                ));
-            }
             Tok::Quoted(name) if next_is_paren => {
                 return Err(format!(
                     "`\"{name}\"(` is a quoted function name, which is not checked against the list"
@@ -724,8 +717,8 @@ pub(crate) fn meaning_kept(
     for (i, t) in toks.iter().enumerate() {
         if *t == Tok::Punct("||") {
             let real_name = |j: Option<usize>| match j.and_then(|j| toks.get(j)) {
-                Some(Tok::Word(w)) => real.contains(w),
-                Some(Tok::Quoted(q)) => real.contains(&q.to_lowercase()),
+                Some(Tok::Word(w)) => maybe_real.contains(w),
+                Some(Tok::Quoted(q)) => maybe_real.contains(&q.to_lowercase()),
                 _ => false,
             };
             // a subquery or an aggregate beside `||` may be a REAL
@@ -742,7 +735,7 @@ pub(crate) fn meaning_kept(
             }
         }
     }
-    compare_ok(&toks, params, numeric, real)
+    compare_ok(&toks, params, numeric, real, maybe_real)
 }
 
 /// A name the statement defines, spelled like a numeric column, may stand for the alias or for the
@@ -1059,6 +1052,7 @@ fn compare_ok(
     params: &[Value],
     numeric: &HashSet<String>,
     real: &HashSet<String>,
+    maybe_real: &HashSet<String>,
 ) -> std::result::Result<(), String> {
     let mut k = 0;
     let num_param: Vec<bool> = toks
@@ -1166,6 +1160,13 @@ fn compare_ok(
                         "text against a subquery or a function result: SQLite compares as stored, DuckDB casts the text".into(),
                     );
                 }
+                // arithmetic that holds a REAL (or maybe REAL) column on either side: the result is a REAL, and an
+                // INTEGER beside it is compared exactly in SQLite and as DOUBLE in DuckDB (`i = j + r`, #680)
+                if arithmetic_on_real(toks, i, maybe_real) {
+                    return Err(
+                        "arithmetic on a REAL column beside a comparison: SQLite compares an INTEGER with the result exactly, DuckDB as DOUBLE".into(),
+                    );
+                }
                 // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
                 // integer beyond 2^53, which SQLite compares exactly
                 let column = |j: usize| match toks.get(j) {
@@ -1192,8 +1193,8 @@ fn compare_ok(
                 let int_col = |j: usize| {
                     column(j).is_some_and(|c| numeric.contains(&c) && !real.contains(&c))
                 };
-                if (int_col(i - 1) && may_be_real(toks, i + 1, true, real))
-                    || (int_col(right) && may_be_real(toks, i - 1, false, real))
+                if (int_col(i - 1) && may_be_real(toks, i + 1, true, maybe_real))
+                    || (int_col(right) && may_be_real(toks, i - 1, false, maybe_real))
                 {
                     return Err(
                         "an INTEGER column against a value that may be REAL is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
@@ -1256,6 +1257,20 @@ fn compare_ok(
                 if numbers && !(i > 0 && ends_numeric(i - 1)) {
                     return fail("an IN list");
                 }
+                // a REAL column against integers: SQLite compares the two exactly, DuckDB as DOUBLE, and an integer
+                // beyond 2^53 matches a REAL it is not equal to (`r IN (9007199254740993, 5)`)
+                if numbers
+                    && i > 0
+                    && match &toks[i - 1] {
+                        Tok::Word(c) => maybe_real.contains(c),
+                        Tok::Quoted(c) => maybe_real.contains(&c.to_lowercase()),
+                        _ => false,
+                    }
+                {
+                    return Err(
+                        "a REAL column against an IN list of numbers: SQLite compares an integer exactly, DuckDB as DOUBLE".into(),
+                    );
+                }
             }
             Tok::Word(w)
                 if w == "between"
@@ -1287,7 +1302,7 @@ fn compare_ok(
                             _ => None,
                         })
                         .collect();
-                    names.iter().any(|n| real.contains(n))
+                    names.iter().any(|n| maybe_real.contains(n))
                         && names
                             .iter()
                             .any(|n| numeric.contains(n) && !real.contains(n))
@@ -1319,7 +1334,73 @@ fn compare_ok(
 
 /// Whether the operand that starts at `i` (`forward`) or ends at `i` may be a REAL: a scalar subquery
 /// that is not a `count`, `avg(...)`, or `sum`, `min`, `max` of a REAL column.
-fn may_be_real(toks: &[Tok], i: usize, forward: bool, real: &HashSet<String>) -> bool {
+/// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over a column that is REAL in
+/// some table, or over an aggregate that may be REAL. A side runs to the nearest boundary: a keyword that
+/// separates predicates, a comma, another comparison, or an unbalanced parenthesis.
+fn arithmetic_on_real(toks: &[Tok], at: usize, maybe_real: &HashSet<String>) -> bool {
+    let boundary = |t: &Tok| match t {
+        Tok::Punct("," | ";" | "=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") => true,
+        Tok::Word(w) => matches!(
+            w.as_str(),
+            "and"
+                | "or"
+                | "not"
+                | "where"
+                | "on"
+                | "select"
+                | "having"
+                | "when"
+                | "then"
+                | "else"
+                | "case"
+                | "end"
+                | "in"
+                | "between"
+                | "like"
+                | "glob"
+                | "is"
+                | "limit"
+                | "offset"
+                | "by"
+                | "from"
+                | "as"
+                | "group"
+                | "order"
+                | "join"
+        ),
+        _ => false,
+    };
+    let side = |left: bool| {
+        let range: Vec<usize> = if left {
+            (0..at).rev().collect()
+        } else {
+            (at + 1..toks.len()).collect()
+        };
+        let (mut depth, mut arith, mut real) = (0i32, false, false);
+        for j in range {
+            let (nest, leave) = if left { (")", "(") } else { ("(", ")") };
+            match &toks[j] {
+                Tok::Punct(p) if *p == nest => depth += 1,
+                Tok::Punct(p) if *p == leave => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                t if boundary(t) && depth == 0 => break,
+                Tok::Punct("+" | "-" | "*" | "/" | "%") => arith = true,
+                Tok::Word(w) if maybe_real.contains(w) => real = true,
+                Tok::Quoted(q) if maybe_real.contains(&q.to_lowercase()) => real = true,
+                Tok::Word(w) if matches!(w.as_str(), "avg" | "sum" | "min" | "max") => real = true,
+                _ => {}
+            }
+        }
+        arith && real
+    };
+    side(true) || side(false)
+}
+
+fn may_be_real(toks: &[Tok], i: usize, forward: bool, maybe_real: &HashSet<String>) -> bool {
     let call = |name: usize, open: usize| -> bool {
         let f = match toks.get(name) {
             Some(Tok::Word(f)) => f.as_str(),
@@ -1329,7 +1410,7 @@ fn may_be_real(toks: &[Tok], i: usize, forward: bool, real: &HashSet<String>) ->
             "avg" => true,
             "sum" | "min" | "max" => !matches!(
                 (toks.get(open + 1), toks.get(open + 2)),
-                (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if !real.contains(c)
+                (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if !maybe_real.contains(c)
             ),
             _ => false,
         }
@@ -1353,7 +1434,7 @@ fn may_be_real(toks: &[Tok], i: usize, forward: bool, real: &HashSet<String>) ->
                 Tok::Punct("(") => {
                     depth -= 1;
                     if depth == 0 {
-                        return may_be_real(toks, j, true, real) || (j > 0 && call(j - 1, j));
+                        return may_be_real(toks, j, true, maybe_real) || (j > 0 && call(j - 1, j));
                     }
                 }
                 _ => {}
@@ -1373,6 +1454,12 @@ fn decimals_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String
     }
     // a REAL parameter is the same: DuckDB turns an INTEGER column into DOUBLE beside it and loses
     // an integer beyond 2^53, which SQLite compares exactly
+    if params
+        .iter()
+        .any(|p| matches!(p, Value::Integer(v) if v.unsigned_abs() > (1u64 << 53)))
+    {
+        return Err("an integer parameter beyond 2^53 is compared exactly beside a REAL in SQLite and as DOUBLE in DuckDB".into());
+    }
     if params.iter().any(|p| matches!(p, Value::Real(_))) {
         return Err("a REAL parameter against an INTEGER column is compared exactly in SQLite and as DOUBLE in DuckDB".into());
     }
@@ -1489,6 +1576,11 @@ fn tokens(sql: &str) -> std::result::Result<Vec<Tok>, String> {
             if lit.chars().all(|d| d.is_ascii_digit()) && lit.len() >= 19 {
                 return Err("an integer literal that may not fit 64 bits".into());
             }
+            // from 16 digits an integer may pass 2^53: beside a REAL column SQLite compares it exactly and
+            // DuckDB as DOUBLE (`r >= 9007199254740993`), so the statement stays on SQLite
+            if lit.chars().all(|d| d.is_ascii_digit()) && lit.len() >= 16 {
+                return Err("an integer literal that may pass 2^53 is compared exactly beside a REAL in SQLite and as DOUBLE in DuckDB".into());
+            }
             out.push(Tok::Num(lit.contains(['.', 'e', 'E'])));
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
@@ -1557,6 +1649,7 @@ mod tests {
             unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
             numeric: numeric.iter().map(|s| s.to_string()).collect(),
             real: ["importance"].iter().map(|s| s.to_string()).collect(),
+            maybe_real: ["importance"].iter().map(|s| s.to_string()).collect(),
             plans: Default::default(),
         }
     }

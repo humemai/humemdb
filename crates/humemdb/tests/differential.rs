@@ -448,7 +448,7 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
 fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(7) {
+    let sql = match g.next(8) {
         0 => {
             let (a, b) = (operand(g, 2, &mut p, ""), operand(g, 1, &mut p, ""));
             let w = predicate(g, 1, &mut p, "");
@@ -502,6 +502,18 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
             let col = *g.pick(&["i", "j", "r", "s", "t", "d", "id"]);
             let w = predicate(g, 1, &mut p, "");
             format!("SELECT DISTINCT {col} FROM e WHERE {w} ORDER BY 1")
+        }
+        6 => {
+            // an INTEGER column against arithmetic over a REAL column (#680)
+            let (x, y) = (*g.pick(&INT_COLS), *g.pick(&INT_COLS));
+            let r = *g.pick(&REAL_COLS);
+            let (op, a) = (*g.pick(&CMP), *g.pick(&["+", "-", "*"]));
+            let side = if g.next(2) == 0 {
+                format!("{x} {op} {y} {a} {r}")
+            } else {
+                format!("{y} {a} {r} {op} {x}")
+            };
+            format!("SELECT id FROM e WHERE {side} ORDER BY id")
         }
         _ => {
             let col = *g.pick(&["i", "j", "r", "s", "t", "d"]);
@@ -865,5 +877,41 @@ fn json_functions_over_documents_answer_as_sqlite_does() {
         differing.len(),
         JSON_PAIRS.len()
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #680: an INTEGER column against arithmetic over a REAL column is a REAL comparison. SQLite compares an
+/// integer beyond 2^53 with it exactly, DuckDB as DOUBLE, so the statement stays on SQLite.
+#[test]
+fn an_integer_against_arithmetic_on_a_real_column_answers_as_sqlite_does() {
+    let dir = scratch("arith680");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL);
+         INSERT INTO e (i, j, r) VALUES (9007199254740993, 0, 9007199254740992.0);
+         CREATE TABLE t1 (w REAL);
+         CREATE TABLE t2 (w INTEGER);
+         INSERT INTO t1 VALUES (1.5e20);
+         INSERT INTO t2 VALUES (7);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT i FROM e WHERE i = j + r",
+        "SELECT i FROM e WHERE j + r = i",
+        "SELECT i FROM e WHERE i > j * r",
+        "SELECT i FROM e WHERE i = (j + r)",
+        "SELECT i FROM e WHERE i = j - r AND id > 0",
+        // a column that is REAL in one table and INTEGER in another is still maybe REAL
+        "SELECT i FROM e WHERE r IN (9007199254740993, 5)",
+        "SELECT w || 'x' FROM t1",
+        "SELECT w || 'x' FROM t2",
+    ] {
+        diff(&db, sql, &[], &mut t);
+        let routed = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        if sql.contains("i = j + r") || sql.contains("j + r = i") || sql.contains("w ||") {
+            assert_eq!(routed.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

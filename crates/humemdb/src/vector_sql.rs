@@ -909,6 +909,112 @@ pub(crate) fn cast_hint(sql: &str) -> Option<String> {
     ))
 }
 
+/// DuckDB's joins that SQLite reads as a table name: the word after a table is its alias, so
+/// `trade ANTI JOIN price` runs as `trade AS anti JOIN price` and returns the wrong rows (#696).
+const DUCKDB_JOINS: [&str; 4] = ["anti", "semi", "asof", "positional"];
+
+/// Words after which a name is a table or an expression, not a table that has just ended.
+const NOT_A_TABLE: [&str; 32] = [
+    "as", "join", "from", "into", "update", "table", "on", "and", "or", "not", "select", "where",
+    "by", "set", "using", "in", "is", "like", "then", "else", "when", "case", "distinct", "all",
+    "exists", "values", "with", "having", "between", "glob", "match", "regexp",
+];
+
+/// Whether the text holds one of the four words, ignoring case. A byte scan that starts at the
+/// few letters they start with, so that a statement without them is not tokenized.
+fn has_duckdb_join_word(sql: &str) -> bool {
+    let b = sql.as_bytes();
+    // the first two letters as one number: one compare a byte, no branch for ordinary text
+    let two = |w: &[u8; 2]| u16::from_le_bytes([w[0] | 0x20, w[1] | 0x20]);
+    let (an, se, asx, po) = (two(b"an"), two(b"se"), two(b"as"), two(b"po"));
+    b.windows(2).enumerate().any(|(i, w)| {
+        let t = u16::from_le_bytes([w[0] | 0x20, w[1] | 0x20]);
+        ((t == an) | (t == se) | (t == asx) | (t == po))
+            && DUCKDB_JOINS.iter().any(|w| {
+                b[i..].len() >= w.len() && b[i..][..w.len()].eq_ignore_ascii_case(w.as_bytes())
+            })
+    })
+}
+
+/// Whether a `JOIN` word follows token `i` directly, past the words that go before
+/// it (`NATURAL`, `LEFT`, `RIGHT`, `FULL`, `OUTER`, `INNER`, `CROSS`).
+fn join_after(sql: &str, toks: &[Tok], i: usize) -> bool {
+    let mut j = i + 1;
+    while let Some(t) = toks.get(j) {
+        if is_word(sql, t, "join") {
+            return true;
+        }
+        let before = [
+            "natural", "left", "right", "full", "outer", "inner", "cross",
+        ];
+        if t.kind != K::Word || !before.iter().any(|w| is_word(sql, t, w)) || j > i + 4 {
+            return false;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// The refusal for DuckDB's `ANTI JOIN`, `SEMI JOIN`, `ASOF JOIN` and `POSITIONAL JOIN` (#696).
+/// SQLite reads the word as the alias of the table before it and joins plainly, with no error,
+/// so the statement would return rows that DuckDB does not. The word is refused when it stands
+/// unquoted, without `AS`, right after a table (a name, `schema.name` or a `)`) and right before
+/// a join, and the statement uses it nowhere else as a name (as in `anti.x`). `Ok` otherwise.
+pub(crate) fn duckdb_join_hint(sql: &str) -> Result<(), String> {
+    if !has_duckdb_join_word(sql) {
+        return Ok(());
+    }
+    // unbalanced or unterminated text: SQLite gives its own error
+    let Some(toks) = tokens_in(sql, true) else {
+        return Ok(());
+    };
+    let named = |t: &Tok| match t.kind {
+        K::Word | K::Quoted => ident(sql, t),
+        _ => None,
+    };
+    let candidate = |i: usize| -> Option<&'static str> {
+        let t = &toks[i];
+        let w = DUCKDB_JOINS.iter().find(|w| is_word(sql, t, w))?;
+        let prev = toks.get(i.checked_sub(1)?)?;
+        let after_table = match prev.kind {
+            K::Quoted => true,
+            K::Punct(b')') => true,
+            K::Word => !NOT_A_TABLE.iter().any(|k| is_word(sql, prev, k)),
+            _ => false,
+        };
+        (after_table && join_after(sql, &toks, i)).then_some(*w)
+    };
+    let found: Vec<(usize, &str)> = (0..toks.len())
+        .filter_map(|i| candidate(i).map(|w| (i, w)))
+        .collect();
+    for &(i, w) in &found {
+        // the word is a real name when the statement uses it anywhere else
+        let used = toks.iter().enumerate().any(|(k, t)| {
+            k != i
+                && !found.iter().any(|&(f, _)| f == k)
+                && named(t).is_some_and(|n| n.eq_ignore_ascii_case(w))
+        });
+        if used {
+            continue;
+        }
+        let form = match w {
+            "anti" => "WHERE NOT EXISTS (SELECT 1 FROM ...)",
+            "semi" => "WHERE EXISTS (SELECT 1 FROM ...)",
+            "asof" => {
+                "a subquery with ORDER BY ... DESC LIMIT 1 that picks the nearest earlier row"
+            }
+            _ => "a join on row_number() OVER () of both sides",
+        };
+        let upper = w.to_ascii_uppercase();
+        return Err(format!(
+            "`{upper} JOIN` is DuckDB's join, and HumemDB's SQL is SQLite's, which reads `{w}` as \
+             a name for the table before it and would join plainly, with other rows: write {form} \
+             instead (or `AS {w}` if `{w}` is meant as a name)"
+        ));
+    }
+    Ok(())
+}
+
 fn check_cast(name: &str) -> Result<(), String> {
     if name.eq_ignore_ascii_case("vector") {
         Ok(())
@@ -1540,6 +1646,44 @@ pub(crate) fn cypher_of(c: &CreateIndex, label: &str, property: &str, dimensions
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_join_word_scan_reads_the_edges_of_a_text() {
+        for sql in [
+            "",
+            "a",
+            "x",
+            "é",
+            "an",
+            "anti",
+            "ANTI",
+            "positionaL",
+            "semi",
+            "asOf",
+        ] {
+            assert_eq!(
+                has_duckdb_join_word(sql),
+                ["anti", "semi", "asof", "positional"].contains(&sql.to_lowercase().as_str()),
+                "{sql:?}"
+            );
+        }
+        // the word at the very start and the very end of the text, and inside non-ASCII text
+        assert!(has_duckdb_join_word("anti join"));
+        assert!(has_duckdb_join_word("x ASOF"));
+        assert!(has_duckdb_join_word("é€ semi 日本"));
+        assert!(has_duckdb_join_word("日本語 positional"));
+        assert!(!has_duckdb_join_word(
+            "日本語é€ an se as po ant sem aso positiona"
+        ));
+        assert!(!has_duckdb_join_word("AN SE AS PO"));
+        // no word, so nothing is refused; with one at the ends, the refusal reads the text
+        for sql in ["", "a", "é", "SELECT 1 FROM 日本"] {
+            assert!(duckdb_join_hint(sql).is_ok(), "{sql:?}");
+        }
+        assert!(duckdb_join_hint("SELECT 1 FROM t anti JOIN u").is_err());
+        assert!(duckdb_join_hint("anti JOIN u").is_ok());
+        assert!(duckdb_join_hint("SELECT 日本 FROM t ASOF JOIN u").is_err());
+    }
+
     use super::*;
 
     fn index(_: &str, _: &str, _: bool) -> Option<Index> {

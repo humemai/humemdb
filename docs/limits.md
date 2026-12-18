@@ -16,7 +16,7 @@
     | `SELECT 5 / 2` | `2` (write `5 / 2.0` for `2.5`) | `2.5` |
     | `SELECT 'Abc' LIKE 'abc'` | true, the case of ASCII letters is ignored | false |
 
-- DuckDB's `ANTI JOIN`, `SEMI JOIN`, `ASOF JOIN`, and `POSITIONAL JOIN` are not supported, and they can return wrong rows without an error: SQLite reads `trade ANTI JOIN price` as a plain join of a table named `anti` ([#696](https://github.com/humemai/humemdb/issues/696)). Write `NOT EXISTS`, `EXISTS`, the [as-of subquery](data-models.md#time-series), or a join on `row_number()`.
+- DuckDB's `ANTI JOIN`, `SEMI JOIN`, `ASOF JOIN`, and `POSITIONAL JOIN` are not supported. Release 0.4.0 can return wrong rows for them without an error, and later releases refuse them with an error that names the form to write: SQLite reads `trade ANTI JOIN price` as a plain join of a table named `anti` ([#696](https://github.com/humemai/humemdb/issues/696)). Write `NOT EXISTS`, `EXISTS`, the [as-of subquery](data-models.md#time-series), or a join on `row_number()`.
 
 ## Cypher
 

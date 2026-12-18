@@ -180,3 +180,33 @@ def test_executemany_that_rolls_the_block_back_stops_there(mem):
             mem.execute("INSERT INTO t VALUES (2)")
             mem.executemany("INSERT OR ROLLBACK INTO t VALUES (?)", [(3,), (1,), (4,)])
     assert mem.execute("SELECT id FROM t ORDER BY id").fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize(
+    ("sql", "form"),
+    [
+        ("SELECT t FROM trade ANTI JOIN price ON sym = s", "NOT EXISTS"),
+        ("SELECT t FROM trade SEMI JOIN price ON sym = s", "WHERE EXISTS"),
+        ("SELECT t, p FROM trade ASOF JOIN price ON sym = s AND t >= pt", "DESC LIMIT 1"),
+        ("SELECT t, p FROM trade POSITIONAL JOIN price", "row_number()"),
+        ("SELECT t FROM trade ANTI LEFT JOIN price ON sym = s", "NOT EXISTS"),
+    ],
+)
+def test_duckdb_joins_are_refused_with_the_sqlite_form(mem, sql, form):
+    mem.execute("CREATE TABLE trade (t INTEGER, sym TEXT, qty INTEGER)")
+    mem.execute("CREATE TABLE price (pt INTEGER, s TEXT, p REAL)")
+    mem.execute("INSERT INTO trade VALUES (5, 'a', 1), (9, 'a', 2)")
+    mem.execute("INSERT INTO price VALUES (1, 'a', 10.0), (6, 'a', 11.0)")
+    with pytest.raises(humemdb.Error, match="DuckDB's join") as e:
+        mem.execute(sql)
+    assert form in str(e.value)
+    with pytest.raises(humemdb.Error, match="DuckDB's join"):
+        mem.executemany(sql, [()])
+    with pytest.raises(humemdb.Error, match="DuckDB's join"):
+        mem.executescript(sql)
+    with mem.transaction():
+        with pytest.raises(humemdb.Error, match="DuckDB's join"):
+            mem.execute(sql)
+    # a real name of the same word still works
+    rows = mem.execute("SELECT anti.t FROM trade AS anti JOIN price ON anti.sym = s").fetchall()
+    assert len(rows) == 4

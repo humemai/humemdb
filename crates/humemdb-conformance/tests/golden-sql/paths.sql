@@ -423,3 +423,46 @@ SELECT "m15"."c7" AS "c16", "m15"."c8" AS "c17", "m15"."c9" AS "c18" FROM (SELEC
 -- query
 SELECT "m17"."c9" AS "c18" FROM (SELECT "n15"."k1" AS "c3", "n15"."k2" AS "c4", "n16"."k1" AS "c7", "n16"."k2" AS "c8", "q14"."d" AS "c9" FROM (WITH RECURSIVE "humemdb_reach"("s1", "s2", "t", "k1", "k2", "d") AS (SELECT "n11"."k1" AS "s1", "n11"."k2" AS "s2", 0 AS "t", "n11"."k1" AS "k1", "n11"."k2" AS "k2", 0 AS "d" FROM "item" AS "n11" WHERE ((("n11"."k1" = 1) AND ("n11"."k2" = 'a')) AND humemdb_same_ends(EXISTS (SELECT * FROM "item" AS "n12" WHERE (((("n12"."k1" = "n11"."k1") AND ("n12"."k2" = "n11"."k2")) AND ("n12"."k1" = 1)) AND ("n12"."k2" = 'b'))))) UNION SELECT "humemdb_reach"."s1", "humemdb_reach"."s2", 0, "e"."b1", "e"."b2", "humemdb_reach"."d" + 1 FROM "humemdb_reach" JOIN "link" AS "e" ON "humemdb_reach"."t" = 0 AND "humemdb_reach"."k1" = "e"."a1" AND "humemdb_reach"."k2" = "e"."a2" WHERE "humemdb_reach"."d" < 8 AND "e"."b1" IS NOT NULL AND "e"."b2" IS NOT NULL UNION SELECT "humemdb_reach"."s1", "humemdb_reach"."s2", 0, "e"."a1", "e"."a2", "humemdb_reach"."d" + 1 FROM "humemdb_reach" JOIN "link" AS "e" ON "humemdb_reach"."t" = 0 AND "humemdb_reach"."k1" = "e"."b1" AND "humemdb_reach"."k2" = "e"."b2" WHERE "humemdb_reach"."d" < 8 AND "e"."a1" IS NOT NULL AND "e"."a2" IS NOT NULL ORDER BY 6) SELECT "humemdb_reach"."s1", "humemdb_reach"."s2", "humemdb_reach"."k1", "humemdb_reach"."k2", "humemdb_reach"."d" FROM "humemdb_reach" WHERE "humemdb_reach"."t" = 0 AND "humemdb_reach"."d" >= 1 AND EXISTS (SELECT * FROM "item" AS "n13" WHERE (((("n13"."k1" = "humemdb_reach"."k1") AND ("n13"."k2" = "humemdb_reach"."k2")) AND ("n13"."k1" = 1)) AND ("n13"."k2" = 'b'))) LIMIT 1) AS "q14" JOIN "item" AS "n15" ON (("n15"."k1" = "q14"."s1") AND ("n15"."k2" = "q14"."s2")) JOIN "item" AS "n16" ON (("n16"."k1" = "q14"."k1") AND ("n16"."k2" = "q14"."k2"))) AS "m17" WHERE (((("m17"."c3" = 1) AND ("m17"."c4" = 'a')) AND ("m17"."c7" = 1)) AND ("m17"."c8" = 'b'));
 
+-- case arrow.gt (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.lt (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.lt_gt (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.one_dash (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.dash_gt (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.lt_dash (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.detail_gt (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.lt_detail (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.detail_only (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.lt_dash_detail (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.star_gt (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.dash_star (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.after_hop (fixture cyc)
+-- error: SyntaxError
+
+-- case arrow.valid_control (fixture cyc)
+-- query
+SELECT "m29"."c10" AS "c30", "m29"."c17" AS "c31" FROM (SELECT "r22"."a" AS "c3", "r22"."b" AS "c10", "r23"."b" AS "c17" FROM "knows" AS "r22" JOIN "knows" AS "r23" WHERE ((((("r22"."a" IS NOT NULL) AND ("r22"."b" IS NOT NULL)) AND ("r23"."a" = "r22"."b")) AND ("r23"."b" IS NOT NULL)) AND (NOT ("r22"."id" = "r23"."id"))) UNION ALL SELECT "r27"."a" AS "c3", "r27"."b" AS "c10", "r28"."b" AS "c17" FROM "knows" AS "r27" JOIN "likes" AS "r28" WHERE (((("r27"."a" IS NOT NULL) AND ("r27"."b" IS NOT NULL)) AND ("r28"."a" = "r27"."b")) AND ("r28"."b" IS NOT NULL))) AS "m29" WHERE ("m29"."c3" = 1);
+

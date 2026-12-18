@@ -42,7 +42,7 @@ fn run_on(path: &'static str, query: String) -> Result<usize, Error> {
 #[test]
 fn a_long_chain_whose_last_hop_cannot_match_answers_at_once() {
     for hops in [4, 22, 35, 60] {
-        let chain = "(p)- ".repeat(hops);
+        let chain = "(p)-- ".repeat(hops);
         // a person has no KNOWS to a city: the last hop has no way to match
         let optional = format!(
             "MATCH (p:Person) OPTIONAL MATCH {chain}(p)-[:KNOWS]->(q:City) RETURN p.id AS p, q.id AS q"
@@ -57,7 +57,7 @@ fn a_long_chain_whose_last_hop_cannot_match_answers_at_once() {
 #[test]
 fn a_long_chain_that_can_match_is_still_refused_with_the_fix() {
     // 2 ways for each hop: past the 64 ways of one MATCH, as before
-    let chain = "(p)- ".repeat(22);
+    let chain = "(p)-- ".repeat(22);
     let q = format!("MATCH (p:Person) MATCH {chain}(p)-[:KNOWS]->(q:Person) RETURN p.id AS p");
     match run(q) {
         Err(Error::Refused { feature, fix }) => {
@@ -73,11 +73,12 @@ fn a_long_chain_that_ends_in_a_labelled_node_takes_time_and_memory_linear_in_its
     // the statement of the soak finding `agent.thread_after`: each hop has its own anonymous node,
     // so the labels behind the walk differ for every prefix (#402). 16 groups took 11 seconds and
     // 520 MiB before the fix, 18 aborted the process
-    for groups in [4, 16, 34, 60] {
+    // (the soak statement had a malformed arrow, `-})`, which is a syntax error since #679; this is
+    // the same shape written as valid Cypher, up to the 64 tables of one MATCH)
+    for groups in [4, 16, 24, 28] {
         let q = format!(
-            "MATCH (:Message {{id: $message_id}}){}-[:NEXT*1..5]->(later:Message{}) RETURN later.content AS content ORDER BY later.ts",
-            "-})".repeat(groups),
-            "later:Message".repeat(6)
+            "MATCH (:Message {{id: $message_id}}){}-[:NEXT*1..5]->(later:Message) RETURN later.content AS content",
+            "-[:NEXT]->(:Message)".repeat(groups),
         );
         run_on("agent-corpus/agent", q).unwrap_or_else(|e| panic!("{groups} groups: {e}"));
     }

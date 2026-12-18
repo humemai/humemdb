@@ -222,14 +222,94 @@ fn decypher_tree(text: &str, limits: &Limits) -> Result<decypher::Query, Error> 
     Ok(tree)
 }
 
-/// Counts what grows the work of the compiler faster than the text: clauses and hops.
-#[derive(Default)]
-struct Shape {
+/// Counts what grows the work of the compiler faster than the text (clauses and hops), and finds
+/// the first relationship that is written without a dash on both sides.
+struct Shape<'t> {
+    text: &'t str,
     clauses: usize,
     hops: usize,
+    /// Byte offset of the first missing dash, and the byte range of its relationship.
+    missing_dash: Option<(usize, usize, usize)>,
 }
 
-impl<'ast> decypher::ast::visit::Visit<'ast> for Shape {
+/// The dashes of the lexer of decypher: the ASCII one and its Unicode lookalikes.
+fn is_dash(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '\u{AD}' | '\u{2010}'
+            ..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}'
+    )
+}
+
+/// An arrowhead of the lexer of decypher on the left of a relationship.
+fn is_left_head(c: char) -> bool {
+    matches!(c, '<' | '\u{27E8}' | '\u{2329}' | '\u{FE64}' | '\u{FF1C}')
+}
+
+/// The offset of the first byte at or after `from` that is not a space or part of a comment
+/// (`/* ... */`, `// ...` to the end of the line), as the parser skips them between the parts of an
+/// arrow.
+fn skip_trivia(text: &str, from: usize) -> usize {
+    let mut at = from;
+    loop {
+        let rest = &text[at..];
+        let trimmed = rest.trim_start();
+        at += rest.len() - trimmed.len();
+        if let Some(body) = trimmed.strip_prefix("/*") {
+            at += 2 + body.find("*/").map_or(body.len(), |i| i + 2);
+        } else if let Some(body) = trimmed.strip_prefix("//") {
+            at += 2 + body.find('\n').map_or(body.len(), |i| i + 1);
+        } else {
+            return at;
+        }
+    }
+}
+
+/// Where the first dash is missing in the text of a relationship, `[<] - [detail] - [>]`, as a
+/// byte offset into `rel`; `detail` is the range of its `[...]`.
+///
+/// The grammar of decypher 0.6.1 makes every part of the arrow optional, so it reads `(a)>(b)`,
+/// `(a)->(b)` and `(a)-[r]>(b)` as relationships, and Neo4j gives a syntax error for each.
+/// Checking the text once for every relationship replaces one check per shape. It can go when
+/// decypher refuses them itself.
+fn missing_dash(rel: &str, detail: Option<std::ops::Range<usize>>) -> Option<usize> {
+    // The offset after the dash that starts at or after `from` (spaces skipped), or the offset
+    // where the dash should have been.
+    let dash_after = |from: usize| -> Result<usize, usize> {
+        let at = skip_trivia(rel, from);
+        match rel[at..].chars().next() {
+            Some(c) if is_dash(c) => Ok(at + c.len_utf8()),
+            _ => Err(at),
+        }
+    };
+    let head = rel
+        .chars()
+        .next()
+        .filter(|&c| is_left_head(c))
+        .map_or(0, char::len_utf8);
+    let first = match dash_after(head) {
+        Ok(i) => i,
+        Err(at) => return Some(at),
+    };
+    let second_from = match &detail {
+        Some(d) => d.end,
+        None => first,
+    };
+    dash_after(second_from).err()
+}
+
+impl<'t> Shape<'t> {
+    fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            clauses: 0,
+            hops: 0,
+            missing_dash: None,
+        }
+    }
+}
+
+impl<'ast> decypher::ast::visit::Visit<'ast> for Shape<'_> {
     fn visit_match(&mut self, node: &'ast decypher::ast::clause::Match) {
         self.clauses += 1;
         decypher::ast::visit::walk_match(self, node);
@@ -275,14 +355,38 @@ impl<'ast> decypher::ast::visit::Visit<'ast> for Shape {
         node: &'ast decypher::ast::pattern::RelationshipPattern,
     ) {
         self.hops += 1;
+        if self.missing_dash.is_none() {
+            let (start, end) = (node.span.start, node.span.end);
+            let detail = node
+                .detail
+                .as_ref()
+                .map(|d| d.span.start - start..d.span.end - start);
+            if let Some(at) = self
+                .text
+                .get(start..end)
+                .and_then(|rel| missing_dash(rel, detail))
+            {
+                self.missing_dash = Some((start + at, start, end));
+            }
+        }
         decypher::ast::visit::walk_relationship_pattern(self, node);
     }
 }
 
 fn check_shape(text: &str, tree: &decypher::Query, limits: &Limits) -> Result<(), Error> {
     use decypher::ast::visit::Visit;
-    let mut shape = Shape::default();
+    let mut shape = Shape::new(text);
     shape.visit_query(tree);
+    if let Some((at, start, end)) = shape.missing_dash {
+        return Err(Error::Syntax(SyntaxError::at(
+            text,
+            Span::new(at, at + text[at..].chars().next().map_or(0, char::len_utf8)),
+            format!(
+                "the relationship `{}` needs a dash on both sides: write `-->`, `<--`, `--`, `-[:TYPE]->` or `<-[:TYPE]-`",
+                &text[start..end]
+            ),
+        )));
+    }
     let over = |what: &str, n: usize, max: usize, knob: &str| {
         Err(Error::Syntax(SyntaxError::at(
             text,
@@ -378,6 +482,58 @@ mod tests {
     #[test]
     fn a_read_parses() {
         assert!(parse("MATCH (p:Person) WHERE p.age > $min RETURN p.name").is_ok());
+    }
+
+    #[test]
+    fn a_relationship_without_a_dash_is_a_syntax_error_at_the_missing_dash() {
+        // `|` marks the byte where the first dash is missing.
+        for marked in [
+            "MATCH (a)|>(b) RETURN a",
+            "MATCH (a)<|(b) RETURN a",
+            "MATCH (a)-|(b) RETURN a",
+            "MATCH (a)-|>(b) RETURN a",
+            "MATCH (a)<-|(b) RETURN a",
+            "MATCH (a)-[r]|>(b) RETURN a",
+            "MATCH (a)<|[r]-(b) RETURN a",
+            "MATCH (a)-[r]|(b) RETURN a",
+            "MATCH (a)-[:T]->(b)|>(c) RETURN a",
+            "MATCH (a)-->(b)-[:T]|>(c) RETURN a",
+            "MATCH p = (a)|>(b) RETURN p",
+            "MATCH (a) WHERE EXISTS { (a)|>(b) } RETURN a",
+            "MATCH (a)\u{2014}|(b) RETURN a",
+            "MATCH (a)-/* c */|>(b) RETURN a",
+            "MATCH (a)-[:T]/* c */|>(b) RETURN a",
+        ] {
+            let q = marked.replace('|', "");
+            let at = marked.find('|').unwrap();
+            let e = syntax_error(&q);
+            assert_eq!(e.span.start, at, "{q}: {e}");
+            assert!(e.message.contains("dash on both sides"), "{q}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_relationship_with_both_dashes_parses() {
+        for rel in [
+            "--",
+            "-->",
+            "<--",
+            "<-->",
+            "- -",
+            "-/* c */-",
+            "-[:T]/* c */->",
+            "-[:T]// c\n->",
+            "</* c */-/* c */-/* c */>",
+            "-[r]-",
+            "-[r]->",
+            "<-[r]-",
+            "<-[r]->",
+            "-[:T*1..3]->",
+            "\u{2014}\u{2014}",
+        ] {
+            let q = format!("MATCH (a){rel}(b) RETURN a");
+            assert!(parse(&q).is_ok(), "{q}");
+        }
     }
 
     #[test]

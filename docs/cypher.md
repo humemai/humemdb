@@ -459,7 +459,7 @@ Not supported today:
 - `CALL` of any procedure other than the two search procedures below
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`
 
-A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter.
+A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter. A relationship needs a dash on both sides, as in Neo4j: `(a)>(b)`, `(a)->(b)`, `(a)-(b)` and `(a)-[r]>(b)` are syntax errors that name the place of the missing dash (#679).
 
 ```python
 try:

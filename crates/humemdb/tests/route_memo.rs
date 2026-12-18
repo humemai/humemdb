@@ -36,6 +36,7 @@ fn same_rows(db: &Database, sql: &str, p: &[Value]) {
 #[test]
 fn a_remembered_text_skips_the_long_path_and_returns_the_same_rows() {
     let (db, dir) = open("same", 5000);
+    db.set_route_window(Duration::from_secs(3600));
     let first = db.query_routed(LOOKUP, &[Value::Integer(7)]).unwrap();
     assert_eq!(first.engine, Engine::Sqlite);
     let after_first = db.route_long_paths();
@@ -61,12 +62,13 @@ fn a_remembered_text_skips_the_long_path_and_returns_the_same_rows() {
 #[test]
 fn a_judgement_is_forgotten_after_its_window_and_the_text_is_judged_again() {
     let (db, dir) = open("window", 5000);
-    db.set_route_window(Duration::from_millis(100));
+    db.set_route_window(Duration::from_secs(3600));
     let sql = "SELECT count(*) FROM t WHERE y = ?";
     let p = [Value::Integer(3)];
     db.query_routed(sql, &p).unwrap();
     db.query_routed(sql, &p).unwrap();
     assert_eq!(db.route_long_paths(), 1);
+    db.set_route_window(Duration::from_millis(100));
     // the index is dropped: the same text is now a scan
     db.execute("DROP INDEX t_y", &[]).unwrap();
     std::thread::sleep(Duration::from_millis(250));
@@ -110,6 +112,7 @@ fn the_map_of_texts_stays_bounded() {
 #[test]
 fn threads_share_the_memory_and_every_answer_is_right() {
     let (db, dir) = open("threads", 5000);
+    db.set_route_window(Duration::from_secs(3600));
     db.query_routed(LOOKUP, &[Value::Integer(1)]).unwrap();
     std::thread::scope(|s| {
         for k in 0..4 {

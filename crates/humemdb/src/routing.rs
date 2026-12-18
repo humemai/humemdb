@@ -392,16 +392,21 @@ impl Database {
         let pre: Option<Option<Estimate>> = if facts.by_binding {
             None
         } else {
-            let est = match judged.fresh(sql) {
-                Some(e) => e,
-                None => self
-                    .snapshot(|c| worth::estimate(c, sql, params))
-                    .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
+            let (est, made) = match judged.fresh(sql) {
+                Some(e) => (e, false),
+                None => (
+                    self.snapshot(|c| worth::estimate(c, sql, params))
+                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
+                    true,
+                ),
             };
             let stays = est
                 .as_ref()
                 .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
-            judged.record(sql, est.clone(), stays);
+            // only a new estimate starts a window: a text read every second must still be judged again
+            if made {
+                judged.record(sql, est.clone(), stays);
+            }
             if stays {
                 let v = worth::decide(est.as_ref().expect("stays"), 0, 0.0);
                 return Err(format!(

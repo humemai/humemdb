@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-type R<T> = Result<T, Box<dyn std::error::Error>>;
+type R<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const LOOKUP: &str = "SELECT amount FROM facts WHERE id = ?";
 /// Calls per thread and arm.
@@ -152,7 +152,9 @@ fn main() -> R<()> {
                 let t0 = Instant::now();
                 let first = db.query_routed(LOOKUP, &[Value::Integer(7)])?;
                 let first_ns = t0.elapsed().as_nanos() as f64;
-                if first.engine != Engine::Sqlite {
+                if first.engine != Engine::Sqlite
+                    || first.rows.to_values() != vec![vec![Value::Real(3.5)]]
+                {
                     return Err(
                         format!("the lookup ran on {:?}: {}", first.engine, first.reason).into(),
                     );
@@ -167,11 +169,18 @@ fn main() -> R<()> {
                     } else {
                         db.query_routed(LOOKUP, &[Value::Integer(id)])?
                     };
-                    if got.engine != Engine::Sqlite || got.rows.len() != 1 {
+                    let want = if id > rows {
+                        (id - rows) as f64 * 0.5
+                    } else {
+                        id as f64 * 0.5
+                    };
+                    if got.engine != Engine::Sqlite
+                        || got.rows.to_values() != vec![vec![Value::Real(want)]]
+                    {
                         return Err(format!(
-                            "lookup {id}: {:?} {} rows",
+                            "lookup {id}: {:?} {:?}",
                             got.engine,
-                            got.rows.len()
+                            got.rows.to_values()
                         )
                         .into());
                     }

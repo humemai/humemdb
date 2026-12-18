@@ -4,7 +4,7 @@ name: differential-soak
 # runs on SQLite, and the answers must be the same. The short seeded part is
 # `crates/humemdb/tests/differential.rs` in the pull-request tier (analytics.yml: 3 seeds of 300
 # statements). This workflow is the long part:
-#   fuzz:   the same test with many seeds and many statements, in shards (each shard owns its seeds)
+#   fuzz:   the same test with many seeds and many statements, in 8 shards (each shard owns its seeds)
 #   shadow: the whole test suite of `humemdb` with `HUMEMDB_SHADOW=1`, which makes `Database::query` try
 #           the copy for every read and compare with SQLite (routing.rs, `shadow_mode`); a difference
 #           is an error in the test that made the call (its first run found that `sqlite_schema` went
@@ -27,9 +27,6 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
-      shards:
-        description: shards of the fuzz (jobs in parallel, 1 to 20)
-        default: "8"
       statements:
         description: statements per seed
         default: "2000"
@@ -74,6 +71,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           case "$STATEMENTS$SEEDS" in '' | *[!0-9]*) echo "numbers only" >&2; exit 1 ;; esac
+          [ "$STATEMENTS" -ge 1 ] && [ "$SEEDS" -ge 1 ] || { echo "statements and seeds must be at least 1" >&2; exit 1; }
           first=$(( 1000 + SHARD * SEEDS ))
           export HUMEMDB_DIFF_STATEMENTS="$STATEMENTS" HUMEMDB_DIFF_SEEDS="$first..$(( first + SEEDS ))"
           echo "shard $SHARD: seeds $HUMEMDB_DIFF_SEEDS, $STATEMENTS statements each" | tee -a "$GITHUB_STEP_SUMMARY"

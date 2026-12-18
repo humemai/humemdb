@@ -410,7 +410,13 @@ pub(crate) fn disagreement(sql: &str, want: &Result<Rows>, got: &Rows) -> Option
             want.columns, got.columns
         ));
     }
-    let lower = sql.to_lowercase();
+    // the words of the statement outside its string literals
+    let lower: String = sql
+        .to_lowercase()
+        .split('\'')
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" ");
     let loose = lower.contains("sum(") || lower.contains("avg(");
     let (mut a, mut b) = (want.to_values(), got.to_values());
     if a.len() != b.len() {
@@ -426,7 +432,9 @@ pub(crate) fn disagreement(sql: &str, want: &Result<Rows>, got: &Rows) -> Option
                 (Value::Real(p), Value::Real(q)) if loose => {
                     p.to_bits() == q.to_bits()
                         || (*p == 0.0 && *q == 0.0)
-                        || (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0)
+                        || (p.is_finite()
+                            && q.is_finite()
+                            && (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0))
                 }
                 (Value::Real(p), Value::Real(q)) => {
                     p.to_bits() == q.to_bits() || (*p == 0.0 && *q == 0.0)

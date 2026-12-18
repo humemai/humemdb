@@ -59,7 +59,13 @@ fn disagreement(sql: &str, want: &humemdb::Rows, got: &humemdb::Rows) -> Option<
 }
 
 fn cells(sql: &str, mut a: Vec<Vec<Value>>, mut b: Vec<Vec<Value>>) -> Option<String> {
-    let lower = sql.to_lowercase();
+    // the words of the statement outside its string literals
+    let lower: String = sql
+        .to_lowercase()
+        .split('\'')
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" ");
     let loose = lower.contains("sum(") || lower.contains("avg(");
     if a.len() != b.len() {
         return Some(format!("{} rows against {}", a.len(), b.len()));
@@ -74,7 +80,9 @@ fn cells(sql: &str, mut a: Vec<Vec<Value>>, mut b: Vec<Vec<Value>>) -> Option<St
                 (Value::Real(p), Value::Real(q)) if loose => {
                     p.to_bits() == q.to_bits()
                         || (*p == 0.0 && *q == 0.0)
-                        || (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0)
+                        || (p.is_finite()
+                            && q.is_finite()
+                            && (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0))
                 }
                 (Value::Real(p), Value::Real(q)) => {
                     p.to_bits() == q.to_bits() || (*p == 0.0 && *q == 0.0)
@@ -525,6 +533,10 @@ fn seeds() -> std::ops::Range<u64> {
 #[test]
 fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
     let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 300);
+    assert!(
+        statements > 0 && !seeds().is_empty(),
+        "no statements or no seeds: the test would prove nothing"
+    );
     let mut total = Tally::default();
     for seed in seeds() {
         let dir = scratch(&format!("fuzz{seed}"));
@@ -556,7 +568,7 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
         let _ = std::fs::remove_dir_all(dir);
     }
     assert!(
-        total.routed * 20 >= total.routed + total.kept,
+        total.routed > 0 && total.routed * 20 >= total.routed + total.kept,
         "the generator reached the copy {} times of {}: it tests nothing",
         total.routed,
         total.routed + total.kept

@@ -1,0 +1,879 @@
+//! Aggregate functions of our own in the DuckDB copy that return SQLite's bits of `sum` and `avg`, or raise
+//! (a raise makes the read fall back to SQLite, #678).
+//!
+//! * `humemdb_sum_real(DOUBLE) -> DOUBLE` and `humemdb_avg_real(DOUBLE) -> DOUBLE`: [`RealState`].
+//! * `humemdb_sum_int(BIGINT) -> BIGINT` and `humemdb_avg_int(BIGINT) -> DOUBLE`: [`IntState`].
+//!
+//! The states are plain memory (no heap, no destructor), added to by `update` and merged by `combine` in
+//! any split and order, which DuckDB's threads need.
+//!
+//! # Proof for the REAL case
+//!
+//! SQLite 3.54.1 (`sumStep`, `kahanBabuskaNeumaierStep`, `sumFinalize`) starts at `s = c = 0.0` and, for each
+//! value `x` in the order of its scan, does `t = s + x; c += (|s| > |x|) ? (s - t) + x : (x - t) + s; s = t`,
+//! and returns `fl(s + c)` (or `s` when `c` is not finite, which cannot happen below). `avg` is `fl(s + c)`
+//! divided by the count as a double. A REAL column of the copy holds only doubles (an integer in a REAL
+//! column of SQLite is read as a REAL, and `convert` in `analytics.rs` refuses text and any integer that a
+//! double does not hold), so SQLite's branch for an INTEGER value, with its separate integer sum, is never
+//! taken; NULLs are skipped by both engines and counted by neither.
+//!
+//! 1. Each step `s_i + x_i = t + e_i` is exact: `t = fl(s_i + x_i)` and `e_i` is the rounding error, which
+//!    the two branches (Fast2Sum, `|a| >= |b|`) obtain without error, also for subnormals (an addition whose
+//!    result is subnormal is exact, so then `e_i = 0`). So `T = s + sum(e_i)` is the exact sum of the
+//!    values, in whatever order they are added, `s` being the final `s` of SQLite.
+//! 2. `|e_i| <= u |s_i|` with `u = 2^-53` and `|s_i| <= A = sum |x|` (partial sums of absolute values; the
+//!    rounding of `s_i` itself adds a relative `u` that the factors below cover), so `sum |e_i| <= n u A`.
+//! 3. `c` is the plain double sum of the `n` values `e_i` in order, so by the standard bound of recursive
+//!    summation (no overflow, no loss in the subnormal range, where additions are exact)
+//!    `|c - sum e_i| <= (n - 1) u / (1 - (n - 1) u) * sum |e_i| <= 1.001 n^2 u^2 A` for `n <= 2^40`
+//!    (then `n u <= 2^-13`). That is the term `E`.
+//! 4. The final addition is `fl(s + c)` of two doubles whose exact sum is `T + delta` with `|delta| <= E`.
+//!    So SQLite's result is `round(x)` for some real `x` in `[T - E, T + E]`, whatever the order of the rows.
+//!    Rounding to nearest (ties to even) is monotone, so the result lies between `round(T - E)` and
+//!    `round(T + E)`, and when these are the same double, that double is SQLite's answer.
+//! 5. We do not know `T` but keep `V`, an approximation of it, as a triple-double `hi + mid + lo` made
+//!    with two-sum chains (`hi, e1 = two_sum(hi, x); mid, e2 = two_sum(mid, e1); lo += e2`), so only the
+//!    last addition `lo += e2` rounds. `|mid| <= m u A (1 + ..)`, `|e2| <= u |mid|`, so `|lo| <= 1.01 m^2 u^2 A`
+//!    and `|V - T| <= 1.01 m^3 u^3 A + 4 u^2 A`, where `m` is the number of additions made into the state (`n`,
+//!    plus 3 for each state that was combined into it, since `combine` adds the three parts of the other state
+//!    as values and each addition keeps the bounds) and the second term covers the rounding of the final
+//!    collapse of the three parts to `vh + vl` (`vh` a double, `vl = fl(e3 + e2)` with `|vl| <= 1.01 u |vh|`).
+//!    This is `E'`, smaller than `E` by the factor `n u` (below 2^-13 for `n <= 2^40`).
+//! 6. `A` is kept as a double-double the same way (`ah + al`); `A_up = (ah + al)(1 + 2^-20)` is at least the
+//!    true `A` (the double-double's own error is at most `n^2 u^2` of `A`, about 2^-26 at `n = 2^40`).
+//!    `W = (c1 A_up)(1 + 2^-40) + 2^-1070` with `c1 = 1.001 n^2 2^-106 + 1.01 m^3 2^-159 + 4 * 2^-106`
+//!    is at least `E + E'`: the factor `1 + 2^-40` covers the few roundings of the product and the sum, and
+//!    `2^-1070` (16 smallest subnormals) covers a product that underflows (its absolute loss is at most
+//!    `2^-1075`; every other rounding above is relative).
+//! 7. The verdict: every real number in `[V - W, V + W]` rounds to `vh` when `vl + W < gap_up / 2` and
+//!    `-vl + W < gap_down / 2` (strictly: a number on the edge of the cell is a tie, and goes to SQLite), where
+//!    the gaps are those from `vh` toward larger and toward smaller magnitude, exact doubles (half the
+//!    gap below a power of two), and `vl` has the sign of `vh` taken out. The comparison `2 (vl + W) < gap` is
+//!    made with the exact two-sum of `vl + W`, so it has no rounding. Then `vh` is SQLite's `sum`, and
+//!    `vh / n` is its `avg`. Otherwise the function raises.
+//! 8. Raised without a proof: `n > 2^40` (or `m > 2^40`); any part not finite (an input that is infinite or NaN
+//!    makes `A` or the sum not finite; NaN cannot be in a SQLite column, it is stored as NULL); `A_up > 2^1022`,
+//!    because then a partial sum could overflow in SQLite (below it, `|s_i| <= A` stays under the largest
+//!    double, and so does `fl(s + c)`), where SQLite goes to `inf` or to its overflow branch.
+//! 9. Sign of zero: SQLite's `s` starts at `+0.0` and `+0.0 + (-0.0) = +0.0`, `x + (-x) = +0.0`, so its result
+//!    is never `-0.0`; ours is `vh + 0.0`, also never `-0.0`; when the whole interval lies in the cell of
+//!    zero the answer is `+0.0` for either sign of `vh`.
+//! 10. `n = 0` (an empty set, or a column of only NULLs): SQLite returns NULL for both `sum` and `avg`, so the
+//!     result is NULL. Values that sum to exactly zero give `0.0` (not NULL), because `n > 0`.
+//!
+//! What the proof leaves to tests: the transcription of `sumStep` (the unit tests against the bundled SQLite
+//! and `tests/differential.rs`) and the bound on random data
+//! (`docs/research/experiments/exact-sum/prove.py`, which found no yes with other bits).
+//!
+//! # The INTEGER case
+//!
+//! SQLite adds integers exactly in 64 bits until a partial sum overflows, then switches to its approximate
+//! sum (or raises for `sum`). Every partial sum, in any order, is at most `sum |x|` in absolute value, so when
+//! `sum |x| <= i64::MAX` no partial sum overflows and the result is the exact `sum` (an `i64`) and
+//! `avg = (double) sum / (double) n`, as `avgFinalize` computes. Both sums are kept in `i128`, which cannot
+//! overflow for fewer than 2^64 values of 64 bits. Otherwise the function raises.
+
+use std::ffi::{CStr, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use duckdb::ffi;
+
+/// `a + b` as a double and its exact rounding error.
+#[inline]
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+/// `2^k` for a normal exponent.
+#[inline]
+fn pow2(k: i32) -> f64 {
+    debug_assert!((-1022..=1023).contains(&k));
+    f64::from_bits(((1023 + i64::from(k)) as u64) << 52)
+}
+
+/// `2^-1070`, 16 smallest subnormals.
+const FLOOR: f64 = 16.0 * f64::from_bits(1);
+
+/// The state of `humemdb_sum_real` and `humemdb_avg_real`. See the module comment for the fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub(crate) struct RealState {
+    n: u64,
+    m: u64,
+    hi: f64,
+    mid: f64,
+    lo: f64,
+    ah: f64,
+    al: f64,
+}
+
+impl RealState {
+    pub(crate) const fn new() -> Self {
+        RealState {
+            n: 0,
+            m: 0,
+            hi: 0.0,
+            mid: 0.0,
+            lo: 0.0,
+            ah: 0.0,
+            al: 0.0,
+        }
+    }
+
+    #[inline]
+    fn add_sum(&mut self, x: f64) {
+        let (hi, e1) = two_sum(self.hi, x);
+        let (mid, e2) = two_sum(self.mid, e1);
+        self.hi = hi;
+        self.mid = mid;
+        self.lo += e2;
+    }
+
+    #[inline]
+    fn add_abs(&mut self, x: f64) {
+        let (ah, e) = two_sum(self.ah, x);
+        self.ah = ah;
+        self.al += e;
+    }
+
+    /// One value that is not NULL.
+    #[inline]
+    pub(crate) fn update(&mut self, x: f64) {
+        self.n = self.n.saturating_add(1);
+        self.m = self.m.saturating_add(1);
+        self.add_sum(x);
+        self.add_abs(x.abs());
+    }
+
+    /// Adds the state `other` (any split of the values, in any order).
+    pub(crate) fn combine(&mut self, other: &RealState) {
+        self.n = self.n.saturating_add(other.n);
+        self.m = self.m.saturating_add(other.m).saturating_add(3);
+        for x in [other.hi, other.mid, other.lo] {
+            self.add_sum(x);
+        }
+        for x in [other.ah, other.al] {
+            self.add_abs(x);
+        }
+    }
+
+    /// `A_up` and the half width `W` (module comment, 6).
+    fn window(&self) -> (f64, f64) {
+        let a_up = (self.ah + self.al) * (1.0 + pow2(-20));
+        let (n, m) = (self.n as f64, self.m as f64);
+        let c1 = 1.001 * n * n * pow2(-106) + 1.01 * m * m * m * pow2(-159) + 4.0 * pow2(-106);
+        (a_up, (c1 * a_up) * (1.0 + pow2(-40)) + FLOOR)
+    }
+
+    /// `Ok(None)`: no value (NULL). `Ok(Some((sum, n)))`: SQLite's `sum` is `sum`. `Err`: SQLite answers.
+    pub(crate) fn verdict(&self) -> Result<Option<(f64, u64)>, &'static CStr> {
+        if self.n == 0 {
+            return Ok(None);
+        }
+        if self.n > 1 << 40 || self.m > 1 << 40 {
+            return Err(c"too many values for the exact sum to be proven");
+        }
+        let parts = [self.hi, self.mid, self.lo, self.ah, self.al];
+        if !parts.iter().all(|p| p.is_finite()) {
+            return Err(c"a value or a sum is not finite");
+        }
+        // only zeros (of either sign): SQLite's sum starts at +0.0 and stays +0.0 (module comment, 9)
+        if self.ah == 0.0 && self.al == 0.0 {
+            return Ok(Some((0.0, self.n)));
+        }
+        let (a_up, w) = self.window();
+        if a_up.is_nan() || a_up > pow2(1022) || !w.is_finite() {
+            return Err(c"the sum of absolute values is too large for SQLite's sum to be proven");
+        }
+        // collapse hi + mid + lo to vh + vl (module comment, 5)
+        let (s1, e1) = two_sum(self.hi, self.mid);
+        let (s2, e2) = two_sum(e1, self.lo);
+        let (vh, e3) = two_sum(s1, s2);
+        let vl = e3 + e2;
+        if !vh.is_finite() {
+            return Err(c"a value or a sum is not finite");
+        }
+        let (up, down) = gaps(vh);
+        let v = if vh.is_sign_negative() && vh != 0.0 {
+            -vl
+        } else {
+            vl
+        };
+        for (d, gap) in [(v, up), (-v, down)] {
+            let (s, err) = two_sum(d, w);
+            let twice = 2.0 * s;
+            if !(twice < gap || (twice == gap && err < 0.0)) {
+                return Err(c"SQLite's sum may differ in the last digit (the sum is too close to the middle of two doubles)");
+            }
+        }
+        Ok(Some((vh + 0.0, self.n)))
+    }
+}
+
+/// The gaps of the double `vh` toward larger and toward smaller magnitude: exact doubles.
+fn gaps(vh: f64) -> (f64, f64) {
+    let bits = vh.abs().to_bits();
+    let (e, man) = (bits >> 52, bits & ((1 << 52) - 1));
+    let up = f64::from_bits(if e >= 53 {
+        (e - 52) << 52
+    } else {
+        1 << (e.max(1) - 1)
+    });
+    let down = if man == 0 && e > 1 { up / 2.0 } else { up };
+    (up, down)
+}
+
+/// The state of `humemdb_sum_int` and `humemdb_avg_int`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub(crate) struct IntState {
+    n: u64,
+    sum: i128,
+    abs: i128,
+}
+
+impl IntState {
+    pub(crate) const fn new() -> Self {
+        IntState {
+            n: 0,
+            sum: 0,
+            abs: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn update(&mut self, x: i64) {
+        self.n = self.n.saturating_add(1);
+        self.sum = self.sum.saturating_add(i128::from(x));
+        self.abs = self.abs.saturating_add(i128::from(x).abs());
+    }
+
+    pub(crate) fn combine(&mut self, other: &IntState) {
+        self.n = self.n.saturating_add(other.n);
+        self.sum = self.sum.saturating_add(other.sum);
+        self.abs = self.abs.saturating_add(other.abs);
+    }
+
+    /// `Ok(None)`: NULL. `Ok(Some((sum, n)))`: SQLite's exact `sum`.
+    pub(crate) fn verdict(&self) -> Result<Option<(i64, u64)>, &'static CStr> {
+        if self.n == 0 {
+            return Ok(None);
+        }
+        if self.abs > i128::from(i64::MAX) {
+            return Err(
+                c"a partial sum of the integers may pass 64 bits, which SQLite adds in another way",
+            );
+        }
+        // |sum| <= abs <= i64::MAX
+        Ok(Some((self.sum as i64, self.n)))
+    }
+}
+
+/// What the C callbacks need from a state.
+trait Acc: Copy {
+    type In: Copy;
+    fn zero() -> Self;
+    fn add(&mut self, x: Self::In);
+    fn merge(&mut self, other: &Self);
+    /// Writes the answer at `slot` (one double or one 64-bit integer); `Ok(false)` is NULL.
+    ///
+    /// # Safety
+    /// `slot` must be valid for an unaligned write of 8 bytes.
+    unsafe fn finish(&self, avg: bool, slot: *mut u8) -> Result<bool, &'static CStr>;
+}
+
+impl Acc for RealState {
+    type In = f64;
+    fn zero() -> Self {
+        RealState::new()
+    }
+    fn add(&mut self, x: f64) {
+        self.update(x);
+    }
+    fn merge(&mut self, other: &Self) {
+        self.combine(other);
+    }
+    unsafe fn finish(&self, avg: bool, slot: *mut u8) -> Result<bool, &'static CStr> {
+        let Some((sum, n)) = self.verdict()? else {
+            return Ok(false);
+        };
+        let out = if avg { sum / n as f64 } else { sum };
+        // SAFETY: the caller guarantees `slot` is valid for 8 bytes
+        unsafe { slot.cast::<f64>().write_unaligned(out) };
+        Ok(true)
+    }
+}
+
+impl Acc for IntState {
+    type In = i64;
+    fn zero() -> Self {
+        IntState::new()
+    }
+    fn add(&mut self, x: i64) {
+        self.update(x);
+    }
+    fn merge(&mut self, other: &Self) {
+        self.combine(other);
+    }
+    unsafe fn finish(&self, avg: bool, slot: *mut u8) -> Result<bool, &'static CStr> {
+        let Some((sum, n)) = self.verdict()? else {
+            return Ok(false);
+        };
+        // SAFETY: the caller guarantees `slot` is valid for 8 bytes
+        unsafe {
+            if avg {
+                slot.cast::<f64>().write_unaligned(sum as f64 / n as f64);
+            } else {
+                slot.cast::<i64>().write_unaligned(sum);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Runs `f`; a panic becomes an error of the function, since it must not cross into C++.
+fn guarded(info: ffi::duckdb_function_info, f: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+        // SAFETY: `info` is the pointer DuckDB passed to the callback that called us; the text is static
+        unsafe {
+            ffi::duckdb_aggregate_function_set_error(
+                info,
+                c"internal error in an aggregate of HumemDB".as_ptr(),
+            )
+        };
+    }
+}
+
+unsafe extern "C" fn state_size<A: Acc>(_info: ffi::duckdb_function_info) -> ffi::idx_t {
+    std::mem::size_of::<A>() as ffi::idx_t
+}
+
+unsafe extern "C" fn state_init<A: Acc>(
+    info: ffi::duckdb_function_info,
+    state: ffi::duckdb_aggregate_state,
+) {
+    guarded(info, || {
+        // SAFETY: DuckDB gives a buffer of `state_size` bytes, which may be unaligned for `A`
+        unsafe { state.cast::<A>().write_unaligned(A::zero()) }
+    });
+}
+
+unsafe extern "C" fn update<A: Acc>(
+    info: ffi::duckdb_function_info,
+    input: ffi::duckdb_data_chunk,
+    states: *mut ffi::duckdb_aggregate_state,
+) {
+    guarded(info, || {
+        // SAFETY: `input` is a chunk with one flat vector of `A::In` and `rows` rows, and `states` holds one
+        // pointer to an initialised state per row (the C API contract of the aggregate callbacks); every
+        // access is unaligned
+        unsafe {
+            let rows = ffi::duckdb_data_chunk_get_size(input) as usize;
+            let vector = ffi::duckdb_data_chunk_get_vector(input, 0);
+            let data = ffi::duckdb_vector_get_data(vector).cast::<A::In>();
+            let validity = ffi::duckdb_vector_get_validity(vector);
+            for row in 0..rows {
+                if !validity.is_null()
+                    && !ffi::duckdb_validity_row_is_valid(validity, row as ffi::idx_t)
+                {
+                    continue;
+                }
+                let at = (*states.add(row)).cast::<A>();
+                let mut a = at.read_unaligned();
+                a.add(data.add(row).read_unaligned());
+                at.write_unaligned(a);
+            }
+        }
+    });
+}
+
+unsafe extern "C" fn combine<A: Acc>(
+    info: ffi::duckdb_function_info,
+    source: *mut ffi::duckdb_aggregate_state,
+    target: *mut ffi::duckdb_aggregate_state,
+    count: ffi::idx_t,
+) {
+    guarded(info, || {
+        // SAFETY: `source` and `target` each hold `count` pointers to initialised states
+        unsafe {
+            for i in 0..count as usize {
+                let from = (*source.add(i)).cast::<A>().read_unaligned();
+                let at = (*target.add(i)).cast::<A>();
+                let mut to = at.read_unaligned();
+                to.merge(&from);
+                at.write_unaligned(to);
+            }
+        }
+    });
+}
+
+unsafe extern "C" fn finalize<A: Acc, const AVG: bool>(
+    info: ffi::duckdb_function_info,
+    source: *mut ffi::duckdb_aggregate_state,
+    result: ffi::duckdb_vector,
+    count: ffi::idx_t,
+    offset: ffi::idx_t,
+) {
+    let mut failed: Option<&'static CStr> = None;
+    guarded(info, || {
+        // SAFETY: `source` holds `count` pointers to initialised states, and `result` is a flat vector of
+        // 8-byte values with room for `offset + count` rows
+        unsafe {
+            let data = ffi::duckdb_vector_get_data(result).cast::<u8>();
+            for i in 0..count as usize {
+                let row = offset as usize + i;
+                let a = (*source.add(i)).cast::<A>().read_unaligned();
+                match a.finish(AVG, data.add(row * 8)) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        ffi::duckdb_vector_ensure_validity_writable(result);
+                        let validity = ffi::duckdb_vector_get_validity(result);
+                        ffi::duckdb_validity_set_row_invalid(validity, row as ffi::idx_t);
+                    }
+                    Err(why) => {
+                        failed = Some(why);
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    if let Some(why) = failed {
+        // SAFETY: `info` is the pointer of this callback, the text is static
+        unsafe { ffi::duckdb_aggregate_function_set_error(info, why.as_ptr()) };
+    }
+}
+
+/// Registers one function: `name(input) -> output`.
+///
+/// # Safety
+/// `con` must be a live connection.
+unsafe fn register_one<A: Acc, const AVG: bool>(
+    con: ffi::duckdb_connection,
+    name: &CStr,
+    input: ffi::DUCKDB_TYPE,
+    output: ffi::DUCKDB_TYPE,
+) -> Result<(), String> {
+    // SAFETY: every handle is created, used and destroyed here; DuckDB copies the function on register
+    unsafe {
+        let mut f = ffi::duckdb_create_aggregate_function();
+        let mut t_in = ffi::duckdb_create_logical_type(input);
+        let mut t_out = ffi::duckdb_create_logical_type(output);
+        ffi::duckdb_aggregate_function_set_name(f, name.as_ptr());
+        ffi::duckdb_aggregate_function_add_parameter(f, t_in);
+        ffi::duckdb_aggregate_function_set_return_type(f, t_out);
+        ffi::duckdb_aggregate_function_set_functions(
+            f,
+            Some(state_size::<A>),
+            Some(state_init::<A>),
+            Some(update::<A>),
+            Some(combine::<A>),
+            Some(finalize::<A, AVG>),
+        );
+        let state = ffi::duckdb_register_aggregate_function(con, f);
+        ffi::duckdb_destroy_logical_type(&mut t_in);
+        ffi::duckdb_destroy_logical_type(&mut t_out);
+        ffi::duckdb_destroy_aggregate_function(&mut f);
+        if state == ffi::DuckDBSuccess {
+            Ok(())
+        } else {
+            Err(format!(
+                "DuckDB refused to register {}",
+                name.to_string_lossy()
+            ))
+        }
+    }
+}
+
+/// Registers the four functions in the database of `con` (the system catalog of the instance, so once per
+/// database; a second registration replaces the first).
+///
+/// # Safety
+/// `con` must be a live connection.
+unsafe fn register_all(con: ffi::duckdb_connection) -> Result<(), String> {
+    const D: ffi::DUCKDB_TYPE = ffi::DUCKDB_TYPE_DUCKDB_TYPE_DOUBLE;
+    const I: ffi::DUCKDB_TYPE = ffi::DUCKDB_TYPE_DUCKDB_TYPE_BIGINT;
+    // SAFETY: forwarded
+    unsafe {
+        register_one::<RealState, false>(con, c"humemdb_sum_real", D, D)?;
+        register_one::<RealState, true>(con, c"humemdb_avg_real", D, D)?;
+        register_one::<IntState, false>(con, c"humemdb_sum_int", I, I)?;
+        register_one::<IntState, true>(con, c"humemdb_avg_int", I, D)
+    }
+}
+
+/// A DuckDB database opened with the functions above registered. Dereferences to the connection. The
+/// database handle is closed after the connection (field order), because the `duckdb` crate's connection
+/// made from a raw database does not close it.
+pub struct Duck {
+    conn: duckdb::Connection,
+    _db: RawDb,
+}
+
+struct RawDb(ffi::duckdb_database);
+
+// SAFETY: a DuckDB database handle may be used and closed from any thread
+unsafe impl Send for RawDb {}
+
+impl Drop for RawDb {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `duckdb_open_ext` and is closed once, after its connection
+        unsafe { ffi::duckdb_close(&mut self.0) };
+    }
+}
+
+impl std::ops::Deref for Duck {
+    type Target = duckdb::Connection;
+    fn deref(&self) -> &duckdb::Connection {
+        &self.conn
+    }
+}
+
+impl Duck {
+    /// Opens (or creates) the file, or a database in memory for `None`, and registers the functions
+    /// (not in a read only database, which takes no new function and whose reads do not use them).
+    pub fn open(path: Option<&std::path::Path>, read_only: bool) -> Result<Duck, duckdb::Error> {
+        use std::ffi::CString;
+        let fail = |text: String| {
+            duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), Some(text))
+        };
+        // the raw bytes on Unix, as the `duckdb` crate passes them; elsewhere a path that is not UTF-8 is refused
+        #[cfg(unix)]
+        fn path_bytes(p: &std::path::Path) -> Option<Vec<u8>> {
+            use std::os::unix::ffi::OsStrExt;
+            Some(p.as_os_str().as_bytes().to_vec())
+        }
+        #[cfg(not(unix))]
+        fn path_bytes(p: &std::path::Path) -> Option<Vec<u8>> {
+            p.to_str().map(|t| t.as_bytes().to_vec())
+        }
+        let c_path = match path {
+            Some(p) => Some(
+                path_bytes(p)
+                    .and_then(|b| CString::new(b).ok())
+                    .ok_or_else(|| fail("the path is not valid or has a NUL character".into()))?,
+            ),
+            None => None,
+        };
+        // SAFETY: each handle is created, used and, unless it moves into the result, destroyed here
+        unsafe {
+            let mut config: ffi::duckdb_config = std::ptr::null_mut();
+            if ffi::duckdb_create_config(&mut config) != ffi::DuckDBSuccess {
+                return Err(fail("DuckDB could not create a configuration".into()));
+            }
+            let set = |k: &CStr, v: &CStr| ffi::duckdb_set_config(config, k.as_ptr(), v.as_ptr());
+            let mut ok = set(c"duckdb_api", c"rust") == ffi::DuckDBSuccess;
+            if read_only {
+                ok = ok && set(c"access_mode", c"READ_ONLY") == ffi::DuckDBSuccess;
+            }
+            let mut db: ffi::duckdb_database = std::ptr::null_mut();
+            let mut c_err: *mut std::os::raw::c_char = std::ptr::null_mut();
+            let state = if ok {
+                ffi::duckdb_open_ext(
+                    c_path.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+                    &mut db,
+                    config,
+                    &mut c_err,
+                )
+            } else {
+                ffi::DuckDBError
+            };
+            ffi::duckdb_destroy_config(&mut config);
+            if state != ffi::DuckDBSuccess {
+                let text = if c_err.is_null() {
+                    "DuckDB could not open the database".to_string()
+                } else {
+                    let t = CStr::from_ptr(c_err).to_string_lossy().into_owned();
+                    ffi::duckdb_free(c_err.cast::<c_void>());
+                    t
+                };
+                return Err(fail(text));
+            }
+            let guard = RawDb(db);
+            if !read_only {
+                let mut con: ffi::duckdb_connection = std::ptr::null_mut();
+                if ffi::duckdb_connect(db, &mut con) != ffi::DuckDBSuccess {
+                    return Err(fail(
+                        "DuckDB could not connect to register the aggregates".into(),
+                    ));
+                }
+                let registered = register_all(con);
+                ffi::duckdb_disconnect(&mut con);
+                registered.map_err(fail)?;
+            }
+            let conn = duckdb::Connection::open_from_raw(db)?;
+            Ok(Duck { conn, _db: guard })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// xorshift64*, a fixed generator so that a failure repeats.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    fn data(kind: usize, rng: &mut Rng, n: usize) -> Vec<f64> {
+        (0..n)
+            .map(|_| match kind {
+                0 => (rng.unit() * 100_000.0).round() / 100.0,
+                1 => rng.unit() - 0.5,
+                2 => (rng.unit() - 0.5) * 10f64.powi(rng.below(13) as i32 - 6),
+                3 => [1e300, -1e300, 1e-300, 1.0, 0.1][rng.below(5)],
+                4 => [
+                    9007199254740992.0 * (1.0 + rng.unit()),
+                    0.1,
+                    0.1,
+                    1e-300,
+                    -9007199254740992.0,
+                ][rng.below(5)],
+                _ => [5e-324, -5e-324, 1e-310, 0.5, -0.5][rng.below(5)],
+            })
+            .collect()
+    }
+
+    fn state(xs: &[f64]) -> RealState {
+        let mut s = RealState::new();
+        xs.iter().for_each(|&x| s.update(x));
+        s
+    }
+
+    /// SQLite's own `sum` and `avg` of the values, added in this order.
+    fn sqlite(xs: &[f64]) -> (Option<f64>, Option<f64>) {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE t (x REAL)").unwrap();
+        let mut ins = c.prepare("INSERT INTO t VALUES (?)").unwrap();
+        for x in xs {
+            ins.execute([x]).unwrap();
+        }
+        c.query_row("SELECT sum(x), avg(x) FROM t", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    fn same(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits()
+    }
+
+    #[test]
+    fn a_yes_is_sqlites_answer_whatever_the_split() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut yes, mut no) = (0, 0);
+        for round in 0..600 {
+            let n = [3, 10, 100, 1000, 5000][round % 5];
+            let xs = data(round % 6, &mut rng, n);
+            let (sum, avg) = sqlite(&xs);
+            // one state, and the same values cut into pieces that are combined in a shuffled order
+            let mut parts = Vec::new();
+            let mut from = 0;
+            while from < xs.len() {
+                let to = (from + 1 + rng.below(xs.len())).min(xs.len());
+                parts.push(state(&xs[from..to]));
+                from = to;
+            }
+            let mut merged = RealState::new();
+            while !parts.is_empty() {
+                let p = parts.swap_remove(rng.below(parts.len()));
+                merged.combine(&p);
+            }
+            for s in [state(&xs), merged] {
+                match s.verdict() {
+                    Ok(Some((v, k))) => {
+                        yes += 1;
+                        assert!(
+                            same(v, sum.unwrap()),
+                            "sum {v} != {sum:?} (kind {})",
+                            round % 6
+                        );
+                        assert!(same(v / k as f64, avg.unwrap()), "avg (kind {})", round % 6);
+                    }
+                    Ok(None) => panic!("no values"),
+                    Err(_) => no += 1,
+                }
+            }
+        }
+        assert!(yes > 400 && no > 100, "{yes} yes, {no} no");
+    }
+
+    #[test]
+    fn the_special_values() {
+        // n = 0 is NULL
+        assert_eq!(RealState::new().verdict(), Ok(None));
+        // not finite values and an overflowing sum of absolute values raise
+        for xs in [
+            &[f64::INFINITY, 1.0][..],
+            &[f64::NAN][..],
+            &[1.0, f64::NEG_INFINITY][..],
+            &[f64::MAX, f64::MAX][..],
+            &[1e308, -1e308][..],
+        ] {
+            assert!(state(xs).verdict().is_err(), "{xs:?}");
+        }
+        // one value is itself, and the sign of zero is SQLite's: +0.0
+        assert_eq!(state(&[0.1]).verdict(), Ok(Some((0.1, 1))));
+        for xs in [&[-0.0][..], &[0.0, -0.0][..], &[-0.0, -0.0, -0.0][..]] {
+            let (v, _) = state(xs).verdict().unwrap().unwrap();
+            assert!(same(v, 0.0), "{xs:?} gave {v:?}");
+            assert!(same(sqlite(xs).0.unwrap(), 0.0));
+        }
+        // values that cancel exactly: SQLite's +0.0, or the read goes to SQLite, never -0.0
+        if let Ok(Some((v, _))) = state(&[1.5, -1.5]).verdict() {
+            assert!(same(v, 0.0));
+        }
+        // a sum exactly half way between two doubles goes to SQLite
+        assert!(state(&[1.0, f64::EPSILON / 2.0]).verdict().is_err());
+        // subnormals: a yes is SQLite's answer
+        if let Ok(Some((v, _))) = state(&[5e-324, 5e-324]).verdict() {
+            assert!(same(v, sqlite(&[5e-324, 5e-324]).0.unwrap()));
+        }
+        // the cell of a power of two is narrower below it
+        assert_eq!(gaps(1.0), (f64::EPSILON, f64::EPSILON / 2.0));
+        assert_eq!(gaps(-2.0), (2.0 * f64::EPSILON, f64::EPSILON));
+        assert_eq!(gaps(0.0), (5e-324, 5e-324));
+        assert_eq!(gaps(f64::MAX).0, 2f64.powi(971));
+    }
+
+    #[test]
+    fn the_integer_state() {
+        let mut s = IntState::new();
+        assert_eq!(s.verdict(), Ok(None));
+        for x in [i64::MAX, -5, 5, i64::MIN + 1] {
+            s.update(x);
+        }
+        // the sum of absolute values passes i64::MAX: SQLite may leave its exact path
+        assert!(s.verdict().is_err());
+        let mut a = IntState::new();
+        let mut b = IntState::new();
+        [1_000, -250, 3].iter().for_each(|&x| a.update(x));
+        [7, i64::from(i32::MAX)].iter().for_each(|&x| b.update(x));
+        a.combine(&b);
+        assert_eq!(
+            a.verdict(),
+            Ok(Some((1_000 - 250 + 3 + 7 + i64::from(i32::MAX), 5)))
+        );
+    }
+
+    fn duck() -> Duck {
+        Duck::open(None, false).unwrap()
+    }
+
+    /// The functions, as DuckDB runs them over several threads and chunks, against SQLite's own `sum` and `avg`.
+    #[test]
+    fn duckdb_runs_the_functions_and_a_yes_is_sqlites() {
+        let d = duck();
+        d.execute_batch("SET threads = 4; CREATE TABLE t (g BIGINT, x DOUBLE, i BIGINT)")
+            .unwrap();
+        let mut rng = Rng(42);
+        for kind in [0, 1, 2, 3, 4] {
+            let xs = data(kind, &mut rng, 50_000);
+            d.execute_batch("DELETE FROM t").unwrap();
+            {
+                let mut app = d.appender("t").unwrap();
+                for (k, x) in xs.iter().enumerate() {
+                    app.append_row(duckdb::params![(k % 3) as i64, *x, (k as i64) - 25_000])
+                        .unwrap();
+                }
+            }
+            let (sum, avg) = sqlite(&xs);
+            let got: Result<(f64, f64), _> = d.query_row(
+                "SELECT humemdb_sum_real(x), humemdb_avg_real(x) FROM t",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
+            match got {
+                Ok((s, a)) => {
+                    assert!(same(s, sum.unwrap()), "kind {kind}: {s} != {sum:?}");
+                    assert!(same(a, avg.unwrap()), "kind {kind}");
+                }
+                Err(e) => assert!(
+                    e.to_string().contains("SQLite")
+                        || e.to_string().contains("finite")
+                        || e.to_string().contains("too large"),
+                    "{e}"
+                ),
+            }
+        }
+        // integers: exact sum and the average as SQLite computes it
+        let (s, a, n): (i64, f64, i64) = d
+            .query_row(
+                "SELECT humemdb_sum_int(i), humemdb_avg_int(i), count(i) FROM t",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((s as f64 / n as f64).to_bits(), a.to_bits());
+    }
+
+    #[test]
+    fn duckdb_null_empty_groups_and_errors() {
+        let d = duck();
+        d.execute_batch(
+            "CREATE TABLE t (g BIGINT, x DOUBLE, i BIGINT); \
+             INSERT INTO t VALUES (1, 0.5, 4), (1, NULL, NULL), (2, NULL, NULL), (3, 1.5, 9223372036854775807), (3, 2.5, 1)",
+        )
+        .unwrap();
+        let rows = |sql: &str| -> Vec<(i64, Option<f64>, Option<f64>)> {
+            let mut st = d.prepare(sql).unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        let mut got = rows("SELECT g, humemdb_sum_real(x), humemdb_avg_real(x) FROM t GROUP BY g");
+        got.sort_by_key(|r| r.0);
+        // a group of only NULLs is NULL, as in SQLite
+        assert_eq!(
+            got,
+            vec![
+                (1, Some(0.5), Some(0.5)),
+                (2, None, None),
+                (3, Some(4.0), Some(2.0))
+            ]
+        );
+        // an empty set is NULL
+        assert_eq!(
+            rows("SELECT 0, humemdb_sum_real(x), humemdb_avg_real(x) FROM t WHERE g > 9"),
+            vec![(0, None, None)]
+        );
+        // the integer group whose absolute sum passes 2^63 raises
+        let e = d
+            .prepare("SELECT humemdb_avg_int(i) FROM t WHERE g = 3")
+            .unwrap()
+            .query_row([], |r| r.get::<_, f64>(0))
+            .unwrap_err();
+        assert!(e.to_string().contains("partial sum"), "{e}");
+        assert_eq!(
+            d.query_row("SELECT humemdb_sum_int(i) FROM t WHERE g = 1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        // an infinite value raises
+        d.execute_batch("INSERT INTO t VALUES (4, 'inf', 1)")
+            .unwrap();
+        let e = d
+            .query_row("SELECT humemdb_sum_real(x) FROM t WHERE g = 4", [], |r| {
+                r.get::<_, f64>(0)
+            })
+            .unwrap_err();
+        assert!(e.to_string().contains("finite"), "{e}");
+    }
+}

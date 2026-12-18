@@ -482,6 +482,29 @@ fn trails(g: &Graph, from: i64, dir: usize, hi: i64) -> Vec<(i64, i64)> {
     out
 }
 
+/// The fewest relationships on a path from `from` to `to` that follows relationships, at most `hi`,
+/// by breadth first search.
+fn shortest_length(g: &Graph, from: i64, to: i64, hi: i64) -> Option<i64> {
+    let mut seen = vec![from];
+    let mut front = vec![from];
+    for depth in 1..=hi {
+        let mut next = Vec::new();
+        for at in &front {
+            for k in g.knows.iter().filter(|k| k.a == *at) {
+                if k.b == to {
+                    return Some(depth);
+                }
+                if !seen.contains(&k.b) {
+                    seen.push(k.b);
+                    next.push(k.b);
+                }
+            }
+        }
+        front = next;
+    }
+    None
+}
+
 fn query(g: &Graph, rng: &mut Rng) -> Query {
     let mut ctx = Ctx {
         params: serde_json::Map::new(),
@@ -870,11 +893,7 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
             let least = if a == b {
                 None
             } else {
-                trails(g, a, 0, hi)
-                    .into_iter()
-                    .filter(|(e, _)| *e == b)
-                    .map(|(_, n)| n)
-                    .min()
+                shortest_length(g, a, b, hi)
             };
             let rows = least.map(|n| vec![vec![json!(n)]]).unwrap_or_default();
             Query {

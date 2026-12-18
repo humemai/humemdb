@@ -3654,7 +3654,10 @@ impl Resolver<'_> {
             },
             "size" => match &arg.kind {
                 K::Function {
-                    name, arguments, ..
+                    name,
+                    arguments,
+                    distinct: false,
+                    ..
                 } if name.text.eq_ignore_ascii_case("relationships") && arguments.len() == 1 => {
                     Ok(named(self, &arguments[0]))
                 }

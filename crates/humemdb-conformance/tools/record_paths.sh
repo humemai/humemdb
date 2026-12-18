@@ -9,7 +9,8 @@ name=hdbconf-paths-neo4j
 pass=hdbconf-pass
 port=${NEO4J_PORT:-57690}
 cd "$(dirname "$0")/.."
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+started=
+trap '[ -z "$started" ] || docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 docker run -d --rm --name "$name" --cpus=2 --cpuset-cpus=4-15 --memory=4g \
   -p "127.0.0.1:$port:7687" \
   -e NEO4J_AUTH="neo4j/$pass" \
@@ -17,6 +18,7 @@ docker run -d --rm --name "$name" --cpus=2 --cpuset-cpus=4-15 --memory=4g \
   -e NEO4J_server_memory_heap_max__size=1G \
   -e NEO4J_server_memory_pagecache_size=256M \
   "$image" >/dev/null
+started=1
 for _ in $(seq 60); do
   docker logs "$name" 2>&1 | grep -q 'Started\.' && break
   sleep 2

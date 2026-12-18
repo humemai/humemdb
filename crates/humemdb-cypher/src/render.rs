@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::functions;
 use crate::mapping::{Collation, Similarity};
 use crate::plan::{
-    KeyTable, Plan, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
+    KeyTable, Plan, REACH, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
 };
 
 /// The SQL dialect to render.
@@ -447,7 +447,7 @@ impl Renderer {
             .chain(["d".to_string()])
             .collect();
         let q = |c: &str| quote(c);
-        let cte = quote("r");
+        let cte = quote(REACH);
         let mut text = format!(
             "WITH RECURSIVE {cte}({}) AS ({}",
             state.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),

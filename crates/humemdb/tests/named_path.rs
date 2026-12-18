@@ -134,3 +134,30 @@ fn what_is_not_built_is_refused_with_the_fix() {
         assert!(e.contains(feature), "{q}: {e}");
     }
 }
+
+#[test]
+fn a_shortest_path_that_would_filter_after_the_search_is_refused() {
+    let db = graph();
+    for q in [
+        "MATCH path = shortestPath((a:Person)-[:KNOWS*..8]->(b:Person)) WHERE length(path) > 1 RETURN length(path)",
+        "MATCH path = shortestPath((a:Person)-[:KNOWS*..8]->(b:Person)) WHERE a.id <> b.id RETURN length(path)",
+        "MATCH path = shortestPath((a:Person {id: 1})-[r:KNOWS]->(b:Person {id: 2})) RETURN r.w",
+    ] {
+        let e = refusal(&db, q);
+        assert!(e.contains("read.shortest_path"), "{q}: {e}");
+    }
+}
+
+#[test]
+fn a_count_beside_the_length_keeps_every_trail() {
+    // two trails to node 3: 1-3 and 1-2-3, so count(*) is 2 and min(length) is 1
+    let db = graph();
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person {id: 3}) RETURN min(length(path)) AS n, count(*) AS c";
+    assert_eq!(ints(&db, q), vec![vec![1, 2]]);
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id AS id, min(length(path)) AS n ORDER BY count(*) DESC, id LIMIT 1";
+    assert_eq!(ints(&db, q), vec![vec![3, 1]]);
+    // node 4 has two trails and node 2 one: the count decides, so a search that dropped
+    // the multiplicity would pick node 2
+    let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) WHERE b.id <> 3 RETURN b.id AS id, min(length(path)) AS n ORDER BY count(*) DESC, id LIMIT 1";
+    assert_eq!(ints(&db, q), vec![vec![4, 2]]);
+}

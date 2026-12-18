@@ -3557,6 +3557,11 @@ fn only_in_min(e: &Expr, v: VarId) -> bool {
     }
 }
 
+const SHORTEST_REL_FIX: &str = "leave the relationship in shortestPath() without a variable, as in shortestPath((a)-[:KNOWS*..8]->(b)): the search returns the length, and not the relationships";
+const SHORTEST_WHERE_FIX: &str = "filter each end on its own, in its map or in a WHERE that reads one end, as in shortestPath((a:Person {id: 1})-[:KNOWS*..8]->(b:Person)) WHERE b.id > 5; to filter on the length, read it after the search, as in MATCH path = shortestPath(...) WITH length(path) AS n WHERE n > 1, which filters the shortest path";
+/// The name of the recursive table of a search: no mapped table is called this.
+pub const REACH: &str = "humemdb_reach";
+
 /// Whether every aggregate in `e` gives the same value for a row that is repeated: `min()`,
 /// `max()`, and `count(DISTINCT ...)`.
 fn repeat_proof(e: &Expr) -> bool {
@@ -3593,7 +3598,14 @@ impl Planner<'_> {
                         .chain(p.limit.iter())
                         .chain(p.filter.iter())
                         .any(|e| crate::resolve::mentions(e, v));
-                    if elsewhere {
+                    // a count() in ORDER BY or a later WHERE would see one row for each pair
+                    let multiplicity = p
+                        .order_by
+                        .iter()
+                        .map(|(e, _)| e)
+                        .chain(p.filter.iter())
+                        .any(|e| !repeat_proof(e));
+                    if elsewhere || (reads && multiplicity) {
                         return false;
                     }
                     if reads {
@@ -3608,10 +3620,13 @@ impl Planner<'_> {
                         seen = true;
                     }
                 }
-                Clause::Unwind { list, .. } if crate::resolve::mentions(list, v) => {
-                    return false;
+                Clause::Unwind { list, .. } => {
+                    if crate::resolve::mentions(list, v) {
+                        return false;
+                    }
                 }
-                _ => {}
+                // a search filter or a write may read the path, or count its rows
+                _ => return false,
             }
         }
         seen
@@ -3660,6 +3675,23 @@ impl Planner<'_> {
             return no(SHORTEST_BOUND_FIX);
         }
         let end = step.node;
+        if shortest {
+            if !self.b.vars[step.rel].hidden {
+                return no(SHORTEST_REL_FIX);
+            }
+            let mut all = Vec::new();
+            if let Some(f) = &self.pushdown {
+                conjuncts(f, &mut all);
+            }
+            // a filter on the path, or on both ends, would run after the shortest is chosen,
+            // where Neo4j filters before it
+            if all.iter().any(|e| {
+                crate::resolve::mentions(e, var)
+                    || (crate::resolve::mentions(e, p.start) && crate::resolve::mentions(e, end))
+            }) {
+                return no(SHORTEST_WHERE_FIX);
+            }
+        }
         if p.start == end || self.cols.contains_key(&p.start) || self.cols.contains_key(&end) {
             return no(SHORTEST_ENDS_FIX);
         }
@@ -3886,7 +3918,7 @@ impl Planner<'_> {
             let mut tests: Vec<SExpr> = ekey
                 .iter()
                 .enumerate()
-                .map(|(j, k)| eq(col(&nb, k), col("r", &format!("k{}", j + 1))))
+                .map(|(j, k)| eq(col(&nb, k), col(REACH, &format!("k{}", j + 1))))
                 .collect();
             tests.extend(self.node_tests(spec.end, &nb, le, end_tests)?);
             Some(SExpr::Exists(Box::new(Plan::Filter {

@@ -90,7 +90,10 @@ fn recursion_rows(db: &Connection, sql: &str) -> i64 {
     let prefix = &sql[..=at];
     // the statement is a subquery of a bigger one: the CTE starts at the last WITH RECURSIVE
     let start = prefix.rfind("WITH RECURSIVE").unwrap();
-    let counted = format!("{} SELECT count(*) FROM \"r\"", &prefix[start..]);
+    let counted = format!(
+        "{} SELECT count(*) FROM \"humemdb_reach\"",
+        &prefix[start..]
+    );
     db.query_row(&counted, [], |r| r.get(0)).unwrap()
 }
 

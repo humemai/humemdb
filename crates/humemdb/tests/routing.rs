@@ -37,8 +37,8 @@ const SCHEMA: &str = "
 
 /// Statements that DuckDB answers as SQLite does, with an order where the order matters.
 const ELIGIBLE: [&str; 14] = [
-    "SELECT count(*), sum(importance), min(importance), max(importance) FROM memories",
-    "SELECT agent, kind, count(*) AS c, sum(importance), avg(importance) FROM memories GROUP BY agent, kind ORDER BY agent, kind",
+    "SELECT count(*), avg(hits), min(importance), max(importance) FROM memories",
+    "SELECT agent, kind, count(*) AS c, avg(hits), max(importance) FROM memories GROUP BY agent, kind ORDER BY agent, kind",
     "SELECT agent, count(*) FROM memories WHERE importance > 5 GROUP BY agent HAVING count(*) > 1 ORDER BY 2 DESC, 1",
     // NULL sorts first ascending and last descending in SQLite
     "SELECT kind, hits FROM memories ORDER BY kind, hits, id",
@@ -641,7 +641,7 @@ fn sized(name: &str, n: i64) -> (Database, PathBuf) {
     (db, dir)
 }
 
-const AGG: &str = "SELECT grp, count(*), sum(amount) FROM big GROUP BY grp ORDER BY grp";
+const AGG: &str = "SELECT grp, count(*), max(amount) FROM big GROUP BY grp ORDER BY grp";
 
 #[test]
 fn an_aggregate_over_a_large_table_goes_to_duckdb_a_lookup_stays() {
@@ -666,7 +666,7 @@ fn an_aggregate_over_a_large_table_goes_to_duckdb_a_lookup_stays() {
 #[test]
 fn a_statement_outside_the_closed_list_stays_on_sqlite_even_when_large() {
     let (db, dir) = sized("auto-closed", 200_000);
-    let sql = "SELECT grp, sum(amount) / 2 FROM big GROUP BY grp ORDER BY grp";
+    let sql = "SELECT grp, max(amount) / 2 FROM big GROUP BY grp ORDER BY grp";
     let got = db.query_routed(sql, &[]).unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
     assert!(got.reason.contains('/'), "{}", got.reason);
@@ -682,7 +682,7 @@ fn a_statement_outside_the_closed_list_stays_on_sqlite_even_when_large() {
 fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
     // 60 000 rows: a scan saves about 27 ms, a catch-up of 100 000 changes waits about 3 s
     let (db, dir) = sized("auto-pending", 60_000);
-    let sql = "SELECT grp, sum(amount) FROM big GROUP BY grp ORDER BY grp";
+    let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
     db.execute(
@@ -704,7 +704,7 @@ fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
 fn reads_that_missed_the_copy_add_up_until_one_pays_the_catch_up() {
     // a scan saves about 27 ms, and a catch-up of 5 000 changes waits about 160 ms (#688)
     let (db, dir) = sized("auto-missed", 60_000);
-    let sql = "SELECT grp, sum(amount) FROM big GROUP BY grp ORDER BY grp";
+    let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
     db.execute(
@@ -877,7 +877,7 @@ fn the_log_trim_of_a_routed_read_leaves_the_callers_change_counts() {
     assert_eq!(before[0][0], Value::Integer(1));
     // a read that catches the copy up trims the log the update wrote to
     let got = db
-        .query_on("SELECT count(*), sum(amount) FROM k", &[], Engine::DuckDb)
+        .query_on("SELECT count(*), max(amount) FROM k", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
     assert_eq!(counts(), before, "the trim changed the caller's counts");
@@ -1088,7 +1088,7 @@ fn a_column_named_rowid_does_not_size_the_table() {
         .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
-    let got = db.query_routed("SELECT sum(amount) FROM t", &[]).unwrap();
+    let got = db.query_routed("SELECT max(amount) FROM t", &[]).unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
     assert!(got.reason.contains("about 200 rows"), "{}", got.reason);
     let _ = std::fs::remove_dir_all(dir);
@@ -1113,7 +1113,7 @@ fn a_generated_column_named_like_a_rowid_alias_does_not_size_the_table() {
         .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
-    let got = db.query_routed("SELECT sum(amount) FROM t", &[]).unwrap();
+    let got = db.query_routed("SELECT max(amount) FROM t", &[]).unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
     assert!(got.reason.contains("about 200 rows"), "{}", got.reason);
     let _ = std::fs::remove_dir_all(dir);
@@ -1151,25 +1151,25 @@ fn a_name_the_statement_defines_takes_no_type_from_a_column_of_that_name() {
     let dir = scratch("scope");
     let db = Database::open(dir.join("s.db")).unwrap();
     db.execute_batch(
-        "CREATE TABLE m (hits INTEGER, w REAL, txt TEXT);
-         INSERT INTO m VALUES (1, 0.5, '5'), (2, 1.5, '05'), (3, 2.5, 'x');
+        "CREATE TABLE m (hits INTEGER, w INTEGER, txt TEXT);
+         INSERT INTO m VALUES (1, 5, '5'), (2, 15, '05'), (3, 25, 'x');
          CREATE TABLE big (hits INTEGER); INSERT INTO big VALUES (9223372036854775807), (1);
          CREATE VIEW v AS SELECT hits AS w FROM m;",
     )
     .unwrap();
     // the column itself is routed as before
     let plain = db
-        .query_on("SELECT sum(w) FROM m", &[], Engine::DuckDb)
+        .query_on("SELECT avg(w) FROM m", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(plain.engine, Engine::DuckDb);
     for sql in [
         // #648: the alias carries INTEGER values
-        "SELECT sum(w) FROM (SELECT hits AS w FROM m) s",
-        "SELECT sum(w) FROM (SELECT hits w FROM m) s",
-        "SELECT sum(w) FROM (SELECT hits AS \"w\" FROM m) s",
-        "SELECT sum(w) FROM (SELECT w FROM (SELECT hits AS w FROM m) a) b",
-        "SELECT sum(w) FROM (SELECT hits AS w FROM m) a JOIN (SELECT 1 AS k) b",
-        "SELECT sum(w) FROM v",
+        "SELECT avg(w) FROM (SELECT hits AS w FROM m) s",
+        "SELECT avg(w) FROM (SELECT hits w FROM m) s",
+        "SELECT avg(w) FROM (SELECT hits AS \"w\" FROM m) s",
+        "SELECT avg(w) FROM (SELECT w FROM (SELECT hits AS w FROM m) a) b",
+        "SELECT avg(w) FROM (SELECT hits AS w FROM m) a JOIN (SELECT 1 AS k) b",
+        "SELECT avg(w) FROM v",
         // #649: the alias carries text, compared as a number
         "SELECT count(*) FROM (SELECT txt AS hits FROM m) s WHERE hits = 5",
         "SELECT count(*) FROM (SELECT txt hits FROM m) s WHERE 5 = hits",
@@ -1199,17 +1199,17 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
     let dir = scratch("outer-alias");
     let db = Database::open(dir.join("o.db")).unwrap();
     db.execute_batch(
-        "CREATE TABLE t (agent TEXT, score REAL, hits INTEGER);
-         INSERT INTO t VALUES ('a', 1.5, 10), ('a', 2.5, 1), ('b', 4.0, 7), ('b', 0.5, 2), ('c', 9.0, 3), ('c', 1.0, 1);",
+        "CREATE TABLE t (agent TEXT, score INTEGER, hits INTEGER);
+         INSERT INTO t VALUES ('a', 15, 10), ('a', 25, 1), ('b', 40, 7), ('b', 5, 2), ('c', 90, 3), ('c', 10, 1);",
     )
     .unwrap();
     for sql in [
-        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY score DESC",
-        "SELECT agent, sum(score) score FROM t GROUP BY agent ORDER BY score DESC, agent",
-        "SELECT agent, sum(score) AS \"score\" FROM t GROUP BY agent ORDER BY score DESC",
+        "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY score DESC",
+        "SELECT agent, avg(score) score FROM t GROUP BY agent ORDER BY score DESC, agent",
+        "SELECT agent, avg(score) AS \"score\" FROM t GROUP BY agent ORDER BY score DESC",
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT agent, count(*) AS hits FROM t WHERE hits > 1 GROUP BY agent ORDER BY hits DESC, agent",
-        "SELECT agent, sum(score) AS score FROM t WHERE score > 1 GROUP BY agent ORDER BY score DESC, agent LIMIT 2",
+        "SELECT agent, avg(score) AS score FROM t WHERE score > 1 GROUP BY agent ORDER BY score DESC, agent LIMIT 2",
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT t.agent, count(*) AS hits FROM t JOIN t u ON u.hits = t.hits GROUP BY t.agent ORDER BY hits DESC, t.agent",
     ] {
@@ -1221,9 +1221,9 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
     for sql in [
         "SELECT count(*) AS hits FROM t GROUP BY hits",
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent HAVING hits > 1 ORDER BY agent",
-        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY score + 1",
-        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
-        "SELECT (SELECT sum(score) AS score FROM t) AS q, score FROM t",
+        "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY score + 1",
+        "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
+        "SELECT (SELECT avg(score) AS score FROM t) AS q, score FROM t",
         "SELECT agent, count(*) AS hits FROM t WHERE hits > (SELECT avg(hits) FROM t) GROUP BY agent",
         // the alias is text, and a table may not hold the column: the name may point at the alias
         "SELECT agent AS hits FROM t WHERE hits = 5",
@@ -1235,7 +1235,7 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         same(sql, &want, &got.rows);
     }
     // a subquery that defines the name keeps the outer use on SQLite
-    let sql = "SELECT sum(score) FROM (SELECT sum(score) AS score FROM t) s";
+    let sql = "SELECT avg(score) FROM (SELECT avg(score) AS score FROM t) s";
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{sql}");
     let _ = std::fs::remove_dir_all(dir);

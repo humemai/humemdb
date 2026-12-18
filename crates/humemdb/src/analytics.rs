@@ -35,10 +35,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use duckdb::types::{TimeUnit, Value as D};
-use duckdb::{Config, appender_params_from_iter, params_from_iter};
+use duckdb::{appender_params_from_iter, params_from_iter};
 use humemdb_cypher::mapping::ANALYTICS_PREFIX;
 use rusqlite::types::ValueRef;
 
+use crate::exact_sum::Duck;
 use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
 const LOG: &str = "humemdb_analytics_log";
@@ -206,7 +207,7 @@ pub(crate) enum Started {
 }
 
 struct Sidecar {
-    duck: duckdb::Connection,
+    duck: Duck,
     epoch: String,
     schema_version: i64,
     watermark: i64,
@@ -335,8 +336,9 @@ fn remove_copy(path: &Path) {
     }
 }
 
-fn open_duck(path: &Path) -> std::result::Result<duckdb::Connection, duckdb::Error> {
-    duckdb::Connection::open_with_flags(path, Config::default())
+/// The copy's file, opened for writing, with the exact aggregates of #678 registered.
+fn open_duck(path: &Path) -> std::result::Result<Duck, duckdb::Error> {
+    Duck::open(Some(path), false)
 }
 
 /// How many statements DuckDB's own parser finds in `sql`, with nothing prepared or run (so that
@@ -1019,7 +1021,7 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
     if !path.exists() {
         return Ok(None);
     }
-    let open = |config: Config| match duckdb::Connection::open_with_flags(path, config) {
+    let open = |read_only: bool| match Duck::open(Some(path), read_only) {
         Ok(d) => Ok(d),
         Err(e) => {
             let text = e.to_string();
@@ -1032,7 +1034,7 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
             })
         }
     };
-    let meta = |duck: &duckdb::Connection, k: &str| -> Option<String> {
+    let meta = |duck: &Duck, k: &str| -> Option<String> {
         duck.query_row(&format!("SELECT v FROM {META} WHERE k = ?"), [k], |r| {
             r.get(0)
         })
@@ -1040,17 +1042,13 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
     };
     // looked at read only first: opening a file for writing replays and checkpoints its log, which
     // changes a file that may not be ours
-    let probe = open(
-        Config::default()
-            .access_mode(duckdb::AccessMode::ReadOnly)
-            .map_err(duck_error)?,
-    )?;
+    let probe = open(true)?;
     let shown = meta(&probe, "format").is_some();
     drop(probe);
     if !shown {
         return Err(not_ours(path, "it has no format row"));
     }
-    let duck = open(Config::default())?;
+    let duck = open(false)?;
     let Some(format) = meta(&duck, "format") else {
         return Err(not_ours(path, "it has no format row"));
     };

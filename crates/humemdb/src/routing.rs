@@ -218,8 +218,8 @@ impl Database {
                     Some(v.reason)
                 }
             };
-            // `avg` of an INTEGER column is asked of DuckDB as an exact sum and one division (#678)
-            let duck_sql = avg_form(sql, &facts.numeric, &facts.maybe_real);
+            // `sum` and `avg` of one column go to the aggregates of `exact_sum.rs`, which return SQLite's bits or raise (#678)
+            let duck_sql = exact_form(sql, &facts);
             let gated =
                 self.analytical_gated(&duck_sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
             // the catch-up was tried, or a forced read made one (it may have failed): the sum starts
@@ -654,25 +654,36 @@ pub(crate) fn meaning_kept(
                             "function `{w}` is not on the list that keep SQLite's meaning"
                         ));
                     }
-                    // `sum` stays on SQLite (#678): a REAL sum is added in another order by DuckDB, so that its
-                    // last digits differ (and `inf` appears on one side only) unless the values and their count
-                    // are bounded by a rule that holds for no large sum, and an INTEGER sum raises on overflow
-                    // in SQLite where DuckDB widens
-                    if w == "sum" {
-                        return Err("`sum` of REAL values is added in another order by DuckDB, which changes its last digits, and of integers may overflow in SQLite, which raises where DuckDB widens".into());
-                    }
-                    // `avg` of one INTEGER column is asked of DuckDB as an exact sum and one division
-                    // (`avg_form`, which also refuses a read whose partial sums could pass 64 bits); of anything else
-                    // (a REAL column, an expression, `DISTINCT`, a qualified name, a column that is REAL in one
-                    // table and INTEGER in another) it stays on SQLite
-                    if w == "avg"
-                        && !matches!(
-                            (toks.get(i + 2), toks.get(i + 3)),
-                            (Some(Tok::Word(c)), Some(Tok::Punct(")")))
-                                if numeric.contains(c) && !maybe_real.contains(c)
-                        )
-                    {
-                        return Err("`avg` of anything but one INTEGER column differs in the last digits between the engines".into());
+                    // `avg` of one column that is INTEGER or REAL in every table that has it, and `sum` of
+                    // one REAL column, are asked of DuckDB through `humemdb_avg_int`, `humemdb_avg_real`,
+                    // `humemdb_sum_real` (`exact_form`), which return SQLite's bits or raise. Of anything
+                    // else (an expression, `DISTINCT`, a qualified name, a column that is REAL in one table
+                    // and INTEGER in another) they stay on SQLite; so does `sum` of an INTEGER column, which
+                    // raises on overflow in SQLite where DuckDB widens (#627)
+                    if w == "sum" || w == "avg" {
+                        let one = |ok: &dyn Fn(&str) -> bool| {
+                            matches!(
+                                (toks.get(i + 2), toks.get(i + 3)),
+                                (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if ok(c)
+                            )
+                        };
+                        let real_col = |c: &str| facts.real.contains(c);
+                        let int_col = |c: &str| numeric.contains(c) && !maybe_real.contains(c);
+                        let routed = if w == "sum" {
+                            one(&real_col)
+                        } else {
+                            one(&real_col) || one(&int_col)
+                        };
+                        if !routed {
+                            return Err(format!(
+                                "`{w}` of anything but one {} column differs from SQLite's in the last digits or in overflow",
+                                if w == "sum" {
+                                    "REAL"
+                                } else {
+                                    "INTEGER or REAL"
+                                }
+                            ));
+                        }
                     }
                     if (w == "min" || w == "max") && top_level_comma(&toks, i + 1) {
                         return Err(format!(
@@ -1705,62 +1716,40 @@ fn limit_comma(toks: &[Tok], at: usize) -> bool {
     false
 }
 
-/// DuckDB text that is true when no partial sum of `column`, added in any order, can pass 64 bits: the
-/// count of the values times the largest absolute value is at most `i64::MAX` (a sum of `n` integers
-/// of absolute value at most `m` is at most `n * m`, in whatever order they are added), or there is no
-/// value at all. Computed in 128 bits, so it cannot itself overflow. SQLite adds integers exactly in 64
-/// bits until one partial sum overflows, then switches to an approximate sum of a different order, so
-/// while this holds its integer sum is the exact one, whatever the order of the rows or the split over
-/// threads. Not measured: what this costs per query is the extra `count`, `min` and `max` DuckDB
-/// computes beside the sum, not a check of the router.
-pub(crate) fn partial_sums_fit(column: &str) -> String {
-    format!(
-        "(count({column}) = 0 OR CAST(count({column}) AS HUGEINT) * greatest(CAST(max({column}) AS HUGEINT), -CAST(min({column}) AS HUGEINT)) <= 9223372036854775807)"
-    )
-}
-
-/// The statement as DuckDB gets it: `avg(x)` of an INTEGER column becomes the exact sum, converted to a
-/// double once, divided by the count, which is what SQLite does (`(double)iSum / cnt`). DuckDB's own
-/// `avg` of integers adds as doubles and differs from SQLite's in the last digit once the values pass 2^53
-/// (#678). When `partial_sums_fit` does not hold, the statement raises and SQLite answers it. The names of
-/// the result columns are SQLite's, not DuckDB's (`same_shape`). Only the form that `meaning_kept` lets
-/// through is looked for: one bare column that is INTEGER in every table that has it.
-pub(crate) fn avg_form(
-    sql: &str,
-    numeric: &HashSet<String>,
-    maybe_real: &HashSet<String>,
-) -> String {
-    if !sql.to_ascii_lowercase().contains("avg") {
+/// The statement as DuckDB gets it: `sum(x)` and `avg(x)` of one bare column become the aggregates of
+/// `exact_sum.rs`, which return SQLite's bits (the sum of a REAL column and the average of a REAL or INTEGER
+/// column) or raise, in which case SQLite answers (#678). Only the forms that `meaning_kept` lets through are
+/// looked for: one bare column, REAL in every table that has it for `sum`, REAL or INTEGER for `avg`. The
+/// names of the result columns are SQLite's, not DuckDB's (`same_shape`).
+pub(crate) fn exact_form(sql: &str, facts: &Facts) -> String {
+    let lower = sql.to_ascii_lowercase();
+    if !lower.contains("avg") && !lower.contains("sum") {
         return sql.to_string();
     }
     let Ok((toks, starts)) = lex(sql) else {
         return sql.to_string();
     };
     let chars: Vec<char> = sql.chars().collect();
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
     for i in 0..toks.len().saturating_sub(3) {
         let (Tok::Word(f), Tok::Punct("("), Tok::Word(c), Tok::Punct(")")) =
             (&toks[i], &toks[i + 1], &toks[i + 2], &toks[i + 3])
         else {
             continue;
         };
-        if f != "avg"
-            || !numeric.contains(c)
-            || maybe_real.contains(c)
-            || (i > 0 && toks[i - 1] == Tok::Punct("."))
-        {
+        if i > 0 && toks[i - 1] == Tok::Punct(".") {
             continue;
         }
-        let column: String = chars[starts[i + 2]..starts[i + 3]].iter().collect();
-        let column = column.trim();
-        let fit = partial_sums_fit(column);
-        edits.push((
-            starts[i],
-            starts[i + 3] + 1,
-            format!(
-                "(CASE WHEN {fit} THEN CAST(CAST(sum({column}) AS BIGINT) AS DOUBLE) / count({column}) ELSE error('a partial sum of the integers may pass 64 bits, which SQLite adds in another way') END)"
-            ),
-        ));
+        let real = facts.real.contains(c);
+        let int = facts.numeric.contains(c) && !facts.maybe_real.contains(c);
+        let name = match f.as_str() {
+            "sum" if real => "humemdb_sum_real",
+            "avg" if real => "humemdb_avg_real",
+            "avg" if int => "humemdb_avg_int",
+            _ => continue,
+        };
+        // the function name only: the rest of the call is kept as written
+        edits.push((starts[i], starts[i + 1], name));
     }
     let mut out = chars;
     for (from, to, text) in edits.into_iter().rev() {
@@ -1925,26 +1914,27 @@ mod tests {
     }
 
     #[test]
-    fn only_the_avg_of_one_integer_column_is_rewritten() {
+    fn only_sum_and_avg_of_one_bare_column_are_rewritten() {
         let set =
             |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
-        let (numeric, maybe_real) = (set(&["i", "r"]), set(&["r"]));
-        let form = |sql: &str| avg_form(sql, &numeric, &maybe_real);
-        let rewritten =
-            form("SELECT g, AVG( i ) AS m, count(*) FROM t GROUP BY g HAVING avg(i) > 1");
+        let mut f = facts(&[], &["i", "r", "m"]);
+        f.real = set(&["r"]);
+        f.maybe_real = set(&["r", "m"]);
+        let form = |sql: &str| exact_form(sql, &f);
         assert_eq!(
-            rewritten.matches("CAST(sum(i) AS BIGINT)").count(),
-            2,
-            "{rewritten}"
+            form(
+                "SELECT g, AVG( i ) AS a, sum(r), avg(r), count(*) FROM t GROUP BY g HAVING avg(i) > 1"
+            ),
+            "SELECT g, humemdb_avg_int( i ) AS a, humemdb_sum_real(r), humemdb_avg_real(r), count(*) FROM t GROUP BY g HAVING humemdb_avg_int(i) > 1"
         );
-        assert!(rewritten.contains("AS m, count(*)"), "{rewritten}");
-        assert!(rewritten.contains(&partial_sums_fit("i")), "{rewritten}");
         for same in [
-            "SELECT avg(r) FROM t",
-            "SELECT avg(i + 1) FROM t",
+            "SELECT avg(r + 1) FROM t",
             "SELECT avg(DISTINCT i) FROM t",
+            "SELECT sum(DISTINCT r) FROM t",
             "SELECT avg(t.i) FROM t",
+            "SELECT sum(t.r) FROM t",
             "SELECT sum(i), count(i) FROM t",
+            "SELECT sum(m), avg(m) FROM t",
             "SELECT 1",
         ] {
             assert_eq!(form(same), same);

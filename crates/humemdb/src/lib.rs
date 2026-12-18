@@ -57,6 +57,12 @@ mod catalog;
 #[cfg(feature = "analytics")]
 mod cypher_route;
 mod error;
+#[cfg(feature = "analytics")]
+mod exact_sum;
+/// A DuckDB database with the exact aggregates registered, for the cost kit `bench/exact-sum-cost` only.
+#[cfg(feature = "analytics")]
+#[doc(hidden)]
+pub use exact_sum::Duck as BenchDuck;
 #[cfg(feature = "failpoints")]
 pub mod failpoints;
 #[cfg(not(feature = "failpoints"))]

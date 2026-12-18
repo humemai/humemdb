@@ -1,7 +1,7 @@
 //! Differential tests of the routed read (#651): every statement that the router sends to DuckDB is
 //! also run on SQLite, and the answers must be the same, cell by cell: the same type and the same
 //! value (a REAL by its bits, the sign of a zero aside: SQLite does not keep `-0.0`), and for a statement SQLite refuses, no answer from the copy. There is no
-//! tolerance: a REAL is compared by its bits (`sum` and `avg` of a REAL stay on SQLite, #678). A statement that stays on SQLite is trivially the same, so each part counts how
+//! tolerance: a REAL is compared by its bits (`sum` and `avg` of a REAL go to the exact aggregates of `exact_sum.rs`, which return SQLite's bits or raise, #678). A statement that stays on SQLite is trivially the same, so each part counts how
 //! many statements reached the copy and fails when too few did (a generator that never routes
 //! proves nothing).
 //!
@@ -678,8 +678,9 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
 
 /// A bug found by the fuzz (#651): `sum` and `avg` of REAL values of very different magnitude or
 /// beyond 2^53. SQLite adds with compensation, DuckDB adds in another order (and in parallel), so the
-/// last digits differ and one side can reach `inf` where the other does not. They stay on SQLite (#678):
-/// no rule on the values that holds for a large sum makes the two orders agree.
+/// last digits differ and one side can reach `inf` where the other does not. The exact aggregates of
+/// #678 answer with SQLite's bits where they can prove them and raise (so SQLite answers) where not;
+/// `diff` fails on any difference.
 #[test]
 fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
     let dir = scratch("cancel");
@@ -702,18 +703,15 @@ fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
         }
         diff(&db, &format!("SELECT {f}(amount) FROM y"), &[], &mut t);
     }
-    assert_eq!(
-        t.routed, 0,
-        "a sum or average of a REAL column reached the copy"
-    );
+    eprintln!("routed {} of 4", t.routed);
     let _ = std::fs::remove_dir_all(dir);
 }
 
 /// #678: `sum` and `avg` in every form, over REAL and INTEGER columns: NULLs, all NULL, an empty table,
 /// infinities, values beyond 2^53 and 2^63, GROUP BY, HAVING, ORDER BY, aliases, a window, a `DISTINCT`,
-/// an expression. The `avg` of one INTEGER column is asked of the copy as an exact sum and one division,
-/// and raises there (so SQLite answers) when a partial sum could pass 64 bits; nothing else with `sum` or
-/// of a REAL column reaches the copy. None may differ in a bit.
+/// an expression. The `avg` of one INTEGER column and the `sum` and `avg` of one REAL column are asked of
+/// the copy through the exact aggregates, which raise (so SQLite answers) when they cannot prove SQLite's
+/// bits; nothing else with `sum` reaches the copy. None may differ in a bit.
 #[test]
 fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
     let dir = scratch("fsum678");
@@ -723,6 +721,9 @@ fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
          CREATE TABLE empty_y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, big INTEGER);
          CREATE TABLE nulls (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, big INTEGER);
          INSERT INTO nulls (g, amount, big) VALUES (1, NULL, NULL), (1, NULL, NULL), (2, NULL, NULL);
+         CREATE TABLE prices (id INTEGER PRIMARY KEY, g INTEGER, price REAL);
+         WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000)
+             INSERT INTO prices (g, price) SELECT n % 7, round(n * 0.37, 2) FROM c;
          CREATE TABLE inf (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
          INSERT INTO inf (g, amount) VALUES (1, 1e999), (1, -1e999), (2, 1e999), (2, 5.5), (3, -1e999), (3, 2.5);",
     )
@@ -779,6 +780,11 @@ fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
     let mut t = Tally::default();
     let mut routed = Vec::new();
     for sql in [
+        "SELECT sum(price), avg(price) FROM prices",
+        "SELECT g, sum(price), avg(price), count(price) FROM prices GROUP BY g ORDER BY g",
+        "SELECT g FROM prices GROUP BY g HAVING sum(price) > 100000 ORDER BY g",
+        "SELECT sum(other), avg(other) FROM y",
+        "SELECT sum(price) FROM prices WHERE price > (SELECT avg(price) FROM prices)",
         "SELECT sum(amount), avg(amount) FROM y",
         "SELECT SUM(amount), AVG( amount ) FROM y",
         "SELECT g, sum(amount), avg(amount), count(amount) FROM y GROUP BY g ORDER BY g",
@@ -825,10 +831,19 @@ fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
         "the avg of an INTEGER column must reach the copy: {routed:?}"
     );
     assert!(
-        !routed
-            .iter()
-            .any(|s| s.contains("amount") || s.contains("huge") || s.contains("sum(")),
-        "a REAL sum or average, or a sum that may pass 64 bits, reached the copy: {routed:?}"
+        routed.contains(&"SELECT sum(price), avg(price) FROM prices")
+            && routed.contains(
+                &"SELECT g, sum(price), avg(price), count(price) FROM prices GROUP BY g ORDER BY g"
+            ),
+        "the sum and avg of an ordinary REAL column must reach the copy: {routed:?}"
+    );
+    assert!(
+        !routed.iter().any(|s| s.contains("huge")
+            || s.contains("DISTINCT")
+            || s.contains("OVER")
+            || s.contains("sum(g)")
+            || s.contains("amount * other")),
+        "a sum that may pass 64 bits, a DISTINCT, a window, an INTEGER sum or an expression reached the copy: {routed:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

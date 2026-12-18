@@ -58,8 +58,9 @@ What this note does not do: run PostgreSQL itself (no server here, so point 2 re
 
 ## Method as run
 
-- 1,200 calls on 2026-12-18 (60 tasks x 2 prompts x 2 models x 5 samples), every one ended with `end_turn` and held one statement. The raw responses, with token counts, are in [`results/raw-responses.jsonl.gz`](experiments/sql-extras/results/raw-responses.jsonl.gz) (28 KB, no key or personal data in them). Spent: 1.33 USD at list price, smoke run of 16 calls included (the script counted 1.5 times that, 1.99 USD, against the 15 USD limit).
+- 1,200 calls on 2026-12-18 (60 tasks x 2 prompts x 2 models x 5 samples), every one ended with `end_turn` and held one statement. The raw responses, with token counts, are in [`results/raw-responses.jsonl.gz`](experiments/sql-extras/results/raw-responses.jsonl.gz) (28 KB, no key or personal data in them). Spent: 1.35 USD at list price, the smoke run of 16 calls and the 20 superseded calls included (the script counts 1.5 times list price, 2.02 USD in all, against the 15 USD limit).
 - Each statement ran on `humemdb==0.4.0`, on a wheel built from this branch (`origin/main` at f5f3da8 plus these files; 0 statements got another outcome than on 0.4.0, since none used one of the four joins of #696), and on DuckDB 2.0.1 through its Python package (tables with `DOUBLE` for SQLite's `REAL`, since DuckDB's `REAL` has 4 bytes). The classified statements, with the outcome on each engine, are in [`results/classified.jsonl`](experiments/sql-extras/results/classified.jsonl); the script is [`analyze.py`](experiments/sql-extras/analyze.py), the syntax rules are [`classify.py`](experiments/sql-extras/classify.py).
+- One change to the plan after the first run: the text of task t02 began "The same, but", which the model could not resolve because each call holds one task. I made t02 stand alone, asked its 20 calls again, and kept the 20 first responses in [`results/superseded-t02-responses.jsonl.gz`](experiments/sql-extras/results/superseded-t02-responses.jsonl.gz). The counts did not change.
 - The tables below are written by `analyze.py` and pasted here unchanged.
 
 ## Tables
@@ -124,21 +125,16 @@ What this note does not do: run PostgreSQL itself (no server here, so point 2 re
 |---|---:|---:|
 | wrong | `m10` | 20 |
 | refused | `Conversion Error: Malformed JSON at byte 0 of input: unexpected charac` | 20 |
-| refused | `Catalog Error: Scalar Function with name julianday does not exist!
-Did` | 20 |
+| refused | `Catalog Error: Scalar Function with name julianday does not exist! Did` | 20 |
 | wrong | `t03` | 20 |
 | wrong | `m15` | 19 |
-| refused | `Binder Error: aggregate function calls cannot be nested
-
-LINE 1: SELEC` | 17 |
+| refused | `Binder Error: aggregate function calls cannot be nested LINE 1: SELEC` | 17 |
 | wrong | `t06` | 14 |
 | refused | `Binder Error: Could not choose a best candidate function for the funct` | 10 |
 | wrong | `e01` | 7 |
 | wrong | `m01` | 5 |
 | refused | `Binder Error: No function matches the given name and argument types 's` | 5 |
-| refused | `Binder Error: aggregate function calls cannot be nested
-
-LINE 2:      ` | 1 |
+| refused | `Binder Error: aggregate function calls cannot be nested LINE 2: ` | 1 |
 
 158 of 1186 statements that are right on 0.4.0 are not right on DuckDB.
 
@@ -154,10 +150,11 @@ Of 11 wrong statements, 0 contain a DuckDB or PostgreSQL piece from the list.
 
 0 statements get another outcome on main than on 0.4.0.
 
+
 ## Checks of the classifier
 
-- `classify.py` passes its 27 hand-written examples (`uv run python classify.py`), among them a word inside a string or comment, a quoted name, and `AS asof`.
-- I read a random sample of 50 of the 1,200 classified statements ([`results/sample50.txt`](experiments/sql-extras/results/sample50.txt), seed 1697): **0 were classified wrong**. All 50 are SQLite syntax and the classifier found no piece in any. This sample cannot say much about a piece that is rare, so the check that matters is the one below.
+- `classify.py` passes its 29 hand-written examples (`uv run python classify.py`), among them a word inside a string or comment, a quoted name, and `AS asof`.
+- I read a random sample of 50 of the 1,200 classified statements ([`results/sample50.txt`](experiments/sql-extras/results/sample50.txt), seed 1697, drawn from the final set): **0 were classified wrong**. All 50 are SQLite syntax and the classifier found no piece in any. This sample cannot say much about a piece that is rare, so the check that matters is the one below.
 - A statement that runs on HumemDB is valid SQLite by definition, so a missed piece could only hide in a statement that runs and has another meaning in DuckDB. Every refused statement (3) was read: 2 `ROLLUP`, 1 an ordinary mistake with an alias.
 - A first version of the splitter rewrote `1e-9` as `1 e - 9` and made 6 statements fail; it kept the text of the statement from a token list. The fix cuts the original text at the semicolons, and every number in this note is from the run after it.
 

@@ -52,7 +52,7 @@ cat "$OUT"/shard*.log | grep -E '^(BATCH|MISMATCH|SHAPE|FINAL)' >> "$OUT/run.log
 cat "$OUT"/findings.shard*.txt > "$OUT/findings.txt" 2>/dev/null || : > "$OUT/findings.txt"
 # the one FINAL line: the sum over the shards (distinct mismatches counted by statement shape inside each shard, then summed)
 # distinct mismatches: the union of the statement shapes of all shards, not the sum of the shards' counts
-DISTINCT=$(cat "$OUT"/shard*.log | grep -E '^SHAPE ' | sort -u | wc -l)
+DISTINCT=$({ cat "$OUT"/shard*.log | grep -E '^SHAPE ' || true; } | sort -u | wc -l)
 awk -v distinct="$DISTINCT" '/^FINAL /{ for (i = 2; i <= NF; i++) { split($i, a, "="); if (a[1] != "seeds") s[a[1]] += a[2] } n++ }
      END { printf "FINAL shards=%d cases=%d routed=%d batches=%d mismatches=%d distinct_mismatches=%d known_678=%d seconds=%d\n", n, s["cases"], s["routed"], s["batches"], s["mismatches"], distinct, s["known_678"], s["seconds"] }' \
   "$OUT"/shard*.log | tee "$OUT/FINAL" | tee -a "$OUT/run.log"

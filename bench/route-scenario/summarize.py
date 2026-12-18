@@ -101,6 +101,7 @@ def main():
                 problems.append(f"{t} {r}: the {a} arm did not run the same heavy reads as sqlite")
                 incomplete = True
         if not same or not samerows:
+            incomplete = True
             problems.append(f"{t} {r}: the arms did not replay the same trace")
         if wrong:
             problems.append(f"{t} {r}: {len(wrong)} answers differ from SQLite's: {sorted(set(wrong))}")
@@ -192,7 +193,7 @@ def main():
     sizes = sorted({r for (_, r) in groups})
     traces = sorted({t for (t, _) in groups})
     for m in MODELS:
-        notes, pays, known = [], True, True
+        notes, pays, known = [], True, bool(groups)
         for r in sizes:
             for t in traces:
                 x = totals.get((t, r, m))
@@ -263,7 +264,7 @@ def main():
             f"Series verdict (README.md): the time series pays on DuckDB when `series_bucket_many` on the rowid table, sync included, is at most {PAYS_AT_10M} of `series_bucket_many_wr` on SQLite at the largest size and at most {PAYS_AT_1M} at the smallest.\n"
         )
         sizes_s = sorted({r for (_, r) in series_groups})
-        notes, ok, known = [], True, True
+        notes, ok, known, wrong_series = [], True, True, False
         for r in sizes_s:
             A = arms("series", r)
             if not (A["sqlite"] and A["duckdb"]):
@@ -273,9 +274,11 @@ def main():
             dk = sum(h["ns"] for h in A["duckdb"]["heavy"] if h["class"] == "series_bucket_many")
             ratio = dk / sq if sq else float("inf")
             ok = ok and ratio <= (PAYS_AT_10M if r == sizes_s[-1] else PAYS_AT_1M)
+            if wrong_by.get(("series", r, "series")):
+                wrong_series = True
             notes.append(f"{r // 1000000}M {ratio:.2f}")
         p(
-            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('yes' if ok else 'NO')} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
+            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('NO (wrong answers)' if wrong_series else ('yes' if ok else 'NO'))} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
         )
 
     p("\n## Router against always-SQLite on lookups\n")

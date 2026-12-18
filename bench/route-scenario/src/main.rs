@@ -795,8 +795,9 @@ fn main() -> R<()> {
         lookup_engines[1],
         start.elapsed().as_secs_f64(),
         vm_hwm_kib(),
-        size(""),
-        size("-duckdb")
+        // the file and its write-ahead logs: committed pages can still be in the `-wal` files
+        size("") + size("-wal"),
+        size("-duckdb") + size("-duckdb.wal")
     )?;
     out.flush()?;
     for sfx in ["", "-wal", "-shm", "-duckdb", "-duckdb.wal"] {

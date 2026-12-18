@@ -1,0 +1,488 @@
+//! The cost of HumemDB's own layers on a file of 1,000,000 rows (humemdb#616): Cypher against the SQL it compiles
+//! to, a Cypher text seen for the first time, and the engine choice on a large read.
+//!
+//! The marks (#616, comment 7851434054):
+//!   repeat  a Cypher query seen before: at most 10% or at most 1 us slower than the same SQL run directly;
+//!   first   a Cypher text seen for the first time: under 10 times a new SQL text;
+//!   large   the engine choice on a large read: under 1% of the read's time (with the sync kept apart).
+//!
+//! Usage: route-cost <work-dir> <rows> <out.jsonl> <reps> <sections> <pending,...> <large-pairs>
+//!   sections      a comma list of `repeat`, `first`, `large` (`large` needs the feature `analytics`)
+//!   pending       changes waiting on the copy in the `large` arms (0 means none)
+//!   large-pairs   the pairs of calls per statement of the three tiers, as `n10,n100,n1000`
+//!
+//! The file: `person(id, name, age, grp, amount)` with `rows` rows, `knows(src, dst)` with one edge per person
+//! (a permutation, so that every hop has one answer). Each repetition starts from a fresh copy of the files and a
+//! freshly opened handle. Lines (`build` says which build ran: `analytics` or `plain`):
+//!   repeat  `{shape, arm: sql|cypher, n, p50_ns, p99_ns}`, shapes `node`, `hop1`, `hop2`; the `sql` arm runs the
+//!           SQL that `Database::explain` shows for the Cypher text, with the same parameters, per call;
+//!   first   `{shape, arm: sql|cypher, n, p50_ns, p99_ns}`, every call a text the handle has not seen;
+//!   large   `{stmt, pending, arm: forced|routed|sync, n, p50_ns, p99_ns, picked, diff_p50_ns, diff_p99_ns}`:
+//!           `forced` runs on the engine the router picked (`query_on`), `routed` is `query_routed`, `sync` is a
+//!           one-row read on the copy after the same changes: the cost of catching up, which the choice does not pay
+//!           twice. `diff_*` is the paired difference routed minus forced over the pairs.
+//! Every answer is checked against the other arm's (rows, outside the timed interval) before and while it is timed.
+
+use humemdb::{Database, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+type R<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[cfg(feature = "analytics")]
+const BUILD: &str = "analytics";
+#[cfg(not(feature = "analytics"))]
+const BUILD: &str = "plain";
+
+/// Calls per arm and run of the repeated Cypher arms.
+const CALLS: i64 = 20_000;
+/// Distinct texts per shape and arm in the first-time arms.
+const FIRSTS: i64 = 3_000;
+
+const SHAPES: [(&str, &str, &str); 3] = [
+    (
+        "node",
+        "MATCH (p:person) WHERE p.id = $id RETURN p.name AS name, p.age AS age",
+        "SELECT name, age FROM person WHERE id = #",
+    ),
+    (
+        "hop1",
+        "MATCH (a:person)-[:knows]->(b:person) WHERE a.id = $id RETURN b.id AS id, b.name AS name",
+        "SELECT b.id, b.name FROM knows k JOIN person b ON b.id = k.dst WHERE k.src = #",
+    ),
+    (
+        "hop2",
+        "MATCH (a:person)-[:knows]->(:person)-[:knows]->(c:person) WHERE a.id = $id RETURN c.id AS id, c.name AS name",
+        "SELECT c.id, c.name FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person c ON c.id = k2.dst WHERE k1.src = #",
+    ),
+];
+
+/// The three tiers of the large read (about 10 ms, 100 ms and 1 s on the copy; the file says what each took).
+/// (name, statement, whether SQLite itself is the reference of the answers: the heaviest tier would take SQLite minutes, so
+/// there the reference is the copy, forced once, and the answers of the two lighter tiers are checked against SQLite).
+#[cfg(feature = "analytics")]
+const LARGE: [(&str, &str, bool); 3] = [
+    (
+        "g10",
+        "SELECT grp, count(*), min(amount), max(age) FROM person GROUP BY grp ORDER BY grp",
+        true,
+    ),
+    (
+        "g100",
+        "SELECT a.grp, count(*), max(b.amount) FROM knows k JOIN person a ON a.id = k.src JOIN person b ON b.id = k.dst GROUP BY a.grp ORDER BY a.grp",
+        true,
+    ),
+    (
+        "g1000",
+        "SELECT c.name, count(*), count(DISTINCT a.name), max(c.amount) FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person a ON a.id = k1.src JOIN person c ON c.id = k2.dst GROUP BY c.name ORDER BY c.name",
+        false,
+    ),
+];
+
+fn sidecar(file: &Path) -> PathBuf {
+    let mut n = file.as_os_str().to_owned();
+    n.push("-duckdb");
+    PathBuf::from(n)
+}
+
+fn remove_db(file: &Path) {
+    let s = sidecar(file);
+    for p in [
+        file.to_owned(),
+        PathBuf::from(format!("{}-wal", file.display())),
+        PathBuf::from(format!("{}-shm", file.display())),
+        s.clone(),
+        PathBuf::from(format!("{}.wal", s.display())),
+        PathBuf::from(format!("{}.lock", s.display())),
+    ] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn copy_db(from: &Path, to: &Path) -> R<()> {
+    remove_db(to);
+    for suffix in ["", "-duckdb", "-duckdb.wal"] {
+        let src = format!("{}{suffix}", from.display());
+        if Path::new(&src).exists() {
+            std::fs::copy(src, format!("{}{suffix}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn pct(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * q).round() as usize]
+}
+
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v
+}
+
+/// SQL on SQLite, directly: with `analytics` the engine is named, so that `query` does not route.
+fn sql(db: &Database, text: &str, params: &[Value]) -> R<humemdb::Rows> {
+    #[cfg(feature = "analytics")]
+    {
+        Ok(db.query_on(text, params, humemdb::Engine::Sqlite)?.rows)
+    }
+    #[cfg(not(feature = "analytics"))]
+    {
+        Ok(db.query(text, params)?)
+    }
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Real(x), Value::Real(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+        (Value::Integer(x), Value::Real(y)) | (Value::Real(y), Value::Integer(x)) => {
+            (*x as f64 - y).abs() <= 1e-9 * y.abs().max(1.0)
+        }
+        _ => a == b,
+    }
+}
+
+/// The rows of both sides are the same set (order is unspecified without ORDER BY).
+fn same_rows(a: &humemdb::Rows, b: &humemdb::Rows, ordered: bool) -> bool {
+    let (mut x, mut y) = (a.to_values(), b.to_values());
+    if !ordered {
+        x.sort_by_key(|r| format!("{r:?}"));
+        y.sort_by_key(|r| format!("{r:?}"));
+    }
+    x.len() == y.len()
+        && x.iter()
+            .zip(&y)
+            .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(u, v)| same_value(u, v)))
+}
+
+fn fixture(base: &Path, rows: i64) -> R<()> {
+    remove_db(base);
+    let db = Database::open(base)?;
+    db.execute_batch(
+        "CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, grp INTEGER, amount REAL);
+         CREATE TABLE knows (src INTEGER REFERENCES person(id), dst INTEGER REFERENCES person(id), PRIMARY KEY (src, dst));",
+    )?;
+    db.execute(
+        &format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) \
+             INSERT INTO person SELECT x, 'n' || x, x % 90, x % 1000, x * 0.5 FROM c"
+        ),
+        &[],
+    )?;
+    // one edge per person; 7919 is prime and does not divide the row counts used, so dst is a permutation
+    db.execute(
+        &format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) \
+             INSERT INTO knows SELECT x, (x * 7919) % {rows} + 1 FROM c"
+        ),
+        &[],
+    )?;
+    db.execute_batch("ANALYZE")?;
+    #[cfg(feature = "analytics")]
+    {
+        // the first read with the copy forced builds it, with the log triggers
+        db.query_on("SELECT count(*) FROM person", &[], humemdb::Engine::DuckDb)?;
+    }
+    Ok(())
+}
+
+/// Ids spread over the table, the same sequence for both arms.
+fn id_at(i: i64, off: i64, rows: i64) -> i64 {
+    1 + ((i * 7919 + off) % rows)
+}
+
+struct Out(std::fs::File);
+impl Out {
+    fn line(&mut self, kind: &str, rows: i64, rep: usize, fields: &str) -> R<()> {
+        writeln!(
+            self.0,
+            "{{\"kind\":\"{kind}\",\"build\":\"{BUILD}\",\"rows\":{rows},\"rep\":{rep},{fields}}}"
+        )?;
+        self.0.flush()?;
+        Ok(())
+    }
+}
+
+/// The compiled SQL of a Cypher text and the values for its placeholders, from `explain`.
+fn compiled(db: &Database, cypher: &str) -> R<(String, Vec<&'static str>)> {
+    let e = db.explain(cypher, &[("id", Value::Integer(1))])?;
+    let steps: Vec<_> = e.steps.iter().filter(|s| s.kind == "query").collect();
+    if steps.len() != 1 {
+        return Err(format!("`{cypher}` has {} query steps, not one", steps.len()).into());
+    }
+    let s = steps[0];
+    let text = s.sql.clone().ok_or("the query step has no SQL")?;
+    if s.parameters.iter().any(|p| p != "id") {
+        return Err(format!("unexpected parameters {:?}", s.parameters).into());
+    }
+    Ok((text, vec!["id"; s.parameters.len()]))
+}
+
+fn repeat(db: &Database, rows: i64, rep: usize, out: &mut Out) -> R<()> {
+    for (shape, cypher, _) in SHAPES {
+        let (text, names) = compiled(db, cypher)?;
+        let cy = |id: i64| db.cypher(cypher, &[("id", Value::Integer(id))]);
+        let sq = |id: i64| sql(db, &text, &vec![Value::Integer(id); names.len()]);
+        // the same rows before anything is timed
+        let mut nonempty = 0;
+        for i in 0..300 {
+            let id = id_at(i, 3, rows);
+            let (a, b) = (cy(id)?, sq(id)?);
+            if !same_rows(&a, &b, false) {
+                return Err(format!(
+                    "{shape} id {id}: Cypher {:?} and SQL {:?} differ ({text})",
+                    a.to_values(),
+                    b.to_values()
+                )
+                .into());
+            }
+            nonempty += usize::from(!a.is_empty());
+        }
+        if nonempty == 0 {
+            return Err(format!("{shape} returned no rows for 300 ids").into());
+        }
+        for (k, arm) in ["sql", "cypher", "cypher", "sql"].iter().enumerate() {
+            let mut v = Vec::with_capacity(CALLS as usize);
+            for i in 0..CALLS {
+                let id = id_at(i, 11 * k as i64, rows);
+                let t = Instant::now();
+                let got = if *arm == "sql" { sq(id)? } else { cy(id)? };
+                v.push(t.elapsed().as_nanos() as f64);
+                if got.is_empty() {
+                    return Err(format!("{shape} {arm} id {id}: no rows").into());
+                }
+            }
+            let v = sorted(v);
+            out.line(
+                "repeat",
+                rows,
+                rep,
+                &format!("\"shape\":\"{shape}\",\"arm\":\"{arm}\",\"n\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0}", v.len(), pct(&v, 0.5), pct(&v, 0.99)),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn first(db: &Database, rows: i64, rep: usize, out: &mut Out) -> R<()> {
+    for (shape, cypher, sql_text) in SHAPES {
+        // the handle's own start (mapping, first connection) is not part of either arm: one text each, never reused
+        let warm = rows + 5;
+        db.cypher(&cypher.replace("$id", &warm.to_string()), &[])?;
+        sql(db, &sql_text.replace('#', &warm.to_string()), &[])?;
+        let (mut vs, mut vc) = (Vec::new(), Vec::new());
+        for i in 0..FIRSTS {
+            let id = id_at(i, 5, rows);
+            let (ct, st) = (
+                cypher.replace("$id", &id.to_string()),
+                sql_text.replace('#', &id.to_string()),
+            );
+            // alternate which arm goes first, so that neither always runs on the warmer page cache
+            let (a, b);
+            if i % 2 == 0 {
+                let t = Instant::now();
+                let s = sql(db, &st, &[])?;
+                vs.push(t.elapsed().as_nanos() as f64);
+                let t = Instant::now();
+                let c = db.cypher(&ct, &[])?;
+                vc.push(t.elapsed().as_nanos() as f64);
+                (a, b) = (s, c);
+            } else {
+                let t = Instant::now();
+                let c = db.cypher(&ct, &[])?;
+                vc.push(t.elapsed().as_nanos() as f64);
+                let t = Instant::now();
+                let s = sql(db, &st, &[])?;
+                vs.push(t.elapsed().as_nanos() as f64);
+                (a, b) = (s, c);
+            }
+            if a.is_empty() || !same_rows(&a, &b, false) {
+                return Err(format!(
+                    "{shape} first id {id}: SQL {:?} and Cypher {:?}",
+                    a.to_values(),
+                    b.to_values()
+                )
+                .into());
+            }
+        }
+        for (arm, v) in [("sql", vs), ("cypher", vc)] {
+            let v = sorted(v);
+            out.line(
+                "first",
+                rows,
+                rep,
+                &format!("\"shape\":\"{shape}\",\"arm\":\"{arm}\",\"n\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0}", v.len(), pct(&v, 0.5), pct(&v, 0.99)),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "analytics")]
+fn large(
+    db: &Database,
+    rows: i64,
+    rep: usize,
+    pending: &[i64],
+    pairs: &[usize],
+    out: &mut Out,
+) -> R<()> {
+    use humemdb::Engine;
+    let one = "SELECT name FROM person WHERE id = 1";
+    for (ti, (stmt, text, sqlite_ref)) in LARGE.iter().enumerate() {
+        let want = if *sqlite_ref {
+            sql(db, text, &[])?
+        } else {
+            db.query_on(text, &[], Engine::DuckDb)?.rows
+        };
+        if want.is_empty() {
+            return Err(format!("{stmt}: no rows").into());
+        }
+        for &k in pending {
+            let changes = |db: &Database| -> R<()> {
+                if k > 0 {
+                    // the values do not change, so that every answer stays the same; the log takes k entries
+                    db.execute(
+                        &format!("UPDATE person SET amount = amount WHERE id <= {k}"),
+                        &[],
+                    )?;
+                }
+                Ok(())
+            };
+            // warm: which engine the router picks with k changes waiting, and everything it remembers
+            changes(db)?;
+            let r = db.query_routed(text, &[])?;
+            let picked = r.engine;
+            if !same_rows(&want, &r.rows, true) {
+                return Err(format!("{stmt}: routed rows differ from SQLite's").into());
+            }
+            let why = r.reason.to_string().replace('"', "'");
+            changes(db)?;
+            let f = db.query_on(text, &[], picked)?;
+            if !same_rows(&want, &f.rows, true) {
+                return Err(format!("{stmt}: forced rows differ from SQLite's").into());
+            }
+            let (mut forced, mut routed, mut sync, mut dd) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut switched = 0usize;
+            for i in 0..pairs[ti] {
+                if k > 0 {
+                    changes(db)?;
+                    let t = Instant::now();
+                    let s = db.query_on(one, &[], Engine::DuckDb)?;
+                    sync.push(t.elapsed().as_nanos() as f64);
+                    if s.rows.is_empty() {
+                        return Err("sync read: no rows".into());
+                    }
+                }
+                let (mut tf, mut tr) = (0.0, 0.0);
+                for arm in if i % 2 == 0 {
+                    ["forced", "routed"]
+                } else {
+                    ["routed", "forced"]
+                } {
+                    changes(db)?;
+                    let t = Instant::now();
+                    let got = if arm == "forced" {
+                        db.query_on(text, &[], picked)?
+                    } else {
+                        db.query_routed(text, &[])?
+                    };
+                    let ns = t.elapsed().as_nanos() as f64;
+                    if arm == "forced" {
+                        tf = ns;
+                    } else {
+                        tr = ns;
+                        switched += usize::from(got.engine != picked);
+                    }
+                    if !same_rows(&want, &got.rows, true) {
+                        return Err(format!("{stmt} {arm}: rows differ from SQLite's").into());
+                    }
+                }
+                forced.push(tf);
+                routed.push(tr);
+                dd.push(tr - tf);
+            }
+            let (forced, routed, dd) = (sorted(forced), sorted(routed), sorted(dd));
+            let head = format!(
+                "\"stmt\":\"{stmt}\",\"pending\":{k},\"picked\":\"{picked:?}\",\"switched\":{switched}"
+            );
+            for (arm, v) in [
+                ("forced", &forced),
+                ("routed", &routed),
+                ("sync", &sorted(sync)),
+            ] {
+                if v.is_empty() {
+                    continue;
+                }
+                let diff = if arm == "routed" {
+                    format!(
+                        ",\"diff_p50_ns\":{:.0},\"diff_p99_ns\":{:.0}",
+                        pct(&dd, 0.5),
+                        pct(&dd, 0.99)
+                    )
+                } else {
+                    String::new()
+                };
+                let why = if arm == "routed" {
+                    format!(",\"reason\":\"{why}\"")
+                } else {
+                    String::new()
+                };
+                out.line(
+                    "large",
+                    rows,
+                    rep,
+                    &format!("{head},\"arm\":\"{arm}\",\"n\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0}{diff}{why}", v.len(), pct(v, 0.5), pct(v, 0.99)),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> R<()> {
+    let a: Vec<String> = std::env::args().collect();
+    if a.len() != 8 {
+        return Err("usage: route-cost <work-dir> <rows> <out.jsonl> <reps> <sections> <pending,...> <n10,n100,n1000>".into());
+    }
+    let work = PathBuf::from(&a[1]);
+    let rows: i64 = a[2].parse()?;
+    let mut out = Out(std::fs::File::create(&a[3])?);
+    let reps: usize = a[4].parse()?;
+    let sections: Vec<&str> = a[5].split(',').collect();
+    let pending: Vec<i64> = a[6].split(',').map(str::parse).collect::<Result<_, _>>()?;
+    let pairs: Vec<usize> = a[7].split(',').map(str::parse).collect::<Result<_, _>>()?;
+    if pairs.len() != 3 {
+        return Err("large-pairs needs three numbers".into());
+    }
+    if sections.contains(&"large") && BUILD != "analytics" {
+        return Err("the large-read arms need the feature analytics".into());
+    }
+    std::fs::create_dir_all(&work)?;
+    let (base, cell) = (work.join("base.db"), work.join("cell.db"));
+    fixture(&base, rows)?;
+    for rep in 1..=reps {
+        for section in &sections {
+            copy_db(&base, &cell)?;
+            let db = Database::open(&cell)?;
+            match *section {
+                "repeat" => repeat(&db, rows, rep, &mut out)?,
+                "first" => first(&db, rows, rep, &mut out)?,
+                #[cfg(feature = "analytics")]
+                "large" => large(&db, rows, rep, &pending, &pairs, &mut out)?,
+                s => return Err(format!("unknown section {s}").into()),
+            }
+            drop(db);
+            remove_db(&cell);
+        }
+    }
+    remove_db(&base);
+    #[cfg(not(feature = "analytics"))]
+    let _ = (&pending, &pairs);
+    out.line("done", rows, 0, "\"ok\":true")?;
+    Ok(())
+}

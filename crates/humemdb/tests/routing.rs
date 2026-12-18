@@ -1143,3 +1143,50 @@ fn a_name_the_statement_defines_takes_no_type_from_a_column_of_that_name() {
     assert!(db.query_on(over, &[], Engine::DuckDb).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An alias defined in the select list of the outermost SELECT and spelled like a numeric column: the
+/// uses that mean the same in both engines stay eligible (checked here on data where the alias and the
+/// column differ), the ones that do not stay on SQLite.
+#[test]
+fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
+    let dir = scratch("outer-alias");
+    let db = Database::open(dir.join("o.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (agent TEXT, score REAL, hits INTEGER);
+         INSERT INTO t VALUES ('a', 1.5, 10), ('a', 2.5, 1), ('b', 4.0, 7), ('b', 0.5, 2), ('c', 9.0, 3), ('c', 1.0, 1);",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY score DESC",
+        "SELECT agent, sum(score) score FROM t GROUP BY agent ORDER BY score DESC, agent",
+        "SELECT agent, sum(score) AS \"score\" FROM t GROUP BY agent ORDER BY score DESC",
+        "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT agent, count(*) AS hits FROM t WHERE hits > 1 GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT agent, sum(score) AS score FROM t WHERE score > 1 GROUP BY agent ORDER BY score DESC LIMIT 2",
+        "SELECT agent, count(*) AS hits, max(hits) FROM t GROUP BY agent ORDER BY hits DESC, agent",
+        "SELECT t.agent, count(*) AS hits FROM t JOIN t u ON u.hits = t.hits GROUP BY t.agent ORDER BY hits DESC, t.agent",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+    }
+    for sql in [
+        "SELECT count(*) AS hits FROM t GROUP BY hits",
+        "SELECT agent, count(*) AS hits FROM t GROUP BY agent HAVING hits > 1 ORDER BY agent",
+        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY score + 1",
+        "SELECT agent, sum(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
+        "SELECT (SELECT sum(score) AS score FROM t) AS q, score FROM t",
+        "SELECT agent, count(*) AS hits FROM t WHERE hits > (SELECT avg(hits) FROM t) GROUP BY agent",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+        same(sql, &want, &got.rows);
+    }
+    // a subquery that defines the name keeps the outer use on SQLite
+    let sql = "SELECT sum(score) FROM (SELECT sum(score) AS score FROM t) s";
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    let _ = std::fs::remove_dir_all(dir);
+}

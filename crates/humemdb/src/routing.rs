@@ -510,22 +510,7 @@ pub(crate) fn meaning_kept(
     {
         return Err("an alias written as a string literal is not read".into());
     }
-    let defined = alias_names(&toks);
-    for (i, t) in toks.iter().enumerate() {
-        let name = match t {
-            Tok::Word(w) => w.clone(),
-            Tok::Quoted(q) => q.to_lowercase(),
-            _ => continue,
-        };
-        if facts.numeric.contains(&name)
-            && toks.get(i + 1) != Some(&Tok::Punct("."))
-            && defined.iter().any(|(j, n)| *n == name && *j != i)
-        {
-            return Err(format!(
-                "`{name}` is defined by the statement and is also a numeric column, so its type is not known"
-            ));
-        }
-    }
+    alias_scope_ok(&toks, &facts.numeric)?;
     let (numeric, real) = (&facts.numeric, &facts.real);
     decimals_ok(&toks, params)?;
     match toks.first() {
@@ -601,6 +586,121 @@ pub(crate) fn meaning_kept(
     }
     concat_ok(&toks, params)?;
     compare_ok(&toks, params, numeric, real)
+}
+
+/// A name the statement defines, spelled like a numeric column, may stand for the alias or for the
+/// column, and the two engines differ on which. Where it is defined decides what it can capture:
+///
+/// * in a subquery, or as a table or subquery alias after `FROM` or `JOIN`: any bare use outside its
+///   own select list may be the alias, so the statement stays on SQLite;
+/// * in the select list of the outermost `SELECT`: a use in the select list, `WHERE`, or `ON` is the
+///   column in both engines, and a bare `ORDER BY` term is the alias in both; a use in `GROUP BY`,
+///   `HAVING`, `LIMIT`, a larger `ORDER BY` expression or a subquery is not the same in both.
+///
+/// A qualified use (`n.agent`) names a table, not the alias.
+fn alias_scope_ok(toks: &[Tok], numeric: &HashSet<String>) -> std::result::Result<(), String> {
+    let name_of = |t: &Tok| match t {
+        Tok::Word(w) => Some(w.clone()),
+        Tok::Quoted(q) => Some(q.to_lowercase()),
+        _ => None,
+    };
+    let defined: Vec<(usize, String)> = alias_names(toks)
+        .into_iter()
+        .filter(|(_, n)| numeric.contains(n))
+        .collect();
+    if defined.is_empty() {
+        return Ok(());
+    }
+    // the subquery depth of each token (a parenthesis opens one only when `SELECT` follows it, not a
+    // function call), and the clause of the outermost statement it is in
+    let (mut depth, mut clause) = (Vec::new(), Vec::new());
+    let (mut d, mut c) = (0usize, "");
+    let mut open = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Punct("(") => {
+                depth.push(d);
+                let sub = matches!(toks.get(i + 1), Some(Tok::Word(w)) if w == "select");
+                open.push(sub);
+                d += usize::from(sub);
+            }
+            Tok::Punct(")") => {
+                d -= usize::from(open.pop().unwrap_or(false));
+                depth.push(d);
+            }
+            Tok::Word(w) => {
+                if d == 0
+                    && let Some(k) = [
+                        "select", "from", "where", "group", "having", "order", "limit",
+                    ]
+                    .into_iter()
+                    .find(|k| *k == w.as_str())
+                {
+                    c = k;
+                }
+                depth.push(d);
+            }
+            _ => depth.push(d),
+        }
+        clause.push(if d == 0 { c } else { "" });
+    }
+    let is_word = |j: usize, w: &str| matches!(&toks[j], Tok::Word(x) if x == w);
+    // `i` is in the select list that holds the definition `d0`
+    let same_select_list = |d0: usize, i: usize| {
+        if depth[i] != depth[d0] {
+            return false;
+        }
+        let mut start = None;
+        for j in (0..d0).rev() {
+            if depth[j] < depth[d0] || (depth[j] == depth[d0] && is_word(j, "from")) {
+                break;
+            }
+            if depth[j] == depth[d0] && is_word(j, "select") {
+                start = Some(j);
+                break;
+            }
+        }
+        let Some(start) = start else { return false };
+        let end = (d0 + 1..toks.len())
+            .find(|&j| depth[j] < depth[d0] || (depth[j] == depth[d0] && is_word(j, "from")))
+            .unwrap_or(toks.len());
+        start < i && i < end
+    };
+    let whole_order_term = |i: usize| {
+        matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Word(w)) if w == "by")
+            || matches!(i.checked_sub(1).map(|j| &toks[j]), Some(Tok::Punct(",")))
+    } && match toks.get(i + 1) {
+        None | Some(Tok::Punct("," | ";")) => true,
+        Some(Tok::Word(w)) => matches!(w.as_str(), "asc" | "desc" | "nulls" | "limit" | "offset"),
+        _ => false,
+    };
+    for (d0, name) in &defined {
+        let outer = depth[*d0] == 0 && clause[*d0] == "select";
+        for (i, t) in toks.iter().enumerate() {
+            if name_of(t).as_ref() != Some(name)
+                || toks.get(i + 1) == Some(&Tok::Punct("."))
+                || defined.iter().any(|(j, n)| n == name && *j == i)
+            {
+                continue;
+            }
+            let fine = if outer {
+                depth[i] == 0
+                    && match clause[i] {
+                        "select" | "from" | "where" => true,
+                        "order" => whole_order_term(i),
+                        _ => false,
+                    }
+            } else {
+                same_select_list(*d0, i)
+            };
+            if !fine {
+                return Err(format!(
+                    "`{name}` is defined by the statement and is also a numeric column, so where this use points is not the same in both engines"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Words that may follow an operand without naming it.
@@ -1152,6 +1252,27 @@ mod tests {
         let run = |sql: &str| meaning_kept(sql, &[], &f).is_ok();
         assert!(run("SELECT sum(importance) FROM t"));
         assert!(run("SELECT a FROM t WHERE hits > 2"));
+        // defined in the select list of the outermost SELECT: the select list, WHERE, ON and a bare
+        // ORDER BY term are the same in both engines
+        for sql in [
+            "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY importance DESC",
+            "SELECT a, sum(importance) importance FROM t GROUP BY a ORDER BY 2 DESC, importance NULLS LAST LIMIT 3",
+            "SELECT a, count(*) AS \"hits\" FROM t WHERE hits > 1 GROUP BY a ORDER BY hits DESC LIMIT 2",
+            "SELECT (SELECT sum(importance) AS importance FROM t) AS q",
+        ] {
+            assert!(run(sql), "{sql}");
+        }
+        // GROUP BY, HAVING, a larger ORDER BY term, a subquery use and the outer use of an inner alias
+        for sql in [
+            "SELECT count(*) AS hits FROM t GROUP BY hits",
+            "SELECT a, sum(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
+            "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
+            "SELECT a, sum(importance) AS importance FROM t GROUP BY a ORDER BY -importance",
+            "SELECT count(*) AS hits FROM t WHERE a > (SELECT avg(hits) FROM t)",
+            "SELECT (SELECT sum(importance) AS importance FROM t) AS q, importance FROM t",
+        ] {
+            assert!(!run(sql), "{sql}");
+        }
         for sql in [
             "SELECT sum(importance) FROM (SELECT hits AS importance FROM t) s",
             "SELECT sum(importance) FROM (SELECT hits importance FROM t) s",

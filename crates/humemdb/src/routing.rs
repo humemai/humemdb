@@ -211,6 +211,10 @@ impl Database {
                     *verdict.borrow_mut() = Some(v.reason);
                     None
                 } else {
+                    // the backlog grew since the check above: this read stays on SQLite, a miss too
+                    if v.saving > 0.0 {
+                        self.shared.missed.add(v.saving);
+                    }
                     Some(v.reason)
                 }
             };

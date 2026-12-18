@@ -24,7 +24,7 @@
 //!   or the predicted saving does not exceed the predicted catch-up wait.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
@@ -32,6 +32,118 @@ use rusqlite::OptionalExtension;
 use crate::analytics::{CopyState, Gate, Gated, Started, Ty};
 use crate::worth::{self, Estimate};
 use crate::{Connection, Database, Result, Rows, Value, lock};
+
+/// What `query_routed` remembers of a text, per database (#616). Staying on SQLite is always a right
+/// answer, so a remembered "stays" can cost time and never correctness. A text is remembered as staying
+/// only when its verdict cannot depend on the bound values (no partial index, no `sqlite_stat4`) and
+/// the estimate says that even a copy with no changes waiting cannot win (`decide(est, 0, 0)`: the
+/// saving does not exceed zero, which no sum of missed savings changes). The verdict needs no schema
+/// version, snapshot or transaction: it is forgotten `window` after it was made (1 s), so a table that
+/// grew, an index that was dropped or a new `ANALYZE` is seen again. The worst extra time a stale
+/// verdict costs is that window: the reads of the text in it that DuckDB would have won run on SQLite
+/// (at most the window's length of SQLite time per thread). The map has at most [`MEMO_MAX`] texts and
+/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly)
+/// and allocates nothing.
+#[derive(Debug)]
+pub(crate) struct Memo {
+    map: std::sync::RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
+    /// How long a judgement stays, ns.
+    pub(crate) window_ns: std::sync::atomic::AtomicU64,
+    /// How many times the long path of the choice ran (the tests read it).
+    pub(crate) long_paths: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Debug)]
+struct Judged {
+    at: std::time::Instant,
+    /// The estimate at zero changes waiting; `None`: the plan cannot be sized.
+    est: Option<Estimate>,
+    stays: bool,
+}
+
+/// The most texts the map keeps.
+const MEMO_MAX: usize = 1024;
+
+impl Default for Memo {
+    fn default() -> Self {
+        Memo {
+            map: Default::default(),
+            window_ns: std::sync::atomic::AtomicU64::new(1_000_000_000),
+            long_paths: Default::default(),
+        }
+    }
+}
+
+/// FNV-1a: a few ns for a statement text, where SipHash is several times that.
+#[derive(Default)]
+pub(crate) struct Fnv(u64);
+
+impl std::fmt::Debug for Fnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fnv")
+    }
+}
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf29ce484222325
+        } else {
+            self.0
+        };
+        for b in bytes {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+}
+
+impl Memo {
+    fn window(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.window_ns.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Whether `sql` is remembered as staying on SQLite, and the memory is still fresh.
+    fn stays(&self, sql: &str) -> bool {
+        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+        map.get(sql)
+            .is_some_and(|j| j.stays && j.at.elapsed() < self.window())
+    }
+
+    /// The fresh estimate at zero changes waiting of `sql`, if one was made.
+    fn fresh(&self, sql: &str) -> Option<Option<Estimate>> {
+        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+        map.get(sql)
+            .filter(|j| j.at.elapsed() < self.window())
+            .map(|j| j.est.clone())
+    }
+
+    fn record(&self, sql: &str, est: Option<Estimate>, stays: bool) {
+        let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MEMO_MAX && !map.contains_key(sql) {
+            map.clear();
+        }
+        map.insert(
+            sql.into(),
+            Judged {
+                at: std::time::Instant::now(),
+                est,
+                stays,
+            },
+        );
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.map.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// The reason of a read that a remembered verdict sent to SQLite.
+const REMEMBERED: &str =
+    "SQLite: remembered, a copy with no changes waiting could not pay for this statement either";
 
 /// An engine that can run a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +227,16 @@ impl Database {
     }
 
     fn route(&self, sql: &str, params: &[Value], automatic: bool) -> Result<Routed> {
+        // a text that is remembered as staying on SQLite goes there at once, before anything is read
+        // (the key is the text as given; `pgvector` below returns it unchanged for a text it keeps, and a
+        // text it rewrites is never recorded under its given form)
+        if automatic && !shadow_mode() && self.shared.judged.stays(sql) {
+            return Ok(Routed {
+                rows: self.query_sqlite(sql, params)?,
+                engine: Engine::Sqlite,
+                reason: Cow::Borrowed(REMEMBERED),
+            });
+        }
         // the choice is made on SQLite's form of a pgvector operator (#611), as the read runs
         let sql = &*crate::pgvector(sql)?;
         // shadow mode (#651): the automatic choice tries the copy for every read, whatever it is
@@ -155,6 +277,10 @@ impl Database {
         if automatic && crate::sql_kind(sql) != crate::Kind::Read {
             return Err("not a read".into());
         }
+        self.shared
+            .judged
+            .long_paths
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // DuckDB's scan cannot call the check, so the caller could not stop the read
         if automatic && self.shared.writer.progress.is_some() {
             return Err(
@@ -259,6 +385,37 @@ impl Database {
                 "SQLite: copy building (a build of the copy runs in the background)".into(),
             );
         }
+        // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
+        // fresh copy stays on SQLite without reading the state of the copy, and is remembered (#616). A
+        // verdict that depends on the bound values is not remembered.
+        let judged = &self.shared.judged;
+        let pre: Option<Option<Estimate>> = if facts.by_binding {
+            None
+        } else {
+            let (est, made) = match judged.fresh(sql) {
+                Some(e) => (e, false),
+                None => (
+                    self.snapshot(|c| worth::estimate(c, sql, params))
+                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
+                    true,
+                ),
+            };
+            let stays = est
+                .as_ref()
+                .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
+            // only a new estimate starts a window: a text read every second must still be judged again
+            if made {
+                judged.record(sql, est.clone(), stays);
+            }
+            if stays {
+                let v = worth::decide(est.as_ref().expect("stays"), 0, 0.0);
+                return Err(format!(
+                    "SQLite is enough even with no changes waiting: {}",
+                    v.reason
+                ));
+            }
+            Some(est)
+        };
         let (pending, signal, rebuild) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
@@ -287,9 +444,12 @@ impl Database {
         let est = match cached {
             Some(e) => e,
             None => {
-                let e = self
-                    .snapshot(|c| worth::estimate(c, sql, params))
-                    .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?;
+                let e = match pre {
+                    Some(e) => e,
+                    None => self
+                        .snapshot(|c| worth::estimate(c, sql, params))
+                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
+                };
                 let mut plans = crate::lock(&facts.plans);
                 if plans.len() >= 1024 {
                     plans.clear();

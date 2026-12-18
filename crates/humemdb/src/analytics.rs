@@ -522,6 +522,31 @@ impl Database {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many times the long path of the automatic choice ran (for the tests): a text remembered as
+    /// staying on SQLite does not run it.
+    #[doc(hidden)]
+    pub fn route_long_paths(&self) -> usize {
+        self.shared
+            .judged
+            .long_paths
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many texts the automatic choice remembers or has judged (for the tests).
+    #[doc(hidden)]
+    pub fn route_memo_len(&self) -> usize {
+        self.shared.judged.len()
+    }
+
+    /// Test only: how long a judgement of a text stays, in place of 1 s.
+    #[doc(hidden)]
+    pub fn set_route_window(&self, window: std::time::Duration) {
+        self.shared.judged.window_ns.store(
+            window.as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
     /// The counts of this database's background builds (for the tests); it outlives the database.
     #[doc(hidden)]
     pub fn copy_build_probe(&self) -> std::sync::Arc<BuildProbe> {

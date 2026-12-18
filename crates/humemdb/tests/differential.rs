@@ -468,7 +468,7 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
     }
 }
 
-fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
+fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
     let sql = match g.next(8) {
@@ -483,7 +483,7 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
                 // sum and avg of the REAL column `r` (magnitudes from 1e-300 to 1e308) differ beyond rounding:
                 // SQLite adds with compensation, DuckDB does not (see `a_sum_of_reals_beyond_2_53...`)
                 let arg = match f {
-                    "sum" | "avg" | "total" if soak_real_aggregates() => {
+                    "sum" | "avg" | "total" if real_aggregates => {
                         g.pick(&["i", "j", "s", "id", "r"]).to_string()
                     }
                     "sum" | "avg" | "total" => g.pick(&["i", "j", "s", "id"]).to_string(),
@@ -499,7 +499,7 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
         2 => {
             let key = *g.pick(&["i", "j", "r", "s", "t", "d"]);
             let f = *g.pick(&["sum", "avg", "min", "max", "count"]);
-            let col = if (f == "avg" || f == "sum") && soak_real_aggregates() {
+            let col = if (f == "avg" || f == "sum") && real_aggregates {
                 *g.pick(&["i", "j", "s", "r"])
             } else if f == "avg" || f == "sum" {
                 *g.pick(&["i", "j", "s"])
@@ -595,7 +595,7 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
                 )
                 .unwrap();
             }
-            let (sql, params) = statement(&mut g);
+            let (sql, params) = statement(&mut g, false);
             diff(&db, &sql, &params, &mut t);
         }
         eprintln!(
@@ -948,14 +948,7 @@ fn an_integer_against_arithmetic_on_a_real_column_answers_as_sqlite_does() {
 // the soak run: hours of the seeded fuzz, for the slow tier and the study kit (#651)
 // ---------------------------------------------------------------------------------------------
 
-static REAL_AGGREGATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SHRINK_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The soak lets `sum`, `avg` and `total` run over the REAL column that holds the extremes, which the
-/// short fuzz keeps away from (#678); the mismatches that rule explains are counted as known.
-fn soak_real_aggregates() -> bool {
-    REAL_AGGREGATES.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 /// The named rule for a known kind of mismatch. `678`: `sum`, `avg` or `total` of a REAL value of very
 /// different magnitude (SQLite adds with compensation, DuckDB plainly; `fsum` would agree). The statement
@@ -1086,7 +1079,8 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
             )
             .unwrap();
         }
-        let (sql, params) = statement(&mut g);
+        // the soak lets sum, avg and total run over the REAL column that holds the extremes (#678, `without_678`)
+        let (sql, params) = statement(&mut g, true);
         st.cases += 1;
         let why = match check(&db, &sql, &params) {
             Outcome::Mismatch(why) => why,
@@ -1166,7 +1160,6 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
 #[test]
 #[ignore = "a soak run: HUMEMDB_SOAK_SECONDS, HUMEMDB_SOAK_FIRST_SEED, HUMEMDB_SOAK_STATEMENTS, HUMEMDB_SOAK_FINDINGS"]
 fn soak() {
-    REAL_AGGREGATES.store(true, std::sync::atomic::Ordering::Relaxed);
     let seconds = env_num("HUMEMDB_SOAK_SECONDS", 60);
     let first = env_num("HUMEMDB_SOAK_FIRST_SEED", 1);
     let statements = env_num("HUMEMDB_SOAK_STATEMENTS", 2000);

@@ -48,7 +48,7 @@ for ((k = 0; k < SHARDS; k++)); do
 done
 fail=0
 for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
-cat "$OUT"/shard*.log | grep -E '^(BATCH|MISMATCH|SHAPE|FINAL)' >> "$OUT/run.log" || true
+cat "$OUT"/shard*.log | grep -E '^(BATCH|MISMATCH|SHAPE)' >> "$OUT/run.log" || true
 cat "$OUT"/findings.shard*.txt > "$OUT/findings.txt" 2>/dev/null || : > "$OUT/findings.txt"
 # the one FINAL line: the sum over the shards (distinct mismatches counted by statement shape inside each shard, then summed)
 # distinct mismatches: the union of the statement shapes of all shards, not the sum of the shards' counts

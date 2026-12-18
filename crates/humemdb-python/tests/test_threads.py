@@ -54,6 +54,17 @@ def test_readers_run_beside_a_writer_and_see_only_commits(path):
     assert setup.execute("SELECT count(*) FROM t").fetchone() == (ROWS,)
 
 
+def test_a_read_sees_each_commit_of_the_other_handle_and_of_its_own(path):
+    """Reads after commits (#713): the idle writer answers them, and what it answers is current."""
+    a = humemdb.connect(path)
+    b = humemdb.connect(path)
+    a.execute("CREATE TABLE t(x INTEGER)")
+    for i in range(1, 40):
+        (a if i % 2 else b).execute("INSERT INTO t VALUES (?)", (i,))
+        for conn in (a, b):
+            assert conn.execute("SELECT count(*), sum(x) FROM t").fetchone() == (i, i * (i + 1) // 2)
+
+
 def test_a_writer_waits_for_a_block_without_holding_the_interpreter(path):
     a = humemdb.connect(path)
     a.execute("CREATE TABLE t(x INTEGER)")

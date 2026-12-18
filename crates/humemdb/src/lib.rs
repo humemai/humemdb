@@ -628,11 +628,18 @@ impl Database {
         let kind = sql_kind(sql);
         // a statement that may be a vector search is answered from an index by the writer, which
         // reads what the index is
-        if kind == Kind::Read
-            && !vector_sql::mentions(sql)
-            && !self.writer_has_local()
-            && let Some(reader) = self.reader()?
-        {
+        let plain_read =
+            kind == Kind::Read && !vector_sql::mentions(sql) && !self.writer_has_local();
+        // An idle writer answers a read first (#713). Every commit empties the page cache of a
+        // reader (SQLite drops what it cached when another connection committed), so a reader
+        // reads its pages again from the log and the file and checks each page's checksum, while
+        // the writer's cache holds what it wrote and read. A busy writer sends the read to a
+        // reader, which never waits for it.
+        if plain_read && let Some(conn) = self.shared.writer.try_get() {
+            conn.take_settings(&self.shared)?;
+            return self.finish_on_writer(conn, |c| c.query_with(&self.shared, sql, kind, params));
+        }
+        if plain_read && let Some(reader) = self.reader()? {
             reader.seen.state.store(false, Ordering::Relaxed);
             let mut st = reader.prepare_as(sql, kind)?;
             // the authorizer saw a function that reads the connection's own state
@@ -825,6 +832,15 @@ impl Database {
     /// left open is rolled back.
     fn on_writer<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.writer()?;
+        self.finish_on_writer(conn, run)
+    }
+
+    /// [`Database::on_writer`] on a writer already taken.
+    fn finish_on_writer<T>(
+        &self,
+        conn: Lease<'_>,
+        run: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         let out = run(&conn);
         conn.after_write(&self.shared);
         if conn.in_transaction() {
@@ -1302,6 +1318,23 @@ impl Pool {
                 .0;
             idle.waiting -= 1;
         }
+    }
+
+    /// The connection when it is idle, without waiting and without opening one: the writer, when
+    /// no call and no transaction block holds it and no one waits for it. A caller that waits
+    /// has the next turn, so a loop of reads cannot keep a write waiting.
+    fn try_get(&self) -> Option<Lease<'_>> {
+        let mut idle = lock(&self.idle);
+        if idle.waiting > 0 {
+            return None;
+        }
+        let conn = idle.conns.pop()?;
+        drop(idle);
+        clear_checksum_fault();
+        Some(Lease {
+            pool: self,
+            slot: Some(conn),
+        })
     }
 
     /// Take back a lent connection: it rolls back a transaction left open (an error or a
@@ -4172,7 +4205,7 @@ fn notice(n: &Notice) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, Value, controls_transactions, first_word, statements_of};
+    use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
 
     #[test]
     fn a_text_is_cut_into_its_statements_where_sqlite_says_they_end() {
@@ -4194,6 +4227,49 @@ mod tests {
         assert!(!controls_transactions(
             "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
         ));
+    }
+
+    /// Readers opened so far by a handle on a file.
+    fn readers_opened(db: &Database) -> usize {
+        lock(&db.shared.readers.idle).open
+    }
+
+    #[test]
+    fn an_idle_writer_answers_a_read_and_a_held_one_sends_it_to_a_reader() {
+        let dir = std::env::temp_dir().join(format!("humemdb-713-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("a.db")).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)")
+            .unwrap();
+        let count = |db: &Database| match db
+            .query("SELECT count(*) FROM t", &[])
+            .unwrap()
+            .to_values()[0][0]
+        {
+            Value::Integer(n) => n,
+            ref other => panic!("{other:?}"),
+        };
+        // reads after commits are the writer's: no reader is opened for them
+        for i in 0..5 {
+            db.execute("INSERT INTO t VALUES (?, 1)", &[Value::Integer(i)])
+                .unwrap();
+            assert_eq!(count(&db), i + 1);
+        }
+        assert_eq!(readers_opened(&db), 0);
+        // a block holds the writer: another thread's read gets the committed state, from a
+        // reader, and does not wait for the block
+        let block = db.begin().unwrap();
+        block.execute("INSERT INTO t VALUES (100, 1)", &[]).unwrap();
+        let other = db.clone();
+        let seen = std::thread::spawn(move || count(&other)).join().unwrap();
+        assert_eq!(seen, 5);
+        assert_eq!(readers_opened(&db), 1);
+        block.commit().unwrap();
+        // the writer is free again and sees the commit
+        assert_eq!(count(&db), 6);
+        assert_eq!(readers_opened(&db), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

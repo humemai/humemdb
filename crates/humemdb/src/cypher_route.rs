@@ -272,6 +272,9 @@ impl Database {
         engine: Engine,
     ) -> Result<Routed> {
         crate::check_params(params)?;
+        for (name, v) in params {
+            crate::value::check_parameter(name, v)?;
+        }
         // a statement that is not a read is refused whatever the engine
         let (version, program, input) = self.heavy_input(query, params)?;
         if engine == Engine::Sqlite {

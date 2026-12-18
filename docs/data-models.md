@@ -217,6 +217,7 @@ None
 ```
 
 - Do not scan a prefix with `LIKE`: `_` and `%` in the prefix are wildcards, and ASCII letters match in either case, so `k LIKE 'a_b%'` also returns `axb` and `A_b`. A range on the primary key returns exactly the keys that start with the prefix.
+- When `upper_bound` returns `None` (an empty prefix, or one of only `0xFF` bytes), every key from the prefix on matches: leave out the `k < ?` part of the query, since binding `None` to it returns no rows.
 - The upper bound is the prefix with its last byte incremented, which is `user;` for `user:`. The key `user;1` sorts just after every `user:` key and is not in the range. A bound written by hand (`user:~`, say) leaves out keys such as `user:\xff`.
 - SQLite has no time to live. Expiry is the column, the filter in every read, and a sweep (`DELETE ... WHERE expires <= ?`) that you run when you like. The filter keeps the answer right even before the sweep.
 - Under `durability="strict"` every commit costs one sync, about 5 ms for a single-row write on one laptop ([measurement](https://github.com/humemai/humemdb/issues/383#issuecomment-7414225343)). The default is relaxed.
@@ -393,6 +394,7 @@ sql = """
     JOIN memory_fts f ON f.rowid = m.id
     WHERE k.src = (SELECT id FROM person WHERE name = ?)
       AND memory_fts MATCH ?
+      AND m.embedding IS NOT NULL
       AND EXISTS (SELECT 1 FROM event e WHERE json_extract(e.doc, '$.user') = 'u' || p.id)
     ORDER BY d
     LIMIT 3

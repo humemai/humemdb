@@ -20,7 +20,9 @@
 //!   large   `{stmt, pending, arm: forced|routed|sync, n, p50_ns, p99_ns, picked, diff_p50_ns, diff_p99_ns}`:
 //!           `forced` runs on the engine the router picked (`query_on`), `routed` is `query_routed`, `sync` is a
 //!           one-row read on the copy after the same changes: the cost of catching up, which the choice does not pay
-//!           twice. `diff_*` is the paired difference routed minus forced over the pairs.
+//!           twice; `read` is the statement again on that engine right after, with nothing left to catch up (the
+//!           read's own time, the denominator of the share). Before every timed call the copy is brought up to
+//!           date untimed and then exactly `pending` changes are written. `diff_*` is the paired difference routed minus forced over the pairs.
 //! Every answer is checked against the other arm's (rows, outside the timed interval) before and while it is timed.
 
 use humemdb::{Database, Value};
@@ -342,7 +344,10 @@ fn large(
             return Err(format!("{stmt}: no rows").into());
         }
         for &k in pending {
+            // exactly k changes waiting: the copy is brought up to date first (untimed), so that nothing is left over from
+            // an earlier read that stayed on SQLite, and then k entries are written to the log
             let changes = |db: &Database| -> R<()> {
+                db.query_on(one, &[], Engine::DuckDb)?;
                 if k > 0 {
                     // the values do not change, so that every answer stays the same; the log takes k entries
                     db.execute(
@@ -365,8 +370,8 @@ fn large(
             if !same_rows(&want, &f.rows, true) {
                 return Err(format!("{stmt}: forced rows differ from SQLite's").into());
             }
-            let (mut forced, mut routed, mut sync, mut dd) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut forced, mut routed, mut sync, mut dd, mut read) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let mut switched = 0usize;
             for i in 0..pairs[ti] {
                 if k > 0 {
@@ -402,6 +407,13 @@ fn large(
                         return Err(format!("{stmt} {arm}: rows differ from SQLite's").into());
                     }
                 }
+                // the read's own time: the same statement on the engine picked, with nothing to catch up
+                let t = Instant::now();
+                let own = db.query_on(text, &[], picked)?;
+                read.push(t.elapsed().as_nanos() as f64);
+                if !same_rows(&want, &own.rows, true) {
+                    return Err(format!("{stmt} read: rows differ from SQLite's").into());
+                }
                 forced.push(tf);
                 routed.push(tr);
                 dd.push(tr - tf);
@@ -414,6 +426,7 @@ fn large(
                 ("forced", &forced),
                 ("routed", &routed),
                 ("sync", &sorted(sync)),
+                ("read", &sorted(read)),
             ] {
                 if v.is_empty() {
                     continue;

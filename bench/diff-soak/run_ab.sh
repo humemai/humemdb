@@ -55,7 +55,7 @@ cat "$OUT"/findings.shard*.txt > "$OUT/findings.txt" 2>/dev/null || : > "$OUT/fi
 # distinct mismatches: the union of the statement shapes of all shards, not the sum of the shards' counts
 DISTINCT=$({ cat "$OUT"/shard*.log | grep -E '^SHAPE ' || true; } | sort -u | wc -l)
 awk -v distinct="$DISTINCT" '/^FINAL /{ for (i = 2; i <= NF; i++) { split($i, a, "="); if (a[1] != "seeds") s[a[1]] += a[2] } n++ }
-     END { printf "FINAL shards=%d cases=%d routed=%d batches=%d mismatches=%d distinct_mismatches=%d known_678=%d seconds=%d\n", n, s["cases"], s["routed"], s["batches"], s["mismatches"], distinct, s["known_678"], s["seconds"] }' \
+     END { printf "FINAL shards=%d cases=%d routed=%d batches=%d mismatches=%d distinct_mismatches=%d seconds=%d\n", n, s["cases"], s["routed"], s["batches"], s["mismatches"], distinct, s["seconds"] }' \
   "$OUT"/shard*.log | tee "$OUT/FINAL" | tee -a "$OUT/run.log"
 [ "$fail" = 0 ] || { echo "a shard failed (see $OUT/shard*.log)" >&2; exit 1; }
 grep -q 'cases=[1-9]' "$OUT/FINAL" || { echo "no cases ran: not a result" >&2; exit 1; }

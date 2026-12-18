@@ -218,7 +218,10 @@ impl Database {
                     Some(v.reason)
                 }
             };
-            let gated = self.analytical_gated(sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
+            // `sum` and `avg` of a REAL column are asked of DuckDB as `fsum`, which adds as SQLite does (#678)
+            let duck_sql = fsum_form(sql, &facts.real);
+            let gated =
+                self.analytical_gated(&duck_sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
             // the catch-up was tried, or a forced read made one (it may have failed): the sum starts
             // again, so that a failing catch-up is not tried on every read
             if est.is_none() || verdict.borrow().is_some() {
@@ -658,6 +661,18 @@ pub(crate) fn meaning_kept(
                         )
                     {
                         return Err("`sum` of anything but a REAL column may overflow as an integer in SQLite, which raises where DuckDB widens".into());
+                    }
+                    // `avg` of a REAL column is sent to DuckDB as `fsum(x) / count(x)` (`fsum_form`), of an INTEGER
+                    // column as it is; of anything else (an expression, `DISTINCT`, a qualified name, a column that
+                    // is REAL in one table and INTEGER in another) it stays on SQLite (#678)
+                    if w == "avg"
+                        && !matches!(
+                            (toks.get(i + 2), toks.get(i + 3)),
+                            (Some(Tok::Word(c)), Some(Tok::Punct(")")))
+                                if numeric.contains(c) && (real.contains(c) || !maybe_real.contains(c))
+                        )
+                    {
+                        return Err("`avg` of anything but one numeric column differs in the last digits between the engines".into());
                     }
                     if (w == "min" || w == "max") && top_level_comma(&toks, i + 1) {
                         return Err(format!(
@@ -1690,11 +1705,67 @@ fn limit_comma(toks: &[Tok], at: usize) -> bool {
     false
 }
 
+/// The statement as DuckDB gets it: `sum(x)` of a REAL column becomes `fsum(x)` and `avg(x)` becomes
+/// `(fsum(x) / count(x))`, each with a NaN (`inf` and `-inf` together) turned into NULL, which is what SQLite
+/// answers. SQLite adds REAL values with compensation (Kahan-Babuska) and DuckDB's `sum`
+/// plainly, so the two differ in whole units for values that cancel or pass 2^53; `fsum` gives SQLite's
+/// bits (measured on #678). The names of the result columns are SQLite's, not DuckDB's (`same_shape`).
+/// Only the forms that `meaning_kept` lets through are looked for: one bare column, which is REAL in
+/// every table that has it.
+pub(crate) fn fsum_form(sql: &str, real: &HashSet<String>) -> String {
+    let Ok((toks, starts)) = lex(sql) else {
+        return sql.to_string();
+    };
+    let chars: Vec<char> = sql.chars().collect();
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for i in 0..toks.len().saturating_sub(3) {
+        let (Tok::Word(f), Tok::Punct("("), Tok::Word(c), Tok::Punct(")")) =
+            (&toks[i], &toks[i + 1], &toks[i + 2], &toks[i + 3])
+        else {
+            continue;
+        };
+        if !real.contains(c) || (i > 0 && toks[i - 1] == Tok::Punct(".")) {
+            continue;
+        }
+        let column: String = chars[starts[i + 2]..starts[i + 3]].iter().collect();
+        let column = column.trim();
+        match f.as_str() {
+            "sum" => edits.push((
+                starts[i],
+                starts[i + 3] + 1,
+                format!("nullif(fsum({column}), 'NaN'::DOUBLE)"),
+            )),
+            "avg" => edits.push((
+                starts[i],
+                starts[i + 3] + 1,
+                format!("(nullif(fsum({column}), 'NaN'::DOUBLE) / count({column}))"),
+            )),
+            _ => {}
+        }
+    }
+    let mut out = chars;
+    for (from, to, text) in edits.into_iter().rev() {
+        out.splice(from..to, text.chars());
+    }
+    out.into_iter().collect()
+}
+
 fn tokens(sql: &str) -> std::result::Result<Vec<Tok>, String> {
+    lex(sql).map(|(toks, _)| toks)
+}
+
+/// The tokens and the index (in characters) where each one starts.
+fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
     let b: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
-    let mut i = 0;
+    let mut starts = Vec::new();
+    let (mut i, mut last) = (0, 0);
     while i < b.len() {
+        // the token that the last turn pushed started where that turn began
+        while starts.len() < out.len() {
+            starts.push(last);
+        }
+        last = i;
         let c = b[i];
         let at = |j: usize| b.get(j).copied();
         if c.is_whitespace() {
@@ -1806,7 +1877,10 @@ fn tokens(sql: &str) -> std::result::Result<Vec<Tok>, String> {
             i += 1;
         }
     }
-    Ok(out)
+    while starts.len() < out.len() {
+        starts.push(last);
+    }
+    Ok((out, starts))
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! Differential tests of the routed read (#651): every statement that the router sends to DuckDB is
 //! also run on SQLite, and the answers must be the same, cell by cell: the same type and the same
-//! value (a REAL by its bits, the sign of a zero aside: SQLite does not keep `-0.0`), and for a statement SQLite refuses, no answer from the copy. The only
-//! tolerance is a REAL under `sum` or `avg` (relative 1e-9: DuckDB adds in parallel, SQLite with
-//! compensation). A statement that stays on SQLite is trivially the same, so each part counts how
+//! value (a REAL by its bits, the sign of a zero aside: SQLite does not keep `-0.0`), and for a statement SQLite refuses, no answer from the copy. There is no
+//! tolerance: a REAL is compared by its bits (`sum` and `avg` of a REAL are asked of the copy as `fsum`, which
+//! adds as SQLite does). A statement that stays on SQLite is trivially the same, so each part counts how
 //! many statements reached the copy and fails when too few did (a generator that never routes
 //! proves nothing).
 //!
@@ -66,7 +66,6 @@ fn cells(sql: &str, mut a: Vec<Vec<Value>>, mut b: Vec<Vec<Value>>) -> Option<St
         .step_by(2)
         .collect::<Vec<_>>()
         .join(" ");
-    let loose = lower.contains("sum(") || lower.contains("avg(");
     if a.len() != b.len() {
         return Some(format!("{} rows against {}", a.len(), b.len()));
     }
@@ -77,13 +76,6 @@ fn cells(sql: &str, mut a: Vec<Vec<Value>>, mut b: Vec<Vec<Value>>) -> Option<St
     for (ra, rb) in a.iter().zip(&b) {
         for (x, y) in ra.iter().zip(rb) {
             let same = match (x, y) {
-                (Value::Real(p), Value::Real(q)) if loose => {
-                    p.to_bits() == q.to_bits()
-                        || (*p == 0.0 && *q == 0.0)
-                        || (p.is_finite()
-                            && q.is_finite()
-                            && (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0))
-                }
                 (Value::Real(p), Value::Real(q)) => {
                     p.to_bits() == q.to_bits() || (*p == 0.0 && *q == 0.0)
                 }
@@ -468,7 +460,7 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
     }
 }
 
-fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
+fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
     let sql = match g.next(10) {
@@ -483,10 +475,7 @@ fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
                 // sum and avg of the REAL column `r` (magnitudes from 1e-300 to 1e308) differ beyond rounding:
                 // SQLite adds with compensation, DuckDB does not (see `a_sum_of_reals_beyond_2_53...`)
                 let arg = match f {
-                    "sum" | "avg" | "total" if real_aggregates => {
-                        g.pick(&["i", "j", "s", "id", "r"]).to_string()
-                    }
-                    "sum" | "avg" | "total" => g.pick(&["i", "j", "s", "id"]).to_string(),
+                    "sum" | "avg" | "total" => g.pick(&["i", "j", "s", "id", "r"]).to_string(),
                     _ if g.next(5) == 0 => operand(g, 1, p, ""),
                     _ => g.pick(&["i", "j", "r", "s", "t", "id", "d"]).to_string(),
                 };
@@ -499,10 +488,8 @@ fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
         2 => {
             let key = *g.pick(&["i", "j", "r", "s", "t", "d"]);
             let f = *g.pick(&["sum", "avg", "min", "max", "count"]);
-            let col = if (f == "avg" || f == "sum") && real_aggregates {
+            let col = if f == "avg" || f == "sum" {
                 *g.pick(&["i", "j", "s", "r"])
-            } else if f == "avg" || f == "sum" {
-                *g.pick(&["i", "j", "s"])
             } else {
                 *g.pick(&["i", "j", "r", "s", "t"])
             };
@@ -670,7 +657,7 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
                 )
                 .unwrap();
             }
-            let (sql, params) = statement(&mut g, false);
+            let (sql, params) = statement(&mut g);
             diff(&db, &sql, &params, &mut t);
         }
         eprintln!(
@@ -691,11 +678,10 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
 }
 
 /// A bug found by the fuzz (#651): `sum` and `avg` of REAL values of very different magnitude or
-/// beyond 2^53. SQLite adds with compensation, DuckDB adds plainly. Ordinary data differs only in
-/// the last digits, which the comparison tolerates; values that cancel or pass 2^53 do not. The test
-/// states the difference and is skipped until it is fixed.
+/// beyond 2^53. SQLite adds with compensation, DuckDB adds plainly. The router asks the copy for `fsum`,
+/// which gives SQLite's bits, and `avg` of a REAL column as `fsum(x) / count(x)`; the comparison has no
+/// tolerance.
 #[test]
-#[ignore = "humemai/humemdb#678: sum and avg of REAL values of very different magnitude"]
 fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
     let dir = scratch("cancel");
     let db = Database::open(dir.join("c.db")).unwrap();
@@ -717,6 +703,83 @@ fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
         }
         diff(&db, &format!("SELECT {f}(amount) FROM y"), &[], &mut t);
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #678: the forms around `sum` and `avg` of a REAL column that the rewrite to `fsum` must keep equal to
+/// SQLite's: NULLs, all NULL, an empty table, infinities, GROUP BY, HAVING, ORDER BY, aliases, a window, a
+/// `DISTINCT`, an expression. A form that the router does not rewrite stays on SQLite; none may differ.
+#[test]
+fn sum_and_avg_of_a_real_column_in_every_form_answer_as_sqlite_does() {
+    let dir = scratch("fsum678");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL, other REAL);
+         CREATE TABLE empty_y (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
+         CREATE TABLE nulls (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
+         INSERT INTO nulls (g, amount) VALUES (1, NULL), (1, NULL), (2, NULL);
+         CREATE TABLE inf (id INTEGER PRIMARY KEY, g INTEGER, amount REAL);
+         INSERT INTO inf (g, amount) VALUES (1, 1e999), (1, -1e999), (2, 1e999), (2, 5.5), (3, -1e999), (3, 2.5);",
+    )
+    .unwrap();
+    let rows: [(i64, Option<f64>, f64); 9] = [
+        (1, Some(1e300), 1.0),
+        (1, Some(1.0), 2.0),
+        (1, Some(-1e300), 3.0),
+        (2, None, 0.5),
+        (2, Some(9_007_199_254_740_992.0), 4.0),
+        (2, Some(1.0), 5.0),
+        (2, Some(1.0), 6.0),
+        (3, Some(0.1), 7.0),
+        (3, Some(0.2), 8.0),
+    ];
+    for (g, a, o) in rows {
+        db.execute(
+            "INSERT INTO y (g, amount, other) VALUES (?, ?, ?)",
+            &[int(g), a.map_or(Value::Null, Value::Real), Value::Real(o)],
+        )
+        .unwrap();
+    }
+    let mut t = Tally::default();
+    let mut routed = Vec::new();
+    for sql in [
+        "SELECT sum(amount), avg(amount) FROM y",
+        "SELECT SUM(amount), AVG( amount ) FROM y",
+        "SELECT g, sum(amount), avg(amount), count(amount) FROM y GROUP BY g ORDER BY g",
+        "SELECT g, sum(amount) AS total, avg(amount) AS mean FROM y GROUP BY g ORDER BY total, g",
+        "SELECT g FROM y GROUP BY g HAVING sum(amount) > 1 ORDER BY g",
+        "SELECT g FROM y GROUP BY g HAVING avg(amount) < 100 ORDER BY avg(amount), g",
+        "SELECT g, sum(amount) FROM y WHERE other > 1.5 GROUP BY g ORDER BY 2 DESC, 1",
+        "SELECT sum(other), avg(other), sum(amount) + 1, avg(amount) * 2 FROM y",
+        "SELECT sum(amount), avg(amount) FROM empty_y",
+        "SELECT g, sum(amount), avg(amount) FROM empty_y GROUP BY g",
+        "SELECT sum(amount), avg(amount), count(*) FROM nulls",
+        "SELECT g, sum(amount), avg(amount) FROM nulls GROUP BY g ORDER BY g",
+        "SELECT sum(amount), avg(amount) FROM inf",
+        "SELECT g, sum(amount), avg(amount) FROM inf GROUP BY g ORDER BY g",
+        "SELECT sum(DISTINCT amount), avg(DISTINCT amount) FROM y",
+        "SELECT sum(amount * other), avg(amount * other) FROM y",
+        "SELECT sum(amount) OVER (), g FROM y ORDER BY g, id",
+        "SELECT sum(y.amount), avg(y.amount) FROM y",
+        "SELECT sum(amount), avg(amount) FROM y a JOIN empty_y b ON a.id = b.id",
+        "SELECT sum(g), avg(g) FROM y",
+        "SELECT count(*) FROM y WHERE amount > (SELECT avg(amount) FROM y)",
+    ] {
+        match check(&db, sql, &[]) {
+            Outcome::Routed => {
+                t.routed += 1;
+                routed.push(sql);
+            }
+            Outcome::Kept => t.kept += 1,
+            Outcome::Refused => t.refused += 1,
+            Outcome::Mismatch(m) => panic!("{m}"),
+        }
+    }
+    eprintln!("routed {} of {}: {routed:#?}", t.routed, t.routed + t.kept);
+    assert!(
+        t.routed >= 12,
+        "the rewritten forms must reach the copy: {routed:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -833,7 +896,7 @@ fn from_duck(v: duckdb::types::Value) -> Value {
 const JSON_PAIRS: [(&str, &str); 13] = [
     (
         "SELECT sum(json_extract(body, '$.amount')) FROM docs WHERE json_type(body, '$.amount') IN ('integer', 'real')",
-        "SELECT sum(CAST(json_extract_string(body, '$.amount') AS DOUBLE)) FROM docs WHERE json_type(body, '$.amount') IN ('UBIGINT', 'BIGINT', 'DOUBLE')",
+        "SELECT fsum(CAST(json_extract_string(body, '$.amount') AS DOUBLE)) FROM docs WHERE json_type(body, '$.amount') IN ('UBIGINT', 'BIGINT', 'DOUBLE')",
     ),
     (
         "SELECT count(*) FROM docs WHERE json_extract(body, '$.amount') IS NULL",
@@ -853,7 +916,7 @@ const JSON_PAIRS: [(&str, &str); 13] = [
     ),
     (
         "SELECT avg(json_extract(body, '$.o.n')) FROM docs",
-        "SELECT avg(CAST(json_extract_string(body, '$.o.n') AS DOUBLE)) FROM docs",
+        "SELECT fsum(CAST(json_extract_string(body, '$.o.n') AS DOUBLE)) / count(CAST(json_extract_string(body, '$.o.n') AS DOUBLE)) FROM docs",
     ),
     (
         "SELECT max(json_extract(body, '$.kind')), min(json_extract(body, '$.kind')) FROM docs",
@@ -1109,22 +1172,6 @@ fn a_negated_integer_against_a_real_column_answers_as_sqlite_does() {
 
 static SHRINK_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The named rule for a known kind of mismatch. `678`: `sum`, `avg` or `total` of a REAL value of very
-/// different magnitude (SQLite adds with compensation, DuckDB plainly; `fsum` would agree). The statement
-/// with those aggregates over `r` replaced by `count(r)`, or `None` when it has none. A mismatch is known
-/// only when it is a different answer and the replaced statement no longer differs: a count, a key, another
-/// expression or an error that differs stays a finding. The other known kind, #680, is fixed in the
-/// router, so nothing is excluded for it.
-fn without_678(sql: &str) -> Option<String> {
-    let mut out = sql.to_string();
-    for f in ["sum", "avg", "total"] {
-        for case in [f.to_string(), f.to_uppercase()] {
-            out = out.replace(&format!("{case}(r)"), "count(r)");
-        }
-    }
-    (out != sql).then_some(out)
-}
-
 /// The statement with its numbers masked: what counts as one distinct mismatch.
 fn shape(sql: &str) -> String {
     let mut out = String::new();
@@ -1174,10 +1221,10 @@ fn database_with(rows: &[Vec<Value>]) -> (Database, PathBuf) {
 /// The fewest rows (removing chunks that halve down to single rows) that still make `sql` differ on a
 /// fresh copy. `None` when the mismatch does not reproduce on a fresh copy (it needed the history of the
 /// run: writes and catch-ups in between).
-fn shrink(rows: Vec<Vec<Value>>, sql: &str, params: &[Value]) -> Option<Vec<Vec<Value>>> {
+fn shrink(rows: Vec<Vec<Value>>, differs: &dyn Fn(&Database) -> bool) -> Option<Vec<Vec<Value>>> {
     let still = |rs: &[Vec<Value>]| {
         let (db, dir) = database_with(rs);
-        let bad = matches!(check(&db, sql, params), Outcome::Mismatch(_));
+        let bad = differs(&db);
         let _ = std::fs::remove_dir_all(dir);
         bad
     };
@@ -1213,7 +1260,6 @@ struct Soak {
     cases: usize,
     batches: usize,
     mismatches: usize,
-    known: usize,
     routed: usize,
     kept: usize,
     distinct: std::collections::BTreeSet<String>,
@@ -1238,8 +1284,7 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
             )
             .unwrap();
         }
-        // the soak lets sum, avg and total run over the REAL column that holds the extremes (#678, `without_678`)
-        let (sql, params) = statement(&mut g, true);
+        let (sql, params) = statement(&mut g);
         st.cases += 1;
         let why = match check(&db, &sql, &params) {
             Outcome::Mismatch(why) => why,
@@ -1253,13 +1298,6 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
             }
             Outcome::Refused => continue,
         };
-        let known = why.starts_with("DIFFERENT ANSWER")
-            && without_678(&sql)
-                .is_some_and(|alt| !matches!(check(&db, &alt, &params), Outcome::Mismatch(_)));
-        if known {
-            st.known += 1;
-            continue;
-        }
         st.mismatches += 1;
         let all = db
             .query_on(
@@ -1271,7 +1309,9 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
             .rows
             .to_values();
         let total = all.len();
-        let kept = shrink(all.clone(), &sql, &params);
+        let kept = shrink(all.clone(), &|db| {
+            matches!(check(db, &sql, &params), Outcome::Mismatch(_))
+        });
         let new = st.distinct.insert(shape(&sql));
         let rows = kept.as_ref().unwrap_or(&all);
         let mut f = std::fs::OpenOptions::new()
@@ -1335,13 +1375,12 @@ fn soak() {
         seed += 1;
     }
     println!(
-        "FINAL cases={} routed={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} known_678={} seconds={}",
+        "FINAL cases={} routed={} batches={} seeds={first}..{seed} mismatches={} distinct_mismatches={} seconds={}",
         st.cases,
         st.routed,
         st.batches,
         st.mismatches,
         st.distinct.len(),
-        st.known,
         start.elapsed().as_secs()
     );
     // a run that never reached the copy proves nothing (the short fuzz has the same guard)
@@ -1372,14 +1411,16 @@ fn the_shrinker_keeps_only_the_rows_that_matter() {
     rows[1] = row(2, 1e300);
     rows[4] = row(5, 1.0);
     rows[7] = row(8, -1e300);
-    let kept = shrink(rows, "SELECT sum(r) FROM e", &[]).expect("the mismatch reproduces");
+    // the plain DuckDB `sum`, as hand-written SQL, against SQLite's (the router asks for `fsum`, #678)
+    let sql = "SELECT sum(r) FROM e";
+    let kept = shrink(rows, &|db| {
+        let want = db.query_on(sql, &[], Engine::Sqlite).unwrap().rows;
+        let got = db.analytical_internal(sql, &[]).unwrap();
+        cells(sql, want.to_values(), got.to_values()).is_some()
+    })
+    .expect("the mismatch reproduces");
     let ids: Vec<&Value> = kept.iter().map(|r| &r[0]).collect();
     assert_eq!(ids, [&int(2), &int(5), &int(8)]);
-    assert_eq!(
-        without_678("SELECT count(*), sum(r) FROM e").as_deref(),
-        Some("SELECT count(*), count(r) FROM e")
-    );
-    assert_eq!(without_678("SELECT sum(s) FROM e"), None);
 }
 
 /// A REAL written as text through `||`: SQLite prints `2.0e+300`, DuckDB `2e+300` (and other digits

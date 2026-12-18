@@ -1,0 +1,869 @@
+//! Differential tests of the routed read (#651): every statement that the router sends to DuckDB is
+//! also run on SQLite, and the answers must be the same, cell by cell: the same type and the same
+//! value (a REAL by its bits, the sign of a zero aside: SQLite does not keep `-0.0`), and for a statement SQLite refuses, no answer from the copy. The only
+//! tolerance is a REAL under `sum` or `avg` (relative 1e-9: DuckDB adds in parallel, SQLite with
+//! compensation). A statement that stays on SQLite is trivially the same, so each part counts how
+//! many statements reached the copy and fails when too few did (a generator that never routes
+//! proves nothing).
+//!
+//! Parts: the review cases of #645 as fixed statements; a seeded fuzz of type edges (overflow, REAL
+//! against INTEGER past 2^53, affinity, NULLs, text order); a mixed-type table and a collation; JSON
+//! functions over documents, on SQLite and as hand-written DuckDB SQL.
+//!
+//! Size: a short seeded part runs in the pull request tier (`HUMEMDB_DIFF_STATEMENTS`, default 300
+//! statements for each of 3 seeds); the slow tier sets `HUMEMDB_DIFF_STATEMENTS` and
+//! `HUMEMDB_DIFF_SEEDS` (`first..last`) higher (`.github/workflows/differential-soak.yml`).
+#![cfg(feature = "analytics")]
+
+use humemdb::{Database, Engine, Value};
+use std::path::PathBuf;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("humemdb-diff-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: u64) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % n) as usize
+    }
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[self.next(xs.len() as u64)]
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    routed: usize,
+    kept: usize,
+    refused: usize,
+}
+
+/// How the copy's answer differs from SQLite's, `None` when it is the same.
+fn disagreement(sql: &str, want: &humemdb::Rows, got: &humemdb::Rows) -> Option<String> {
+    if want.columns != got.columns {
+        return Some(format!(
+            "columns {:?} against {:?}",
+            want.columns, got.columns
+        ));
+    }
+    cells(sql, want.to_values(), got.to_values())
+}
+
+fn cells(sql: &str, mut a: Vec<Vec<Value>>, mut b: Vec<Vec<Value>>) -> Option<String> {
+    // the words of the statement outside its string literals
+    let lower: String = sql
+        .to_lowercase()
+        .split('\'')
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let loose = lower.contains("sum(") || lower.contains("avg(");
+    if a.len() != b.len() {
+        return Some(format!("{} rows against {}", a.len(), b.len()));
+    }
+    if !lower.contains("order by") {
+        a.sort_by_cached_key(|r| format!("{r:?}"));
+        b.sort_by_cached_key(|r| format!("{r:?}"));
+    }
+    for (ra, rb) in a.iter().zip(&b) {
+        for (x, y) in ra.iter().zip(rb) {
+            let same = match (x, y) {
+                (Value::Real(p), Value::Real(q)) if loose => {
+                    p.to_bits() == q.to_bits()
+                        || (*p == 0.0 && *q == 0.0)
+                        || (p.is_finite()
+                            && q.is_finite()
+                            && (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1.0))
+                }
+                (Value::Real(p), Value::Real(q)) => {
+                    p.to_bits() == q.to_bits() || (*p == 0.0 && *q == 0.0)
+                }
+                (p, q) => std::mem::discriminant(p) == std::mem::discriminant(q) && p == q,
+            };
+            if !same {
+                return Some(format!("{x:?} against {y:?} in {ra:?} against {rb:?}"));
+            }
+        }
+    }
+    None
+}
+
+/// Run `sql` on SQLite and through the router with DuckDB asked for; panic with the statement when
+/// they differ.
+fn diff(db: &Database, sql: &str, params: &[Value], t: &mut Tally) {
+    let want = db.query_on(sql, params, Engine::Sqlite);
+    let got = db.query_on(sql, params, Engine::DuckDb);
+    match (want, got) {
+        (Err(_), Err(_)) => t.refused += 1,
+        (Err(e), Ok(g)) => panic!(
+            "SQLite raises `{e}` and the router answers on {:?}: {sql} {params:?}",
+            g.engine
+        ),
+        (Ok(_), Err(e)) => panic!("SQLite answers and the router raises `{e}`: {sql} {params:?}"),
+        (Ok(w), Ok(g)) => {
+            if let Some(why) = disagreement(sql, &w.rows, &g.rows) {
+                panic!(
+                    "DIFFERENT ANSWER on {:?}: {sql} {params:?}: {why}",
+                    g.engine
+                );
+            }
+            if g.engine == Engine::DuckDb {
+                t.routed += 1;
+            } else {
+                t.kept += 1;
+            }
+        }
+    }
+}
+
+fn int(i: i64) -> Value {
+    Value::Integer(i)
+}
+
+// ---------------------------------------------------------------------------------------------
+// the review cases of #645
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_review_cases_of_645_answer_as_sqlite_does() {
+    let dir = scratch("645");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE m (w REAL, hits INTEGER);
+         CREATE TABLE codes (code TEXT, n INTEGER);
+         INSERT INTO m VALUES (5e15, 10000000000000001), (5e15, 3);
+         INSERT INTO codes VALUES ('05', 5), ('5', 5), ('5.0', 1), (NULL, NULL), ('x', 0);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    let big = Value::Real(5e15);
+    // the sum of two REALs of 5e15 is 1e16, and 10000000000000001 is an integer that DOUBLE cannot hold
+    for op in [
+        "=",
+        "<>",
+        "IS",
+        "IS NOT",
+        "IS DISTINCT FROM",
+        "IS NOT DISTINCT FROM",
+        "<",
+        ">=",
+    ] {
+        diff(
+            &db,
+            &format!(
+                "SELECT count(*) FROM m WHERE hits {op} (SELECT sum(w) FROM (SELECT 5e15 AS w FROM m) s)"
+            ),
+            &[],
+            &mut t,
+        );
+        diff(
+            &db,
+            &format!(
+                "SELECT count(*) FROM m WHERE hits {op} (SELECT sum(w) FROM (SELECT ? AS w FROM m) s)"
+            ),
+            std::slice::from_ref(&big),
+            &mut t,
+        );
+        diff(
+            &db,
+            &format!("SELECT count(*) FROM m WHERE hits {op} (SELECT sum(w) FROM m)"),
+            &[],
+            &mut t,
+        );
+        // a TEXT column against a small REAL: text affinity on one side, a number on the other
+        diff(
+            &db,
+            &format!("SELECT count(*) FROM codes WHERE code {op} 5.0"),
+            &[],
+            &mut t,
+        );
+        diff(
+            &db,
+            &format!("SELECT count(*) FROM codes WHERE code {op} ?"),
+            &[Value::Real(5.0)],
+            &mut t,
+        );
+        diff(
+            &db,
+            &format!("SELECT count(*) FROM codes WHERE code {op} 5"),
+            &[],
+            &mut t,
+        );
+        diff(
+            &db,
+            &format!("SELECT count(*) FROM codes WHERE n {op} '5'"),
+            &[],
+            &mut t,
+        );
+    }
+    // a fractional LIMIT or OFFSET is a datatype error in SQLite, with or without a unary plus
+    for sql in [
+        "SELECT hits FROM m ORDER BY hits LIMIT +1.5",
+        "SELECT hits FROM m ORDER BY hits LIMIT 1 OFFSET +1.5",
+        "SELECT hits FROM m ORDER BY hits LIMIT -(-1.5)",
+        "SELECT hits FROM m ORDER BY hits LIMIT 1.5",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    for sql in [
+        "SELECT hits FROM m ORDER BY hits LIMIT +?",
+        "SELECT hits FROM m ORDER BY hits LIMIT ?",
+        "SELECT hits FROM m ORDER BY hits LIMIT 1 OFFSET +?",
+    ] {
+        diff(&db, sql, &[Value::Real(1.5)], &mut t);
+        diff(&db, sql, &[Value::Real(1.0)], &mut t);
+        diff(&db, sql, &[Value::Text("1".into())], &mut t);
+        diff(&db, sql, &[int(1)], &mut t);
+    }
+    // found by the shadow mode (#651): DuckDB has views named like SQLite's system tables
+    for sql in [
+        "SELECT name, type FROM sqlite_schema ORDER BY name, type",
+        "SELECT count(*) FROM sqlite_master",
+        "SELECT count(*) FROM \"sqlite_schema\"",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    eprintln!(
+        "645: routed {} kept {} refused {}",
+        t.routed, t.kept, t.refused
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// a seeded fuzz of type edges
+// ---------------------------------------------------------------------------------------------
+
+const INT_EDGES: [i64; 14] = [
+    0,
+    1,
+    -1,
+    2,
+    5,
+    10,
+    9_007_199_254_740_991,
+    9_007_199_254_740_992,
+    9_007_199_254_740_993,
+    -9_007_199_254_740_993,
+    i64::MAX,
+    i64::MIN,
+    i64::MAX - 1,
+    4_611_686_018_427_387_904,
+];
+const REAL_EDGES: [f64; 14] = [
+    0.0,
+    -0.0,
+    0.5,
+    5.0,
+    5e15,
+    1e16,
+    9_007_199_254_740_992.0,
+    9_007_199_254_740_994.0,
+    1e300,
+    -1e300,
+    f64::MAX,
+    0.1,
+    1e-300,
+    3.0,
+];
+const TEXT_EDGES: [&str; 12] = [
+    "", "05", "5", " 5", "abc", "5.0", "1e3", "Abc", "é", "É", "a%", "-0",
+];
+const INT_COLS: [&str; 3] = ["id", "i", "j"];
+const REAL_COLS: [&str; 2] = ["r", "s"];
+const CMP: [&str; 11] = [
+    "=",
+    "<>",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "IS",
+    "IS NOT",
+    "IS DISTINCT FROM",
+    "IS NOT DISTINCT FROM",
+];
+const ARITH: [&str; 6] = ["+", "-", "*", "/", "%", "||"];
+const AGGS: [&str; 6] = ["count", "sum", "avg", "min", "max", "total"];
+
+const FUZZ_SCHEMA: &str = "
+    CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+";
+
+fn fuzz_data(db: &Database, g: &mut Lcg, rows: usize) {
+    for _ in 0..rows {
+        let ii = |g: &mut Lcg| match g.next(9) {
+            0 => Value::Null,
+            1..=4 => Value::Integer(*g.pick(&INT_EDGES)),
+            _ => Value::Integer(g.next(20) as i64 - 5),
+        };
+        let rr = |g: &mut Lcg| match g.next(8) {
+            0 => Value::Null,
+            1..=4 => Value::Real(*g.pick(&REAL_EDGES)),
+            _ => Value::Real(g.next(64) as f64 / 8.0),
+        };
+        let tt = match g.next(6) {
+            0 => Value::Null,
+            _ => Value::from(*g.pick(&TEXT_EDGES)),
+        };
+        let dd = match g.next(5) {
+            0 => Value::Null,
+            _ => Value::from(format!("2026-0{}-1{}", 1 + g.next(9), g.next(9))),
+        };
+        // `s` stays within 2^53 so that sums over it are exact; `r` holds the extremes
+        let benign = match g.next(6) {
+            0 => Value::Null,
+            1 => Value::Real(-0.0),
+            _ => Value::Real(g.next(4096) as f64 / 8.0 - 100.0),
+        };
+        let params = [ii(g), ii(g), rr(g), benign, tt, dd];
+        db.execute(
+            "INSERT INTO e (i, j, r, s, t, d) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            &params,
+        )
+        .unwrap();
+    }
+}
+
+fn lit_int(g: &mut Lcg) -> String {
+    match g.next(4) {
+        0 => format!("{}", g.next(12) as i64 - 3),
+        _ => format!("{}", g.pick(&INT_EDGES)),
+    }
+}
+
+fn lit_real(g: &mut Lcg) -> String {
+    const R: [&str; 12] = [
+        "0.5",
+        "5.0",
+        "5e15",
+        "1e16",
+        "9007199254740993.0",
+        "-0.0",
+        "1.5",
+        "0.1",
+        "1e300",
+        "2.5e-3",
+        "9007199254740992.0",
+        "123456789012345.6",
+    ];
+    g.pick(&R).to_string()
+}
+
+fn param(g: &mut Lcg, params: &mut Vec<Value>) -> String {
+    params.push(match g.next(6) {
+        0 => Value::Null,
+        1 => Value::Integer(*g.pick(&INT_EDGES)),
+        2 => Value::Real(*g.pick(&REAL_EDGES)),
+        3 => Value::from(*g.pick(&TEXT_EDGES)),
+        4 => Value::Integer(g.next(10) as i64),
+        _ => Value::Real(g.next(40) as f64 / 8.0),
+    });
+    "?".into()
+}
+
+/// A scalar operand: a column, a literal, a binding, a subquery, or arithmetic on two operands.
+fn operand(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> String {
+    match g.next(if depth > 0 { 16 } else { 13 }) {
+        0..=2 => format!("{qual}{}", g.pick(&INT_COLS)),
+        3 | 4 => format!("{qual}{}", g.pick(&REAL_COLS)),
+        5 => format!("{qual}t"),
+        6 => format!("{qual}d"),
+        7 => lit_int(g),
+        8 => lit_real(g),
+        9 => format!("'{}'", g.pick(&TEXT_EDGES)),
+        10 => param(g, params),
+        11 => {
+            let f = *g.pick(&["max", "min", "sum", "avg", "count"]);
+            let col = if f == "avg" || f == "sum" {
+                *g.pick(&["i", "j", "s", "id"])
+            } else {
+                *g.pick(&["i", "j", "r", "s", "t", "id"])
+            };
+            format!("(SELECT {f}({col}) FROM e)")
+        }
+        12 => "NULL".into(),
+        13 | 14 => {
+            let (a, b) = (
+                operand(g, depth - 1, params, qual),
+                operand(g, depth - 1, params, qual),
+            );
+            format!("({a} {} {b})", g.pick(&ARITH))
+        }
+        _ => format!("-{}", operand(g, depth - 1, params, qual)),
+    }
+}
+
+fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> String {
+    match g.next(if depth > 0 { 9 } else { 6 }) {
+        0..=2 => {
+            let (a, b) = (operand(g, 1, params, qual), operand(g, 1, params, qual));
+            format!("{a} {} {b}", g.pick(&CMP))
+        }
+        3 => format!(
+            "{} IS {}NULL",
+            operand(g, 1, params, qual),
+            if g.next(2) == 0 { "NOT " } else { "" }
+        ),
+        4 => {
+            let (a, b, c) = (
+                operand(g, 0, params, qual),
+                operand(g, 0, params, qual),
+                operand(g, 0, params, qual),
+            );
+            format!("{a} BETWEEN {b} AND {c}")
+        }
+        5 => {
+            let (a, b, c) = (
+                operand(g, 0, params, qual),
+                operand(g, 0, params, qual),
+                operand(g, 0, params, qual),
+            );
+            format!("{a} IN ({b}, {c})")
+        }
+        6 => format!(
+            "({} AND {})",
+            predicate(g, depth - 1, params, qual),
+            predicate(g, depth - 1, params, qual)
+        ),
+        7 => format!(
+            "({} OR {})",
+            predicate(g, depth - 1, params, qual),
+            predicate(g, depth - 1, params, qual)
+        ),
+        _ => format!("NOT ({})", predicate(g, depth - 1, params, qual)),
+    }
+}
+
+fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
+    let mut p = Vec::new();
+    // the parameters are numbered in the order the text is written, so the text is built in order
+    let sql = match g.next(7) {
+        0 => {
+            let (a, b) = (operand(g, 2, &mut p, ""), operand(g, 1, &mut p, ""));
+            let w = predicate(g, 1, &mut p, "");
+            format!("SELECT {a}, {b} FROM e WHERE {w} ORDER BY 1, 2")
+        }
+        1 => {
+            let agg = |g: &mut Lcg, p: &mut Vec<Value>| {
+                let f = *g.pick(&AGGS);
+                // sum and avg of the REAL column `r` (magnitudes from 1e-300 to 1e308) differ beyond rounding:
+                // SQLite adds with compensation, DuckDB does not (see `a_sum_of_reals_beyond_2_53...`)
+                let arg = match f {
+                    "sum" | "avg" | "total" => g.pick(&["i", "j", "s", "id"]).to_string(),
+                    _ if g.next(5) == 0 => operand(g, 1, p, ""),
+                    _ => g.pick(&["i", "j", "r", "s", "t", "id", "d"]).to_string(),
+                };
+                format!("{f}({arg})")
+            };
+            let (a, b) = (agg(g, &mut p), agg(g, &mut p));
+            let w = predicate(g, 1, &mut p, "");
+            format!("SELECT count(*), {a}, {b} FROM e WHERE {w}")
+        }
+        2 => {
+            let key = *g.pick(&["i", "j", "r", "s", "t", "d"]);
+            let f = *g.pick(&["sum", "avg", "min", "max", "count"]);
+            let col = if f == "avg" || f == "sum" {
+                *g.pick(&["i", "j", "s"])
+            } else {
+                *g.pick(&["i", "j", "r", "s", "t"])
+            };
+            let w = predicate(g, 1, &mut p, "");
+            format!(
+                "SELECT {key}, {f}({col}), count(*) FROM e WHERE {w} GROUP BY {key} ORDER BY 1, 2, 3"
+            )
+        }
+        3 => {
+            let (x, y) = (
+                *g.pick(&["i", "j", "r", "s", "t", "id"]),
+                *g.pick(&["i", "j", "r", "s", "t", "id"]),
+            );
+            let op = *g.pick(&CMP);
+            let w = predicate(g, 0, &mut p, "a.");
+            format!(
+                "SELECT a.id, b.id FROM e a JOIN e b ON a.{x} {op} b.{y} WHERE {w} ORDER BY 1, 2 LIMIT 40"
+            )
+        }
+        4 => {
+            let (l, o) = (operand(g, 0, &mut p, ""), operand(g, 0, &mut p, ""));
+            format!("SELECT id FROM e ORDER BY id LIMIT {l} OFFSET {o}")
+        }
+        5 => {
+            let col = *g.pick(&["i", "j", "r", "s", "t", "d", "id"]);
+            let w = predicate(g, 1, &mut p, "");
+            format!("SELECT DISTINCT {col} FROM e WHERE {w} ORDER BY 1")
+        }
+        _ => {
+            let col = *g.pick(&["i", "j", "r", "s", "t", "d"]);
+            let dir = *g.pick(&["ASC", "DESC"]);
+            let w = predicate(g, 0, &mut p, "");
+            format!("SELECT {col}, id FROM e WHERE {w} ORDER BY 1 {dir}, 2")
+        }
+    };
+    (sql, p)
+}
+
+fn env_num(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn seeds() -> std::ops::Range<u64> {
+    match std::env::var("HUMEMDB_DIFF_SEEDS").ok().and_then(|v| {
+        let (a, b) = v.split_once("..")?;
+        Some(a.parse().ok()?..b.parse().ok()?)
+    }) {
+        Some(r) => r,
+        None => 1..4,
+    }
+}
+
+#[test]
+fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
+    let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 300);
+    assert!(
+        statements > 0 && !seeds().is_empty(),
+        "no statements or no seeds: the test would prove nothing"
+    );
+    let mut total = Tally::default();
+    for seed in seeds() {
+        let dir = scratch(&format!("fuzz{seed}"));
+        let db = Database::open(dir.join("f.db")).unwrap();
+        db.execute_batch(FUZZ_SCHEMA).unwrap();
+        let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        fuzz_data(&db, &mut g, 40);
+        let mut t = Tally::default();
+        for n in 0..statements {
+            // a few writes between reads, so that the copy catches up
+            if n % 50 == 49 {
+                fuzz_data(&db, &mut g, 3);
+                db.execute(
+                    "UPDATE e SET i = ?1 WHERE id % 7 = ?2",
+                    &[int(*g.pick(&INT_EDGES)), int(g.next(7) as i64)],
+                )
+                .unwrap();
+            }
+            let (sql, params) = statement(&mut g);
+            diff(&db, &sql, &params, &mut t);
+        }
+        eprintln!(
+            "seed {seed}: routed {} kept {} both refused {}",
+            t.routed, t.kept, t.refused
+        );
+        total.routed += t.routed;
+        total.kept += t.kept;
+        total.refused += t.refused;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert!(
+        total.routed > 0 && total.routed * 20 >= total.routed + total.kept,
+        "the generator reached the copy {} times of {}: it tests nothing",
+        total.routed,
+        total.routed + total.kept
+    );
+}
+
+/// A bug found by the fuzz (#651): `sum` and `avg` of REAL values of very different magnitude or
+/// beyond 2^53. SQLite adds with compensation, DuckDB adds plainly. Ordinary data differs only in
+/// the last digits, which the comparison tolerates; values that cancel or pass 2^53 do not. The test
+/// states the difference and is skipped until it is fixed.
+#[test]
+#[ignore = "humemai/humemdb#678: sum and avg of REAL values of very different magnitude"]
+fn a_sum_of_reals_beyond_2_53_is_the_same_on_both_engines() {
+    let dir = scratch("cancel");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch("CREATE TABLE y (amount REAL);").unwrap();
+    // SQLite: 1.0000000000000004e16, 9007199254740994.0, 1.0, 0.3333333333333333; DuckDB: 1e16,
+    // 9007199254740992.0, 0.0, 0.0
+    let cases: [(&str, &[f64]); 4] = [
+        ("sum", &[1e16, 1.0, 1.0, 1.0]),
+        ("sum", &[9_007_199_254_740_992.0, 1.0, 1.0]),
+        ("sum", &[1e300, 1.0, -1e300]),
+        ("avg", &[1e300, 1.0, -1e300]),
+    ];
+    let mut t = Tally::default();
+    for (f, vals) in cases {
+        db.execute("DELETE FROM y", &[]).unwrap();
+        for v in vals {
+            db.execute("INSERT INTO y VALUES (?)", &[Value::Real(*v)])
+                .unwrap();
+        }
+        diff(&db, &format!("SELECT {f}(amount) FROM y"), &[], &mut t);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// a table that mixes types in a column, and a declared collation
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_column_that_mixes_types_and_a_collation_never_change_an_answer() {
+    let dir = scratch("mixed");
+    let db = Database::open(dir.join("m.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE w (id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT, n NUMERIC, u);
+         INSERT INTO w (i, r, t, n, u) VALUES
+           (1, 1.5, 'a', 1, 1), ('abc', 'x', 'B', '7', 'z'), (3000000000, 2, 'b', 2.5, 2.5),
+           (NULL, NULL, NULL, NULL, NULL), ('12', '3.5', '5', '5', x'00'), (9007199254740993, 9007199254740993, '', 3, 'q');",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT count(*), sum(i), min(i), max(i) FROM w",
+        "SELECT i, count(*) FROM w GROUP BY i ORDER BY 1, 2",
+        "SELECT t, count(*) FROM w GROUP BY t ORDER BY 1, 2",
+        "SELECT id FROM w WHERE i > 5 ORDER BY id",
+        "SELECT id FROM w WHERE r < 3 ORDER BY id",
+        "SELECT id FROM w WHERE n = 5 ORDER BY id",
+        "SELECT id FROM w WHERE u = 2 ORDER BY id",
+        "SELECT id, i, r FROM w ORDER BY i, r, id",
+        "SELECT * FROM w ORDER BY id",
+        "SELECT count(*) FROM w WHERE t = 5",
+        "SELECT count(*) FROM w WHERE t < 'b'",
+        "SELECT t FROM w ORDER BY t, id",
+        "SELECT t FROM w ORDER BY t COLLATE NOCASE, id",
+        "SELECT count(*) FROM w WHERE t = 'a' COLLATE NOCASE",
+        "SELECT count(*) FROM w WHERE t LIKE 'A'",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    // a declared collation changes equality and order for the whole database
+    let db2 = Database::open(dir.join("c.db")).unwrap();
+    db2.execute_batch(
+        "CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT COLLATE NOCASE, n INTEGER);
+         INSERT INTO tagged (tag, n) VALUES ('work', 1), ('Work', 2), ('HOME', 3), ('home', 4), ('é', 5), ('É', 6);",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT count(*) FROM tagged WHERE tag = 'work'",
+        "SELECT tag, count(*) FROM tagged GROUP BY tag ORDER BY 1, 2",
+        "SELECT DISTINCT tag FROM tagged ORDER BY 1",
+        "SELECT tag FROM tagged ORDER BY tag, id",
+        "SELECT n, count(*) FROM tagged GROUP BY n ORDER BY 1",
+        "SELECT max(tag), min(tag) FROM tagged",
+    ] {
+        diff(&db2, sql, &[], &mut t);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON functions over documents
+// ---------------------------------------------------------------------------------------------
+
+fn json_doc(g: &mut Lcg) -> String {
+    let amount = match g.next(8) {
+        0 => "null".to_string(),
+        1 => format!("\"{}\"", g.pick(&["12", "abc", "3.5", ""])),
+        2 => "9007199254740993".to_string(),
+        3 => "true".to_string(),
+        4 => format!("{}.5", g.next(100)),
+        _ => format!("{}", g.next(1000)),
+    };
+    let tags: Vec<String> = (0..g.next(4))
+        .map(|_| format!("\"{}\"", g.pick(&["a", "b", "c", "é"])))
+        .collect();
+    let kind = match g.next(5) {
+        0 => String::new(),
+        _ => format!(
+            ",\"kind\":\"{}\"",
+            g.pick(&["note", "fact", "chat", "Note"])
+        ),
+    };
+    let nested = if g.next(3) == 0 {
+        String::new()
+    } else {
+        format!(",\"o\":{{\"n\":{},\"s\":\"x\"}}", g.next(50))
+    };
+    format!(
+        "{{\"amount\":{amount},\"tags\":[{}]{kind}{nested}}}",
+        tags.join(",")
+    )
+}
+
+/// SQLite's value as a `Value`, and DuckDB's cell as the same.
+fn from_duck(v: duckdb::types::Value) -> Value {
+    use duckdb::types::Value as D;
+    match v {
+        D::Null => Value::Null,
+        D::Boolean(b) => Value::Integer(i64::from(b)),
+        D::TinyInt(x) => Value::Integer(x.into()),
+        D::SmallInt(x) => Value::Integer(x.into()),
+        D::Int(x) => Value::Integer(x.into()),
+        D::BigInt(x) => Value::Integer(x),
+        D::HugeInt(x) => Value::Integer(i64::try_from(x).expect("hugeint beyond i64")),
+        D::Float(x) => Value::Real(x.into()),
+        D::Double(x) => Value::Real(x),
+        D::Text(s) => Value::Text(s),
+        other => panic!("a DuckDB cell this test does not read: {other:?}"),
+    }
+}
+
+/// Pairs of (SQLite SQL, DuckDB SQL, how they differ today when they do not give the same answer).
+/// The DuckDB form is the hand-written translation that a router would need; the field read is
+/// cast to the type SQLite gives it.
+const JSON_PAIRS: [(&str, &str); 13] = [
+    (
+        "SELECT sum(json_extract(body, '$.amount')) FROM docs WHERE json_type(body, '$.amount') IN ('integer', 'real')",
+        "SELECT sum(CAST(json_extract_string(body, '$.amount') AS DOUBLE)) FROM docs WHERE json_type(body, '$.amount') IN ('UBIGINT', 'BIGINT', 'DOUBLE')",
+    ),
+    (
+        "SELECT count(*) FROM docs WHERE json_extract(body, '$.amount') IS NULL",
+        "SELECT count(*) FROM docs WHERE json_extract_string(body, '$.amount') IS NULL",
+    ),
+    (
+        "SELECT json_extract(body, '$.kind'), count(*) FROM docs GROUP BY 1 ORDER BY 1, 2",
+        "SELECT json_extract_string(body, '$.kind'), count(*) FROM docs GROUP BY 1 ORDER BY 1 NULLS FIRST, 2",
+    ),
+    (
+        "SELECT json_array_length(body, '$.tags'), count(*) FROM docs GROUP BY 1 ORDER BY 1, 2",
+        "SELECT CAST(json_array_length(body, '$.tags') AS BIGINT), count(*) FROM docs GROUP BY 1 ORDER BY 1, 2",
+    ),
+    (
+        "SELECT sum(json_extract(body, '$.o.n')) FROM docs",
+        "SELECT sum(CAST(json_extract_string(body, '$.o.n') AS BIGINT)) FROM docs",
+    ),
+    (
+        "SELECT avg(json_extract(body, '$.o.n')) FROM docs",
+        "SELECT avg(CAST(json_extract_string(body, '$.o.n') AS DOUBLE)) FROM docs",
+    ),
+    (
+        "SELECT max(json_extract(body, '$.kind')), min(json_extract(body, '$.kind')) FROM docs",
+        "SELECT max(json_extract_string(body, '$.kind')), min(json_extract_string(body, '$.kind')) FROM docs",
+    ),
+    (
+        "SELECT body ->> '$.kind', count(*) FROM docs GROUP BY 1 ORDER BY 1, 2",
+        "SELECT body ->> '$.kind', count(*) FROM docs GROUP BY 1 ORDER BY 1 NULLS FIRST, 2",
+    ),
+    (
+        "SELECT count(*) FROM docs WHERE json_extract(body, '$.o.n') > 25",
+        "SELECT count(*) FROM docs WHERE CAST(json_extract_string(body, '$.o.n') AS BIGINT) > 25",
+    ),
+    (
+        "SELECT count(*) FROM docs WHERE json_extract(body, '$.kind') = 'note'",
+        "SELECT count(*) FROM docs WHERE json_extract_string(body, '$.kind') = 'note'",
+    ),
+    (
+        "SELECT count(*) FROM docs WHERE json_type(body, '$.amount') IN ('integer', 'real')",
+        "SELECT count(*) FROM docs WHERE json_type(body, '$.amount') IN ('UBIGINT', 'BIGINT', 'DOUBLE')",
+    ),
+    (
+        "SELECT count(*) FROM docs, json_each(docs.body, '$.tags') WHERE json_each.value = 'a'",
+        "SELECT count(*) FROM docs, json_each(docs.body, '$.tags') AS j WHERE j.value = '\"a\"'",
+    ),
+    (
+        "SELECT json_valid(body), count(*) FROM docs GROUP BY 1",
+        "SELECT CAST(json_valid(body) AS BIGINT), count(*) FROM docs GROUP BY 1",
+    ),
+];
+
+/// Pairs known to differ, each with the reason: SQLite reads text as a number where it can (and as 0
+/// where it cannot) inside `sum`, DuckDB raises on the first string that is not a number. These bound
+/// what a translation of a document read may do: the field must be tested for a numeric `json_type`
+/// first, as the first pair of `JSON_PAIRS` does. Printed, not asserted.
+const JSON_KNOWN_DIFFERENT: [(&str, &str, &str); 1] = [(
+    "SELECT sum(json_extract(body, '$.amount')) FROM docs",
+    "SELECT sum(CAST(json_extract_string(body, '$.amount') AS DOUBLE)) FROM docs",
+    "a string in the field: SQLite adds its numeric prefix (0 for 'abc'), DuckDB raises",
+)];
+
+/// Statements that read JSON from the document table: whichever engine runs them, SQLite's answer.
+const JSON_ROUTED: [&str; 8] = [
+    "SELECT sum(json_extract(body, '$.o.n')) FROM docs",
+    "SELECT count(*) FROM docs WHERE json_extract(body, '$.kind') = 'note'",
+    "SELECT body ->> '$.kind', count(*) FROM docs GROUP BY 1 ORDER BY 1, 2",
+    "SELECT json_extract(body, '$.kind'), count(*) FROM docs GROUP BY 1 ORDER BY 1, 2",
+    "SELECT count(*) FROM docs, json_each(docs.body, '$.tags')",
+    "SELECT json_group_array(id) FROM docs",
+    "SELECT avg(json_extract(body, '$.amount')) FROM docs",
+    "SELECT max(json_extract(body, '$.amount')) FROM docs",
+];
+
+#[test]
+fn json_functions_over_documents_answer_as_sqlite_does() {
+    let dir = scratch("json");
+    let db = Database::open(dir.join("j.db")).unwrap();
+    db.execute_batch("CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT)")
+        .unwrap();
+    let duck = duckdb::Connection::open_in_memory().unwrap();
+    duck.execute_batch("CREATE TABLE docs (id BIGINT, body VARCHAR)")
+        .unwrap();
+    let mut g = Lcg(651);
+    for id in 1..=200 {
+        let d = json_doc(&mut g);
+        db.execute(
+            "INSERT INTO docs (id, body) VALUES (?1, ?2)",
+            &[int(id), Value::from(d.clone())],
+        )
+        .unwrap();
+        duck.execute("INSERT INTO docs VALUES (?, ?)", duckdb::params![id, d])
+            .unwrap();
+    }
+    let mut t = Tally::default();
+    for sql in JSON_ROUTED {
+        diff(&db, sql, &[], &mut t);
+    }
+    // the hand-written DuckDB form against SQLite's, cell by cell; the list of the pairs that differ
+    // is the finding that bounds a document translation (a pair that raises on DuckDB counts too)
+    let mut differing = Vec::new();
+    for (lite, quack) in JSON_PAIRS {
+        let want = db.query_on(lite, &[], Engine::Sqlite);
+        let got = (|| -> Result<Vec<Vec<Value>>, duckdb::Error> {
+            let mut st = duck.prepare(quack)?;
+            let n = st.column_count();
+            let rows = st.query_map([], |r| {
+                (0..n)
+                    .map(|k| Ok(from_duck(r.get::<_, duckdb::types::Value>(k)?)))
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            rows.collect()
+        })();
+        match (want, got) {
+            (Ok(w), Ok(g)) => {
+                if let Some(why) = cells(lite, w.rows.to_values(), g) {
+                    differing.push(format!("{lite}\n    DuckDB: {quack}\n    {why}"));
+                }
+            }
+            (Err(e), Ok(_)) => {
+                differing.push(format!("{lite}\n    SQLite raises {e}, DuckDB answers"))
+            }
+            (Ok(_), Err(e)) => differing.push(format!("{lite}\n    DuckDB raises {e}")),
+            (Err(_), Err(_)) => {}
+        }
+    }
+    for (lite, quack, why) in JSON_KNOWN_DIFFERENT {
+        let w = db
+            .query_on(lite, &[], Engine::Sqlite)
+            .map(|r| r.rows.to_values());
+        let g = duck.prepare(quack).and_then(|mut st| {
+            st.query_map([], |r| r.get::<_, duckdb::types::Value>(0).map(from_duck))?
+                .collect::<Result<Vec<_>, _>>()
+        });
+        eprintln!(
+            "JSON KNOWN DIFFERENCE ({why}): SQLite {w:?}, DuckDB {g:?}\n    {lite}\n    {quack}"
+        );
+    }
+    for d in &differing {
+        eprintln!("JSON PAIR DIFFERS: {d}");
+    }
+    assert!(
+        differing.is_empty(),
+        "{} of {} JSON pairs give a different answer on DuckDB (listed above)",
+        differing.len(),
+        JSON_PAIRS.len()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

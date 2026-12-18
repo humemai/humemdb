@@ -65,7 +65,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
         run: |
-          cargo test -p humemdb --features analytics --locked --test analytics --test routing --lib
+          cargo test -p humemdb --features analytics --locked --test analytics --test routing --test differential --lib
       - name: Smoke, the entry point against DuckDB alone
         run: |
           cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt

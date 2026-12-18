@@ -103,34 +103,18 @@ pub enum Plan {
 }
 
 /// Whether a read could be heavy enough to be worth asking a router for the copy (#49): a plan of
-/// tables only that aggregates, or joins three tables or more with no value fixing a column (a
-/// pattern over the whole graph, not a walk from one node). It is decided once, with the program, so
-/// that a lookup pays nothing for it. A search, a bounded path (`Reach`), a `UNION ALL`, or an
-/// `UNWIND` is never one: those forms stay on the engine that has their functions.
+/// tables only that aggregates, or joins three tables or more (a pattern over the whole graph).
+/// A read that starts from one node, fixed by an equality of its key with a constant or a parameter
+/// ([`Planned::key_seeded`]), is never one: only the node key counts, since an equality on another
+/// property may select many rows. It is decided once, with the program, so that a lookup pays
+/// nothing for it. A search, a bounded path (`Reach`), a `UNION ALL`, or an `UNWIND` is never one:
+/// those forms stay on the engine that has their functions.
 pub fn may_scan(plan: &Plan) -> bool {
     #[derive(Default)]
     struct Seen {
         aggregate: bool,
         joins: usize,
-        seeded: bool,
         other: bool,
-    }
-    fn fixed(e: &SExpr) -> bool {
-        match e {
-            SExpr::Binary(SqlOp::And, a, b) => fixed(a) || fixed(b),
-            SExpr::Binary(SqlOp::Eq, a, b) => {
-                let constant = |e: &SExpr| {
-                    matches!(
-                        e,
-                        SExpr::Param(_) | SExpr::Int(_) | SExpr::Str(_) | SExpr::Float(_)
-                    )
-                };
-                (constant(a) && !constant(b)) || (constant(b) && !constant(a))
-            }
-            SExpr::Exact(c, _) | SExpr::Collate(c, _) => fixed(c),
-            SExpr::InValues(..) | SExpr::InList(..) => true,
-            _ => false,
-        }
     }
     fn walk(p: &Plan, s: &mut Seen) {
         match p {
@@ -144,18 +128,15 @@ pub fn may_scan(plan: &Plan) -> bool {
                 walk(left, s);
                 walk(right, s);
             }
-            Plan::Filter { input, predicate } => {
-                s.seeded |= fixed(predicate);
-                walk(input, s);
-            }
-            Plan::Project { input, .. } | Plan::Sort { input, .. } | Plan::Limit { input, .. } => {
-                walk(input, s)
-            }
+            Plan::Filter { input, .. }
+            | Plan::Project { input, .. }
+            | Plan::Sort { input, .. }
+            | Plan::Limit { input, .. }
+            | Plan::Derived { input, .. } => walk(input, s),
             Plan::Aggregate { input, .. } => {
                 s.aggregate = true;
                 walk(input, s);
             }
-            Plan::Derived { input, .. } => walk(input, s),
             Plan::Union { .. } | Plan::Unwind { .. } | Plan::Search { .. } | Plan::Reach { .. } => {
                 s.other = true
             }
@@ -163,7 +144,7 @@ pub fn may_scan(plan: &Plan) -> bool {
     }
     let mut s = Seen::default();
     walk(plan, &mut s);
-    !s.other && (s.aggregate || (s.joins >= 2 && !s.seeded))
+    !s.other && (s.aggregate || s.joins >= 2)
 }
 
 /// A breadth-first search over the relationships of a pattern, written as one recursive
@@ -470,6 +451,9 @@ pub struct Planned {
     /// For each of `columns`, the layout of its SQL columns when it is a node or relationship
     /// returned as typed columns ([`crate::Column::entity`]); empty when none is.
     pub entities: Vec<Option<crate::EntityColumns>>,
+    /// Some node is fixed by an equality of its key with a constant or a parameter: a read from
+    /// one node, which is not a scan ([`may_scan`]).
+    pub key_seeded: bool,
     /// Checks to run before the query, without binds: a row is the Neo4j code and the message
     /// of the error to raise (a temporal column that a comparison reads and that may hold
     /// another form, a search index whose table or extension is missing).
@@ -641,6 +625,7 @@ impl<'a> Planner<'a> {
             unread_tables: Vec::new(),
             pushdown: None,
             strict: false,
+            key_seeded: false,
         }
     }
 
@@ -796,6 +781,7 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
         binds: p.binds,
         columns: bound.columns(mapping),
         entities: p.entities,
+        key_seeded: p.key_seeded,
         checks,
     })
 }
@@ -819,6 +805,7 @@ pub fn plan_searching(
         binds: p.binds,
         columns: bound.columns(mapping),
         entities: p.entities,
+        key_seeded: p.key_seeded,
         checks,
     })
 }
@@ -1194,6 +1181,8 @@ struct Planner<'a> {
     /// to be built over a column that holds a value of another, so a column of numbers never holds
     /// text there and the tests that SQLite's dynamic types need are left out.
     strict: bool,
+    /// Some equality of a node key with a constant or a parameter was planned (see [`may_scan`]).
+    key_seeded: bool,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -3140,6 +3129,9 @@ impl Planner<'_> {
     fn binary_plain(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
         use BinaryOp as B;
         let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
+        if op == B::Eq && (self.fixes_key(a, b) || self.fixes_key(b, a)) {
+            self.key_seeded = true;
+        }
         if matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::In) {
             self.compare(a)?;
             self.compare(b)?;
@@ -3441,6 +3433,12 @@ impl Planner<'_> {
                 null_if_absent(&lay.id, self.properties_json(v, &lay, true))
             }
         })
+    }
+
+    /// Whether `p` is the key of a node and `c` a constant or a parameter.
+    fn fixes_key(&self, p: &Expr, c: &Expr) -> bool {
+        matches!((p, c), (Expr::Prop(v, name), Expr::Param(..) | Expr::Int(_) | Expr::Str(_))
+            if self.b.holds_key(self.m, *v, name))
     }
 
     /// Whether `e` is a number that is read from a column of numbers (#316). SQLite lets such a

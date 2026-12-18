@@ -1,12 +1,14 @@
 //! A Cypher read on the analytical copy (#49, feature `analytics`).
 //!
-//! There is no second renderer. The SQL that Cypher compiles to for SQLite goes through the router
-//! of SQL reads (`routing.rs`), which runs it on DuckDB only when every token of it keeps SQLite's
-//! meaning (the closed list, #616), and otherwise says why it ran on SQLite. One mechanism, one list:
-//! a form that the list does not prove stays on SQLite, and the DuckDB text is never rendered for a
-//! statement that stays there, because there is none.
+//! One list decides. A read that could be heavy has a second text for DuckDB, made once with its
+//! program (`humemdb_cypher::Program::copy`, from a plan that reads each column as the copy holds
+//! it, with a join that has no condition written `CROSS JOIN`); no other text is made for a read, and
+//! none for a lookup, a walk from one node, or any read that neither aggregates nor joins three
+//! tables or more. That text
+//! goes through the router of SQL reads (`routing.rs`), which runs it on DuckDB only when every token
+//! of it keeps SQLite's meaning (the closed list, #616), and otherwise says why it ran on SQLite.
 //!
-//! What differs from a SQL read is only the form of the statement:
+//! What differs from a SQL read is the form of the statement:
 //!
 //! * the compiled SQL numbers its placeholders (`?2`), which the router refuses; they are written as
 //!   `?` in the order they occur, with the values in that order;
@@ -17,6 +19,11 @@
 //!
 //! Only a program with `Program::scan` set is looked at by the automatic choice, so a lookup pays one
 //! flag of its cached program and nothing else.
+//!
+//! After the copy answered, the mapping version is read again: when it is not the program's (another
+//! connection changed the mapping, or the first call set the copy up, which changes the schema
+//! version itself) the rows are thrown away, the read is compiled again and tried once more, and a
+//! second change runs it on SQLite.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -24,8 +31,8 @@ use std::sync::Arc;
 use humemdb_cypher::{Access, CopyRead, Program, Step};
 
 use crate::{
-    Connection, Database, Engine, Error, Ran, Result, Routed, Rows, Type, Value, bind_values,
-    value_type,
+    Connection, Database, Engine, Error, MappingVersion, Ran, Result, Routed, Rows, Type, Value,
+    bind_values, value_type,
 };
 
 /// The statement and values for the router, or the reason that the program is not routed.
@@ -142,38 +149,100 @@ fn decode(program: &Program, rows: &Rows) -> Option<Rows> {
 
 impl Database {
     /// A read that could be heavy: the copy when the router can show that its answer is SQLite's
-    /// (and, with `automatic`, when it pays), else SQLite, with the reason.
+    /// (and, with `automatic`, when it pays), else SQLite, with the reason. `version` is the mapping
+    /// that `program` was compiled under. The first call sets the copy up, which changes the schema
+    /// version itself, and another connection may change the mapping at any time: when the mapping
+    /// is not the program's after the copy answered, the rows are thrown away and the read is
+    /// compiled again and tried once more, and a second change runs it on SQLite.
     pub(crate) fn cypher_heavy(
         &self,
         query: &str,
         params: &[(&str, Value)],
-        program: &Arc<Program>,
-        input: Input,
+        mut version: MappingVersion,
+        mut program: Arc<Program>,
+        mut input: Input,
         automatic: bool,
     ) -> Result<Routed> {
-        let why = match input {
-            Ok((sql, values)) => match self.try_copy(&sql, &values, automatic) {
-                Ok((rows, reason)) => match decode(program, &rows) {
-                    Some(rows) => {
-                        return Ok(Routed {
-                            rows,
-                            engine: Engine::DuckDb,
-                            reason,
-                        });
+        let mut why: Cow<'static, str> = "the mapping changed while the read was routed".into();
+        for attempt in 0..2 {
+            let (sql, values) = match &input {
+                Ok(statement) => statement,
+                Err(refused) => {
+                    why = refused.clone();
+                    break;
+                }
+            };
+            match self.try_copy(sql, values, automatic) {
+                Err(refused) => {
+                    why = refused;
+                    break;
+                }
+                Ok((rows, reason)) => {
+                    if self.mapping_now()? == version {
+                        match decode(&program, &rows) {
+                            Some(rows) => {
+                                return Ok(Routed {
+                                    rows,
+                                    engine: Engine::DuckDb,
+                                    reason,
+                                });
+                            }
+                            None => {
+                                why = "a value of the copy's answer is read differently in a Cypher result".into();
+                                break;
+                            }
+                        }
                     }
-                    None => Cow::Borrowed(
-                        "a value of the copy's answer is read differently in a Cypher result",
-                    ),
-                },
-                Err(why) => why,
-            },
-            Err(why) => why,
-        };
+                }
+            }
+            if attempt == 0 {
+                (version, program, input) = self.heavy_input(query, params)?;
+            }
+        }
         Ok(Routed {
             rows: self.cypher_sqlite(query, params)?,
             engine: Engine::Sqlite,
             reason: why,
         })
+    }
+
+    /// The mapping version now, on a reader or the writer.
+    fn mapping_now(&self) -> Result<MappingVersion> {
+        if !self.writer_has_local()
+            && let Some(reader) = self.reader()?
+        {
+            return reader.mapping_version();
+        }
+        self.on_writer(|c| c.mapping_version())
+    }
+
+    /// The program of a read compiled now, with the mapping version it was compiled under and what
+    /// the router needs; an error when it is not a read.
+    fn heavy_input(
+        &self,
+        query: &str,
+        params: &[(&str, Value)],
+    ) -> Result<(MappingVersion, Arc<Program>, Input)> {
+        let sh = &*self.shared;
+        let made = |c: &Connection| -> Result<(MappingVersion, Arc<Program>, Input)> {
+            let version = c.mapping_version()?;
+            let types = params
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), value_type(v)))
+                .collect();
+            let program = Arc::new(c.compile(sh, query, &types, version, false)?);
+            if program.access != Access::ReadOnly {
+                return Err(Error::Misuse("a Cypher read on the copy is a read".into()));
+            }
+            let input = c.route_input(&program, params)?;
+            Ok((version, program, input))
+        };
+        if !self.writer_has_local()
+            && let Some(reader) = self.reader()?
+        {
+            return made(&reader);
+        }
+        self.on_writer(|c| made(c))
     }
 
     /// [`Database::cypher`] on SQLite, whatever the features and the size of the read.
@@ -203,28 +272,8 @@ impl Database {
         engine: Engine,
     ) -> Result<Routed> {
         crate::check_params(params)?;
-        let sh = &*self.shared;
-        let made = |c: &Connection| -> Result<(Arc<Program>, Input)> {
-            let version = c.mapping_version()?;
-            let types = params
-                .iter()
-                .map(|(n, v)| ((*n).to_owned(), value_type(v)))
-                .collect();
-            let program = Arc::new(c.compile(sh, query, &types, version, false)?);
-            if program.access != Access::ReadOnly {
-                return Err(Error::Misuse("cypher_on runs a read only".into()));
-            }
-            let input = c.route_input(&program, params)?;
-            Ok((program, input))
-        };
         // a statement that is not a read is refused whatever the engine
-        let (program, input) = if !self.writer_has_local()
-            && let Some(reader) = self.reader()?
-        {
-            made(&reader)?
-        } else {
-            self.on_writer(|c| made(c))?
-        };
+        let (version, program, input) = self.heavy_input(query, params)?;
         if engine == Engine::Sqlite {
             return Ok(Routed {
                 rows: self.cypher_sqlite(query, params)?,
@@ -232,7 +281,7 @@ impl Database {
                 reason: "SQLite was asked for".into(),
             });
         }
-        self.cypher_heavy(query, params, &program, input, false)
+        self.cypher_heavy(query, params, version, program, input, false)
     }
 }
 

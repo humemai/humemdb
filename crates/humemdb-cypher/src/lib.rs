@@ -94,6 +94,9 @@ pub struct Options {
     /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The vector note
     /// measured the crossover at about a thousand rows of 768 dimensions (#160).
     pub search_scan_up_to: i64,
+    /// Make the form of a read for the analytical copy ([`Program::scan`], [`Program::copy`]) when
+    /// it could be heavy (#49). Off by default, so that a build without a copy pays nothing for it.
+    pub copy_form: bool,
 }
 
 impl Default for Options {
@@ -102,6 +105,7 @@ impl Default for Options {
             limits: syntax::Limits::default(),
             node_columns: false,
             search_scan_up_to: 1000,
+            copy_form: false,
         }
     }
 }
@@ -477,7 +481,7 @@ pub fn compile_with_types(
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
     let probe = plan::search_probe(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
-    let scan = plan::may_scan(&planned.plan);
+    let scan = options.copy_form && !planned.key_seeded && plan::may_scan(&planned.plan);
     let parameters = bound
         .parameters
         .iter()
@@ -700,7 +704,41 @@ mod tests {
 
     fn program(q: &str) -> Program {
         let m = resolve::tests::sample();
-        compile(q, &m, Dialect::Sqlite, &Options::default()).unwrap()
+        let options = Options {
+            copy_form: true,
+            ..Options::default()
+        };
+        compile(q, &m, Dialect::Sqlite, &options).unwrap()
+    }
+
+    #[test]
+    fn with_the_default_options_no_form_for_the_copy_is_made() {
+        let m = resolve::tests::sample();
+        let q = "MATCH (a:Person)-[:KNOWS]->(b:Person)-[:KNOWS]->(c:Person) RETURN count(*) AS n";
+        let p = compile(q, &m, Dialect::Sqlite, &Options::default()).unwrap();
+        assert!(!p.scan && p.copy.is_none());
+        assert!(program(q).scan);
+    }
+
+    #[test]
+    fn a_read_from_one_node_is_not_a_scan_but_an_equality_on_another_property_is() {
+        // the key of the node, by a constant or a parameter, in the pattern or in WHERE
+        for q in [
+            "MATCH (p:Person {id: $id})-[:KNOWS]->(f) RETURN count(f) AS n",
+            "MATCH (p:Person {id: 7})-[:KNOWS]->(f) RETURN count(f) AS n",
+            "MATCH (p:Person) WHERE p.id = $id RETURN count(*) AS n",
+            "MATCH (p:Person {id: $id})-[:KNOWS]->(f)-[:KNOWS]->(g) RETURN count(g) AS n",
+        ] {
+            let p = program(q);
+            assert!(!p.scan && p.copy.is_none(), "{q}");
+        }
+        // the name is not unique: such a count may touch many rows
+        for q in [
+            "MATCH (p:Person {name: 'x'}) RETURN count(*) AS n",
+            "MATCH (p:Person) WHERE p.age = $a RETURN count(*) AS n",
+        ] {
+            assert!(program(q).scan, "{q}");
+        }
     }
 
     #[test]

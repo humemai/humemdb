@@ -680,16 +680,16 @@ impl Database {
                 // the statement for the router is made while the reader is held, and the reader is
                 // given back before the router asks for one
                 #[cfg(feature = "analytics")]
-                Ran::Heavy(program) => {
+                Ran::Heavy(version, program) => {
                     let input = reader.route_input(&program, params)?;
-                    heavy = Some((program, input));
+                    heavy = Some((version, program, input));
                 }
             }
         }
         #[cfg(feature = "analytics")]
-        if let Some((program, input)) = heavy {
+        if let Some((version, program, input)) = heavy {
             return Ok(self
-                .cypher_heavy(query, params, &program, input, true)?
+                .cypher_heavy(query, params, version, program, input, true)?
                 .rows);
         }
         self.on_writer(|c| c.cypher(sh, query, params, false, prior)?.rows())
@@ -1819,7 +1819,7 @@ enum Ran {
     /// A read that could be heavy (`Program::scan`), not run: `Database::cypher` asks the router
     /// for the copy first (#49).
     #[cfg(feature = "analytics")]
-    Heavy(Arc<Program>),
+    Heavy(MappingVersion, Arc<Program>),
 }
 
 impl Ran {
@@ -3082,7 +3082,7 @@ impl Connection {
             // the version of the mapping is checked first, as it is after a run: a program of
             // another version is compiled again
             if self.mapping_version().is_ok_and(|now| now == version) {
-                return Ok(Some(Ran::Heavy(program)));
+                return Ok(Some(Ran::Heavy(version, program)));
             }
             lock(&sh.programs).retract_fast_hit();
             return Ok(None);
@@ -3248,7 +3248,7 @@ impl Connection {
         }
         #[cfg(feature = "analytics")]
         if program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
-            return Ok(Ran::Heavy(program));
+            return Ok(Ran::Heavy(version, program));
         }
         Ok(Ran::Rows(self.run(&program, params)?))
     }
@@ -3474,6 +3474,7 @@ impl Connection {
             &humemdb_cypher::Options {
                 node_columns: true,
                 search_scan_up_to: sh.search_scan_up_to,
+                copy_form: cfg!(feature = "analytics"),
                 ..humemdb_cypher::Options::default()
             },
             types,

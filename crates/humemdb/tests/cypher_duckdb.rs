@@ -316,3 +316,35 @@ fn a_write_is_refused_on_both_engines_and_a_missing_parameter_is_an_error() {
         .unwrap();
     assert_eq!(n.to_values()[0][0], Value::Integer(0));
 }
+
+#[test]
+fn a_schema_change_by_another_connection_never_changes_the_answer() {
+    let db = graph("changing");
+    let q = "MATCH (a:person)-[:knows]->(b:person)-[:knows]->(c:person), (a)-[:knows]->(c) RETURN count(*) AS n";
+    let want = db
+        .cypher_on(q, &[], Engine::Sqlite)
+        .unwrap()
+        .rows
+        .to_values();
+    let other = db.clone();
+    let writer = std::thread::spawn(move || {
+        for i in 0..30 {
+            other
+                .execute_batch(&format!(
+                    "CREATE INDEX idx_met_{i} ON met(at); DROP INDEX idx_met_{i}"
+                ))
+                .unwrap();
+        }
+    });
+    let mut on_copy = 0;
+    for _ in 0..30 {
+        let r = db.cypher_on(q, &[], Engine::DuckDb).unwrap();
+        assert_eq!(r.rows.to_values(), want);
+        on_copy += usize::from(r.engine == Engine::DuckDb);
+        assert_eq!(db.cypher(q, &[]).unwrap().to_values(), want);
+    }
+    writer.join().unwrap();
+    // the first call sets the copy up, which changes the schema version itself, and the read is
+    // tried again: it still ends on the copy
+    assert!(on_copy > 0);
+}

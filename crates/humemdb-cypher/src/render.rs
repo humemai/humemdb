@@ -338,7 +338,6 @@ impl Renderer {
         ))
     }
 
-    /// The `FROM` part of a relation; filters are pushed into `wheres`.
     /// The keyword of an inner join: DuckDB takes a join with no `ON` only as `CROSS JOIN`.
     fn join(&self, cond: &SExpr) -> &'static str {
         if self.dialect == Dialect::DuckDb && *cond == SExpr::Bool(true) {
@@ -348,6 +347,7 @@ impl Renderer {
         }
     }
 
+    /// The `FROM` part of a relation; filters are pushed into `wheres`.
     fn from(&self, p: &Plan, wheres: &mut Vec<String>) -> String {
         let on = |e: &SExpr| -> String {
             if *e == SExpr::Bool(true) {

@@ -96,13 +96,13 @@ def main(rounds):
     for c in arms.values():
         fill(c)
     out = {name: {g: [] for g in GROUPS} for name in arms}
-    i = 0
+    counter = {name: 0 for name in arms}
     for r in range(rounds):
         order = ["humemdb", "sqlite3", "sqlite3", "humemdb"] if r % 2 == 0 else ["sqlite3", "humemdb", "humemdb", "sqlite3"]
         for name in order:
             for g in GROUPS:
-                i += 1
-                out[name][g].append(timed(arms[name], g, i))
+                counter[name] += 1  # the same rows are updated in both arms
+                out[name][g].append(timed(arms[name], g, counter[name]))
     print(f"humemdb {humemdb.__version__}, sqlite3 {sqlite3.sqlite_version}, {rounds * 2} groups per arm")
     print("| group | humemdb (ms) | sqlite3 (ms) | ratio |")
     print("|---|---|---|---|")

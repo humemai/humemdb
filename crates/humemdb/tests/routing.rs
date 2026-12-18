@@ -160,7 +160,7 @@ fn a_statement_whose_meaning_differs_runs_on_sqlite_with_the_reason() {
     db.execute_batch(SCHEMA).unwrap();
     fill(&db, &mut Lcg(3), 30);
     for (sql, why) in [
-        ("SELECT 5 / 2", "/"),
+        ("SELECT hits / 2.0 FROM memories", "/"),
         (
             "SELECT hits % 2, count(*) FROM memories GROUP BY 1 ORDER BY 1",
             "%",
@@ -397,21 +397,25 @@ fn a_decimal_literal_in_arithmetic_stays_on_sqlite() {
     let db = Database::open(dir.join("d.db")).unwrap();
     db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (1), (3), (3)")
         .unwrap();
-    // SQLite adds doubles (0.30000000000000004 = 0.3 is false); DuckDB adds exact decimals
-    let want = stays_on_sqlite(&db, "SELECT 0.1 + 0.2 = 0.3", &[], "decimal");
+    // SQLite adds doubles (0.30000000000000004 = 0.3 is false); DuckDB adds exact decimals, so the copy is
+    // asked for each literal as a DOUBLE (#627) and gives the same answer
+    let on_both = |sql: &str| {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+        want
+    };
+    let want = on_both("SELECT 0.1 + 0.2 = 0.3");
     assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
-    stays_on_sqlite(&db, "SELECT 0.1 + 0.2", &[], "decimal");
-    stays_on_sqlite(
-        &db,
-        "SELECT count(*) FROM m WHERE hits * 0.1 = 0.3",
-        &[],
-        "decimal",
-    );
+    on_both("SELECT 0.1 + 0.2");
+    on_both("SELECT count(*) FROM m WHERE hits * 0.1 = 0.3");
+    // a REAL expression beside an INTEGER column is not a lone literal: it stays on SQLite
     stays_on_sqlite(
         &db,
         "SELECT count(*) FROM m WHERE hits > 0.5 + 0.5",
         &[],
-        "decimal",
+        "REAL",
     );
     // an integer beyond 2^53 against a decimal: SQLite 0 rows, DuckDB 1
     db.execute("INSERT INTO m VALUES (9007199254740993)", &[])
@@ -423,12 +427,8 @@ fn a_decimal_literal_in_arithmetic_stays_on_sqlite() {
         "decimal",
     );
     assert_eq!(want.to_values(), vec![vec![Value::Integer(0)]]);
-    stays_on_sqlite(
-        &db,
-        "SELECT count(*) FROM m WHERE hits > 0.5",
-        &[],
-        "decimal",
-    );
+    // beside a literal below 10^15 an integer beyond 2^53 compares alike as a DOUBLE and exactly
+    on_both("SELECT count(*) FROM m WHERE hits > 0.5");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -185,6 +185,9 @@ pub(crate) struct Facts {
     real: HashSet<String>,
     /// Names that are REAL in at least one table (`real` keeps only those REAL in every table).
     maybe_real: HashSet<String>,
+    /// Lowercase names of every column of every table: a name the statement defines and that is none of these
+    /// cannot be taken for a schema column (#627).
+    columns: HashSet<String>,
     /// Some index is partial, or the database has `sqlite_stat4`: SQLite's plan can then depend on
     /// the bound values, so an estimate is kept per binding.
     by_binding: bool,
@@ -344,7 +347,8 @@ impl Database {
                     Some(v.reason)
                 }
             };
-            // `sum` and `avg` of one column go to the aggregates of `exact_sum.rs`, which return SQLite's bits or raise (#678)
+            // the forms that DuckDB reads differently are written for it (`exact_form`: #678, #627); `sum` and `avg`
+            // of one column go to the aggregates of `exact_sum.rs`, which return SQLite's bits or raise
             let duck_sql = exact_form(sql, &facts);
             let gated =
                 self.analytical_gated(&duck_sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
@@ -530,6 +534,7 @@ impl Database {
             let (mut text, mut not_text) = (HashSet::new(), HashSet::new());
             let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
             let mut maybe_real = HashSet::new();
+            let mut columns = HashSet::new();
             let mut st = c.conn.prepare(
                 "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
                  JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
@@ -538,6 +543,7 @@ impl Database {
             while let Some(r) = rows.next()? {
                 let (name, declared): (String, String) = (r.get(0)?, r.get(1)?);
                 let name = name.to_lowercase();
+                columns.insert(name.clone());
                 if !Ty::faithful(&declared) {
                     unfaithful.insert(name.clone());
                 }
@@ -569,6 +575,7 @@ impl Database {
                 text,
                 real,
                 maybe_real,
+                columns,
                 plans: Default::default(),
             });
             *slot = Some((version, facts.clone()));
@@ -664,7 +671,7 @@ fn same_shape(rows: Rows, names: Vec<String>) -> std::result::Result<Rows, Strin
     Ok(out)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Word(String),
     Quoted(String),
@@ -779,7 +786,14 @@ pub(crate) fn meaning_kept(
     }
     alias_scope_ok(&toks, &facts.numeric)?;
     let (numeric, real, maybe_real) = (&facts.numeric, &facts.real, &facts.maybe_real);
-    decimals_ok(&toks, params)?;
+    decimals_ok(params)?;
+    // a name that the statement gives to a plain column of a derived table is read as that column (#627)
+    let traced = trace_aliases(&toks, facts);
+    let eff = |c: &str| match traced.get(c) {
+        Some(Tok::Word(b)) => b.clone(),
+        Some(Tok::Quoted(b)) => b.to_lowercase(),
+        _ => c.to_string(),
+    };
     match toks.first() {
         Some(Tok::Word(w)) if w == "select" => {}
         _ => return Err("the statement does not begin with SELECT".into()),
@@ -814,12 +828,11 @@ pub(crate) fn meaning_kept(
                             "function `{w}` is not on the list that keep SQLite's meaning"
                         ));
                     }
-                    // `avg` of one column that is INTEGER or REAL in every table that has it, and `sum` of
-                    // one REAL column, are asked of DuckDB through `humemdb_avg_int`, `humemdb_avg_real`,
-                    // `humemdb_sum_real` (`exact_form`), which return SQLite's bits or raise. Of anything
-                    // else (an expression, `DISTINCT`, a qualified name, a column that is REAL in one table
-                    // and INTEGER in another) they stay on SQLite; so does `sum` of an INTEGER column, which
-                    // raises on overflow in SQLite where DuckDB widens (#627)
+                    // `sum` and `avg` of one column that is INTEGER or REAL in every table that has it (or a name that
+                    // a subquery gives to one) are asked of DuckDB through `humemdb_sum_int`, `humemdb_sum_real`,
+                    // `humemdb_avg_int`, `humemdb_avg_real` (`exact_form`), which return SQLite's bits or raise. Of
+                    // anything else (an expression, `DISTINCT`, a qualified name, a column that is REAL in one table
+                    // and INTEGER in another) they stay on SQLite (#678, #627)
                     if w == "sum" || w == "avg" {
                         let one = |ok: &dyn Fn(&str) -> bool| {
                             matches!(
@@ -827,21 +840,13 @@ pub(crate) fn meaning_kept(
                                 (Some(Tok::Word(c)), Some(Tok::Punct(")"))) if ok(c)
                             )
                         };
-                        let real_col = |c: &str| facts.real.contains(c);
-                        let int_col = |c: &str| numeric.contains(c) && !maybe_real.contains(c);
-                        let routed = if w == "sum" {
-                            one(&real_col)
-                        } else {
-                            one(&real_col) || one(&int_col)
-                        };
+                        let real_col = |c: &str| facts.real.contains(&eff(c));
+                        let int_col =
+                            |c: &str| numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c));
+                        let routed = one(&real_col) || one(&int_col);
                         if !routed {
                             return Err(format!(
-                                "`{w}` of anything but one {} column differs from SQLite's in the last digits or in overflow",
-                                if w == "sum" {
-                                    "REAL"
-                                } else {
-                                    "INTEGER or REAL"
-                                }
+                                "`{w}` of anything but one INTEGER or REAL column differs from SQLite's in the last digits or in overflow"
                             ));
                         }
                     }
@@ -927,6 +932,7 @@ pub(crate) fn meaning_kept(
     // the names the statement defines; one defined inside brackets (a derived table's column) is also kept as
     // `.name`, because `q.name` reaches it from outside
     let mut aliases: HashSet<String> = HashSet::new();
+    let alias_defs: HashSet<usize> = alias_names(&toks).into_iter().map(|(at, _)| at).collect();
     for (at, name) in alias_names(&toks) {
         let depth = toks[..at].iter().fold(0i32, |d, t| match t {
             Tok::Punct("(") => d + 1,
@@ -937,6 +943,30 @@ pub(crate) fn meaning_kept(
             aliases.insert(format!(".{name}"));
         }
         aliases.insert(name);
+    }
+    // from here a traced name is its column: the operands are read by what the column is
+    for name in traced.keys() {
+        aliases.remove(name);
+        aliases.remove(&format!(".{name}"));
+    }
+    let toks: Vec<Tok> = if traced.is_empty() {
+        toks
+    } else {
+        toks.iter()
+            .enumerate()
+            .map(|(i, t)| match t {
+                Tok::Word(n) | Tok::Quoted(n) if !alias_defs.contains(&i) => traced
+                    .get(&n.to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| t.clone()),
+                _ => t.clone(),
+            })
+            .collect()
+    };
+    for (i, t) in toks.iter().enumerate() {
+        if *t == Tok::Punct("/") {
+            division_ok(&toks, i, params, facts, &aliases)?;
+        }
     }
     for (i, t) in toks.iter().enumerate() {
         if *t == Tok::Punct("||")
@@ -1461,9 +1491,20 @@ fn compare_ok(
                 let real_of =
                     |r: &std::ops::Range<usize>| may_be_real(toks, r.clone(), maybe_real, aliases);
                 let int_of = |r: &std::ops::Range<usize>| {
-                    may_be_int(toks, r.clone(), numeric, real, aliases)
+                    may_be_int(toks, r.clone(), numeric, real, maybe_real, aliases)
                 };
-                if (real_of(&left) && int_of(&right)) || (int_of(&left) && real_of(&right)) {
+                // a decimal literal alone on one side is no hole: it is below 2^53 in magnitude (`safe_decimal`), and
+                // DuckDB's DOUBLE of an integer, rounded to nearest, stays on the same side of it as the integer
+                let lone = |r: &std::ops::Range<usize>| {
+                    let t: Vec<&Tok> = toks[r.clone()]
+                        .iter()
+                        .skip_while(|t| matches!(t, Tok::Punct("-" | "+")))
+                        .collect();
+                    t.len() == 1 && *t[0] == Tok::Num(true)
+                };
+                if (!lone(&left) && real_of(&left) && int_of(&right))
+                    || (!lone(&right) && int_of(&left) && real_of(&right))
+                {
                     return Err(
                         "a REAL column or value beside an INTEGER is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
                     );
@@ -1501,7 +1542,7 @@ fn compare_ok(
                 // a REAL column against integers: SQLite compares the two exactly, DuckDB as DOUBLE, and an integer
                 // beyond 2^53 matches a REAL it is not equal to (`r IN (9007199254740993, 5)`)
                 if (numbers && may_be_real(toks, left.clone(), maybe_real, aliases))
-                    || (reals && may_be_int(toks, left, numeric, real, aliases))
+                    || (reals && may_be_int(toks, left, numeric, real, maybe_real, aliases))
                 {
                     return Err(
                         "a REAL column against an IN list of numbers: SQLite compares an integer exactly, DuckDB as DOUBLE".into(),
@@ -1537,7 +1578,7 @@ fn compare_ok(
                     .any(|p| may_be_real(toks, p.clone(), maybe_real, aliases))
                     && parts
                         .iter()
-                        .any(|p| may_be_int(toks, p.clone(), numeric, real, aliases))
+                        .any(|p| may_be_int(toks, p.clone(), numeric, real, maybe_real, aliases))
                 {
                     return fail("BETWEEN of an INTEGER and a REAL");
                 }
@@ -1724,19 +1765,32 @@ fn may_be_int(
     range: std::ops::Range<usize>,
     numeric: &HashSet<String>,
     real: &HashSet<String>,
+    maybe_real: &HashSet<String>,
     aliases: &HashSet<String>,
 ) -> bool {
-    (range.start..range.end.min(toks.len())).any(|j| {
-        let name = match &toks[j] {
-            Tok::Word(w) => w.clone(),
-            Tok::Quoted(q) => q.to_lowercase(),
-            _ => return false,
-        };
-        toks.get(j + 1) != Some(&Tok::Punct("."))
-            && toks.get(j + 1) != Some(&Tok::Punct("("))
-            && ((numeric.contains(&name) && !real.contains(&name))
-                || is_alias(toks, j, &name, aliases))
-    })
+    // arithmetic on integers (constants, parameters) that is no REAL: SQLite keeps an integer beyond 2^53 exact,
+    // DuckDB rounds it to a DOUBLE (#709). A sign at the start or after an operator is no binary operator.
+    let end = range.end.min(toks.len());
+    let binary = (range.start.max(1)..end).any(|j| {
+        matches!(&toks[j], Tok::Punct("+" | "-" | "*"))
+            && match &toks[j - 1] {
+                Tok::Num(_) | Tok::Param | Tok::Text | Tok::Quoted(_) | Tok::Punct(")") => true,
+                Tok::Word(w) => !SYNTAX.contains(&w.as_str()) && !NOT_ALIAS.contains(&w.as_str()),
+                _ => false,
+            }
+    });
+    (binary && !may_be_real(toks, range.clone(), maybe_real, aliases))
+        || (range.start..end).any(|j| {
+            let name = match &toks[j] {
+                Tok::Word(w) => w.clone(),
+                Tok::Quoted(q) => q.to_lowercase(),
+                _ => return false,
+            };
+            toks.get(j + 1) != Some(&Tok::Punct("."))
+                && toks.get(j + 1) != Some(&Tok::Punct("("))
+                && ((numeric.contains(&name) && !real.contains(&name))
+                    || is_alias(toks, j, &name, aliases))
+        })
 }
 
 /// THE question "may this operand be a REAL": for the `||` guard and the comparison guard. `columns` holds
@@ -1802,13 +1856,10 @@ fn may_be_real(
 }
 
 /// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:
-/// `0.1 + 0.2 = 0.3` is false in SQLite and true in DuckDB, and `hits = 9007199254740993.0` differs
-/// for an integer beyond 2^53. Whatever the position, such a statement stays on SQLite, and so does one
-/// with a REAL parameter.
-fn decimals_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> {
-    if toks.contains(&Tok::Num(true)) {
-        return Err("a decimal literal is a REAL in SQLite and an exact DECIMAL in DuckDB".into());
-    }
+/// `0.1 + 0.2 = 0.3` is false in SQLite and true in DuckDB. The text for DuckDB writes each one as a DOUBLE
+/// (`exact_form`), which is the same number when the literal is `safe_decimal`; the lexer refuses any other.
+/// A statement with a REAL parameter, or an integer parameter past 2^53, stays on SQLite.
+fn decimals_ok(params: &[Value]) -> std::result::Result<(), String> {
     // a REAL parameter is the same: DuckDB turns an INTEGER column into DOUBLE beside it and loses
     // an integer beyond 2^53, which SQLite compares exactly
     if params
@@ -1876,46 +1927,287 @@ fn limit_comma(toks: &[Tok], at: usize) -> bool {
     false
 }
 
-/// The statement as DuckDB gets it: `sum(x)` and `avg(x)` of one bare column become the aggregates of
-/// `exact_sum.rs`, which return SQLite's bits (the sum of a REAL column and the average of a REAL or INTEGER
-/// column) or raise, in which case SQLite answers (#678). Only the forms that `meaning_kept` lets through are
-/// looked for: one bare column, REAL in every table that has it for `sum`, REAL or INTEGER for `avg`. The
-/// names of the result columns are SQLite's, not DuckDB's (`same_shape`).
+/// The statement as DuckDB gets it. Each form that the closed list lets through but that DuckDB reads
+/// differently is written so that it gives SQLite's answer, or raises (the read then runs on SQLite):
+///
+/// * `sum(x)` and `avg(x)` of one bare column become the aggregates of `exact_sum.rs`, which return SQLite's bits
+///   or raise (#678); `sum` of an INTEGER column is `humemdb_sum_int` (#627);
+/// * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
+///   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
+/// * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627).
+///
+/// The names of the result columns are SQLite's, not DuckDB's (`same_shape`). Only the forms that
+/// `meaning_kept` lets through are looked for.
 pub(crate) fn exact_form(sql: &str, facts: &Facts) -> String {
-    let lower = sql.to_ascii_lowercase();
-    if !lower.contains("avg") && !lower.contains("sum") {
-        return sql.to_string();
-    }
     let Ok((toks, starts)) = lex(sql) else {
         return sql.to_string();
     };
+    let traced = trace_aliases(&toks, facts);
+    let eff = |c: &str| match traced.get(c) {
+        Some(Tok::Word(b)) => b.clone(),
+        Some(Tok::Quoted(b)) => b.to_lowercase(),
+        _ => c.to_string(),
+    };
     let chars: Vec<char> = sql.chars().collect();
-    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
-    for i in 0..toks.len().saturating_sub(3) {
-        let (Tok::Word(f), Tok::Punct("("), Tok::Word(c), Tok::Punct(")")) =
-            (&toks[i], &toks[i + 1], &toks[i + 2], &toks[i + 3])
-        else {
-            continue;
-        };
-        if i > 0 && toks[i - 1] == Tok::Punct(".") {
-            continue;
+    let at = |j: usize| starts.get(j).copied().unwrap_or(chars.len());
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for i in 0..toks.len() {
+        match &toks[i] {
+            Tok::Num(true) => {
+                let end = number_end(&chars, starts[i]);
+                let lit: String = chars[starts[i]..end].iter().collect();
+                edits.push((starts[i], end, format!("CAST('{lit}' AS DOUBLE)")));
+            }
+            Tok::Punct("/") => {
+                let end = operand_range(&toks, i, true).end;
+                edits.push((starts[i], starts[i] + 1, "//".into()));
+                edits.push((at(i + 1), at(i + 1), "NULLIF(".into()));
+                edits.push((at(end), at(end), ", 0)".into()));
+            }
+            Tok::Word(f) if i + 3 < toks.len() => {
+                let (Tok::Punct("("), Tok::Word(c), Tok::Punct(")")) =
+                    (&toks[i + 1], &toks[i + 2], &toks[i + 3])
+                else {
+                    continue;
+                };
+                if i > 0 && toks[i - 1] == Tok::Punct(".") {
+                    continue;
+                }
+                let name = eff(c);
+                let real = facts.real.contains(&name);
+                let int = facts.numeric.contains(&name) && !facts.maybe_real.contains(&name);
+                let func = match f.as_str() {
+                    "sum" if real => "humemdb_sum_real",
+                    "sum" if int => "humemdb_sum_int",
+                    "avg" if real => "humemdb_avg_real",
+                    "avg" if int => "humemdb_avg_int",
+                    _ => continue,
+                };
+                // the function name only: the rest of the call is kept as written
+                edits.push((starts[i], starts[i + 1], func.to_string()));
+            }
+            _ => {}
         }
-        let real = facts.real.contains(c);
-        let int = facts.numeric.contains(c) && !facts.maybe_real.contains(c);
-        let name = match f.as_str() {
-            "sum" if real => "humemdb_sum_real",
-            "avg" if real => "humemdb_avg_real",
-            "avg" if int => "humemdb_avg_int",
-            _ => continue,
-        };
-        // the function name only: the rest of the call is kept as written
-        edits.push((starts[i], starts[i + 1], name));
     }
+    // the last edit first, so that the places of the earlier ones stay as measured; at one place an
+    // insertion goes before a replacement that starts there
+    edits.sort_by_key(|e| (e.0, e.1));
     let mut out = chars;
     for (from, to, text) in edits.into_iter().rev() {
         out.splice(from..to, text.chars());
     }
     out.into_iter().collect()
+}
+
+/// The end (in characters) of the number that starts at `start`, as the lexer reads it.
+fn number_end(b: &[char], start: usize) -> usize {
+    let mut i = start;
+    while i < b.len() {
+        let d = b[i];
+        if d.is_ascii_alphanumeric() || d == '.' || d == '_' {
+            let exp = (d == 'e' || d == 'E') && matches!(b.get(i + 1), Some('+' | '-'));
+            i += if exp { 2 } else { 1 };
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// A decimal literal that both engines read as the same double: at most 15 significant digits and a net
+/// power of ten within 22 (the digits are exact in a double, and so is the power, so the one multiplication
+/// or division that reads the number rounds once, in SQLite and in DuckDB's cast of the text).
+fn safe_decimal(lit: &str) -> bool {
+    let lit = lit.to_ascii_lowercase();
+    let (mant, exp) = match lit.split_once('e') {
+        Some((m, e)) => match e.parse::<i32>() {
+            Ok(x) => (m, x),
+            Err(_) => return false,
+        },
+        None => (lit.as_str(), 0),
+    };
+    let (whole, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    if whole.is_empty() && frac.is_empty()
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    let digits: String = whole.chars().chain(frac.chars()).collect();
+    let digits = digits.trim_start_matches('0');
+    let trimmed = digits.trim_end_matches('0');
+    let dropped = (digits.len() - trimmed.len()) as i32;
+    if trimmed.len() > 15 {
+        return false;
+    }
+    let power = i64::from(exp) - frac.len() as i64 + i64::from(dropped);
+    // below 10^15, so below 2^53: an INTEGER beside the literal then compares alike as a DOUBLE and exactly
+    trimmed.is_empty() || ((-22..=22).contains(&power) && trimmed.len() as i64 + power <= 15)
+}
+
+/// Names that the statement gives to a plain column in the select list of a subquery (`SELECT p.age AS c0`
+/// inside brackets), with the token of that column: such a name is read as the column, so a comparison on it
+/// is judged by what the column is (#627). Only a name that is defined once, is no column of the schema
+/// itself, and stands for a column that is not itself defined by the statement. Where the statement has one
+/// `SELECT` there is nothing to look at.
+fn trace_aliases(toks: &[Tok], facts: &Facts) -> std::collections::HashMap<String, Tok> {
+    let mut out = std::collections::HashMap::new();
+    if toks
+        .iter()
+        .filter(|t| matches!(t, Tok::Word(w) if w == "select"))
+        .count()
+        < 2
+    {
+        return out;
+    }
+    let defs = alias_names(toks);
+    let mut times: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (_, n) in &defs {
+        *times.entry(n.as_str()).or_default() += 1;
+    }
+    for (at, name) in &defs {
+        if times[name.as_str()] != 1 || facts.columns.contains(name) {
+            continue;
+        }
+        // inside brackets
+        let depth = toks[..*at].iter().fold(0i32, |d, t| match t {
+            Tok::Punct("(") => d + 1,
+            Tok::Punct(")") => d - 1,
+            _ => d,
+        });
+        let end = if matches!(&toks[*at - 1], Tok::Word(w) if w == "as") {
+            at.checked_sub(2)
+        } else {
+            at.checked_sub(1)
+        };
+        let Some(end) = end else { continue };
+        if depth <= 0 || !matches!(&toks[end], Tok::Word(_) | Tok::Quoted(_)) {
+            continue;
+        }
+        // the item is one name, qualified or not, in the select list of the subquery
+        let mut s = end;
+        while s >= 2
+            && toks[s - 1] == Tok::Punct(".")
+            && matches!(&toks[s - 2], Tok::Word(_) | Tok::Quoted(_))
+        {
+            s -= 2;
+        }
+        if !matches!(
+            s.checked_sub(1).map(|j| &toks[j]),
+            Some(Tok::Word(w)) if w == "select" || w == "distinct"
+        ) && s.checked_sub(1).map(|j| &toks[j]) != Some(&Tok::Punct(","))
+        {
+            continue;
+        }
+        let mut nest = 0usize;
+        let mut in_list = false;
+        for j in (0..s).rev() {
+            match &toks[j] {
+                Tok::Punct(")") => nest += 1,
+                Tok::Punct("(") if nest == 0 => break,
+                Tok::Punct("(") => nest -= 1,
+                Tok::Word(w) if nest == 0 && w == "select" => {
+                    in_list = true;
+                    break;
+                }
+                Tok::Word(w)
+                    if nest == 0
+                        && matches!(
+                            w.as_str(),
+                            "from"
+                                | "where"
+                                | "on"
+                                | "group"
+                                | "having"
+                                | "order"
+                                | "limit"
+                                | "join"
+                        ) =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let base = match &toks[end] {
+            Tok::Word(w) => w.clone(),
+            Tok::Quoted(q) => q.to_lowercase(),
+            _ => continue,
+        };
+        if !in_list
+            || base.contains('(')
+            || defs.iter().any(|(_, n)| *n == base)
+            || !(facts.numeric.contains(&base) || facts.text.contains(&base))
+        {
+            continue;
+        }
+        out.insert(name.clone(), Tok::Word(base));
+    }
+    out
+}
+
+/// A `/` that both engines divide alike: every operand around it, up to the boundary of the expression, is
+/// an integer (an INTEGER column in every table, an integer literal, an integer parameter, a `count`), joined
+/// by `+ - *` and brackets. SQLite truncates integers, divides REALs as REALs and reads the number in a text;
+/// DuckDB's `/` gives a decimal, and `exact_form` writes `//` for it.
+fn division_ok(
+    toks: &[Tok],
+    at: usize,
+    params: &[Value],
+    facts: &Facts,
+    aliases: &HashSet<String>,
+) -> std::result::Result<(), String> {
+    let no = || {
+        Err(
+            "a `/` of anything but integers is another division in DuckDB (REAL, text, a function)"
+                .to_string(),
+        )
+    };
+    let (left, right) = (side_extent(toks, at, true), side_extent(toks, at, false));
+    if left.is_empty() || right.is_empty() {
+        return no();
+    }
+    let mut depth = 0i32;
+    let mut j = left.start;
+    while j < right.end {
+        match &toks[j] {
+            Tok::Num(false) => {}
+            Tok::Param => {
+                let k = toks[..j].iter().filter(|t| **t == Tok::Param).count();
+                if !matches!(params.get(k), Some(Value::Integer(_))) {
+                    return no();
+                }
+            }
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => depth -= 1,
+            Tok::Punct("+" | "-" | "*" | "/" | ".") => {}
+            // the end of an ORDER BY term
+            Tok::Word(w) if depth == 0 && matches!(w.as_str(), "asc" | "desc" | "nulls") => break,
+            Tok::Word(w) if w == "count" && toks.get(j + 1) == Some(&Tok::Punct("(")) => {
+                j = close_of(toks, j + 1).unwrap_or(toks.len());
+            }
+            Tok::Word(_) | Tok::Quoted(_) => {
+                let name = match &toks[j] {
+                    Tok::Word(w) => w.clone(),
+                    Tok::Quoted(q) => q.to_lowercase(),
+                    _ => unreachable!(),
+                };
+                let qualifier = toks.get(j + 1) == Some(&Tok::Punct("."));
+                if !qualifier
+                    && !(facts.numeric.contains(&name)
+                        && !facts.maybe_real.contains(&name)
+                        && !is_alias(toks, j, &name, aliases))
+                {
+                    return no();
+                }
+            }
+            _ => return no(),
+        }
+        j += 1;
+    }
+    Ok(())
 }
 
 fn tokens(sql: &str) -> std::result::Result<Vec<Tok>, String> {
@@ -1991,7 +2283,13 @@ fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
             if lit.chars().all(|d| d.is_ascii_digit()) && lit.len() >= 16 {
                 return Err("an integer literal that may pass 2^53 is compared exactly beside a REAL in SQLite and as DOUBLE in DuckDB".into());
             }
-            out.push(Tok::Num(lit.contains(['.', 'e', 'E'])));
+            let decimal = lit.contains(['.', 'e', 'E']);
+            if decimal && !safe_decimal(&lit) {
+                return Err(format!(
+                    "the decimal literal `{lit}` may be read as another double by one of the engines"
+                ));
+            }
+            out.push(Tok::Num(decimal));
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
             while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '$') {
@@ -2033,6 +2331,7 @@ fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
                 ',' => ",",
                 '.' => ".",
                 '*' => "*",
+                '/' => "/",
                 '+' => "+",
                 '-' => "-",
                 '=' => "=",
@@ -2069,6 +2368,7 @@ mod tests {
             .collect(),
             real: Default::default(),
             maybe_real: Default::default(),
+            columns: Default::default(),
             plans: Default::default(),
         }
     }
@@ -2087,13 +2387,16 @@ mod tests {
             ),
             "SELECT g, humemdb_avg_int( i ) AS a, humemdb_sum_real(r), humemdb_avg_real(r), count(*) FROM t GROUP BY g HAVING humemdb_avg_int(i) > 1"
         );
+        assert_eq!(
+            form("SELECT sum(i), sum( i ) FROM t"),
+            "SELECT humemdb_sum_int(i), humemdb_sum_int( i ) FROM t"
+        );
         for same in [
             "SELECT avg(r + 1) FROM t",
             "SELECT avg(DISTINCT i) FROM t",
             "SELECT sum(DISTINCT r) FROM t",
             "SELECT avg(t.i) FROM t",
             "SELECT sum(t.r) FROM t",
-            "SELECT sum(i), count(i) FROM t",
             "SELECT sum(m), avg(m) FROM t",
             "SELECT 1",
         ] {
@@ -2114,12 +2417,20 @@ mod tests {
             "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
             "SELECT a FROM t WHERE a > 3 AND b IS NOT NULL",
             "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2",
+            // integer division, a decimal literal and the sum of an INTEGER column are written for DuckDB (#627)
+            "SELECT 5 / 2, a / b FROM t",
+            "SELECT 0.1 + 0.2 = 0.3",
+            "SELECT sum(a) FROM t",
+            "SELECT a FROM t WHERE 0.5 < a",
         ] {
             assert!(kept(ok), "{ok}");
         }
         for no in [
-            "SELECT 5 / 2",
             "SELECT a % 2 FROM t",
+            "SELECT a / 2.0 FROM t",
+            "SELECT importance / 2 FROM t",
+            "SELECT sum(importance + a) FROM t",
+            "SELECT 9007199254740993.5",
             "SELECT max(1, 2)",
             "SELECT min(a, b) FROM t",
             "SELECT a FROM t WHERE tag LIKE 'w%'",
@@ -2134,14 +2445,11 @@ mod tests {
             "SELECT rowid FROM t",
             "SELECT true",
             "SELECT 9223372036854775808",
-            "SELECT 0.1 + 0.2 = 0.3",
             "SELECT a FROM t UNION SELECT b FROM u",
             "SELECT \"max\"(1, 2)",
             "SELECT a FROM t WHERE a = '5.5'",
-            "SELECT sum(a) FROM t",
             "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",
             "SELECT a FROM t WHERE a = 0.1 * 3",
-            "SELECT a FROM t WHERE 0.5 < a",
             "SELECT 0x10",
             "SELECT x'00'",
             "SELECT a FROM t WHERE a == 1",

@@ -76,6 +76,9 @@ for size in ("1m", "10m"):
                 continue
             idx.append(j)
             reads.append((x, float(rows.group(1)), SQLITE_FIXED + (float(p[0]) - float(p[1])) * 1e6))
+        # the router arm never caught up in this run, so its backlog only grows; the replay's offset relies on it
+        backlog = [x["pending_rows"] for x in r]
+        assert backlog == sorted(backlog), "the router arm caught up: the replay cannot take its backlog as cumulative"
         # the old rule must reproduce the run: no read of this set went to DuckDB
         old, _ = replay(reads, OLD)
         new, catchups = replay(reads, NEW)

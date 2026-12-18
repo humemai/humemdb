@@ -1044,11 +1044,130 @@ fn concat_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> 
     Ok(())
 }
 
+/// What a whole operand is, for the comparison guards. SQLite compares text with a number by affinity
+/// (and a number is below any text); DuckDB casts the text to the number (`'05' = 5` is true there, and
+/// an error on the first row that is not one). So a comparison, `IN` and `BETWEEN` are routed only when
+/// every operand is a number or every operand is text; anything that cannot be classed stays on SQLite.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Number,
+    Text,
+    Unsure,
+}
+
+/// The kind of the operand `range` (a whole side of a comparison, see `side_extent`): a number literal or
+/// parameter, a column that is INTEGER or REAL wherever it is declared, `count`, `sum`, `avg` of something,
+/// or arithmetic over numbers (a sign included) is a number; a text literal or parameter, a column that is
+/// not numeric, or a `||` is text; a bracket is what it holds. Anything else (a function, an alias, `NULL`,
+/// text under arithmetic) is unsure.
+fn kind_of(
+    toks: &[Tok],
+    range: std::ops::Range<usize>,
+    param_kind: &[Kind],
+    numeric: &HashSet<String>,
+    aliases: &HashSet<String>,
+) -> Kind {
+    let (s, e) = (range.start, range.end.min(toks.len()));
+    if s >= e {
+        return Kind::Unsure;
+    }
+    // the operators outside every bracket
+    let (mut depth, mut concat) = (0i32, false);
+    let mut cuts = vec![s];
+    for (j, t) in toks.iter().enumerate().take(e).skip(s) {
+        match t {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => depth -= 1,
+            Tok::Punct("||") if depth == 0 => concat = true,
+            Tok::Punct("+" | "-" | "*" | "/" | "%") if depth == 0 => {
+                cuts.push(j);
+                cuts.push(j + 1);
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Kind::Unsure;
+    }
+    if cuts.len() > 1 {
+        if concat {
+            return Kind::Unsure;
+        }
+        cuts.push(e);
+        // arithmetic: every operand must be a number (a sign leaves an empty piece before it)
+        let mut seen = false;
+        for pair in cuts.chunks(2) {
+            if pair[0] >= pair[1] {
+                continue;
+            }
+            if kind_of(toks, pair[0]..pair[1], param_kind, numeric, aliases) != Kind::Number {
+                return Kind::Unsure;
+            }
+            seen = true;
+        }
+        return if seen { Kind::Number } else { Kind::Unsure };
+    }
+    if concat {
+        return Kind::Text;
+    }
+    let one = |j: usize| matches!(toks.get(j), Some(Tok::Word(_) | Tok::Quoted(_)));
+    match &toks[s] {
+        Tok::Num(_) if e == s + 1 => Kind::Number,
+        Tok::Text if e == s + 1 => Kind::Text,
+        Tok::Param if e == s + 1 => param_kind[s],
+        Tok::Punct("(") if close_of(toks, s) == Some(e - 1) => match toks.get(s + 1) {
+            Some(Tok::Word(q)) if q == "select" => match toks.get(s + 2) {
+                Some(Tok::Word(f)) if f == "count" || f == "sum" || f == "avg" => Kind::Number,
+                _ => Kind::Unsure,
+            },
+            _ => kind_of(toks, s + 1..e - 1, param_kind, numeric, aliases),
+        },
+        Tok::Word(f)
+            if toks.get(s + 1) == Some(&Tok::Punct("("))
+                && close_of(toks, s + 1) == Some(e - 1)
+                && !SYNTAX.contains(&f.as_str()) =>
+        {
+            if f == "count" || f == "sum" || f == "avg" {
+                Kind::Number
+            } else {
+                Kind::Unsure
+            }
+        }
+        _ if one(s) => {
+            // a name, qualified or not: the column is the last part
+            let end = name_end(toks, s);
+            if end != e {
+                return Kind::Unsure;
+            }
+            let name = match &toks[e - 1] {
+                Tok::Word(w) => w.clone(),
+                Tok::Quoted(q) => q.to_lowercase(),
+                _ => return Kind::Unsure,
+            };
+            let qualified = e - s > 1;
+            let defined =
+                aliases.contains(&name) && !qualified || aliases.contains(&format!(".{name}"));
+            let word = matches!(&toks[e - 1], Tok::Word(w) if SYNTAX.contains(&w.as_str())
+                || matches!(w.as_str(), "null" | "true" | "false" | "current_date" | "current_time" | "current_timestamp"));
+            // (an alias spelled like a numeric column was checked by `alias_scope_ok`)
+            if word {
+                Kind::Unsure
+            } else if numeric.contains(&name) {
+                Kind::Number
+            } else if defined {
+                Kind::Unsure
+            } else {
+                Kind::Text
+            }
+        }
+        _ => Kind::Unsure,
+    }
+}
+
 /// Where SQLite compares a text column with a number, it turns the number into text; DuckDB turns the
-/// text into a number (`'05' = 5` is true there, false in SQLite) or fails on the first row that
-/// is not one. So a comparison with a number (a literal or a numeric parameter) is routed only when the
-/// other side is a number, a column that is INTEGER or REAL wherever it is declared, or `count`, `sum`,
-/// or `avg` of something. The same for `IN` and `BETWEEN`.
+/// text into a number or fails on the first row that is not one (`kind_of`). So a comparison, `IN` or
+/// `BETWEEN` is routed only when every operand is a number or every operand is text. A REAL beside an
+/// INTEGER is the second hole: SQLite compares the two exactly, DuckDB as DOUBLE.
 fn compare_ok(
     toks: &[Tok],
     params: &[Value],
@@ -1058,75 +1177,21 @@ fn compare_ok(
     aliases: &HashSet<String>,
 ) -> std::result::Result<(), String> {
     let mut k = 0;
-    let num_param: Vec<bool> = toks
+    let param_kind: Vec<Kind> = toks
         .iter()
         .map(|t| {
             if *t != Tok::Param {
-                return false;
+                return Kind::Unsure;
             }
             k += 1;
-            matches!(
-                params.get(k - 1),
-                Some(Value::Integer(_) | Value::Real(_) | Value::Boolean(_))
-            )
+            match params.get(k - 1) {
+                Some(Value::Integer(_) | Value::Real(_) | Value::Boolean(_)) => Kind::Number,
+                Some(Value::Text(_) | Value::Date(_) | Value::DateTime(_)) => Kind::Text,
+                _ => Kind::Unsure,
+            }
         })
         .collect();
-    // a number, with an optional sign, starting at `i`
-    let is_num = |i: usize| match toks.get(i) {
-        Some(Tok::Num(_)) => true,
-        Some(Tok::Param) => num_param[i],
-        Some(Tok::Punct("-" | "+")) => {
-            matches!(toks.get(i + 1), Some(Tok::Num(_))) || num_param.get(i + 1) == Some(&true)
-        }
-        _ => false,
-    };
-    // the operand that ends at `i` is a number, a numeric column, or a numeric aggregate
-    let ends_numeric = |i: usize| match toks.get(i) {
-        Some(Tok::Num(_)) => true,
-        Some(Tok::Param) => num_param[i],
-        Some(Tok::Word(w)) => numeric.contains(w),
-        Some(Tok::Quoted(q)) => numeric.contains(&q.to_lowercase()),
-        Some(Tok::Punct(")")) => {
-            let mut depth = 0;
-            for j in (0..=i).rev() {
-                match &toks[j] {
-                    Tok::Punct(")") => depth += 1,
-                    Tok::Punct("(") => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return j > 0
-                                && matches!(&toks[j - 1], Tok::Word(w) if w == "count" || w == "sum" || w == "avg");
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            false
-        }
-        _ => false,
-    };
-    // the operand that starts at `i` (after an operator), by the same test: a number or a name
-    let starts_numeric = |i: usize| match toks.get(i) {
-        Some(Tok::Punct("(")) => {
-            matches!(toks.get(i + 1), Some(Tok::Word(s)) if s == "select")
-                && matches!(toks.get(i + 2), Some(Tok::Word(f)) if f == "count" || f == "sum" || f == "avg")
-        }
-        // a qualified name: the column is what follows the dot
-        Some(Tok::Word(_)) if toks.get(i + 1) == Some(&Tok::Punct(".")) => {
-            matches!(toks.get(i + 2), Some(Tok::Word(c)) if numeric.contains(c))
-        }
-        Some(Tok::Word(w)) => numeric.contains(w) && toks.get(i + 1) != Some(&Tok::Punct("(")),
-        _ => is_num(i),
-    };
-    // a text literal or a text parameter
-    let is_text = |i: usize| match toks.get(i) {
-        Some(Tok::Text) => true,
-        Some(Tok::Param) => matches!(
-            params.get(toks[..i].iter().filter(|t| **t == Tok::Param).count()),
-            Some(Value::Text(_) | Value::Date(_) | Value::DateTime(_))
-        ),
-        _ => false,
-    };
+    let kind = |r: std::ops::Range<usize>| kind_of(toks, r, &param_kind, numeric, aliases);
     let fail = |what: &str| {
         Err(format!(
             "{what} compares a number with something that may be text, which SQLite and DuckDB do differently"
@@ -1139,29 +1204,10 @@ fn compare_ok(
                 if i + 1 >= toks.len() {
                     return Err("a comparison has no right operand".into());
                 }
-                // text against a number: SQLite compares by affinity, DuckDB casts the text (`'5.5'`
-                // becomes 6 beside an integer column)
-                if (is_text(i + 1) && ends_numeric(i - 1))
-                    || (is_text(i - 1) && starts_numeric(i + 1))
-                {
-                    return Err(
-                        "a comparison of text with a number differs between SQLite's affinity and DuckDB's cast".into(),
-                    );
-                }
-                // text against arithmetic (`' 5' <= -j`): the result is a number in SQLite, and DuckDB casts the text
-                if (is_text(i + 1) && i >= 2 && matches!(toks[i - 2], Tok::Punct("-" | "+" | "*")))
-                    || (is_text(i - 1) && matches!(toks.get(i + 1), Some(Tok::Punct("-" | "+"))))
-                {
-                    return Err("text against arithmetic: SQLite compares the number as stored, DuckDB casts the text".into());
-                }
-                // text against a parenthesis (a subquery, `max(...)`, `min(...)`): SQLite compares the value as
-                // it is (a number is below any text), DuckDB casts the text to the number (#651)
-                if (is_text(i + 1) && toks[i - 1] == Tok::Punct(")"))
-                    || (is_text(i - 1) && toks.get(i + 1) == Some(&Tok::Punct("(")))
-                {
-                    return Err(
-                        "text against a subquery or a function result: SQLite compares as stored, DuckDB casts the text".into(),
-                    );
+                let (left, right) = (side_extent(toks, i, true), side_extent(toks, i, false));
+                let lk = kind(left.clone());
+                if lk == Kind::Unsure || lk != kind(right.clone()) {
+                    return fail("a comparison");
                 }
                 // arithmetic that holds a REAL (or maybe REAL) column on either side: the result is a REAL, and an
                 // INTEGER beside it is compared exactly in SQLite and as DOUBLE in DuckDB (`i = j + r`, #680)
@@ -1172,16 +1218,23 @@ fn compare_ok(
                 }
                 // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
                 // integer beyond 2^53, which SQLite compares exactly
-                let column = |j: usize| match toks.get(j) {
-                    Some(Tok::Word(w)) => Some(w.clone()),
-                    Some(Tok::Quoted(q)) => Some(q.to_lowercase()),
+                let column = |r: &std::ops::Range<usize>| match toks.get(r.end.wrapping_sub(1)) {
+                    Some(Tok::Word(w))
+                        if r.len() == 1 || toks.get(r.start + 1) == Some(&Tok::Punct(".")) =>
+                    {
+                        Some(w.clone())
+                    }
+                    Some(Tok::Quoted(q))
+                        if r.len() == 1 || toks.get(r.start + 1) == Some(&Tok::Punct(".")) =>
+                    {
+                        Some(q.to_lowercase())
+                    }
                     _ => None,
                 };
-                // the right operand may be qualified (`b.r`): its column is what follows the dot
-                let right = name_end(toks, i + 1) - 1;
-                if let (Some(a), Some(b)) = (column(i - 1), column(right))
-                    && ((real.contains(&a) && numeric.contains(&b) && !real.contains(&b))
-                        || (real.contains(&b) && numeric.contains(&a) && !real.contains(&a)))
+                let (a, b) = (column(&left), column(&right));
+                if let (Some(a), Some(b)) = (&a, &b)
+                    && ((real.contains(a) && numeric.contains(b) && !real.contains(b))
+                        || (real.contains(b) && numeric.contains(a) && !real.contains(a)))
                 {
                     return Err(
                         "an INTEGER column against a REAL column is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
@@ -1189,36 +1242,16 @@ fn compare_ok(
                 }
                 // an INTEGER column against an operand that may be REAL (a scalar subquery that is not a
                 // `count`, `avg`, or an aggregate of a REAL column): the same loss beyond 2^53 (#651)
-                let int_col = |j: usize| {
-                    column(j).is_some_and(|c| numeric.contains(&c) && !real.contains(&c))
+                let int_col = |c: &Option<String>| {
+                    c.as_ref()
+                        .is_some_and(|c| numeric.contains(c) && !real.contains(c))
                 };
-                if (int_col(i - 1)
-                    && may_be_real(toks, operand_range(toks, i, true), maybe_real, aliases))
-                    || (int_col(right)
-                        && may_be_real(toks, operand_range(toks, i, false), maybe_real, aliases))
+                if (int_col(&a) && may_be_real(toks, right, maybe_real, aliases))
+                    || (int_col(&b) && may_be_real(toks, left, maybe_real, aliases))
                 {
                     return Err(
                         "an INTEGER column against a value that may be REAL is compared exactly in SQLite and as DOUBLE in DuckDB".into(),
                     );
-                }
-                // the whole operand decides the affinity, not the token beside the operator: a
-                // parenthesized value, or a number against something that may be text
-                if (toks.get(i + 1) == Some(&Tok::Punct("("))
-                    && !starts_numeric(i + 1)
-                    && !matches!(toks.get(i + 2), Some(Tok::Word(s)) if s == "select"))
-                    // (a parameter is typed by its value, which the rules above and below read)
-                    || (toks[i - 1] != Tok::Param
-                        && toks[i + 1] != Tok::Param
-                        && ends_numeric(i - 1) != starts_numeric(i + 1))
-                {
-                    return fail("a comparison");
-                }
-                let left_num = matches!(toks.get(i - 1), Some(Tok::Num(_))) || num_param[i - 1];
-                let right_num = is_num(i + 1);
-                if (right_num && !ends_numeric(i - 1))
-                    || (left_num && !right_num && !starts_numeric(i + 1))
-                {
-                    return fail("a comparison");
                 }
             }
             Tok::Word(w)
@@ -1226,111 +1259,166 @@ fn compare_ok(
                     && toks.get(i + 1) == Some(&Tok::Punct("("))
                     && !matches!(toks.get(i + 2), Some(Tok::Word(s)) if s == "select") =>
             {
-                let mut depth = 0;
-                let mut numbers = false;
-                let mut texts = false;
-                let mut any_words = false;
-                for (j, u) in toks.iter().enumerate().skip(i + 1) {
-                    match u {
-                        Tok::Punct("(") => depth += 1,
-                        Tok::Punct(")") => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        Tok::Num(_) => numbers = true,
-                        Tok::Word(_) | Tok::Quoted(_) => any_words = true,
-                        Tok::Text => texts = true,
-                        Tok::Param if is_text(j) => texts = true,
-                        Tok::Param if num_param[j] => numbers = true,
-                        _ => {}
-                    }
-                }
+                let close = close_of(toks, i + 1).unwrap_or(toks.len());
                 // a column in the list is compared by its affinity in SQLite and by a cast or as DOUBLE in
                 // DuckDB: only a list of literals and parameters is routed (#651)
-                if any_words {
+                if toks[i + 2..close.min(toks.len())]
+                    .iter()
+                    .any(|u| matches!(u, Tok::Word(_) | Tok::Quoted(_)))
+                {
                     return fail("an IN list that holds a column");
                 }
-                if texts && i > 0 && ends_numeric(i - 1) {
-                    return fail("an IN list of text");
-                }
-                if numbers && !(i > 0 && ends_numeric(i - 1)) {
-                    return fail("an IN list");
+                let left = side_extent(toks, i, true);
+                let lk = kind(left.clone());
+                let mut item = i + 2;
+                let mut numbers = false;
+                for j in i + 2..=close.min(toks.len()) {
+                    if j == close.min(toks.len()) || toks[j] == Tok::Punct(",") {
+                        let k = kind(item..j);
+                        if k != lk || (k == Kind::Unsure) {
+                            return fail("an IN list");
+                        }
+                        numbers |= k == Kind::Number;
+                        item = j + 1;
+                    }
                 }
                 // a REAL column against integers: SQLite compares the two exactly, DuckDB as DOUBLE, and an integer
                 // beyond 2^53 matches a REAL it is not equal to (`r IN (9007199254740993, 5)`)
-                if numbers
-                    && i > 0
-                    && match &toks[i - 1] {
-                        Tok::Word(c) => maybe_real.contains(c),
-                        Tok::Quoted(c) => maybe_real.contains(&c.to_lowercase()),
-                        _ => false,
-                    }
-                {
+                if numbers && may_be_real(toks, left, maybe_real, aliases) {
                     return Err(
                         "a REAL column against an IN list of numbers: SQLite compares an integer exactly, DuckDB as DOUBLE".into(),
                     );
                 }
             }
-            Tok::Word(w)
-                if w == "between"
-                    && (is_text(i + 1) || is_text(i + 3))
-                    && i > 0
-                    && (ends_numeric(i - 1) || toks[i - 1] == Tok::Punct(")")) =>
-            {
-                return fail("BETWEEN with text");
-            }
-            // bounds or a value that are not one token each cannot be typed here (a subquery may be REAL or
-            // text); and an INTEGER column beside a REAL one is compared as DOUBLE in DuckDB (#651)
-            Tok::Word(w)
-                if w == "between"
-                    && (i == 0
-                        || toks[i - 1] == Tok::Punct(")")
-                        || !matches!(toks.get(i + 2), Some(Tok::Word(a)) if a == "and")
-                        || matches!(toks.get(i + 1), Some(Tok::Punct(_)))
-                        || matches!(toks.get(i + 3), Some(Tok::Punct(_)))) =>
-            {
-                return fail("BETWEEN with computed operands");
-            }
-            Tok::Word(w)
-                if w == "between" && {
-                    let names: Vec<String> = [i - 1, i + 1, i + 3]
-                        .iter()
-                        .filter_map(|&j| match toks.get(j) {
-                            Some(Tok::Word(n)) => Some(n.clone()),
-                            Some(Tok::Quoted(n)) => Some(n.to_lowercase()),
-                            _ => None,
-                        })
-                        .collect();
-                    names.iter().any(|n| maybe_real.contains(n))
+            Tok::Word(w) if w == "between" => {
+                // the value, the lower and the upper bound, each a whole operand
+                let mut depth = 0;
+                let and = (i + 1..toks.len()).find(|&j| {
+                    match &toks[j] {
+                        Tok::Punct("(") => depth += 1,
+                        Tok::Punct(")") => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0 && matches!(&toks[j], Tok::Word(a) if a == "and")
+                });
+                let Some(and) = and.filter(|_| i > 0) else {
+                    return fail("BETWEEN");
+                };
+                let parts = [
+                    side_extent(toks, i, true),
+                    side_extent(toks, i, false),
+                    side_extent(toks, and, false),
+                ];
+                let k = kind(parts[0].clone());
+                if k == Kind::Unsure || parts.iter().any(|p| kind(p.clone()) != k) {
+                    return fail("BETWEEN");
+                }
+                // an INTEGER column beside a REAL one is compared as DOUBLE in DuckDB (#651), as is a
+                // computed bound that may be a REAL
+                let names: Vec<String> = parts
+                    .iter()
+                    .filter(|p| p.len() == 1)
+                    .filter_map(|p| match toks.get(p.start) {
+                        Some(Tok::Word(n)) => Some(n.clone()),
+                        Some(Tok::Quoted(n)) => Some(n.to_lowercase()),
+                        _ => None,
+                    })
+                    .collect();
+                if parts
+                    .iter()
+                    .any(|p| p.len() > 1 && may_be_real(toks, p.clone(), maybe_real, aliases))
+                    || (names.iter().any(|n| maybe_real.contains(n))
                         && names
                             .iter()
-                            .any(|n| numeric.contains(n) && !real.contains(n))
-                } =>
-            {
-                return fail("BETWEEN of an INTEGER and a REAL column");
-            }
-            // a text value between bounds that are not both text: SQLite compares by what is stored, DuckDB casts (#651)
-            Tok::Word(w)
-                if w == "between"
-                    && i > 0
-                    && is_text(i - 1)
-                    && !(is_text(i + 1) && is_text(i + 3)) =>
-            {
-                return fail("BETWEEN with a text value");
-            }
-            Tok::Word(w)
-                if w == "between"
-                    && (is_num(i + 1) || is_num(i + 3))
-                    && !(i > 0 && ends_numeric(i - 1)) =>
-            {
-                return fail("BETWEEN");
+                            .any(|n| numeric.contains(n) && !real.contains(n)))
+                {
+                    return fail("BETWEEN of an INTEGER and a REAL");
+                }
             }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// One side of the comparison at `at` as a range of tokens: from the operator to the nearest boundary (a
+/// keyword that separates predicates, a comma, another comparison, or an unbalanced bracket).
+fn side_extent(toks: &[Tok], at: usize, left: bool) -> std::ops::Range<usize> {
+    let boundary = |t: &Tok| match t {
+        Tok::Punct("," | ";" | "=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") => true,
+        Tok::Word(w) => matches!(
+            w.as_str(),
+            "and"
+                | "or"
+                | "not"
+                | "where"
+                | "on"
+                | "select"
+                | "having"
+                | "when"
+                | "then"
+                | "else"
+                | "case"
+                | "end"
+                | "in"
+                | "between"
+                | "like"
+                | "glob"
+                | "is"
+                | "limit"
+                | "offset"
+                | "by"
+                | "from"
+                | "as"
+                | "group"
+                | "order"
+                | "join"
+        ),
+        _ => false,
+    };
+    let (mut depth, mut extent) = (0i32, (usize::MAX, 0usize));
+    let range: Vec<usize> = if left {
+        (0..at).rev().collect()
+    } else {
+        (at + 1..toks.len()).collect()
+    };
+    for j in range {
+        let (nest, leave) = if left { (")", "(") } else { ("(", ")") };
+        match &toks[j] {
+            Tok::Punct(p) if *p == nest => depth += 1,
+            Tok::Punct(p) if *p == leave => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            t if boundary(t) && depth == 0 => break,
+            _ => {}
+        }
+        extent = (extent.0.min(j), extent.1.max(j + 1));
+    }
+    if extent.0 < extent.1 {
+        extent.0..extent.1
+    } else {
+        0..0
+    }
+}
+
+/// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over something that may be a
+/// REAL (`may_be_real`).
+fn arithmetic_on_real(
+    toks: &[Tok],
+    at: usize,
+    columns: &HashSet<String>,
+    aliases: &HashSet<String>,
+) -> bool {
+    [true, false].into_iter().any(|left| {
+        let r = side_extent(toks, at, left);
+        toks[r.clone()]
+            .iter()
+            .any(|t| matches!(t, Tok::Punct("+" | "-" | "*" | "/" | "%")))
+            && may_be_real(toks, r, columns, aliases)
+    })
 }
 
 /// The index of the `)` that closes the `(` at `open`.
@@ -1496,76 +1584,6 @@ fn may_be_real(
         j += 1;
     }
     false
-}
-
-/// Whether one side of the comparison at `at` is arithmetic (`+ - * / %`) over something that may be a
-/// REAL (`may_be_real`). A side runs to the nearest boundary: a keyword that separates predicates, a
-/// comma, another comparison, or an unbalanced parenthesis.
-fn arithmetic_on_real(
-    toks: &[Tok],
-    at: usize,
-    columns: &HashSet<String>,
-    aliases: &HashSet<String>,
-) -> bool {
-    let boundary = |t: &Tok| match t {
-        Tok::Punct("," | ";" | "=" | "<>" | "!=" | "<" | ">" | "<=" | ">=") => true,
-        Tok::Word(w) => matches!(
-            w.as_str(),
-            "and"
-                | "or"
-                | "not"
-                | "where"
-                | "on"
-                | "select"
-                | "having"
-                | "when"
-                | "then"
-                | "else"
-                | "case"
-                | "end"
-                | "in"
-                | "between"
-                | "like"
-                | "glob"
-                | "is"
-                | "limit"
-                | "offset"
-                | "by"
-                | "from"
-                | "as"
-                | "group"
-                | "order"
-                | "join"
-        ),
-        _ => false,
-    };
-    let side = |left: bool| {
-        let range: Vec<usize> = if left {
-            (0..at).rev().collect()
-        } else {
-            (at + 1..toks.len()).collect()
-        };
-        let (mut depth, mut arith) = (0i32, false);
-        let mut extent = (usize::MAX, 0usize);
-        for j in range {
-            let (nest, leave) = if left { (")", "(") } else { ("(", ")") };
-            match &toks[j] {
-                Tok::Punct(p) if *p == nest => depth += 1,
-                Tok::Punct(p) if *p == leave => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                t if boundary(t) && depth == 0 => break,
-                Tok::Punct("+" | "-" | "*" | "/" | "%") => arith = true,
-                _ => {}
-            }
-            extent = (extent.0.min(j), extent.1.max(j + 1));
-        }
-        arith && extent.0 < extent.1 && may_be_real(toks, extent.0..extent.1, columns, aliases)
-    };
-    side(true) || side(false)
 }
 
 /// A literal with a point or an exponent is a REAL in SQLite and an exact DECIMAL in DuckDB:
@@ -1789,7 +1807,7 @@ mod tests {
             "SELECT count(*), max(a) FROM t WHERE b > 5 GROUP BY c HAVING count(*) > 1 ORDER BY 2 DESC, 1;",
             "select max(a) from t where s = 'it''s a ; -- not a comment'",
             "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
-            "SELECT a FROM t WHERE a > ? AND b IS NOT NULL",
+            "SELECT a FROM t WHERE a > 3 AND b IS NOT NULL",
             "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2",
         ] {
             assert!(kept(ok), "{ok}");

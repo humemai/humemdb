@@ -1482,6 +1482,18 @@ fn text_against_a_signed_or_computed_number_answers_as_sqlite_does() {
             vec![],
         ),
         ("SELECT id FROM e WHERE t = ? ORDER BY 1", vec![int(5)]),
+        // review: brackets and qualifiers around an INTEGER against a REAL, and a subquery that is not a number
+        ("SELECT id FROM e WHERE (i) = r ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE e.i BETWEEN r AND r ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE main.e.i = (r) ORDER BY 1", vec![]),
+        (
+            "SELECT id FROM e WHERE (SELECT count(*) || 'a' FROM e) = '6a' ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT id FROM e WHERE rowid = '5' ORDER BY 1", vec![]),
         (
             "SELECT id FROM e WHERE i = ? ORDER BY 1",
             vec![Value::from("5")],

@@ -64,6 +64,9 @@ pub(crate) struct Facts {
     unfaithful: HashSet<String>,
     /// Lowercase names of columns that are INTEGER or REAL in every table that has one by that name.
     numeric: HashSet<String>,
+    /// Lowercase names of columns that are TEXT in every table that has one by that name: the only names
+    /// that count as text evidence (a name the schema does not know may hold anything).
+    text: HashSet<String>,
     /// Lowercase names of columns that are REAL in every table that has one by that name: the only
     /// columns whose `sum` cannot overflow as an integer (SQLite raises `integer overflow`, DuckDB
     /// widens).
@@ -349,6 +352,7 @@ impl Database {
                 .is_some();
             let mut unfaithful = HashSet::new();
             let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
+            let (mut text, mut not_text) = (HashSet::new(), HashSet::new());
             let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
             let mut maybe_real = HashSet::new();
             let mut st = c.conn.prepare(
@@ -368,6 +372,11 @@ impl Database {
                 } else {
                     not_real.insert(name.clone());
                 }
+                if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Text {
+                    text.insert(name.clone());
+                } else {
+                    not_text.insert(name.clone());
+                }
                 if Ty::faithful(&declared) && matches!(Ty::of(&declared), Ty::Int | Ty::Real) {
                     numeric.insert(name);
                 } else {
@@ -375,12 +384,14 @@ impl Database {
                 }
             }
             numeric.retain(|n| !other.contains(n));
+            text.retain(|n| !not_text.contains(n));
             real.retain(|n| !not_real.contains(n));
             let facts = Arc::new(Facts {
                 collation,
                 by_binding,
                 unfaithful,
                 numeric,
+                text,
                 real,
                 maybe_real,
                 plans: Default::default(),
@@ -737,7 +748,15 @@ pub(crate) fn meaning_kept(
             return Err("a REAL written as text has another form in DuckDB".into());
         }
     }
-    compare_ok(&toks, params, numeric, real, maybe_real, &aliases)
+    compare_ok(
+        &toks,
+        params,
+        numeric,
+        &facts.text,
+        real,
+        maybe_real,
+        &aliases,
+    )
 }
 
 /// A name the statement defines, spelled like a numeric column, may stand for the alias or for the
@@ -1064,9 +1083,10 @@ fn kind_of(
     toks: &[Tok],
     range: std::ops::Range<usize>,
     param_kind: &[Kind],
-    numeric: &HashSet<String>,
+    names: (&HashSet<String>, &HashSet<String>),
     aliases: &HashSet<String>,
 ) -> Kind {
+    let (numeric, text) = names;
     let (s, e) = (range.start, range.end.min(toks.len()));
     if s >= e {
         return Kind::Unsure;
@@ -1100,7 +1120,7 @@ fn kind_of(
             if pair[0] >= pair[1] {
                 continue;
             }
-            if kind_of(toks, pair[0]..pair[1], param_kind, numeric, aliases) != Kind::Number {
+            if kind_of(toks, pair[0]..pair[1], param_kind, names, aliases) != Kind::Number {
                 return Kind::Unsure;
             }
             seen = true;
@@ -1116,11 +1136,21 @@ fn kind_of(
         Tok::Text if e == s + 1 => Kind::Text,
         Tok::Param if e == s + 1 => param_kind[s],
         Tok::Punct("(") if close_of(toks, s) == Some(e - 1) => match toks.get(s + 1) {
+            // a subquery is a number only when its whole result is one `count`, `sum` or `avg`
             Some(Tok::Word(q)) if q == "select" => match toks.get(s + 2) {
-                Some(Tok::Word(f)) if f == "count" || f == "sum" || f == "avg" => Kind::Number,
+                Some(Tok::Word(f))
+                    if (f == "count" || f == "sum" || f == "avg")
+                        && toks.get(s + 3) == Some(&Tok::Punct("("))
+                        && close_of(toks, s + 3).is_some_and(|c| {
+                            matches!(toks.get(c + 1), Some(Tok::Word(w)) if w == "from")
+                                || toks.get(c + 1) == Some(&Tok::Punct(")"))
+                        }) =>
+                {
+                    Kind::Number
+                }
                 _ => Kind::Unsure,
             },
-            _ => kind_of(toks, s + 1..e - 1, param_kind, numeric, aliases),
+            _ => kind_of(toks, s + 1..e - 1, param_kind, names, aliases),
         },
         Tok::Word(f)
             if toks.get(s + 1) == Some(&Tok::Punct("("))
@@ -1154,7 +1184,7 @@ fn kind_of(
                 Kind::Unsure
             } else if numeric.contains(&name) {
                 Kind::Number
-            } else if defined {
+            } else if defined || !text.contains(&name) {
                 Kind::Unsure
             } else {
                 Kind::Text
@@ -1172,10 +1202,27 @@ fn compare_ok(
     toks: &[Tok],
     params: &[Value],
     numeric: &HashSet<String>,
+    text: &HashSet<String>,
     real: &HashSet<String>,
     maybe_real: &HashSet<String>,
     aliases: &HashSet<String>,
 ) -> std::result::Result<(), String> {
+    // a comparison is read operand by operand, brackets included: a bound keeps the reading from nesting deeply
+    let mut open = 0usize;
+    let mut deepest = 0usize;
+    for t in toks {
+        match t {
+            Tok::Punct("(") => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            Tok::Punct(")") => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if deepest > 32 {
+        return Err("brackets nested too deeply to read the operands of a comparison".into());
+    }
     let mut k = 0;
     let param_kind: Vec<Kind> = toks
         .iter()
@@ -1191,7 +1238,7 @@ fn compare_ok(
             }
         })
         .collect();
-    let kind = |r: std::ops::Range<usize>| kind_of(toks, r, &param_kind, numeric, aliases);
+    let kind = |r: std::ops::Range<usize>| kind_of(toks, r, &param_kind, (numeric, text), aliases);
     let fail = |what: &str| {
         Err(format!(
             "{what} compares a number with something that may be text, which SQLite and DuckDB do differently"
@@ -1218,19 +1265,7 @@ fn compare_ok(
                 }
                 // an INTEGER column against a REAL column: DuckDB compares as DOUBLE and loses an
                 // integer beyond 2^53, which SQLite compares exactly
-                let column = |r: &std::ops::Range<usize>| match toks.get(r.end.wrapping_sub(1)) {
-                    Some(Tok::Word(w))
-                        if r.len() == 1 || toks.get(r.start + 1) == Some(&Tok::Punct(".")) =>
-                    {
-                        Some(w.clone())
-                    }
-                    Some(Tok::Quoted(q))
-                        if r.len() == 1 || toks.get(r.start + 1) == Some(&Tok::Punct(".")) =>
-                    {
-                        Some(q.to_lowercase())
-                    }
-                    _ => None,
-                };
+                let column = |r: &std::ops::Range<usize>| column_of(toks, r.clone());
                 let (a, b) = (column(&left), column(&right));
                 if let (Some(a), Some(b)) = (&a, &b)
                     && ((real.contains(a) && numeric.contains(b) && !real.contains(b))
@@ -1317,20 +1352,15 @@ fn compare_ok(
                 // computed bound that may be a REAL
                 let names: Vec<String> = parts
                     .iter()
-                    .filter(|p| p.len() == 1)
-                    .filter_map(|p| match toks.get(p.start) {
-                        Some(Tok::Word(n)) => Some(n.clone()),
-                        Some(Tok::Quoted(n)) => Some(n.to_lowercase()),
-                        _ => None,
-                    })
+                    .filter_map(|p| column_of(toks, p.clone()))
                     .collect();
-                if parts
-                    .iter()
-                    .any(|p| p.len() > 1 && may_be_real(toks, p.clone(), maybe_real, aliases))
-                    || (names.iter().any(|n| maybe_real.contains(n))
-                        && names
-                            .iter()
-                            .any(|n| numeric.contains(n) && !real.contains(n)))
+                if parts.iter().any(|p| {
+                    column_of(toks, p.clone()).is_none()
+                        && may_be_real(toks, p.clone(), maybe_real, aliases)
+                }) || (names.iter().any(|n| maybe_real.contains(n))
+                    && names
+                        .iter()
+                        .any(|n| numeric.contains(n) && !real.contains(n)))
                 {
                     return fail("BETWEEN of an INTEGER and a REAL");
                 }
@@ -1339,6 +1369,26 @@ fn compare_ok(
         }
     }
     Ok(())
+}
+
+/// The column that the whole `range` names, brackets and qualifiers (`(e.i)`, `main.e.i`) looked through.
+fn column_of(toks: &[Tok], range: std::ops::Range<usize>) -> Option<String> {
+    let (mut s, mut e) = (range.start, range.end.min(toks.len()));
+    while e > s + 2
+        && toks[s] == Tok::Punct("(")
+        && close_of(toks, s) == Some(e - 1)
+        && !matches!(&toks[s + 1], Tok::Word(w) if w == "select")
+    {
+        (s, e) = (s + 1, e - 1);
+    }
+    if s >= e || name_end(toks, s) != e {
+        return None;
+    }
+    match &toks[e - 1] {
+        Tok::Word(w) => Some(w.to_lowercase()),
+        Tok::Quoted(q) => Some(q.to_lowercase()),
+        _ => None,
+    }
 }
 
 /// One side of the comparison at `at` as a range of tokens: from the operator to the nearest boundary (a
@@ -1790,6 +1840,12 @@ mod tests {
             by_binding: false,
             unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
             numeric: numeric.iter().map(|s| s.to_string()).collect(),
+            text: [
+                "s", "t", "code", "name", "title", "body", "kind", "label", "email", "note",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
             real: ["importance"].iter().map(|s| s.to_string()).collect(),
             maybe_real: ["importance"].iter().map(|s| s.to_string()).collect(),
             plans: Default::default(),

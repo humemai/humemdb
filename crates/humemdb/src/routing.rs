@@ -214,18 +214,17 @@ impl Database {
                     Some(v.reason)
                 }
             };
-            let gated = self
-                .analytical_gated(sql, params, est.as_ref().map(|_| &gate as Gate<'_>))
-                .map_err(|e| format!("the copy could not answer: {e}"))?;
-            let (rows, answered_at) = match gated {
-                Gated::Rows(rows, v) => (rows, v),
-                Gated::Refused(why) => return Err(why.into()),
-            };
-            // the catch-up was tried (it may have failed): the sum starts again, so that a failing
-            // catch-up is not tried on every read
-            if verdict.borrow().is_some() {
+            let gated = self.analytical_gated(sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
+            // the catch-up was tried, or a forced read made one (it may have failed): the sum starts
+            // again, so that a failing catch-up is not tried on every read
+            if est.is_none() || verdict.borrow().is_some() {
                 self.shared.missed.reset();
             }
+            let (rows, answered_at) =
+                match gated.map_err(|e| format!("the copy could not answer: {e}"))? {
+                    Gated::Rows(rows, v) => (rows, v),
+                    Gated::Refused(why) => return Err(why.into()),
+                };
             let reason = verdict.into_inner().map_or(first, Cow::Owned);
             // the schema facts, the column names and the copy must come from one schema (the version
             // only grows, so equal at both ends means no change between)

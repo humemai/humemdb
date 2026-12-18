@@ -184,7 +184,7 @@ fn main() -> R<()> {
             &[],
         )?;
         db.execute(
-            "CREATE TABLE IF NOT EXISTS humemdb_probe (id INTEGER PRIMARY KEY, v INTEGER)",
+            "CREATE TABLE IF NOT EXISTS humemdb_probe (id INTEGER PRIMARY KEY, probe_n INTEGER)",
             &[],
         )?;
         db.execute(
@@ -247,7 +247,7 @@ fn main() -> R<()> {
                             i += 1;
                             let t = Instant::now();
                             let r = db.execute(
-                                "INSERT INTO humemdb_probe (v) VALUES (?)",
+                                "INSERT INTO humemdb_probe (probe_n) VALUES (?)",
                                 &[Value::Integer(i)],
                             );
                             let ns = t.elapsed().as_nanos() as f64;
@@ -312,7 +312,7 @@ fn main() -> R<()> {
         for i in 0..300 {
             let t = Instant::now();
             db.execute(
-                "INSERT INTO humemdb_probe (v) VALUES (?)",
+                "INSERT INTO humemdb_probe (probe_n) VALUES (?)",
                 &[Value::Integer(i)],
             )?;
             v.push(t.elapsed().as_nanos() as f64);

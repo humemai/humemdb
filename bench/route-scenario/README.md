@@ -1,0 +1,130 @@
+# The agent-memory scenario for the DuckDB path (humemdb#651)
+
+HumemDB stores everything in SQLite and can keep a DuckDB copy for heavy reads (cargo feature `analytics`, not in the published wheel). This study replays one realistic agent-memory trace against every policy, to answer, per data model, whether the DuckDB path pays, and whether the router reaches it today. Written before any run: the questions, the reading rule and the "not worth it" conditions below do not change after a result is read; an amendment is dated and posted on #651 first.
+
+The correctness gate is separate and comes first: `crates/humemdb/tests/differential.rs` and the shadow mode (`HUMEMDB_SHADOW=1`) run every statement that goes to DuckDB on SQLite too and compare the answers. This kit also compares every heavy read of the `duckdb` and `router` arms with the `sqlite` arm (a checksum per read), and a wrong answer voids the model.
+
+## Questions
+
+| # | question | answered by |
+|---|---|---|
+| Q1 | For each data model, how much faster is its heavy read on the DuckDB copy than on SQLite, with the catch-up for the changes pending paid by the read, at 1M and at 10M rows? | `duckdb` arm against `sqlite` arm, per model |
+| Q2 | How much of that gain does the router take today, and where is the gap (a read that cannot reach the copy, or a wrong pick)? | `router` arm against `sqlite` and the oracle |
+| Q3 | Does the router make lookups worse than always-SQLite? | lookup p99, `router` against `sqlite` |
+| Q4 | What does keeping the copy cost: writes with the change log on, disk, memory? | write times, file sizes, peak RSS |
+| Q5 | Do the settings chosen on the first trace hold on the held-out one? | `tune` against `held` |
+| Q6 | For time series: does "write in SQLite, read in DuckDB" pay, and does the layout of MMDBBench's HumemDB class (`WITHOUT ROWID`) allow it? | the `series` trace, read alone |
+
+## The trace
+
+Seeded and built on the fly (`src/main.rs`), never stored: the same seed gives the same operations in every arm, and every arm prints a digest of the operations it replayed. The database grows from empty to 1M and to 10M rows over five models, with the shares fixed (the model that is furthest behind its share writes next).
+
+| model | table | share of rows | what the agent does with it |
+|---|---|---|---|
+| table | `facts` (35%), `topics` (5,000 rows) | facts logged with agent, topic, kind, importance, hits | recall of recent context by agent, a fact by id; heavy: `table_agg`, `table_join`, `table_intsum` (counts, averages, a join with `topics`, an integer `sum`) |
+| time series | `readings` (rowid table) and `readings_wr` (`WITHOUT ROWID`, the layout of #430), 25% (the second table repeats the points and is not counted) | one reading per row, 1,000 series, one point per series every 20 s | a short range of one series; heavy: `ts_hourly` (averages per hour over the last 40% of time, all series), `ts_series` (average per series), each on both tables |
+| document | `docs` with an expression index on `$.kind`, 15% | JSON documents with kind, amount, tags, text | a document by id; heavy: `doc_total` (totals over a JSON field of every document, by kind), `doc_avg` |
+| key-value | `kv` (`WITHOUT ROWID`), 5% | 100-byte values | lookups only; none expected to reach DuckDB, reported to show it |
+| graph | `person` and `knows` (declared with `CREATE NODE TABLE` and `CREATE REL TABLE`), 20% (a person and its 7 relationships) | people who know people | a person's `knows` list; heavy: `graph_triangles` (a pattern over the whole graph), `graph_paths` (`*1..5` from one person) as Cypher on SQLite and as hand-written SQL on DuckDB |
+
+Writes: one transaction per tick of 1 to 8 rows (steady), and a burst (one transaction of `burst_rows` rows) every `burst_every` ticks. Lookups: one every 20 ticks. Heavy reads: every model's heavy reads at each of the `checkpoints` points of the growth (every 1/40 of the rows for `tune`, 1/80 for `held`).
+
+| trace | seed | checkpoints | burst | purpose |
+|---|---|---|---|---|
+| `tune` | 2026121801 | 40 | 400 rows every 400 ticks | settings are chosen on this one |
+| `held` | 2026121802 | 80 (more analytics) | 4,000 rows every 1,000 ticks (bigger, rarer) | only checked, never tuned on |
+| `series` | 2026121803 | 40 | 400 points every 400 ticks | time series alone (below) |
+
+The mix of each trace is the three numbers in `trace()`; a change of them is a new trace, with a new name.
+
+### The `series` trace (time series alone)
+
+Append-only points: a series id, a timestamp and three values, in the layout of MMDBBench's HumemDB and SQLite time series classes (mmdbbench `docs/decisions.md`, 2026-12-18): keyed `(series, ts)`, `WITHOUT ROWID`, with an index on `ts` (`points`). The copy does not hold `WITHOUT ROWID` tables (`tables()` in `analytics.rs`), so the same points are written to a rowid table with the same two indexes (`points_rowid`). The reads of the issue, each on both tables (`_wr` is the `WITHOUT ROWID` table):
+
+| read | SQL (SQLite) | kind |
+|---|---|---|
+| `series_latest` | latest point of a series (`ORDER BY ts DESC LIMIT 1`) | lookup, p50 and p99 |
+| `series_recent` | one series, the last 1,000 s | lookup, p50 and p99 |
+| `series_bucket_one` | hourly `avg` and `max` of one series over its whole history | heavy, each checkpoint |
+| `series_bucket_many` | the same over every series, for the last 40% of time | heavy, each checkpoint |
+
+Reported per read: time per arm, the sync cost (the catch-up paid before the read, measured alone and included in the `duckdb` arm's time), write cost with the change log on, disk with and without the copy.
+
+## Arms
+
+| arm | what runs |
+|---|---|
+| `sqlite` | every read on SQLite; the copy never exists, so no triggers |
+| `duckdb` | every read on the copy as hand-written DuckDB SQL (`Database::analytical_internal`), catch-up before each read charged to it; `SET threads` as the claim says. A read on a table the copy cannot hold (`WITHOUT ROWID`) runs on SQLite and is marked `avail: false` |
+| `router` | every read through `Database::query_routed`; a Cypher read has no route (#49) and runs on SQLite |
+| oracle | not run: for each read, the faster of the `sqlite` and `duckdb` arm at the same place of the same trace, taken by `summarize.py` after the run |
+
+The copy of the two copy arms is created empty, before the first write (setup costs nothing, every write is logged). The router's settings (break-even margin, when the copy is built, pending limit, idle catch-up, copy dropping) are the constants of `worth.rs` and the code as they are: this kit measures, it does not tune. The one setting the claims vary is DuckDB's thread count (`SET threads`, the value read back is in the first line of every result file).
+
+The oracle is optimistic: its DuckDB side comes from a run that catches up before every read, which is not the catch-up pattern of a mixed policy.
+
+## Reading rule per model
+
+Fixed here, before any run; `summarize.py` is this rule and nothing else. Heavy-read time of a model is the sum over its reads and checkpoints, per trace and size, `duckdb` arm (catch-up included) over `sqlite` arm.
+
+| model | the DuckDB path pays when |
+|---|---|
+| table, document, graph | the ratio is at most 0.5 at 10M on both `tune` and `held`, at most 1.0 at 1M on both, and no heavy read of the model gave a different answer from SQLite's in any run |
+| time series (rowid table) | the same, for `ts_hourly` and `ts_series` |
+| time series (`WITHOUT ROWID`, the layout of #430) | the same, for the `_wr` reads; the `duckdb` arm cannot hold them, so this row reads as "no" until the layout reaches the copy, and the first table shows what that costs |
+| time series (the `series` trace) | `series_bucket_many` on the rowid table, sync included, over `series_bucket_many_wr` on SQLite: at most 0.5 at 10M, at most 1.0 at 1M |
+| key-value | not expected; only lookups, never a verdict |
+
+Router rules, read separately from "pays": the router reaches the model when its heavy-read time is within 10% of the oracle's gain of the model (`router gap` at most 0.10) on every trace and size; lookups pass when the router's worst class p99 is at most 1.1 times the `sqlite` arm's.
+
+### What makes a model NOT worth it
+
+Any of these, decided from the files, before anyone argues for the model:
+
+1. the ratio is above 0.5 at 10M or above 1.0 at 1M on either trace (it is not clearly faster, or it is slower at the small size, where most users are);
+2. one heavy read of the model gave an answer different from SQLite's (a wrong answer is a bug first, and the model stays on SQLite until it is fixed and the study rerun);
+3. its reads cannot reach the copy and no translation is planned (the gain exists but nothing can use it: reported as a gap, not as a win);
+4. across all models, the total saving of the models that pass is not larger than the write overhead of the copy over the whole trace, at 10M on `held`: then the copy does not pay for itself as a feature, whatever a single read shows.
+
+A model that passes 1 and 2 but fails the router rule is reported as "pays, router gap", with the gap in seconds: that is a router task, not a verdict against the model.
+
+## Measured
+
+Per run (`k` lines of the result file): every heavy read (`ns`, engine, `avail`, checksum of the answer, rows at the time, pending changes, sync cost); lookup and write quantiles per decile of the growth; `done` with the digest of the trace, wall time, peak RSS, SQLite and copy file sizes. `summarize.py` prints: validity (same digest in all arms, no wrong answer), heavy reads per model, lookups and writes, cost of the copy, the verdict table, router lookups against `sqlite`, and the time series table.
+
+## Files and use
+
+| file | what it is |
+|---|---|
+| `src/main.rs` | `route-scenario <tune\|held\|series> <rows> <sqlite\|duckdb\|router> <duckdb-threads> <work.db> <out.jsonl>`; the file is removed at the end |
+| `summarize.py` | the tables and verdicts; `--strict` fails on a wrong answer or arms that replayed different traces |
+| `smoke.sh <work> [rows]` | untimed, 20,000 rows, all arms and traces, `--strict` summary; fails when a model prints no scored read. Not a result |
+| `make-kit.sh <commit> <dest>` | builds the folder for the study root (`run_ab.sh`, `config.env`, `README.txt`, `COMMIT`, `src/`, `SHA256SUMS`) from a commit |
+| `kit/` | the files that `make-kit.sh` copies into that folder |
+
+Not a member of the workspace (the bundled DuckDB takes minutes to compile).
+
+## Claims, sizes, and where the estimates come from
+
+A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. Timed: run them on a quiet host through the Tower, never on the laptop.
+
+| claims (r1) | CPUs | memory | disk | hours each (10M / 1M) | count |
+|---|---|---|---|---|---|
+| `sqlite` arm, every trace | 2 | 6 GiB at 10M, 3 GiB at 1M | 5 GiB / 1 GiB | 0.3 / 0.03 | 3 traces x 2 sizes = 6 |
+| `duckdb` and `router` arms at 4 threads | 6 | 12 GiB at 10M, 6 GiB at 1M | 9 GiB / 1 GiB | 0.45 / 0.05 | 3 x 2 x 2 = 12 |
+| `duckdb` and `router` at 1 and 2 threads, `tune` only | 3 and 4 | as above | as above | 0.6 / 0.07 | 2 arms x 2 thread counts x 2 sizes = 8 |
+
+About 8 hours of claims for r1 on one host, one claim at a time (the claims are timed; two claims never overlap on the same cores). Sources, not measurements of this study:
+
+* the scan costs are the constants of `crates/humemdb/src/worth.rs` (450 ns a row for an SQLite scan, 8 ns for DuckDB, catch-up 7.35 ms plus 29.9 microseconds a change), themselves from the 2026-12-01 run of #22: a heavy read at the full 10M is about 20 s on SQLite, about 10 s over the whole growth on average, 40 checkpoints (80 for `held`);
+* the always-DuckDB arm pays the catch-up fixed cost on every lookup it runs (one every 20 ticks, about 90,000 at 10M on `tune`): about 12 minutes, the largest term of that arm;
+* the CPU count follows the calibration kit (`humemdb-route-calib-20261216`: one process of at most 4 DuckDB threads plus SQLite and the harness, 6 CPUs); the memory is smaller than its 12 and 24 GiB because there is one copy and no sample copies: the SQLite file at 10M is about 3 GiB, the copy about 2 GiB, DuckDB's working set for the triangle join and 1.5M documents about 3 GiB.
+
+These are estimates: the 1M claims run first, and the 10M claims are queued only after the `peak_rss_kib` of the 1M claims is read (the 10M claim must be above 10 times that, and is raised if not). Heat rule (as the amended rule of the calibration study, 2026-12-17): an attempt counts when the host's throttled time is at most 1% of its wall time; the first attempt that passes counts, at most three attempts; if none passes, the cell is reported as not decided because of heat. Repetitions: r1 of every cell; r2 and r3 of a trace and size follow when the `sqlite` arm's heavy-read total of r1 differs from the `sqlite` arm of the same trace in the other thread cells by more than 5% (it must not depend on DuckDB's threads).
+
+## Limits
+
+* One host, one size ladder, one seed per trace: the findings are about this mix. The held-out trace is the check, not a second sample of the same one.
+* The DuckDB side of a model is hand-written SQL, not what a translator (#49) would produce; a gain measured here is an upper bound of what a translator can reach, and its answers are compared with SQLite's by checksum (REALs to 9 digits, because DuckDB adds in parallel).
+* `graph_paths` counts trails of 1 to 5 hops from one person; at the sizes here it is a small read next to the triangle count.
+* The router arm starts with an empty copy, so the measured cost of building a copy from a populated file (#616's rebuild) is not in this study.

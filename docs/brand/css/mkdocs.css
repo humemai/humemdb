@@ -6,8 +6,12 @@
  *     logo: brand/logo/mark-white.svg
  *     favicon: brand/export/favicon.svg
  *     palette:
- *       - scheme: default   primary: custom   accent: custom
- *       - scheme: slate     primary: custom   accent: custom
+ *       - scheme: default
+ *         primary: custom
+ *         accent: custom
+ *       - scheme: slate
+ *         primary: custom
+ *         accent: custom
  *   extra_css: [brand/css/mkdocs.css]
  *
  * The header stays oxblood in both schemes: white on #892122 is 9.11:1. Links

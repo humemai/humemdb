@@ -1,0 +1,372 @@
+--- key 753 task t09 found: []
+SELECT ts, MIN(MAX(value, 10), 90) AS limited
+FROM readings
+WHERE sensor_id = 1
+ORDER BY ts
+--- key 989 task g06 found: []
+SELECT p.id FROM person p WHERE p.id IN (SELECT dst FROM knows WHERE src = 1) AND p.id IN (SELECT dst FROM knows WHERE src = 3) ORDER BY p.id
+--- key 96 task m05 found: []
+SELECT agent, kind, COUNT(*) AS n
+FROM memories
+WHERE importance > 0.5
+GROUP BY agent, kind
+ORDER BY agent, kind
+--- key 1150 task g14 found: []
+SELECT k.src AS a, k.dst AS b
+FROM knows k
+JOIN person pa ON pa.id = k.src
+JOIN person pb ON pb.id = k.dst
+WHERE pa.city = pb.city
+ORDER BY a, b
+--- key 390 task e05 found: []
+SELECT id,
+       user_id,
+       ROUND(SUM(amount) OVER (
+         PARTITION BY user_id
+         ORDER BY ts, id
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+       ), 2) AS running
+FROM events
+WHERE name = 'purchase'
+ORDER BY user_id, ts, id
+--- key 131 task m07 found: []
+SELECT id, CAST(ROUND(importance * 100, 6) AS INTEGER) AS pct
+FROM memories
+WHERE importance >= 0.9
+ORDER BY id
+--- key 117 task m06 found: []
+SELECT id, agent, kind, importance, created_at
+FROM memories
+WHERE agent = 'ada'
+ORDER BY id
+--- key 146 task m08 found: []
+SELECT m.id AS id, COUNT(r.id) AS n
+FROM memories m
+JOIN recalls r ON r.memory_id = m.id
+GROUP BY m.id
+ORDER BY n DESC, id ASC
+LIMIT 3
+--- key 304 task e01 found: []
+SELECT id FROM users WHERE lower(name) LIKE '%li%' ORDER BY id
+--- key 289 task m15 found: []
+WITH ranked AS (
+  SELECT
+    agent,
+    importance,
+    ROW_NUMBER() OVER (PARTITION BY agent ORDER BY importance) AS rn,
+    COUNT(*) OVER (PARTITION BY agent) AS cnt
+  FROM memories
+  WHERE importance IS NOT NULL
+)
+SELECT
+  agent,
+  ROUND(AVG(importance), 3) AS median
+FROM ranked
+WHERE rn IN ((cnt + 1) / 2, (cnt + 2) / 2)
+GROUP BY agent
+ORDER BY agent
+--- key 666 task t05 found: []
+SELECT sensor_id, ts, ROUND(avg3, 3) AS avg3
+FROM (
+    SELECT sensor_id,
+           ts,
+           AVG(value) OVER (PARTITION BY sensor_id ORDER BY ts ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS avg3,
+           ROW_NUMBER() OVER (PARTITION BY sensor_id ORDER BY ts) AS rn
+    FROM readings
+) AS r
+WHERE rn >= 3
+ORDER BY sensor_id, ts
+--- key 1071 task g10 found: []
+SELECT p.id
+FROM person p
+WHERE NOT EXISTS (
+  SELECT 1 FROM works_at w WHERE w.person_id = p.id
+)
+ORDER BY p.id
+--- key 391 task e05 found: []
+SELECT id,
+       user_id,
+       ROUND(SUM(amount) OVER (
+         PARTITION BY user_id
+         ORDER BY ts, id
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+       ), 2) AS running
+FROM events
+WHERE name = 'purchase'
+ORDER BY user_id, ts, id
+--- key 33 task m02 found: []
+SELECT agent, id
+FROM (
+  SELECT agent, id,
+         ROW_NUMBER() OVER (PARTITION BY agent ORDER BY created_at DESC, id DESC) AS rn
+  FROM memories
+) AS t
+WHERE rn = 1
+ORDER BY agent
+--- key 789 task t11 found: []
+SELECT r.sensor_id, r.ts, r.value
+FROM readings r
+WHERE r.ts = (
+    SELECT MAX(r2.ts)
+    FROM readings r2
+    WHERE r2.sensor_id = r.sensor_id
+)
+ORDER BY r.sensor_id
+--- key 204 task m11 found: []
+SELECT agent, group_concat(id, ',') AS ids
+FROM (
+  SELECT agent, id
+  FROM memories
+  WHERE kind = 'todo'
+  ORDER BY agent, id
+)
+GROUP BY agent
+ORDER BY agent
+--- key 1168 task g15 found: []
+SELECT
+  (SELECT COUNT(*) FROM knows WHERE since = 2020) AS y2020,
+  (SELECT COUNT(*) FROM knows WHERE since = 2021) AS y2021,
+  (SELECT COUNT(*) FROM knows WHERE since = 2022) AS y2022,
+  (SELECT COUNT(*) FROM knows WHERE since = 2023) AS y2023,
+  (SELECT COUNT(*) FROM knows WHERE since = 2024) AS y2024
+--- key 205 task m11 found: []
+SELECT agent, group_concat(id, ',') AS ids
+FROM (SELECT agent, id FROM memories WHERE kind = 'todo' ORDER BY agent, id)
+GROUP BY agent
+ORDER BY agent
+--- key 159 task m09 found: []
+SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n
+FROM memories
+WHERE created_at >= '2026-03-01 00:00:00'
+  AND created_at < '2026-04-01 00:00:00'
+GROUP BY day
+ORDER BY day
+--- key 335 task e02 found: []
+SELECT substr(ts, 1, 10) AS day,
+       ROUND(SUM(amount), 2) AS total
+FROM events
+WHERE name = 'purchase'
+GROUP BY substr(ts, 1, 10)
+ORDER BY day
+--- key 972 task g05 found: []
+SELECT k1.src AS a, k1.dst AS b
+FROM knows k1
+JOIN knows k2 ON k2.src = k1.dst AND k2.dst = k1.src
+WHERE k1.src < k1.dst
+ORDER BY a, b
+--- key 231 task m12 found: []
+SELECT m.id
+FROM memories m
+WHERE NOT EXISTS (
+  SELECT 1 FROM recalls r WHERE r.memory_id = m.id
+)
+ORDER BY m.id
+--- key 103 task m06 found: []
+SELECT id, agent, kind, importance, created_at FROM memories WHERE agent = 'ada' ORDER BY id
+--- key 341 task e03 found: []
+SELECT substr(ts, 1, 7) AS month, COUNT(*) AS n
+FROM events
+GROUP BY substr(ts, 1, 7)
+ORDER BY month
+--- key 769 task t10 found: []
+SELECT
+  s.site AS site,
+  ROUND(SUM(CASE WHEN s.kind = 'temp' THEN r.value END), 2) AS temp,
+  ROUND(SUM(CASE WHEN s.kind = 'humidity' THEN r.value END), 2) AS humidity,
+  ROUND(SUM(CASE WHEN s.kind = 'pressure' THEN r.value END), 2) AS pressure
+FROM sensors s
+LEFT JOIN readings r ON r.sensor_id = s.id
+GROUP BY s.site
+ORDER BY s.site
+--- key 14 task m01 found: []
+SELECT id
+FROM memories
+WHERE content LIKE '%postgres%'
+ORDER BY id
+--- key 11 task m01 found: []
+SELECT id
+FROM memories
+WHERE LOWER(content) LIKE '%postgres%'
+ORDER BY id
+--- key 66 task m04 found: []
+SELECT agent, kind, ROUND(AVG(importance), 3) AS avg_importance FROM memories GROUP BY agent, kind
+UNION ALL
+SELECT agent, NULL, ROUND(AVG(importance), 3) FROM memories GROUP BY agent
+UNION ALL
+SELECT NULL, NULL, ROUND(AVG(importance), 3) FROM memories
+--- key 820 task t13 found: []
+WITH r AS (
+  SELECT ts, value, LAG(value) OVER (ORDER BY ts) AS prev
+  FROM readings
+  WHERE sensor_id = 2
+)
+SELECT ts, ROUND((value - prev) / prev * 100, 2) AS pct
+FROM r
+WHERE prev IS NOT NULL
+ORDER BY ts
+--- key 203 task m11 found: []
+SELECT agent, group_concat(id, ',') AS ids
+FROM (SELECT agent, id FROM memories WHERE kind = 'todo' ORDER BY agent, id)
+GROUP BY agent
+ORDER BY agent
+--- key 681 task t06 found: []
+SELECT sensor_id, (ts / 3600) % 24 AS hour, COUNT(*) AS n FROM readings GROUP BY sensor_id, hour ORDER BY sensor_id, hour
+--- key 1057 task g09 found: []
+SELECT company, person
+FROM (
+  SELECT c.name AS company, p.name AS person,
+         RANK() OVER (PARTITION BY c.id ORDER BY p.age DESC) AS rnk
+  FROM company c
+  JOIN works_at w ON w.company_id = c.id
+  JOIN person p ON p.id = w.person_id
+  WHERE p.age IS NOT NULL
+) t
+WHERE rnk = 1
+ORDER BY company, person
+--- key 139 task m07 found: []
+SELECT id, CAST(importance * 100 + 1e-9 AS INTEGER) AS pct
+FROM memories
+WHERE importance >= 0.9
+ORDER BY id
+--- key 853 task t14 found: []
+SELECT r.sensor_id, COUNT(*) AS n
+FROM readings r
+JOIN (
+  SELECT sensor_id, AVG(value) AS avg_value
+  FROM readings
+  GROUP BY sensor_id
+) a ON a.sensor_id = r.sensor_id
+WHERE r.value > a.avg_value
+GROUP BY r.sensor_id
+ORDER BY r.sensor_id
+--- key 1147 task g14 found: []
+SELECT k.src AS a, k.dst AS b
+FROM knows k
+JOIN person pa ON pa.id = k.src
+JOIN person pb ON pb.id = k.dst
+WHERE pa.city = pb.city
+ORDER BY a, b
+--- key 79 task m05 found: []
+SELECT agent, kind, COUNT(*) AS n
+FROM memories
+WHERE importance > 0.5
+GROUP BY agent, kind
+ORDER BY agent, kind
+--- key 25 task m02 found: []
+SELECT agent, id
+FROM (
+  SELECT agent, id,
+         ROW_NUMBER() OVER (PARTITION BY agent ORDER BY created_at DESC, id DESC) AS rn
+  FROM memories
+)
+WHERE rn = 1
+ORDER BY agent
+--- key 315 task e01 found: []
+SELECT id
+FROM users
+WHERE name LIKE '%li%'
+ORDER BY id
+--- key 872 task t15 found: []
+SELECT s.id
+FROM sensors s
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM readings r
+  WHERE r.sensor_id = s.id
+    AND r.ts > 1767229200
+)
+ORDER BY s.id
+--- key 377 task e04 found: []
+SELECT user_id, name, ts
+FROM (
+  SELECT user_id, name, ts,
+         ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY ts, id) AS rn
+  FROM events
+  WHERE user_id IS NOT NULL
+) AS t
+WHERE rn = 1
+ORDER BY user_id
+--- key 761 task t10 found: []
+SELECT
+  s.site AS site,
+  ROUND(COALESCE(SUM(CASE WHEN s.kind = 'temp' THEN r.value END), 0), 2) AS temp,
+  ROUND(COALESCE(SUM(CASE WHEN s.kind = 'humidity' THEN r.value END), 0), 2) AS humidity,
+  ROUND(COALESCE(SUM(CASE WHEN s.kind = 'pressure' THEN r.value END), 0), 2) AS pressure
+FROM sensors s
+LEFT JOIN readings r ON r.sensor_id = s.id
+GROUP BY s.site
+ORDER BY s.site
+--- key 996 task g06 found: []
+SELECT dst AS id
+FROM knows
+WHERE src = 1
+INTERSECT
+SELECT dst AS id
+FROM knows
+WHERE src = 3
+ORDER BY id
+--- key 1085 task g11 found: []
+SELECT DISTINCT k.src AS id
+FROM knows k
+JOIN works_at w ON w.person_id = k.dst
+JOIN company c ON c.id = w.company_id
+WHERE c.name = 'Acme'
+ORDER BY id
+--- key 779 task t10 found: []
+SELECT
+  s.site AS site,
+  ROUND(SUM(CASE WHEN s.kind = 'temp' THEN r.value END), 2) AS temp,
+  ROUND(SUM(CASE WHEN s.kind = 'humidity' THEN r.value END), 2) AS humidity,
+  ROUND(SUM(CASE WHEN s.kind = 'pressure' THEN r.value END), 2) AS pressure
+FROM sensors s
+LEFT JOIN readings r ON r.sensor_id = s.id
+GROUP BY s.site
+ORDER BY s.site
+--- key 459 task e08 found: []
+SELECT id
+FROM events
+WHERE json_extract(props, '$.source') = 'mobile'
+ORDER BY id
+--- key 715 task t07 found: []
+SELECT sensor_id, ts, gap
+FROM (
+  SELECT sensor_id,
+         ts,
+         ts - LAG(ts) OVER (PARTITION BY sensor_id ORDER BY ts) AS gap
+  FROM readings
+)
+WHERE gap > 90
+ORDER BY sensor_id, ts
+--- key 310 task e01 found: []
+SELECT id
+FROM users
+WHERE name LIKE '%li%'
+ORDER BY id
+--- key 1044 task g09 found: []
+SELECT c.name AS company, t.name AS person
+FROM (
+  SELECT wa.company_id, p.name, ROW_NUMBER() OVER (
+           PARTITION BY wa.company_id
+           ORDER BY p.age DESC, p.id
+         ) AS rn
+  FROM works_at wa
+  JOIN person p ON p.id = wa.person_id
+) t
+JOIN company c ON c.id = t.company_id
+WHERE t.rn = 1
+ORDER BY c.name
+--- key 1179 task g15 found: []
+SELECT
+  COALESCE(SUM(CASE WHEN since = 2020 THEN 1 ELSE 0 END), 0) AS y2020,
+  COALESCE(SUM(CASE WHEN since = 2021 THEN 1 ELSE 0 END), 0) AS y2021,
+  COALESCE(SUM(CASE WHEN since = 2022 THEN 1 ELSE 0 END), 0) AS y2022,
+  COALESCE(SUM(CASE WHEN since = 2023 THEN 1 ELSE 0 END), 0) AS y2023,
+  COALESCE(SUM(CASE WHEN since = 2024 THEN 1 ELSE 0 END), 0) AS y2024
+FROM knows
+--- key 157 task m08 found: []
+SELECT m.id, COUNT(r.id) AS n
+FROM memories m
+JOIN recalls r ON r.memory_id = m.id
+GROUP BY m.id
+ORDER BY n DESC, m.id ASC
+LIMIT 3

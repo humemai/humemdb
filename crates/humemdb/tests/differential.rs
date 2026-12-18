@@ -1075,6 +1075,12 @@ fn a_negated_integer_against_a_real_column_answers_as_sqlite_does() {
     let mut t = Tally::default();
     for sql in [
         "SELECT count(*), count(r), count(r) FROM e WHERE -i != r",
+        // soak kit c, the other shape: a sum, not a sign
+        "SELECT count(*), avg(r), sum(r) FROM e WHERE (i IS NULL OR r >= (0 + i))",
+        "SELECT count(*) FROM e WHERE r >= i + 0 AND r <= j * 1",
+        "SELECT count(*) FROM e WHERE r BETWEEN -i AND 0 + i",
+        "SELECT count(*) FROM e WHERE -i IN (9007199254740992.0)",
+        "SELECT count(*) FROM e WHERE r < i - j",
         "SELECT count(*), min(s), max(r) FROM e WHERE NOT (-i <> r)",
         "SELECT count(*) FROM e WHERE -i <= r",
         "SELECT i, max(t), count(*) FROM e WHERE -i = r GROUP BY i ORDER BY 1, 2, 3",

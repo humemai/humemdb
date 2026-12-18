@@ -471,7 +471,7 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
 fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(8) {
+    let sql = match g.next(9) {
         0 => {
             let (a, b) = (operand(g, 2, &mut p, ""), operand(g, 1, &mut p, ""));
             let w = predicate(g, 1, &mut p, "");
@@ -530,6 +530,34 @@ fn statement(g: &mut Lcg, real_aggregates: bool) -> (String, Vec<Value>) {
             let col = *g.pick(&["i", "j", "r", "s", "t", "d", "id"]);
             let w = predicate(g, 1, &mut p, "");
             format!("SELECT DISTINCT {col} FROM e WHERE {w} ORDER BY 1")
+        }
+        7 => {
+            // an expression that may be a REAL as an operand of `||`: the engines write the number
+            // differently (#651, found by the soak)
+            let real = |g: &mut Lcg| {
+                let (x, y) = (*g.pick(&INT_COLS), *g.pick(&REAL_COLS));
+                match g.next(5) {
+                    4 => format!("-{y}"),
+                    0 => format!("({x} {} {y})", g.pick(&["+", "-", "*"])),
+                    1 => format!("(({y}))"),
+                    2 => format!("-({y} * {x})"),
+                    _ => format!("({y} + {})", g.pick(&REAL_COLS)),
+                }
+            };
+            let plain = |g: &mut Lcg, p: &mut Vec<Value>| match g.next(4) {
+                0 => g.pick(&INT_COLS).to_string(),
+                1 => "'1e3'".to_string(),
+                2 => format!("(t || {})", g.pick(&INT_COLS)),
+                _ => param(g, p),
+            };
+            let (a, b) = if g.next(2) == 0 {
+                (real(g), plain(g, &mut p))
+            } else {
+                let b = real(g);
+                (plain(g, &mut p), b)
+            };
+            let w = predicate(g, 0, &mut p, "");
+            format!("SELECT ({a} || {b}), id FROM e WHERE {w} ORDER BY 1, 2")
         }
         6 => {
             // an INTEGER column against arithmetic over a REAL column (#680)
@@ -1221,4 +1249,129 @@ fn the_shrinker_keeps_only_the_rows_that_matter() {
         Some("SELECT count(*), count(r) FROM e")
     );
     assert_eq!(without_678("SELECT sum(s) FROM e"), None);
+}
+
+/// A REAL written as text through `||`: SQLite prints `2.0e+300`, DuckDB `2e+300` (and other digits
+/// differ too), so an operand of `||` that may be a REAL keeps the statement on SQLite, whatever its
+/// shape: a bracketed expression, either side, nested, with a sign, a call, an alias, a subquery. The
+/// first six statements are the mismatches that the soak found on a long run.
+#[test]
+fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
+    let dir = scratch("concat");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(FUZZ_SCHEMA).unwrap();
+    for (i, j, r, s, t) in [
+        (1, 2, 1e300, 0.5, "Abc"),
+        (-3, 7, 0.1, -12.25, "x"),
+        (4, 0, 5e15, 3.0, "Abc"),
+        (0, 5, -1e300, 1.0 / 8.0, "y"),
+        (9, -2, 1e-300, 100.0, "Abc"),
+        (6, 3, 3.0, -0.0, "z"),
+    ] {
+        db.execute(
+            "INSERT INTO e (i, j, r, s, t, d) VALUES (?1, ?2, ?3, ?4, ?5, '2026-01-01')",
+            &[
+                int(i),
+                int(j),
+                Value::Real(r),
+                Value::Real(s),
+                Value::from(t),
+            ],
+        )
+        .unwrap();
+    }
+    let int_only = [
+        "SELECT (i || j), id FROM e ORDER BY 1, 2",
+        "SELECT ((i + j) || (j || id)), NULL FROM e ORDER BY 1, 2",
+        "SELECT (i * 2) || '-' FROM e ORDER BY 1",
+        "SELECT t || '-' || id FROM e ORDER BY 1",
+        "SELECT 'a' || main.e.id FROM main.e ORDER BY 1",
+    ];
+    let count_alone = "SELECT 'n' || (SELECT count(*) FROM e)";
+    let must_stay = [
+        (
+            "SELECT ((j * r) || id), '1e3' FROM e WHERE r <= 4 ORDER BY 1, 2",
+            vec![],
+        ),
+        (
+            "SELECT ((i - s) || 0), 5 FROM e WHERE (i || j) IS NULL OR id > 0 ORDER BY 1, 2",
+            vec![],
+        ),
+        (
+            "SELECT (j || (s * ?)), id FROM e WHERE t IS NOT NULL ORDER BY 1, 2",
+            vec![int(-1)],
+        ),
+        (
+            "SELECT (t || (r + s)), NULL FROM e WHERE t <> ? ORDER BY 1, 2",
+            vec![Value::from("Abc")],
+        ),
+        (
+            "SELECT ((i + s) || (j || id)), NULL FROM e WHERE r IS NOT NULL ORDER BY 1, 2",
+            vec![],
+        ),
+        (
+            "SELECT ((r - i) || 1), j FROM e WHERE j > ? ORDER BY 1, 2",
+            vec![int(0)],
+        ),
+        // the same hole in other shapes: both sides, nested brackets, a sign, a call, an alias, a subquery
+        ("SELECT 'a' || (r) FROM e ORDER BY 1", vec![]),
+        ("SELECT (((r))) || 'a' FROM e ORDER BY 1", vec![]),
+        ("SELECT 'a' || -(r * 2) FROM e ORDER BY 1", vec![]),
+        ("SELECT 'a' || -r FROM e ORDER BY 1", vec![]),
+        // the seventh statement of the soak: a sign before a REAL column, no brackets
+        (
+            "SELECT (id || -r), 5 FROM e WHERE i IS NULL OR id > 0 ORDER BY 1, 2",
+            vec![],
+        ),
+        ("SELECT (id || - -r), 5 FROM e ORDER BY 1, 2", vec![]),
+        (
+            "SELECT (j + 0) || sum(r) FROM e GROUP BY j ORDER BY 1",
+            vec![],
+        ),
+        ("SELECT 'a' || max(r) FROM e", vec![]),
+        ("SELECT 'a' || avg(i) FROM e", vec![]),
+        ("SELECT r + 0 AS x FROM e ORDER BY x || 'a', id", vec![]),
+        ("SELECT r + 0 x FROM e ORDER BY x || 'a'", vec![]),
+        (
+            "SELECT 'a' || (SELECT max(r) FROM e) FROM e ORDER BY 1",
+            vec![],
+        ),
+        // review: a subquery whose result is more than one `count`, and a derived table column
+        ("SELECT 'a' || (SELECT count(*) + max(r) FROM e)", vec![]),
+        (
+            "SELECT q.x || 'a' FROM (SELECT r AS x FROM e) q ORDER BY 1",
+            vec![],
+        ),
+        // review round 2: a schema-qualified name, and a derived table column named after an aggregate
+        ("SELECT 'a' || main.e.r FROM main.e ORDER BY 1", vec![]),
+        ("SELECT main.e.r || 'a' FROM main.e ORDER BY 1", vec![]),
+        (
+            "SELECT q.\"max(r)\" || 'a' FROM (SELECT max(r) FROM e) q",
+            vec![],
+        ),
+        (
+            "SELECT id FROM e WHERE (r * 1) || 'a' = '1e+300a' ORDER BY 1",
+            vec![],
+        ),
+    ];
+    let mut t = Tally::default();
+    for sql in int_only {
+        diff(&db, sql, &[], &mut t);
+    }
+    let before = t.routed;
+    diff(&db, count_alone, &[], &mut t);
+    assert_eq!(t.routed, before + 1, "{count_alone} must reach the copy");
+    assert!(
+        t.routed > 0,
+        "a `||` over integers must still reach the copy: {} routed",
+        t.routed
+    );
+    for (sql, params) in must_stay {
+        diff(&db, sql, &params, &mut t);
+        let r = db
+            .query_on(sql, &params, Engine::DuckDb)
+            .unwrap_or_else(|e| panic!("{sql} must answer on SQLite: {e}"));
+        assert_eq!(r.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

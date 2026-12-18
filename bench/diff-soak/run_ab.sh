@@ -9,6 +9,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=config.env
 . "$HERE/config.env"
+# the Worker starts jobs with a short PATH that does not hold cargo
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 CLAIM="${OUT:?OUT=<claim> (smoke, g1 or g2)}"
 # OUT names the claim and is the folder of its files; made absolute, because the build changes the directory
 mkdir -p "$OUT"
@@ -50,7 +52,6 @@ fail=0
 for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
 cat "$OUT"/shard*.log | grep -E '^(BATCH|MISMATCH|SHAPE)' >> "$OUT/run.log" || true
 cat "$OUT"/findings.shard*.txt > "$OUT/findings.txt" 2>/dev/null || : > "$OUT/findings.txt"
-# the one FINAL line: the sum over the shards (distinct mismatches counted by statement shape inside each shard, then summed)
 # distinct mismatches: the union of the statement shapes of all shards, not the sum of the shards' counts
 DISTINCT=$({ cat "$OUT"/shard*.log | grep -E '^SHAPE ' || true; } | sort -u | wc -l)
 awk -v distinct="$DISTINCT" '/^FINAL /{ for (i = 2; i <= NF; i++) { split($i, a, "="); if (a[1] != "seeds") s[a[1]] += a[2] } n++ }

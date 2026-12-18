@@ -715,7 +715,20 @@ pub(crate) fn meaning_kept(
     }
     // a REAL written as text: the two engines format the number differently (`1.0e+300`, `1e+300`). Each
     // operand of `||` is read whole (a name, a call, a bracketed expression), not by its neighbouring token
-    let aliases: HashSet<String> = alias_names(&toks).into_iter().map(|(_, n)| n).collect();
+    // the names the statement defines; one defined inside brackets (a derived table's column) is also kept as
+    // `.name`, because `q.name` reaches it from outside
+    let mut aliases: HashSet<String> = HashSet::new();
+    for (at, name) in alias_names(&toks) {
+        let depth = toks[..at].iter().fold(0i32, |d, t| match t {
+            Tok::Punct("(") => d + 1,
+            Tok::Punct(")") => d - 1,
+            _ => d,
+        });
+        if depth > 0 {
+            aliases.insert(format!(".{name}"));
+        }
+        aliases.insert(name);
+    }
     for (i, t) in toks.iter().enumerate() {
         if *t == Tok::Punct("||")
             && (may_be_real(&toks, operand_range(&toks, i, false), maybe_real, &aliases)
@@ -1404,7 +1417,8 @@ fn operand_range(toks: &[Tok], at: usize, forward: bool) -> std::ops::Range<usiz
 
 /// THE question "may this operand be a REAL": for the `||` guard and the comparison guard. `columns` holds
 /// the columns that are REAL in some table, `aliases` the names the statement defines (an alias may
-/// stand for any expression, unless it is written after a dot). The operand may be a REAL when it names
+/// stand for any expression; after a dot only an alias defined inside brackets counts, a derived table's
+/// column, stored as `.name`). The operand may be a REAL when it names
 /// one of them, holds a decimal literal, a subquery that is not a `count`, or a call of anything but
 /// `count`, of `sum`, `min`, `max` over one column that cannot be REAL. Unsure is yes: the statement stays
 /// on SQLite. A name before a dot is a qualifier, not a column.
@@ -1417,7 +1431,11 @@ fn may_be_real(
     // after a dot the name is a column of the schema; elsewhere it may also be an alias of the statement
     let named = |at: usize, name: &str| {
         columns.contains(name)
-            || (at == 0 || toks[at - 1] != Tok::Punct(".")) && aliases.contains(name)
+            || if at > 0 && toks[at - 1] == Tok::Punct(".") {
+                aliases.contains(&format!(".{name}"))
+            } else {
+                aliases.contains(name)
+            }
     };
     let mut j = range.start;
     while j < range.end.min(toks.len()) {
@@ -1426,7 +1444,13 @@ fn may_be_real(
             Tok::Num(true) => return true,
             // a subquery: a `count` is an integer, anything else may be a REAL
             Tok::Punct("(") if matches!(toks.get(j + 1), Some(Tok::Word(w)) if w == "select") => {
-                if matches!(toks.get(j + 2), Some(Tok::Word(c)) if c == "count") {
+                // only when the whole result is one `count(...)` (a `count(*) + max(r)` is a REAL)
+                let count_alone = matches!(toks.get(j + 2), Some(Tok::Word(c)) if c == "count")
+                    && toks.get(j + 3) == Some(&Tok::Punct("("))
+                    && close_of(toks, j + 3).is_some_and(
+                        |c| matches!(toks.get(c + 1), Some(Tok::Word(f)) if f == "from"),
+                    );
+                if count_alone {
                     j = close_of(toks, j).map_or(range.end, |c| c + 1);
                     continue;
                 }

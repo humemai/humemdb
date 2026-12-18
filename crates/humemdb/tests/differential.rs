@@ -1285,6 +1285,7 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
         "SELECT ((i + j) || (j || id)), NULL FROM e ORDER BY 1, 2",
         "SELECT (i * 2) || '-' FROM e ORDER BY 1",
         "SELECT t || '-' || id FROM e ORDER BY 1",
+        "SELECT 'n' || (SELECT count(*) FROM e)",
     ];
     let must_stay = [
         (
@@ -1332,6 +1333,12 @@ fn a_real_expression_beside_the_concatenation_answers_as_sqlite_does() {
         ("SELECT r + 0 x FROM e ORDER BY x || 'a'", vec![]),
         (
             "SELECT 'a' || (SELECT max(r) FROM e) FROM e ORDER BY 1",
+            vec![],
+        ),
+        // review: a subquery whose result is more than one `count`, and a derived table column
+        ("SELECT 'a' || (SELECT count(*) + max(r) FROM e)", vec![]),
+        (
+            "SELECT q.x || 'a' FROM (SELECT r AS x FROM e) q ORDER BY 1",
             vec![],
         ),
         (

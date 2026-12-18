@@ -593,7 +593,7 @@ impl Database {
     /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
     ///
     /// With the cargo feature `analytics` a read may run on the DuckDB copy instead, when its
-    /// answer is certain to be SQLite's and the predicted saving is larger than the wait to catch
+    /// answer is certain to be SQLite's and the predicted saving, with the savings missed before it, is larger than the wait to catch
     /// up with the changes pending; the caller never names an engine. `Database::query_routed`
     /// says which engine ran and why.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {

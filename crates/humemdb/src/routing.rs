@@ -108,7 +108,7 @@ impl Database {
 
     /// What [`Database::query`] does, with the engine that ran the statement and why: the rows from
     /// the copy when the answer is certain to be SQLite's (the closed list), the copy is there and
-    /// needs no rebuild, and the predicted time saved is larger than the predicted wait to catch up
+    /// needs no rebuild, and the predicted time saved, with the savings missed before it, is larger than the predicted wait to catch up
     /// (`worth.rs`, W2); otherwise from SQLite.
     pub fn query_routed(&self, sql: &str, params: &[Value]) -> Result<Routed> {
         self.route(sql, params, true)

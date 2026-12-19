@@ -796,6 +796,21 @@ fn a_json_array_element_of_exactly_the_record_limit_after_a_comma_is_accepted() 
 }
 
 #[test]
+fn a_csv_row_over_several_lines_is_counted_as_a_whole() {
+    let d = dir("longrow");
+    // no line and no field is too long, the row is
+    let half = "x".repeat(34 << 20);
+    let f = put(&d, "r.csv", &format!("a,b\n\"{half}\n\",\"{half}\"\n"));
+    let db = Database::open_in_memory().unwrap();
+    let err = db
+        .import_file(&f, &table("r", None))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("a record longer than 64 MiB"), "{err}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_label_with_a_backtick_is_imported_joined_and_found() {
     let d = dir("tick");
     let f = put(&d, "c.csv", "id,name\n1,Ada\n");

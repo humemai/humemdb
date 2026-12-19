@@ -370,7 +370,10 @@ pub(crate) fn from_json_text(text: &[u8]) -> Option<Value> {
         return Some(v);
     }
     let read = |stand_in: u8| -> Option<serde_json::Value> {
-        serde_json::from_slice(&without_infinities(text, stand_in)?).ok()
+        // Plain: a map that has serde_json's raw-value marker as a key stays a map
+        serde_json::from_slice::<crate::import::Plain>(&without_infinities(text, stand_in)?)
+            .ok()
+            .map(|p| p.0)
     };
     Some(with_infinities(read(b'1')?, read(b'2')?))
 }
@@ -714,6 +717,20 @@ impl<T: Into<Value>> From<Option<T>> for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_value_marker_key_next_to_an_infinity_stays_a_key() {
+        let key = "$serde_json::private::RawValue";
+        let text = format!("[{{\"{key}\":\"0\"}},9.0e+999]");
+        let map = [(key.to_owned(), Value::Text("0".into()))].into();
+        assert_eq!(
+            from_json_text(text.as_bytes()),
+            Some(Value::List(vec![
+                Value::Map(map),
+                Value::Real(f64::INFINITY)
+            ]))
+        );
+    }
 
     #[test]
     fn a_list_of_numbers_has_the_text_of_its_json_value() {

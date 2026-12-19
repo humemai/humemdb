@@ -427,7 +427,7 @@ enum Rec {
 /// takes an object whose first key is its private marker for a raw value, and turns it into
 /// that value (a document `{"a": {"$serde_json::private::RawValue": "0"}}` would change), so the
 /// import builds its `Value`s through this type, which treats every key as a key.
-struct Plain(serde_json::Value);
+pub(crate) struct Plain(pub(crate) serde_json::Value);
 
 impl<'de> serde::Deserialize<'de> for Plain {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
@@ -717,6 +717,7 @@ impl<R: BufRead> CsvReader<R> {
             let mut closed = false;
             let mut in_q = false;
             let mut any = false;
+            let mut bytes = 0;
             loop {
                 self.buf.clear();
                 let n = self
@@ -740,6 +741,13 @@ impl<R: BufRead> CsvReader<R> {
                     return Err(data(format!(
                         "line {}: longer than {} MiB, the most a record may hold",
                         self.line + 1,
+                        MAX_RECORD >> 20
+                    )));
+                }
+                bytes += n;
+                if bytes > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {start}: a record longer than {} MiB, the most one may hold",
                         MAX_RECORD >> 20
                     )));
                 }
@@ -791,12 +799,6 @@ impl<R: BufRead> CsvReader<R> {
                         field.push(c);
                     }
                     i += 1;
-                }
-                if field.len() > MAX_RECORD {
-                    return Err(data(format!(
-                        "line {start}: a record longer than {} MiB, the most one may hold",
-                        MAX_RECORD >> 20
-                    )));
                 }
                 if !in_q {
                     break;

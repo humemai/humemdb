@@ -7,9 +7,12 @@ tried against SQLite's own `sum` and `avg` and against exact arithmetic (`fracti
   states are combined), a triple-double sum `hi + mid + lo` (two-sum chain, only `lo` is added plainly), and
   `A = sum |x|` in double-double form;
 * at the end it asks: do all real numbers within `W` of the state's value round to one double? If yes that
-  double is SQLite's answer, else the read goes back to SQLite.
+  double is SQLite's answer;
+* else it asks whether any rounding error was lost (7b of the module comment, #719): all values are multiples of
+  `q`, their smallest set bit, and when `4 m u A < 2^53 q` every error was added exactly, so SQLite's answer is the
+  exact sum rounded once. If neither holds the read goes back to SQLite.
 
-Run: `uv run --no-project python prove.py [--quick]` (needs the stdlib `sqlite3` of SQLite >= 3.43, for the
+Run: `uv run --no-project python prove.py [--quick] [--jobs N]` (needs the stdlib `sqlite3` of SQLite >= 3.43, for the
 Kahan-Babuska-Neumaier `sum`; the version is printed). Prints one table.
 """
 
@@ -31,12 +34,24 @@ def two_sum(a, b):
     return s, (a - (s - bb)) + (b - bb)
 
 
+NO_BIT = 2**31 - 1
+
+
+def lowest_bit(x):
+    """k, when x is an odd multiple of 2^k; NO_BIT for zero."""
+    if x == 0 or not math.isfinite(x):
+        return NO_BIT
+    p, q = x.as_integer_ratio()
+    return (p & -p).bit_length() - q.bit_length()
+
+
 class State:
-    __slots__ = ("n", "m", "hi", "mid", "lo", "ah", "al")
+    __slots__ = ("n", "m", "hi", "mid", "lo", "ah", "al", "low")
 
     def __init__(self):
         self.n = self.m = 0
         self.hi = self.mid = self.lo = self.ah = self.al = 0.0
+        self.low = NO_BIT
 
     def _add(self, x, absx):
         self.hi, e1 = two_sum(self.hi, x)
@@ -48,11 +63,13 @@ class State:
     def update(self, x):
         self.n += 1
         self.m += 1
+        self.low = min(self.low, lowest_bit(x))
         self._add(x, abs(x))
 
     def combine(self, o):
         self.n += o.n
         self.m += o.m + 3
+        self.low = min(self.low, o.low)
         for x in (o.hi, o.mid, o.lo):
             self.hi, e1 = two_sum(self.hi, x)
             self.mid, e2 = two_sum(self.mid, e1)
@@ -84,8 +101,14 @@ def window(st):
     return a_up, w
 
 
+def nothing_lost(st, a_up):
+    """7b: no addition of rounding errors was itself rounded."""
+    top = st.low + 53
+    return top > 1023 or 4.0 * st.m * U * a_up < 2.0**top
+
+
 def verdict(st):
-    """None: raise (SQLite answers). ('null',) for n = 0. (value, n) otherwise: SQLite's sum is `value`."""
+    """None: raise (SQLite answers). ('null',) for n = 0. (value, n, proof) otherwise: SQLite's sum is `value`."""
     if st.n == 0:
         return ("null",)
     if st.n > 2**40 or st.m > 2**40:
@@ -109,8 +132,8 @@ def verdict(st):
         s, err = two_sum(d, w)
         s2x = 2.0 * s
         if not (s2x < gap or (s2x == gap and err < 0)):
-            return None
-    return (vh + 0.0, st.n)
+            return (vh + vl + 0.0, st.n, 2) if nothing_lost(st, a_up) else None
+    return (vh + 0.0, st.n, 1)
 
 
 def exact_verdict(st):
@@ -197,6 +220,12 @@ def make(kind, rng, n):
         return xs
     if kind == "subnormal":
         return [rng.choice([5e-324, -5e-324, 1e-310, 2.2250738585072014e-308, -1e-320]) for _ in range(n)]
+    if kind == "cents less 500,000":
+        return [rng.randint(0, 100_000_000) / 100.0 - 500_000.0 for _ in range(n)]
+    if kind == "coarse step":
+        step = 2.0 ** rng.randint(-40, 900)
+        big = [0.0, 0.0, 0.0, 2.0 ** rng.randint(40, 60)]
+        return [(rng.randint(-(2**30), 2**30) + rng.choice(big)) * step for _ in range(n)]
     raise ValueError(kind)
 
 
@@ -211,6 +240,8 @@ KINDS = [
     "half way",
     "cancelling",
     "subnormal",
+    "cents less 500,000",
+    "coarse step",
 ]
 
 
@@ -227,7 +258,7 @@ def one(args):
     con = sqlite3.connect(":memory:")
     con.execute("CREATE TABLE t (x REAL)")
     # SQLite adds in the order of the rows, so each trial inserts in a fresh random order
-    out = {"trials": 0, "yes": 0, "wrong": 0, "exact_unsound": 0, "bound_bad": 0, "avg_wrong": 0, "orders": 0}
+    out = {"trials": 0, "yes": 0, "second": 0, "wrong": 0, "exact_unsound": 0, "bound_bad": 0, "avg_wrong": 0, "orders": 0}
     for order in range(2):
         rng.shuffle(xs)
         con.execute("DELETE FROM t")
@@ -274,8 +305,13 @@ def one(args):
                 out["wrong"] += 1
             if bits((v[0] / v[1]) + 0.0) != bits(sq_avg + 0.0):
                 out["avg_wrong"] += 1
-            if exact_verdict(states[0]) is None:
+            if v[2] == 1 and exact_verdict(states[0]) is None:
                 out["exact_unsound"] += 1
+            if v[2] == 2:
+                out["second"] += 1
+                # the exact sum, rounded once by exact arithmetic
+                if bits(float(T) + 0.0) != bits(v[0]):
+                    out["exact_unsound"] += 1
     return kind, n, out
 
 
@@ -288,21 +324,22 @@ def main():
     # the slowest first
     jobs.sort(key=lambda j: -j[1])
     table = {}
-    with Pool() as pool:
+    workers = int(sys.argv[sys.argv.index("--jobs") + 1]) if "--jobs" in sys.argv else None
+    with Pool(workers) as pool:
         for kind, n, o in pool.imap_unordered(one, jobs, chunksize=1):
             row = table.setdefault((kind, plan_n(n, plan)), dict.fromkeys(o, 0))
             for k, v in o.items():
                 row[k] += v
     print(f"SQLite {sqlite3.sqlite_version}")
-    print("| data | rows | checks | said yes | said no | yes but SQLite differs (sum) | (avg) | bound broken | exact check disagrees |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    print("| data | rows | checks | said yes | by the second proof | said no | yes but SQLite differs (sum) | (avg) | bound broken | exact check disagrees |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     bad = 0
     for kind in KINDS:
         for n in plan:
             r = table[(kind, n)]
             no = r["trials"] - r["yes"]
             print(
-                f"| {kind} | {n:,} | {r['trials']} | {r['yes']} | {no} ({100 * no / max(1, r['trials']):.1f}%) | "
+                f"| {kind} | {n:,} | {r['trials']} | {r['yes']} | {r['second']} | {no} ({100 * no / max(1, r['trials']):.1f}%) | "
                 f"{r['wrong']} | {r['avg_wrong']} | {r['bound_bad']} | {r['exact_unsound']} |"
             )
             bad += r["wrong"] + r["avg_wrong"] + r["bound_bad"] + r["exact_unsound"]

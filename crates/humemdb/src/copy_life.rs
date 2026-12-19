@@ -66,8 +66,11 @@ extern "C" fn at_exit() {
     stop_all(None);
 }
 
-fn register_hook() {
-    if HOOKS.fetch_add(1, Ordering::Relaxed) < MAX_HOOKS {
+/// Register the hook unless `limit` registrations were made: a thread start may use half of them, so that the ones
+/// after a DuckDB connection is open (the ones that matter for the order) are always left.
+fn register_hook(limit: usize) {
+    if HOOKS.load(Ordering::Relaxed) < limit {
+        HOOKS.fetch_add(1, Ordering::Relaxed);
         // SAFETY: `at_exit` is a plain function with the C ABI that stays valid for the life of the process
         unsafe { atexit(at_exit) };
     }
@@ -101,7 +104,7 @@ impl Guard {
             hooked: AtomicBool::new(false),
         });
         lock(&LIVE).push(live.clone());
-        register_hook();
+        register_hook(MAX_HOOKS / 2);
         Guard(live)
     }
 
@@ -113,7 +116,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        CURRENT.with(|c| *c.borrow_mut() = None);
+        let _ = CURRENT.try_with(|c| *c.borrow_mut() = None);
         lock(&LIVE).retain(|l| !Arc::ptr_eq(l, &self.0));
         GONE.notify_all();
     }
@@ -125,7 +128,8 @@ pub(crate) fn stopping() -> bool {
 }
 
 fn current() -> Option<Arc<Live>> {
-    CURRENT.with(|c| c.borrow().clone())
+    // at exit the key may be destroyed already: then this is no worker
+    CURRENT.try_with(|c| c.borrow().clone()).ok().flatten()
 }
 
 /// A DuckDB connection opened on this thread: interrupted by [`stop_all`]. A no-op on any other thread.
@@ -137,7 +141,7 @@ pub(crate) fn duck_opened(handle: Arc<duckdb::InterruptHandle>) {
         }
         // DuckDB has now built what it keeps for the process: a hook registered here runs before their destructors
         if !live.hooked.swap(true, Ordering::Relaxed) {
-            register_hook();
+            register_hook(MAX_HOOKS);
         }
     }
 }

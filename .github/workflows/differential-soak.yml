@@ -112,11 +112,8 @@ jobs:
           # --no-fail-fast: without it the first failing file hides every file after it
           # one test reads the whole catalog before and after: the copy's triggers, made by the first forced read, are
           # the difference it sees (the schema of a file with a copy), not a wrong answer
-          # two tests count the hits of the statement cache, and here every read runs on both engines
           cargo test -p humemdb --features analytics --locked --no-fail-fast --lib "${targets[@]}" -- \
-            --skip if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table \
-            --skip the_cache_hits_across_clones_threads_and_readers \
-            --skip a_cached_read_that_would_succeed_on_a_stale_mapping_is_run_again
+            --skip if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table
       - name: Disk left after the build
         if: always()
         run: |

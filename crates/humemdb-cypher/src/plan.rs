@@ -2368,11 +2368,21 @@ impl Planner<'_> {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
         };
+        // the open graph's source with no type stands for every type: the row says which
+        let kind = self
+            .m
+            .open_kind(*source)
+            .filter(|_| s.rel_type.is_empty())
+            .map(|k| col(holder, k));
+        let type_of_row = || {
+            kind.clone()
+                .unwrap_or_else(|| SExpr::Str(s.rel_type.clone()))
+        };
         let single = matches!(&self.b.vars[v].kind, VarKind::Relationship { sources, .. } if sources.len() == 1);
         let id = if single && !fk && key.len() == 1 {
             key[0].clone()
         } else {
-            let mut a = vec![SExpr::Str(s.rel_type.clone()), SExpr::Str(table.clone())];
+            let mut a = vec![type_of_row(), SExpr::Str(table.clone())];
             a.extend(key.iter().cloned());
             SExpr::Call(SqlFn::JsonArray, a)
         };
@@ -2402,7 +2412,7 @@ impl Planner<'_> {
         }
         Layout {
             id,
-            label: SExpr::Str(s.rel_type.clone()),
+            label: type_of_row(),
             props,
         }
     }
@@ -2505,7 +2515,7 @@ impl Planner<'_> {
             preds.push(SExpr::Not(Box::new(and(same))));
         }
         // a source of the open graph is the rows of its table that hold its type
-        if let Some(kind) = m.open_kind(c.source) {
+        if let Some(kind) = m.open_kind(c.source).filter(|_| !s.rel_type.is_empty()) {
             preds.push(eq(col(&holder, kind), SExpr::Str(s.rel_type.clone())));
         }
         let key = match &s.origin {

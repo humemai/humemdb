@@ -474,7 +474,7 @@ pub fn compile_with_types(
     let expanded = open_graph::expand(
         mapping,
         &open_graph::named_types(&tree),
-        open_graph::deletes(&tree),
+        open_graph::deletes(&tree) || open_graph::names_no_type(&tree),
     );
     let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;
@@ -567,17 +567,6 @@ pub fn compile_with_types(
                     sql: open_graph::type_never_written(&kind),
                 });
             }
-        }
-        if open_graph::names_no_type(&tree) {
-            steps.push(Step::Notice {
-                sql: format!(
-                    "SELECT {} WHERE EXISTS (SELECT 1 FROM {} LIMIT 1)",
-                    open_graph::literal(
-                        "a relationship with no type in its pattern reads the declared tables only: name the type to read the relationships of the open graph, as in [:KNOWS]"
-                    ),
-                    open_graph::EDGE_TABLE
-                ),
-            });
         }
     }
     // a lookup by a key that has no index yet scans: say how to make one

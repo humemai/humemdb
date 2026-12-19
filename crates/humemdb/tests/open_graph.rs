@@ -688,14 +688,34 @@ fn paths_predicates_filters_and_undirected_reads_over_open_relationships() {
         int(&db, "MATCH (a:Person)-[r:KNOWS]-(b:Person) RETURN count(r)"),
         6
     );
-    // a pattern with no type reads the declared tables only, and says so
-    let r = db
-        .cypher("MATCH (a:Person {id: 0})-[r]->(b) RETURN b.id", &[])
-        .unwrap();
+    // a pattern with no type reads the open relationships too, each with its own type
+    let r = rows(
+        &db,
+        "MATCH (a:Person {id: 0})-[r]->(b) RETURN type(r), b.id ORDER BY b.id",
+        &[],
+    );
+    assert!(!r.is_empty(), "{r:?}");
     assert!(
-        r.notices.iter().any(|n| n.contains("name the type")),
-        "{:?}",
-        r.notices
+        r.iter()
+            .all(|row| matches!(&row[0], Value::Text(t) if !t.is_empty())),
+        "{r:?}"
+    );
+    db.cypher(
+        "MATCH (a:Person {id: 0}), (b:Person {id: 3}) CREATE (a)-[:LIKES]->(b)",
+        &[],
+    )
+    .unwrap();
+    let r = rows(
+        &db,
+        "MATCH (a:Person {id: 0})-[r]->(b) RETURN type(r) AS t, b.id AS i ORDER BY i",
+        &[],
+    );
+    assert_eq!(
+        r,
+        vec![
+            vec![Value::Text("KNOWS".into()), Value::Integer(1)],
+            vec![Value::Text("LIKES".into()), Value::Integer(3)]
+        ]
     );
 }
 

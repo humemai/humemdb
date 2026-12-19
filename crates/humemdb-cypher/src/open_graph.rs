@@ -293,8 +293,8 @@ pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
     out
 }
 
-/// Whether `tree` has a relationship pattern with no type, which the open graph's relationships
-/// do not answer (the type is how they are told apart).
+/// Whether `tree` has a relationship pattern with no type, which the source of the open graph
+/// with no type answers.
 pub fn names_no_type(tree: &crate::syntax::ast::Query) -> bool {
     use crate::syntax::ast::Clause;
     tree.clauses.iter().any(|c| match c {
@@ -309,17 +309,18 @@ pub fn names_no_type(tree: &crate::syntax::ast::Query) -> bool {
 /// The mapping a statement is compiled against: with the open graph's relationships, a source for
 /// each type that the statement names. A source of the open graph is a row of the edge table
 /// whose `kind` is its type ([`Mapping::open_kind`]).
-pub fn expand<'a>(mapping: &'a Mapping, types: &[String], deletes: bool) -> Cow<'a, Mapping> {
+pub fn expand<'a>(mapping: &'a Mapping, types: &[String], any_type: bool) -> Cow<'a, Mapping> {
     let Some(edge) = mapping.open.as_ref().and_then(|o| o.edge.as_ref()) else {
         return Cow::Borrowed(mapping);
     };
-    if types.is_empty() && !deletes {
+    if types.is_empty() && !any_type {
         return Cow::Borrowed(mapping);
     }
     let mut m = mapping.clone();
-    if deletes {
-        // a DETACH DELETE of a node removes its relationships whatever their types: the source
-        // with no type stands for them (its type is the empty text, which no row holds)
+    if any_type {
+        // a DETACH DELETE of a node removes its relationships whatever their types, and a
+        // pattern with no type reads them all: the source with no type stands for them (its
+        // type is the empty text, which no row holds, and each row says its own)
         m.relationships.push(edge.clone());
     }
     for t in types {

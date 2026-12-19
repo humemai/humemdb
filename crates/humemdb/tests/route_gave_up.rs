@@ -159,9 +159,15 @@ fn the_memory_of_gave_up_reads_stays_bounded() {
 #[test]
 fn a_huge_value_is_not_remembered() {
     let (db, _, dir) = open("huge");
-    let blob = [Value::Blob(vec![255; 1 << 20])];
-    let sql = "SELECT sum(x) FROM t WHERE g = 1 AND length(?) > 0";
-    on_duck(&db, sql, &blob);
+    db.execute_batch("CREATE TABLE s (id INTEGER PRIMARY KEY, name TEXT, x REAL); INSERT INTO s VALUES (1, 'a', 9e999)")
+        .unwrap();
+    let big = [Value::Text("b".repeat(1 << 20))];
+    let sql = "SELECT sum(x) FROM s WHERE name <> ?";
+    // the copy is tried and gives up, the key would be too long, so nothing is remembered and it is tried again
+    let first = on_duck(&db, sql, &big);
+    assert!(first.reason.contains("gave up"), "{}", first.reason);
     assert_eq!(db.route_memo_len(), 0);
+    on_duck(&db, sql, &big);
+    assert_eq!(db.route_long_paths(), 2);
     let _ = std::fs::remove_dir_all(dir);
 }

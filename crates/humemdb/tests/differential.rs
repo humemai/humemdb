@@ -400,7 +400,8 @@ fn operand(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> Stri
         9 => format!("'{}'", g.pick(&TEXT_EDGES)),
         10 => param(g, params),
         11 => {
-            let f = *g.pick(&["max", "min", "sum", "avg", "count"]);
+            // `sum` three times as often (#768): an integer sum that overflows is what DuckDB may never evaluate
+            let f = *g.pick(&["max", "min", "sum", "sum", "sum", "avg", "count"]);
             let col = if f == "avg" || f == "sum" {
                 *g.pick(&["i", "j", "s", "id"])
             } else {
@@ -610,19 +611,77 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
             // `sum` of an INTEGER column (#627): raises in SQLite when a partial sum passes 2^63, which the
             // edges of the data do often; a filter on small values keeps some sums in range
             let col = *g.pick(&INT_COLS);
+            let keep = p.len();
             let small = if g.next(2) == 0 {
                 format!("{col} BETWEEN -5 AND {}", 5 + g.next(30))
             } else {
                 predicate(g, 1, &mut p, "")
             };
-            match g.next(3) {
+            // the sum of #768 in a place where DuckDB may never add it: under a condition that cannot hold or is
+            // constant, in a derived table or CTE that does not use it, in a CASE branch, with `LIMIT 0`, over
+            // an empty table
+            let sub = format!("(SELECT sum({col}) FROM e)");
+            let never = *g.pick(&[
+                "r BETWEEN 5.0 AND 2",
+                "1 = 0",
+                "id < 0",
+                "i <> i",
+                "id > 5 AND id < 3",
+                "t IS NULL AND t IS NOT NULL",
+            ]);
+            let cmp = *g.pick(&["IS NULL", "IS NOT NULL", "> 0", "= 0", "<> 1"]);
+            let item = *g.pick(&[
+                "NULL + sum(COL)",
+                "sum(COL) IN (NULL)",
+                "sum(COL) * 0",
+                "coalesce(1, sum(COL))",
+                "CASE WHEN 1 = 0 THEN sum(COL) END",
+                "sum(COL) = NULL",
+                "sum(COL) - sum(COL)",
+            ]);
+            let item = item.replace("COL", col);
+            let stat = *g.pick(&[
+                "count(*) < 0",
+                "max(r) > 1000000",
+                "min(r) > 1000000",
+                "max(r) IS NULL",
+                "count(*) > 5",
+                "count(j) < 0",
+            ]);
+            let sql = match g.next(18) {
                 0 => format!("SELECT sum({col}), count(*) FROM e WHERE {small}"),
                 1 => format!("SELECT j, sum({col}) FROM e WHERE {small} GROUP BY j ORDER BY 1, 2"),
+                2 => format!("SELECT DISTINCT r FROM e WHERE ({sub} {cmp} AND {never}) ORDER BY 1"),
+                3 => format!("SELECT id FROM e WHERE {never} AND {sub} {cmp} ORDER BY 1"),
+                4 => format!("SELECT id FROM e WHERE {sub} {cmp} OR {never} ORDER BY 1"),
+                5 => format!("SELECT id, {sub} FROM e WHERE {never} ORDER BY 1"),
+                6 => format!("SELECT n FROM (SELECT count(*) AS n, sum({col}) AS s FROM e) q"),
+                7 => format!(
+                    "SELECT e.id FROM e, (SELECT sum({col}) AS s FROM e) q WHERE {never} ORDER BY 1"
+                ),
+                8 => format!("SELECT sum({col}) FROM e HAVING {never}"),
+                9 => format!("SELECT id FROM e ORDER BY {sub}, id LIMIT {}", g.next(2)),
+                10 => format!("SELECT {never} AND sum({col}) {cmp} FROM e"),
+                11 => format!(
+                    "SELECT id FROM e WHERE EXISTS (SELECT 1 FROM e x WHERE {never} AND x.id = e.id AND {sub} {cmp})"
+                ),
+                12 => format!(
+                    "SELECT j FROM e WHERE {small} GROUP BY j HAVING sum({col}) {cmp} AND {never} ORDER BY 1"
+                ),
+                13 => format!("SELECT {item} FROM e"),
+                14 => format!("SELECT j, {item} FROM e GROUP BY j ORDER BY 1"),
+                15 => format!("SELECT sum({col}) FROM e HAVING {stat}"),
+                16 => format!("SELECT j, sum({col}) FROM e GROUP BY j HAVING {stat} ORDER BY 1"),
                 _ => format!(
                     "SELECT j, sum({col}) FROM e WHERE {small} GROUP BY j HAVING sum({col}) > {} ORDER BY 1, 2",
                     g.next(8) as i64 - 3
                 ),
+            };
+            // a binding of `small` that its statement does not use would only fail to bind
+            if !sql.contains(&small) {
+                p.truncate(keep);
             }
+            sql
         }
         11 => {
             // `/` of integers (#627): truncation, a zero divisor, `MIN / -1`, signs, chains, brackets
@@ -2970,6 +3029,204 @@ fn a_plain_real_read_with_arithmetic_still_reaches_the_copy() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// #768: an integer sum that DuckDB never evaluates (an impossible condition, a constant, an unused
+// column, an empty outer table, `LIMIT 0`) raises in SQLite and not in DuckDB
+// ---------------------------------------------------------------------------------------------
+
+const SKIP_SETUP: &str =
+    "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e VALUES
+  (51, -9007199254740993, 4611686018427387904, 0.0, 0.0, 'a', '2026-06-17'),
+  (57, -9223372036854775808, 4611686018427387904, NULL, 166.375, NULL, NULL);
+CREATE TABLE z (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+CREATE TABLE big (id INTEGER PRIMARY KEY, g INTEGER, j INTEGER, r REAL);
+WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000)
+  INSERT INTO big SELECT n, n % 7, CASE WHEN n IN (7, 14, 2989, 2996) THEN 4611686018427387904 ELSE 1 END, (n % 100) * 1.0 FROM c;
+CREATE TABLE ok (id INTEGER PRIMARY KEY, g INTEGER, i INTEGER);
+INSERT INTO ok VALUES (1, 1, 5), (2, 1, 6), (3, 2, 7);";
+
+/// Every place an integer sum can sit where DuckDB may not evaluate it. `e.j` and `e.i` overflow when added.
+const SKIPPED_SUMS: [&str; 39] = [
+    "SELECT 1 = 0 AND sum(j) > 0 FROM e",
+    "SELECT sum(j) > 0 OR 1 = 1 FROM e",
+    "SELECT sum(j) FROM e ORDER BY 1 = 1 OR sum(j) > 0",
+    "SELECT sum(j) FROM e GROUP BY id HAVING id > 5 AND id < 3",
+    "SELECT sum(j) FROM e GROUP BY id HAVING id > 5 AND id < 3 ORDER BY 1",
+    "SELECT sum(j) FROM e HAVING (SELECT count(*) FROM z ORDER BY 1) > 0 AND 1 = 0",
+    "SELECT sum(j) FROM e HAVING (count(*) + NULL) IS NOT NULL",
+    "SELECT sum(j) FROM e WHERE id > 5 AND id < 3 HAVING 1 = 0",
+    "SELECT id FROM e WHERE id IN (SELECT 1 FROM e WHERE 1 = 0 AND (SELECT sum(j) FROM e) > 0)",
+    "SELECT DISTINCT r FROM e WHERE ((SELECT sum(j) FROM e) IS NULL AND r BETWEEN 5.0 AND 2) ORDER BY 1",
+    "SELECT id FROM e WHERE r BETWEEN 5.0 AND 2 AND (SELECT sum(j) FROM e) > 0",
+    "SELECT id FROM e WHERE (SELECT sum(j) FROM e) IS NULL OR id = 51 ORDER BY 1",
+    "SELECT id FROM e WHERE id IN (SELECT sum(j) FROM e) ORDER BY 1",
+    "SELECT id FROM e WHERE EXISTS (SELECT sum(j) FROM e HAVING sum(j) > 0) ORDER BY 1",
+    "SELECT id FROM e WHERE EXISTS (SELECT 1 FROM e WHERE (SELECT sum(j) FROM e) > 0) ORDER BY 1",
+    "SELECT id, CASE WHEN id = 0 THEN (SELECT sum(j) FROM e) ELSE 1 END FROM e ORDER BY 1",
+    "SELECT id, (SELECT sum(j) FROM e) FROM z",
+    "SELECT id FROM z WHERE (SELECT sum(j) FROM e) > 0",
+    "SELECT id FROM e ORDER BY (SELECT sum(j) FROM e), id LIMIT 0",
+    "SELECT id, (SELECT sum(j) FROM e) FROM e LIMIT 0",
+    "SELECT id FROM e GROUP BY id HAVING (SELECT sum(j) FROM e) IS NULL AND id < 0 ORDER BY 1",
+    "SELECT id FROM e GROUP BY id HAVING 1 = 0 AND (SELECT sum(j) FROM e) > 0 ORDER BY 1",
+    "SELECT id FROM (SELECT id, sum(j) AS s FROM e GROUP BY id) q ORDER BY 1",
+    "SELECT n FROM (SELECT count(*) AS n, sum(j) AS s FROM e) q",
+    "SELECT n FROM (SELECT count(*) AS n, sum(j) AS s FROM e GROUP BY id HAVING 1 = 0) q",
+    "WITH w AS (SELECT count(*) AS n, sum(j) AS s FROM e) SELECT n FROM w",
+    "SELECT id FROM e, (SELECT sum(j) AS s FROM e) q WHERE r BETWEEN 5.0 AND 2",
+    "SELECT sum(j) FROM e HAVING 1 = 0",
+    "SELECT sum(j) FROM e LIMIT 0",
+    "SELECT count(*) FROM e GROUP BY id HAVING sum(j) IS NULL AND 1 = 0",
+    "SELECT id FROM e WHERE 1 = 0 AND (SELECT sum(j) FROM e) > 0",
+    "SELECT id FROM e WHERE id < 0 OR (SELECT sum(j) FROM e) IS NULL AND 1 = 0",
+    "SELECT id FROM e WHERE (SELECT sum(j) FROM e) IS NULL OR 1 = 1 ORDER BY 1",
+    "SELECT id FROM e WHERE NOT ((SELECT sum(j) FROM e) IS NOT NULL OR 1 = 1)",
+    "SELECT a.id FROM e a JOIN e b ON b.id = a.id WHERE (SELECT sum(j) FROM e) IS NULL AND a.r < -1e999",
+    "SELECT id FROM e WHERE j > 0 AND (SELECT sum(j) FROM e WHERE id = -1) IS NULL AND (SELECT sum(i) FROM e) <> (SELECT sum(i) FROM e) ORDER BY 1",
+    "SELECT id FROM e WHERE (SELECT max(x) FROM (SELECT sum(j) AS x FROM e) q) IS NULL AND 1 = 0",
+    "SELECT id, sum(j) FROM e GROUP BY id HAVING id > 1000 ORDER BY 1",
+    "SELECT sum(j) FROM e WHERE id = -1",
+];
+
+const EXTRA_SUMS: [&str; 64] = [
+    "SELECT CASE WHEN 1 = 0 THEN sum(j) END FROM e",
+    "SELECT g, CASE WHEN 1 = 0 THEN sum(j) END FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY CASE WHEN 1 = 0 THEN sum(j) END",
+    "SELECT coalesce(1, sum(j)) FROM e",
+    "SELECT g, coalesce(1, sum(j)) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY coalesce(1, sum(j))",
+    "SELECT ifnull(1, sum(j)) FROM e",
+    "SELECT g, ifnull(1, sum(j)) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY ifnull(1, sum(j))",
+    "SELECT iif(0, sum(j), 1) FROM e",
+    "SELECT g, iif(0, sum(j), 1) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY iif(0, sum(j), 1)",
+    "SELECT sum(j) * 0 FROM e",
+    "SELECT g, sum(j) * 0 FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY sum(j) * 0",
+    "SELECT NULL + sum(j) FROM e",
+    "SELECT g, NULL + sum(j) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY NULL + sum(j)",
+    "SELECT sum(j) IN (NULL) FROM e",
+    "SELECT g, sum(j) IN (NULL) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY sum(j) IN (NULL)",
+    "SELECT sum(j) - sum(j) FROM e",
+    "SELECT g, sum(j) - sum(j) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY sum(j) - sum(j)",
+    "SELECT sum(j) = sum(j) + 1 FROM e",
+    "SELECT g, sum(j) = sum(j) + 1 FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY sum(j) = sum(j) + 1",
+    "SELECT sum(j) FILTER (WHERE 1 = 0) FROM e",
+    "SELECT g, sum(j) FILTER (WHERE 1 = 0) FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY sum(j) FILTER (WHERE 1 = 0)",
+    "SELECT sum(j) OVER () FROM e",
+    "SELECT g, sum(j) OVER () FROM big GROUP BY g",
+    "SELECT id FROM e ORDER BY sum(j) OVER ()",
+    "SELECT sum(j) FROM e HAVING count(*) < 0",
+    "SELECT sum(j) FROM big HAVING count(*) < 0",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING count(*) < 0",
+    "SELECT sum(j) FROM e HAVING max(r) > 1000000",
+    "SELECT sum(j) FROM big HAVING max(r) > 1000000",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING max(r) > 1000000",
+    "SELECT sum(j) FROM e HAVING min(r) > 1000000",
+    "SELECT sum(j) FROM big HAVING min(r) > 1000000",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING min(r) > 1000000",
+    "SELECT sum(j) FROM e HAVING max(r) IS NULL",
+    "SELECT sum(j) FROM big HAVING max(r) IS NULL",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING max(r) IS NULL",
+    "SELECT sum(j) FROM e HAVING count(*) > 5",
+    "SELECT sum(j) FROM big HAVING count(*) > 5",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING count(*) > 5",
+    "SELECT sum(j) FROM e HAVING sum(j) > 5",
+    "SELECT sum(j) FROM big HAVING sum(j) > 5",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING sum(j) > 5",
+    "SELECT sum(j) FROM e HAVING count(j) < 0",
+    "SELECT sum(j) FROM big HAVING count(j) < 0",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING count(j) < 0",
+    "SELECT sum(j) FROM e HAVING min(j) > 4611686018427387904",
+    "SELECT sum(j) FROM big HAVING min(j) > 4611686018427387904",
+    "SELECT g, sum(j) FROM big GROUP BY g HAVING min(j) > 4611686018427387904",
+    "SELECT count(*) FROM e ORDER BY sum(j)",
+    "SELECT DISTINCT 1 FROM e GROUP BY r ORDER BY sum(j)",
+    "SELECT r, sum(j) FROM big GROUP BY r LIMIT 0",
+    "SELECT g, sum(j) FROM big GROUP BY g ORDER BY g LIMIT 1",
+    "SELECT g, sum(j) FROM big GROUP BY g ORDER BY g LIMIT 1 OFFSET 2",
+    "SELECT count(*) FROM big ORDER BY sum(j)",
+    "SELECT g FROM big GROUP BY g ORDER BY sum(j) LIMIT 1",
+];
+
+/// The sums that DuckDB always evaluates, or that cannot overflow: they still go to the copy (when the router
+/// can write them at all) and answer as SQLite does.
+const ROUTED_SUMS: [&str; 7] = [
+    "SELECT g, sum(i), count(*) FROM ok GROUP BY g HAVING count(*) > 1 ORDER BY 1",
+    "SELECT g, sum(i) FROM ok GROUP BY g ORDER BY 1",
+    "SELECT g, count(*) FROM ok GROUP BY g HAVING sum(i) > 5 ORDER BY 1",
+    "SELECT g, sum(i) FROM ok GROUP BY g ORDER BY sum(i) DESC, 1",
+    "SELECT sum(i), count(*) FROM ok",
+    "SELECT g, sum(i), avg(i) FROM ok WHERE i > 5 GROUP BY g ORDER BY 1",
+    "SELECT count(*), g FROM ok GROUP BY g ORDER BY 2",
+];
+
+#[test]
+fn an_integer_sum_that_duckdb_may_skip_raises_as_sqlite_does_in_every_place_of_768() {
+    let dir = scratch("skip768");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(SKIP_SETUP).unwrap();
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for sql in SKIPPED_SUMS.iter().chain(EXTRA_SUMS.iter()) {
+        let sq = db.query_on(sql, &[], Engine::Sqlite);
+        eprintln!(
+            "PROBE sqlite={} | {sql}",
+            match &sq {
+                Ok(r) => format!("{} rows", r.rows.to_values().len()),
+                Err(e) => format!("error `{e}`"),
+            }
+        );
+        let before = (t.routed, t.kept, t.refused);
+        tally(&db, sql, &[], &mut t, &mut bad);
+        let how = if t.routed > before.0 {
+            "ROUTED"
+        } else if t.kept > before.1 {
+            "KEPT"
+        } else if t.refused > before.2 {
+            "REFUSED"
+        } else {
+            "MISMATCH"
+        };
+        eprintln!("HOW {how} | {sql}");
+    }
+    eprintln!("routed {} kept {} refused {}", t.routed, t.kept, t.refused);
+    assert!(
+        bad.is_empty(),
+        "{} statements differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    // a `?` bound to NULL is the NULL of `NULL + sum(j)`
+    for p in [Value::Null, Value::Integer(1)] {
+        let mut b = Vec::new();
+        tally(&db, "SELECT ? + sum(j) FROM e", &[p], &mut t, &mut b);
+        assert!(b.is_empty(), "{b:?}");
+    }
+    let mut routed = 0;
+    for sql in ROUTED_SUMS.iter().filter(|s| s.contains("sum(")) {
+        match check(&db, sql, &[]) {
+            Outcome::Routed => routed += 1,
+            Outcome::Kept => eprintln!("kept on SQLite: {sql}"),
+            Outcome::Refused => panic!("both engines refuse it: {sql}"),
+            Outcome::Mismatch(m) => panic!("{m}"),
+        }
+    }
+    assert!(
+        routed >= 6,
+        "only {routed} of the plain sums reached the copy"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Automatic reads (`query_routed`) interleaved with large writes, so that the copy is caught up in the background while
 /// reads run (#748): every answer is SQLite's, whichever engine gave it, and the copy is reached.
 #[test]

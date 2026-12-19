@@ -15,7 +15,7 @@
 //! saving to the savings of the statements before it that DuckDB would have won with a fresh copy
 //! (`Missed`). When that sum passes the wait, the catch-up starts on the thread of the background build, the
 //! read is still answered by SQLite, and the sum starts again from zero; the reads after the catch-up find a
-//! fresh copy (#688). There is no learning: the constants below are the whole model.
+//! fresh copy (#688). The constants below predict both sides; what the reads really took corrects them (next paragraph).
 //!
 //! The plan's prediction of SQLite's time can be far below the real one (a join the plan cannot size). The router keeps
 //! what the reads of each statement shape really took (`Observed`, smoothed) and `Estimate::with_observed` uses the larger

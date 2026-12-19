@@ -1027,6 +1027,7 @@ impl Renderer {
                 a(0)
             ),
             SqlFn::JsonGet => named("json_extract"),
+            SqlFn::JsonQuote => named("json_quote"),
             SqlFn::JsonSub => format!("({} -> {})", a(0), a(1)),
             SqlFn::JsonType => named("json_type"),
             SqlFn::JsonSet => named("json_set"),

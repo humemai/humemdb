@@ -485,7 +485,9 @@ impl Database {
         // open the writer: it sets the file up (WAL is kept in the file)
         drop(db.writer_lease()?);
         if open_graph {
-            db.execute_batch(humemdb_cypher::open_graph::DDL)?;
+            // not a caller's statement: the thread that runs the first one is not this one's
+            let lease = db.writer_lease()?;
+            lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
         }
         Ok(db)
     }
@@ -554,7 +556,9 @@ impl Database {
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer_lease()?);
         if open_graph {
-            db.execute_batch(humemdb_cypher::open_graph::DDL)?;
+            // not a caller's statement: the thread that runs the first one is not this one's
+            let lease = db.writer_lease()?;
+            lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
         }
         Ok(db)
     }

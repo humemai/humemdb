@@ -148,8 +148,18 @@ impl Open {
                     quote(&self.column),
                     text(&format!("$.\"{}\"", e.key))
                 );
+                let (t, jt) = (
+                    format!(
+                        "json_type(w.{}, {})",
+                        quote(&self.column),
+                        text(&format!("$.\"{}\"", e.key))
+                    ),
+                    &e.json_type,
+                );
+                // the same JSON type too: a true that a trigger made 1 reads as 1 either way
                 format!(
-                    "(h.{h} IS NULL OR (typeof({c}) = typeof({r}) AND {c} IS {r} COLLATE BINARY))",
+                    "(h.{h} IS NULL OR (typeof({c}) = typeof({r}) AND {c} IS {r} COLLATE BINARY \
+                     AND ({t} = {jt} OR ({t} IN ('integer', 'real') AND {jt} IN ('integer', 'real')))))",
                     h = quote(&e.held),
                     r = e.read
                 )

@@ -134,7 +134,7 @@ impl Mapping {
 /// on a misspelled name does not pass for an empty graph.
 pub fn never_written(label: &str) -> String {
     format!(
-        "SELECT {} WHERE NOT EXISTS (SELECT 1 FROM {NODE_TABLE} WHERE {KIND} = {})",
+        "SELECT {} WHERE NOT EXISTS (SELECT 1 FROM main.{NODE_TABLE} WHERE {KIND} = {})",
         literal(&format!(
             "no node has the label {label} yet (the open graph holds no row with it): check the spelling"
         )),
@@ -323,7 +323,11 @@ pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
                 p.where_clause
                     .iter()
                     .for_each(|e| predicates(e, &mut inner));
+                p.order_by
+                    .iter()
+                    .for_each(|i| predicates(&i.expression, &mut inner));
             }
+            Clause::Unwind(u) => predicates(&u.expression, &mut inner),
             _ => {}
         }
     }
@@ -397,7 +401,7 @@ impl Mapping {
 /// The query of a [`crate::Step::Notice`] that tells a relationship type nobody has written.
 pub fn type_never_written(kind: &str) -> String {
     format!(
-        "SELECT {} WHERE NOT EXISTS (SELECT 1 FROM {EDGE_TABLE} WHERE {KIND} = {})",
+        "SELECT {} WHERE NOT EXISTS (SELECT 1 FROM main.{EDGE_TABLE} WHERE {KIND} = {})",
         literal(&format!(
             "no relationship has the type {kind} yet (the open graph holds no row with it): check the spelling"
         )),

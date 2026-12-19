@@ -371,6 +371,8 @@ pub enum SqlFn {
     JsonBool,
     /// The value at a JSON path.
     JsonGet,
+    /// `json_quote(a)`: a value as JSON text.
+    JsonQuote,
     /// `a -> path`: the value at a JSON path as JSON text, so that it nests as it is.
     JsonSub,
     JsonSet,
@@ -2391,11 +2393,21 @@ impl Planner<'_> {
             .properties(self.m, v)
             .into_iter()
             .map(|(name, _)| {
-                let e = s
-                    .properties
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map_or(SExpr::Null, |p| self.read(table, holder, &p.column));
+                let open = self
+                    .m
+                    .dynamic
+                    .get(table)
+                    .and_then(|d| d.properties.as_ref());
+                let e = match s.properties.iter().find(|p| p.name == name) {
+                    Some(p) => self.read(table, holder, &p.column),
+                    // a property of another source of the variable, read from the JSON column
+                    None => open.map_or(SExpr::Null, |c| {
+                        SExpr::Call(
+                            SqlFn::JsonGet,
+                            vec![col(holder, c), SExpr::Str(key_path(&name))],
+                        )
+                    }),
+                };
                 (name, e)
             })
             .collect();
@@ -2409,6 +2421,9 @@ impl Planner<'_> {
             && self.open_names(v).iter().any(|n| n == OPEN_PROPS)
         {
             props.push((OPEN_PROPS.to_owned(), col(holder, c)));
+        } else if self.open_names(v).iter().any(|n| n == OPEN_PROPS) {
+            // another source of the variable keeps them: every branch has the column
+            props.push((OPEN_PROPS.to_owned(), SExpr::Null));
         }
         Layout {
             id,
@@ -2714,7 +2729,7 @@ impl Planner<'_> {
         let mut items = Vec::new();
         let mut group_by = Vec::new();
         let mut outs: Vec<(VarId, Layout)> = Vec::new();
-        let mut json_out: BTreeMap<VarId, String> = BTreeMap::new();
+        let mut json_out: BTreeMap<VarId, (String, String)> = BTreeMap::new();
         for it in &p.items {
             let mut from = Columns::new();
             self.origin(&it.expr, &mut from);
@@ -2755,22 +2770,41 @@ impl Planner<'_> {
                 }
                 _ => {
                     let last = matches!(self.b.clauses.last(), Some(Clause::Project(q)) if std::ptr::eq(q, p));
-                    let json = if last && !p.distinct && !p.aggregating && !it.aggregate {
-                        self.open_json(&it.expr)?
+                    let kind = if last && !it.aggregate {
+                        self.json_kind(&it.expr)?
+                            .filter(|_| self.b.is_open_key(self.m, &it.expr))
                     } else {
                         None
                     };
-                    // ordered and grouped by its plain value, read as JSON text beside it
                     let e = self.value(&it.expr)?;
-                    if let Some(j) = json {
-                        let n = self.name("j");
-                        items.push((j, n.clone()));
-                        json_out.insert(it.var, n);
-                    }
                     if p.aggregating && !it.aggregate {
                         group_by.push(e.clone());
                     }
                     let name = self.name("c");
+                    // what the plain value cannot tell, beside it: true and 1 read the same,
+                    // and a list or a map is text there. The rows are told apart by it too.
+                    if let Some(kind) = kind {
+                        let class = SExpr::Case {
+                            subject: None,
+                            branches: vec![(
+                                SExpr::InValues(
+                                    Box::new(kind.clone()),
+                                    ["true", "false", "array", "object"]
+                                        .iter()
+                                        .map(|w| SExpr::Str((*w).into()))
+                                        .collect(),
+                                ),
+                                kind,
+                            )],
+                            otherwise: None,
+                        };
+                        let n = self.name("j");
+                        if p.aggregating {
+                            group_by.push(class.clone());
+                        }
+                        items.push((class, n.clone()));
+                        json_out.insert(it.var, (n, name.clone()));
+                    }
                     items.push((e, name.clone()));
                     if !it.aggregate
                         && matches!(
@@ -2862,7 +2896,23 @@ impl Planner<'_> {
                     self.entities.push(Some(entity));
                 } else {
                     let e = match json_out.get(&it.var) {
-                        Some(n) => col(&json_q, n),
+                        Some((class, plain)) => {
+                            let (class, plain) = (col(&json_q, class), col(&json_q, plain));
+                            let json = |e: SExpr| SExpr::Call(SqlFn::Json, vec![e]);
+                            SExpr::Case {
+                                subject: Some(Box::new(class)),
+                                branches: vec![
+                                    (SExpr::Str("true".into()), json(SExpr::Str("true".into()))),
+                                    (SExpr::Str("false".into()), json(SExpr::Str("false".into()))),
+                                    (SExpr::Str("array".into()), json(plain.clone())),
+                                    (SExpr::Str("object".into()), json(plain.clone())),
+                                ],
+                                otherwise: Some(Box::new(SExpr::Call(
+                                    SqlFn::JsonQuote,
+                                    vec![plain],
+                                ))),
+                            }
+                        }
                         None => self.output(it.var)?,
                     };
                     items.push((e, self.name("c")));
@@ -3355,75 +3405,86 @@ impl Planner<'_> {
         // side stays null.
         if matches!(op, B::Eq | B::Ne) {
             let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
-            let words = |k: &SExpr, w: [&str; 2]| {
+            let words = |k: &SExpr, w: &[&str]| {
                 SExpr::InValues(
                     Box::new(k.clone()),
                     w.iter().map(|w| SExpr::Str((*w).into())).collect(),
                 )
             };
+            // what a JSON type compares as: true and false are booleans, integer and real are
+            // numbers, text a string; an array or an object only equals its own kind
+            let class = |k: &SExpr| SExpr::Case {
+                subject: Some(Box::new(k.clone())),
+                branches: vec![
+                    (SExpr::Str("true".into()), SExpr::Str("b".into())),
+                    (SExpr::Str("false".into()), SExpr::Str("b".into())),
+                    (SExpr::Str("integer".into()), SExpr::Str("n".into())),
+                    (SExpr::Str("real".into()), SExpr::Str("n".into())),
+                ],
+                otherwise: Some(Box::new(k.clone())),
+            };
+            let (eq_op, ne_op) = (SqlOp::Eq, SqlOp::Ne);
+            let cmp = if op == B::Eq { eq_op } else { ne_op };
+            let is_null = |e: &SExpr| SExpr::IsNull(false, Box::new(e.clone()));
+            let not_null = |e: &SExpr| SExpr::IsNull(true, Box::new(e.clone()));
             if let (Some(ka), Some(kb)) = (&ka, &kb) {
-                // two keys of JSON columns: each says whether it is a boolean
-                let null = bin(
-                    SqlOp::Or,
-                    SExpr::IsNull(false, Box::new(x.clone())),
-                    SExpr::IsNull(false, Box::new(y.clone())),
-                );
-                let differ = bin(
-                    SqlOp::Ne,
-                    words(ka, ["true", "false"]),
-                    words(kb, ["true", "false"]),
-                );
+                // two keys of JSON columns: a null stays null, a value of another kind differs
+                let null = bin(SqlOp::Or, is_null(&x), is_null(&y));
+                let differ = bin(SqlOp::Ne, class(ka), class(kb));
                 return Ok(SExpr::Case {
                     subject: None,
                     branches: vec![(null, SExpr::Null), (differ, SExpr::Bool(op == B::Ne))],
-                    otherwise: Some(Box::new(bin(
-                        if op == B::Eq { SqlOp::Eq } else { SqlOp::Ne },
-                        x,
-                        y,
-                    ))),
+                    otherwise: Some(Box::new(bin(cmp, x, y))),
                 });
             }
             for prop_first in [true, false] {
-                let (prop, other_type) = if prop_first { (a, &tb) } else { (b, &ta) };
+                let other_type = if prop_first { &tb } else { &ta };
                 let Some(kind) = (if prop_first { ka.clone() } else { kb.clone() }) else {
                     continue;
                 };
                 let (px, ox) = if prop_first { (&x, &y) } else { (&y, &x) };
-                let _ = prop;
-                let other_null = SExpr::IsNull(false, Box::new(ox.clone()));
                 match other_type {
                     Type::Boolean => {
                         let word = SExpr::Case {
                             subject: None,
                             branches: vec![
-                                (SExpr::IsNull(false, Box::new(ox.clone())), SExpr::Null),
+                                (is_null(ox), SExpr::Null),
                                 (ox.clone(), SExpr::Str("true".into())),
                             ],
                             otherwise: Some(Box::new(SExpr::Str("false".into()))),
                         };
-                        return Ok(bin(
-                            if op == B::Eq { SqlOp::Eq } else { SqlOp::Ne },
-                            kind,
-                            word,
-                        ));
+                        return Ok(SExpr::Case {
+                            subject: None,
+                            branches: vec![(bin(SqlOp::Or, is_null(px), is_null(ox)), SExpr::Null)],
+                            otherwise: Some(Box::new(bin(cmp, kind, word))),
+                        });
                     }
-                    Type::Integer | Type::Float if op == B::Eq => {
-                        return Ok(bin(
-                            SqlOp::And,
-                            bin(SqlOp::Eq, px.clone(), ox.clone()),
-                            bin(SqlOp::Or, words(&kind, ["integer", "real"]), other_null),
-                        ));
-                    }
-                    Type::Integer | Type::Float => {
-                        return Ok(bin(
-                            SqlOp::Or,
-                            bin(SqlOp::Ne, px.clone(), ox.clone()),
+                    // the test is a conjunct beside the comparison, so that an index on the key
+                    // still serves it
+                    Type::Integer | Type::Float | Type::String => {
+                        let own: &[&str] = if matches!(other_type, Type::String) {
+                            &["text"]
+                        } else {
+                            &["integer", "real"]
+                        };
+                        let own = words(&kind, own);
+                        return Ok(if op == B::Eq {
                             bin(
                                 SqlOp::And,
-                                words(&kind, ["true", "false"]),
-                                SExpr::IsNull(true, Box::new(ox.clone())),
-                            ),
-                        ));
+                                bin(SqlOp::Eq, px.clone(), ox.clone()),
+                                bin(SqlOp::Or, own, bin(SqlOp::Or, is_null(px), is_null(ox))),
+                            )
+                        } else {
+                            bin(
+                                SqlOp::Or,
+                                bin(SqlOp::Ne, px.clone(), ox.clone()),
+                                bin(
+                                    SqlOp::And,
+                                    SExpr::Not(Box::new(own)),
+                                    bin(SqlOp::And, not_null(px), not_null(ox)),
+                                ),
+                            )
+                        });
                     }
                     _ => {}
                 }

@@ -481,11 +481,7 @@ impl Bound {
                     };
                     let ty = if vector {
                         Type::Vector
-                    } else if self.is_open_key(m, &i.expr)
-                        && !p.distinct
-                        && !p.aggregating
-                        && !i.aggregate
-                    {
+                    } else if self.is_open_key(m, &i.expr) && !i.aggregate {
                         // read as JSON text, so that a stored true comes back as one
                         Type::Json
                     } else {
@@ -2788,6 +2784,11 @@ impl Resolver<'_> {
         let mut out = Vec::new();
         for (i, s) in self.m.relationships.iter().enumerate() {
             if !rp.types.is_empty() && !rp.types.iter().any(|t| t.text == s.rel_type) {
+                continue;
+            }
+            // a pattern with no type reads the open graph through its source with no type, not
+            // through the source that another pattern of the statement names a type for
+            if rp.types.is_empty() && self.m.open_kind(i).is_some() && !s.rel_type.is_empty() {
                 continue;
             }
             match rp.direction {

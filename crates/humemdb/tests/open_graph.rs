@@ -154,9 +154,20 @@ fn a_declared_table_next_to_the_open_graph_is_unchanged() {
 
 #[test]
 fn a_connection_without_the_option_reads_the_tables_and_refuses_a_write_to_them() {
-    let dir = std::env::temp_dir().join(format!("hdb752-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("g.db");
+    // a directory of its own, removed when the test ends, even by a failure
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = Dir(std::env::temp_dir().join(format!("hdb752-{}-{nanos}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("g.db");
     {
         let db = Database::open_with(&path, Options::default().with_open_graph(true)).unwrap();
         db.cypher("CREATE (:Person {id: 1, name: 'Ada'})", &[])
@@ -170,7 +181,6 @@ fn a_connection_without_the_option_reads_the_tables_and_refuses_a_write_to_them(
         .to_string();
     assert!(e.contains("humemdb.connect(path, open_graph=True)"), "{e}");
     drop(db);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // ---- slice 2: indexes -------------------------------------------------------------------
@@ -1002,4 +1012,112 @@ fn a_type_declared_after_open_relationships_exist_is_read_from_both() {
     .unwrap();
     assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 2);
     assert_eq!(int(&db, "MATCH (:P)-[r:KNOWS]->(:P) RETURN count(r)"), 1);
+}
+
+#[test]
+fn comparisons_keep_json_null_and_json_kinds_apart() {
+    let db = open();
+    db.cypher("CREATE (:T {id: 1})", &[]).unwrap();
+    db.execute_batch(
+        "UPDATE humemdb_open_node SET props = '{\"id\": 1, \"x\": null, \"s\": \"[1]\", \"l\": [1]}'",
+    )
+    .unwrap();
+    let one = |q: &str| rows(&db, q, &[]).remove(0).remove(0);
+    assert_eq!(one("MATCH (n:T) RETURN n.x = true"), Value::Null);
+    assert_eq!(one("MATCH (n:T) RETURN n.x = 1"), Value::Null);
+    assert_eq!(one("MATCH (n:T) RETURN n.x <> 1"), Value::Null);
+    assert_eq!(one("MATCH (n:T) RETURN n.s = n.l"), Value::Boolean(false));
+    assert_eq!(one("MATCH (n:T) RETURN n.s <> n.l"), Value::Boolean(true));
+    assert_eq!(int(&db, "MATCH (n:T) WHERE n.l = '[1]' RETURN count(n)"), 0);
+    assert_eq!(int(&db, "MATCH (n:T) WHERE n.s = '[1]' RETURN count(n)"), 1);
+}
+
+#[test]
+fn relationships_of_a_declared_and_an_open_source_read_back_whole_and_untyped_patterns_do_not_double()
+ {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:KNOWS {since: 1}]->(b)",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE NODE TABLE City(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    db.cypher(
+        "CREATE REL TABLE KNOWS(FROM City TO City, since INT64)",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE (:City {id: 1}), (:City {id: 2})", &[])
+        .unwrap();
+    db.cypher(
+        "MATCH (a:City {id: 1}), (b:City {id: 2}) CREATE (a)-[:KNOWS {since: 2}]->(b)",
+        &[],
+    )
+    .unwrap();
+    let r = rows(
+        &db,
+        "MATCH ()-[r:KNOWS]->() RETURN r.since AS s ORDER BY s",
+        &[],
+    );
+    assert_eq!(r, vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]);
+    let r = rows(&db, "MATCH ()-[r:KNOWS]->() RETURN r", &[]);
+    assert_eq!(r.len(), 2);
+    // one pattern names a type, the other none: each row is read once
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (a:P)-[:KNOWS]->(b:P), (c:P)-[r]->(d:P) RETURN count(r)"
+        ),
+        1
+    );
+    // a pattern in ORDER BY names a type too
+    let r = rows(
+        &db,
+        "MATCH (a:P) RETURN a.id AS id ORDER BY (a)-[:KNOWS]->() DESC, id",
+        &[],
+    );
+    assert_eq!(r, vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]);
+}
+
+#[test]
+fn distinct_and_grouping_tell_true_from_one_and_return_each_as_it_was_stored() {
+    let db = open();
+    db.cypher(
+        "CREATE (:T {id: 1, k: true}), (:T {id: 2, k: 1}), (:T {id: 3, k: 1.0}), (:T {id: 4, k: 'x'}), (:T {id: 5, k: false}), (:T {id: 6, k: true})",
+        &[],
+    )
+    .unwrap_or_else(|_| {
+        // one statement may not mix types under a key: one node each
+        for q in [
+            "CREATE (:T {id: 1, k: true})",
+            "CREATE (:T {id: 2, k: 1})",
+            "CREATE (:T {id: 3, k: 1.0})",
+            "CREATE (:T {id: 4, k: 'x'})",
+            "CREATE (:T {id: 5, k: false})",
+            "CREATE (:T {id: 6, k: true})",
+        ] {
+            db.cypher(q, &[]).unwrap();
+        }
+        db.cypher("RETURN 1", &[]).unwrap()
+    });
+    let mut d: Vec<String> = rows(&db, "MATCH (n:T) RETURN DISTINCT n.k AS k", &[])
+        .into_iter()
+        .map(|r| format!("{:?}", r[0]))
+        .collect();
+    d.sort();
+    // 1 and 1.0 are one value, true and false are two more, and 'x'
+    assert_eq!(d.len(), 4, "{d:?}");
+    assert!(
+        d.contains(&"Boolean(true)".to_string()) && d.contains(&"Boolean(false)".to_string()),
+        "{d:?}"
+    );
+    let g = rows(&db, "MATCH (n:T) RETURN n.k AS k, count(n) AS c", &[]);
+    assert_eq!(g.len(), 4, "{g:?}");
+    let t = g
+        .iter()
+        .find(|r| r[0] == Value::Boolean(true))
+        .expect("true is a group");
+    assert_eq!(t[1], Value::Integer(2));
 }

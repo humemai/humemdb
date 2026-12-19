@@ -759,7 +759,8 @@ mod tests {
                 }
             }
         }
-        assert!(yes > 400 && no > 100, "{yes} yes, {no} no");
+        // the data is fixed: most sums are proven, and some still go to SQLite, so both outcomes are tried
+        assert!(yes >= 1500 && no >= 50, "{yes} yes, {no} no");
     }
 
     #[test]

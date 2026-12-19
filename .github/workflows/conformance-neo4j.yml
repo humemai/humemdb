@@ -32,7 +32,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: conformance-neo4j${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  # the label is in the name, so that adding another label does not stop the run that `run-slow` started
+  group: conformance-neo4j${{ github.event_name == 'pull_request' && format('-pr-{0}-{1}', github.event.pull_request.number, github.event.label.name) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

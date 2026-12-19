@@ -33,7 +33,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: conformance-nightly-${{ github.ref }}
+  # the label is in the name, so that adding another label does not stop the run that `run-slow` started
+  group: conformance-nightly-${{ github.ref }}${{ github.event_name == 'pull_request' && format('-{0}', github.event.label.name) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail` (#241)

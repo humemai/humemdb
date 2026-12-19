@@ -829,7 +829,11 @@ impl Database {
         }
         *slot = None;
         // under the lock file, so that no process is publishing a copy now; one that is found missing is built again
-        if let Ok(_lock) = lock_file(&path) {
+        // and only a file that shows itself to be a copy of this code: any other is left where it is
+        if let Ok(_lock) = lock_file(&path)
+            && let Ok(Some(old)) = open_existing(&path, true)
+        {
+            drop(old);
             remove_copy(&path);
         }
         Ok(())

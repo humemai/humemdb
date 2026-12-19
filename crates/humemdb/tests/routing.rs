@@ -1874,6 +1874,7 @@ fn the_capture_is_given_up_after_unused_refreshes_and_set_up_again_by_many_reads
     db.execute("DELETE FROM big WHERE id BETWEEN 1 AND 50", &[])
         .unwrap();
     let forced = other.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
     same(AGG, &sqlite_rows(&other), &forced.rows);
     let _ = std::fs::remove_dir_all(dir);
 }

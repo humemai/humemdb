@@ -1490,6 +1490,7 @@ fn the_cache_survives_giving_the_capture_up() {
     assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
     // forced, it sets the capture up again, which is no reason to compile
     let again = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(again.engine, humemdb::Engine::DuckDb, "{}", again.reason);
     assert_eq!(one(&again.rows), Value::from(2), "{}", again.reason);
     assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
     let s = db.cache_stats();

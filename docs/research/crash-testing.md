@@ -38,7 +38,7 @@ Numbered as the steps of the write walk-through.
 | `write.rows` | after the user's statements | old |
 | `write.before_commit` | before `COMMIT` | old |
 | `write.after_commit` | after `COMMIT`, before the caller is told | new |
-| `consumer.read` | changes read, nothing applied | derived behind |
+| `consumer.read` | changes read, nothing applied | derived behind (not a point: the read of the log changes nothing, so it is the same file state as before the catch-up) |
 | `consumer.mid_apply` | inside the apply | derived old |
 | `consumer.after_apply` | after the atomic apply | derived current |
 | `log.mid_truncate` | inside the truncation transaction | old log |
@@ -207,6 +207,38 @@ A backup put back with the log of a newer state still in the directory is not co
 
 0 bugs found. What the table does not show: SQLite skips an update that writes the same bytes, so a no-op `UPDATE` rewrites no page and is not an outside write at all.
 
+### The analytical copy under faults
+
+The DuckDB copy (the feature `analytics`; the side file `<db>-duckdb`, its log and lock file, and the change log in SQLite that feeds it) is derived state outside the SQLite transaction. `bench/crash/tests/copy.rs` (`cargo test -p humemdb-crash --features analytics --test copy`) holds it to I5 and I6. Rule, defined first: after any fault the next read through the copy gives exactly SQLite's answer (a replay of the acknowledged commits on a plain in-memory SQLite, not the code under test), or the copy is refused by name and, with its files moved away as the error says, the answer is SQLite's; a wrong answer, a lost SQLite commit, or a copy that stays unreadable is a failure.
+
+The nine points are `failpoints::COPY_POINTS`, armed as the nine of the write path: `rebuild.mid` (after a table is copied into the staging file, before the format row that marks it whole), `rebuild.before_publish` (the staging file is whole and checkpointed), `rebuild.swap` (the old copy is gone, the new one not yet renamed), `rebuild.after_swap`, `consumer.mid_apply` (inside the catch-up's DuckDB transaction, rows applied, position not), `consumer.before_commit` (rows and position written, not committed), `consumer.after_apply` (committed), `log.mid_truncate` (before the delete of the log entries the copy has taken) and `log.after_truncate`. The worker (`humemdb-crash copy`) runs 8 single-statement commits, with a forced read through the copy after each; round 4 changes the schema, so the copy is built twice and the second build swaps over the first. Each point is run as a process for every hit with an `abort` (SIGKILL to itself) and with an `error` (one I/O error, the process goes on); after an abort the file is reopened, checked against the replay, and the workload runs to its end; after an error the same handle must read again and agree.
+
+| fault | tried | failures |
+|---|---:|---:|
+| kill (SIGKILL) and one I/O error at each hit of `rebuild.mid` (4 hits) | 8 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `rebuild.before_publish` (2 hits) | 4 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `rebuild.swap` (2 hits) | 4 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `rebuild.after_swap` (2 hits) | 4 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `consumer.mid_apply` (6 hits) | 12 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `consumer.before_commit` (6 hits) | 12 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `consumer.after_apply` (6 hits) | 12 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `log.mid_truncate` (8 hits) | 16 | 0 |
+| kill (SIGKILL) and one I/O error at each hit of `log.after_truncate` (8 hits) | 16 | 0 |
+| side file deleted (alone, with its log and lock, lock only) | 3 | 0 |
+| side file deleted, its log left beside it by a kill inside a catch-up | 1 | 0 (1 before the fix, below) |
+| side file cut at 0, 1, 4096, 8192, 12288, a quarter, a half, and 262144, 4096, 1 byte short of the end | 10 | 0 (all 10 refused by name, then rebuilt) |
+| side file of an older state put beside a newer database (log trimmed past it, log kept, before a schema change) | 3 | 0 |
+| an older SQLite file put back, written past the copy's position before any read | 1 | 1, [#723](https://github.com/humemai/humemdb/issues/723) |
+
+Result, 2026-12-19, 6 tests, 88 kill and error cases of the points, 0 failures at the end, 152 s in a debug build. No kill left a copy that gave a wrong answer: after every abort the next forced read gave SQLite's answer (the copy was rebuilt or caught up; no case needed the refusal), and the commits present were exactly the acknowledged ones. Two findings:
+
+- **Fixed: the log of a deleted side file.** A kill inside a catch-up leaves `<db>-duckdb.wal` with a transaction that never committed. With the side file deleted and that log left beside it, the rebuild renamed the new file into place and DuckDB then replayed the foreign log onto it: `WAL does not match database file`, and the next call refused the new copy too. `rebuild` now removes the log of the copy's path under the lock, before the rename (one line in `analytics.rs`).
+- **Open, [#723](https://github.com/humemai/humemdb/issues/723): an older SQLite file put back.** A backup of the SQLite file has the epoch of the copy. If it is written past the copy's log position before any analytical read, the copy is taken for current and answers from the newer state, with no error (count 59 against SQLite's 65). Without such writes the first read rebuilds. The test `an_older_sqlite_file_put_back_beside_a_newer_copy_and_written_past_its_position` is an expected failure.
+
+The tests can fail. Each was broken on purpose in a throwaway edit of `analytics.rs`, shown red, and undone: writing the watermark outside the catch-up's DuckDB transaction made `consumer.mid_apply` and `consumer.before_commit` fail 14 of 24 cases with wrong answers; dropping the check that the log still holds every entry after the copy's position made the older-state test fail with a wrong answer (`got 5,160,570,'e'`, `want 4,140,530,'e'`); the deleted-side-file test was red before the log fix. `consumer.before_commit` first sat after the `Ok` arm and left the DuckDB transaction open on an injected error, which a real failed `COMMIT` does not; it is now inside the transaction, where an error rolls back.
+
+The kill test runs in `crash.yml` (slow tier, a job of its own because DuckDB compiles from source; by hand, on the schedule, with the label `run-slow`).
+
 ### Litestream beside the library
 
 `bench/crash/tests/litestream.rs` runs the official Litestream binary (`litestream replicate FILE file://DIR`, release 0.5.19, pinned with its SHA-256 in `ci.yml`, which runs the test) while the crash workload commits 40 transactions through `Database`, stops it, and restores from the replica. The test needs `HUMEMDB_LITESTREAM`; without it the test prints that it did not run.
@@ -226,6 +258,6 @@ The test fails when the restored file opens without the repair. The finding of t
 - **Named points inside the crate: done** (#158), see [Named points inside the crate](#named-points-inside-the-crate). The first plan called them subsumed for the file by the power-cut run; they are built because they also fail a call that no file operation fails, and then check the handle.
 - **Disk full: done** (#158). `crates/humemdb/tests/faults.rs` caps the file with `PRAGMA max_page_count` (no root, no special file system) and writes until SQLite answers "database or disk is full": the failed block is rolled back whole (a total that the ledger must equal), the error says why, the writer goes on, `integrity_check` passes, and after the cap is lifted a full-text and a vector index hold exactly the documents of their table, also after a reopen. Two tests, 0 bugs found.
 - **The other faults** in the table above: Litestream beside the library: done (#158), see [Litestream beside the library](#litestream-beside-the-library). A writer that writes the file with the `sqlite3` shell: done (#158), see [An outside writer that is not HumemDB](#an-outside-writer-that-is-not-humemdb); the recursive-triggers hazard of [#243](https://github.com/humemai/humemdb/issues/243) through such a writer is the last row of the outside-writer table above. A restored backup with the log of a newer state still beside it: done (#158), `a_backup_put_back_beside_the_log_of_a_newer_state` in `bench/crash/tests/damage.rs` puts files of 0, 8, 16, 24, and 31 commits beside the log of a worker killed after commit 33, 34, 36, and 39 (20 cases): the 4 with the file of 0 commits are refused, the other 16 open consistent at the log's commit, 0 wrong. The workload is small (the 9 to 61 frames of those logs cover the pages it changes), so this does not reach the page-by-page limit of [#415](https://github.com/humemai/humemdb/issues/415).
-- **Derived state outside the transaction.** I5, I6, and the `consumer.*`, `log.mid_truncate`, and `rebuild.mid` points wait for the DuckDB copy of M5.
+- **Derived state outside the transaction: done** (#158), see [The analytical copy under faults](#the-analytical-copy-under-faults). One limit it found stays open: a backup of the SQLite file put back and written to before any analytical read ([#723](https://github.com/humemai/humemdb/issues/723)).
 - **More write paths.** The transaction handle of the Python binding joins the workload when it is a write path of its own. Cypher writes are in it (next list).
 - **Other platforms.** `crash-platforms.yml` (#158) runs the tests of `bench/crash` and the named points on Linux, macOS, and Windows, once a day and on a push that touches the code it kills. The first runs found two things: the named-points test did not build on Windows (it read a Unix signal; it now only requires the worker to fail there), and on macOS `a_block_that_outlasts_the_busy_timeout_makes_the_other_process_fail_by_name` failed in 2 of 3 runs, with the worker writing three commits through a write lock that the first process held for 8 seconds. [#446](https://github.com/humemai/humemdb/issues/446) answered it: the lock is honored across processes on macOS, and the worker had started at once (opened the file after 4 to 164 ms). The busy timeout is longer than 5 s there, though (a reading, not measured: SQLite's busy handler adds up the sleeps it asked for, and on a macOS runner a sleep lasts longer than asked): the worker gave up after 6.8 to 10.1 s in 13 runs (5.0 s on Linux in 13, 5.3 to 5.5 s on Windows in 13), and a block held for a fixed 8 s was over before it did. The test now holds the block until the worker has failed, and prints the times; it runs on all three legs, and the rest of the three legs passed (job times 4 m 37 s on Linux, 5 m 40 s on macOS, 6 m 19 s on Windows in the run that passed).

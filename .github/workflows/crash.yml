@@ -143,3 +143,34 @@ jobs:
             printf 'Green again: %s\n' "$url" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: crash failed" "$body"
           fi
+
+  # The analytical copy under faults (#158, I5 and I6): a kill and an I/O error at each named point of
+  # a build, a catch-up, a log trim and the swap, and damage to the copy's files. A job of its own: DuckDB
+  # compiles from source (about 25 minutes cold), which the long run above must not wait for.
+  copy:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.label.name == 'run-slow')
+      && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: crash-copy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint with the feature
+        run: cargo clippy -p humemdb-crash --features analytics --all-targets --locked -- -D warnings
+      - name: The copy under kills, errors, and damaged files
+        env:
+          HUMEMDB_COPY_KEEP: ${{ runner.temp }}/copy
+        run: |
+          cargo test --locked -p humemdb-crash --features analytics --test copy -- --nocapture 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: copy-run
+          path: ${{ runner.temp }}/copy
+          if-no-files-found: ignore

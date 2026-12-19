@@ -22,7 +22,7 @@ pub(crate) fn hit(_name: &'static str) -> Result<()> {
 #[cfg(feature = "failpoints")]
 pub(crate) use on::hit;
 #[cfg(feature = "failpoints")]
-pub use on::{Action, POINTS, arm, disarm, hits};
+pub use on::{Action, COPY_POINTS, POINTS, arm, disarm, hits};
 
 #[cfg(feature = "failpoints")]
 mod on {
@@ -41,6 +41,21 @@ mod on {
         "tx.after_rollback",
         "checkpoint.before",
         "checkpoint.after",
+    ];
+
+    /// The points of the analytical copy (feature `analytics`, #158), in the order a build, a
+    /// catch-up and a log trim reach them. Kept apart from [`POINTS`]: the worker of the write
+    /// test never reaches them.
+    pub const COPY_POINTS: [&str; 9] = [
+        "rebuild.mid",
+        "rebuild.before_publish",
+        "rebuild.swap",
+        "rebuild.after_swap",
+        "consumer.mid_apply",
+        "consumer.before_commit",
+        "consumer.after_apply",
+        "log.mid_truncate",
+        "log.after_truncate",
     ];
 
     /// What happens at the armed hit.
@@ -70,7 +85,10 @@ mod on {
 
     /// Arm `name` to act at its `nth` hit from now (1 is the next one). Replaces what was armed.
     pub fn arm(name: &str, action: Action, nth: u64) {
-        assert!(POINTS.contains(&name), "{name} is not a failpoint");
+        assert!(
+            POINTS.contains(&name) || COPY_POINTS.contains(&name),
+            "{name} is not a failpoint"
+        );
         assert!(nth >= 1, "nth counts from 1");
         *state() = Some(Armed {
             name: name.to_owned(),

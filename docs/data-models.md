@@ -477,9 +477,9 @@ def load(sql, rows, size=10_000):
 
 
 with (
-    open("cities.csv", newline="") as cities,
-    open("trains.csv", newline="") as trains,
-    open("visits.jsonl") as visits,
+    open("cities.csv", newline="", encoding="utf-8") as cities,
+    open("trains.csv", newline="", encoding="utf-8") as trains,
+    open("visits.jsonl", encoding="utf-8") as visits,
     conn.transaction(),
 ):
     load(

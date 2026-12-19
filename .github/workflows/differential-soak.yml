@@ -100,18 +100,20 @@ jobs:
       - name: The whole suite of humemdb with the copy shadowing every read
         env:
           HUMEMDB_SHADOW: "1"
-        # not routing.rs and analytics.rs: they assert the automatic rule itself (the break-even choice, the
-        # state of the log), which the shadow mode replaces; differential.rs is the fuzz job's
+        # not routing.rs, route_memo.rs and analytics.rs: they assert the automatic rule itself (the break-even choice,
+        # what is remembered of it, the state of the log), which the shadow mode replaces; differential.rs is the fuzz job's
         run: |
           targets=()
           for f in crates/humemdb/tests/*.rs; do
             n=$(basename "$f" .rs)
-            case "$n" in routing | analytics | differential) continue ;; esac
+            case "$n" in routing | route_memo | analytics | differential) continue ;; esac
             targets+=(--test "$n")
           done
+          # --no-fail-fast: without it the first failing file hides every file after it
           # one test reads the whole catalog before and after: the copy's triggers, made by the first forced read, are
           # the difference it sees (the schema of a file with a copy), not a wrong answer
-          cargo test -p humemdb --features analytics --locked --lib "${targets[@]}" -- --skip if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table
+          cargo test -p humemdb --features analytics --locked --no-fail-fast --lib "${targets[@]}" -- \
+            --skip if_not_exists_with_a_taken_name_writes_nothing_whatever_the_table
       - name: Disk left after the build
         if: always()
         run: |

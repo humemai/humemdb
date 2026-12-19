@@ -186,6 +186,9 @@ impl Connection {
     /// column is not asked (the statement would read all of it), and nor is a key that JSON does
     /// not carry as it is: `false`, a doubt, and the caller falls back.
     fn batch_clear(&self, batch: &[DirectBatch], keys: &[ValueRef<'_>]) -> rusqlite::Result<bool> {
+        if batch.is_empty() {
+            return Ok(true);
+        }
         let mut list = String::from("[");
         for (i, k) in keys.iter().enumerate() {
             if i > 0 {

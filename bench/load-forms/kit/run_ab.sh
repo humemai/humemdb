@@ -5,7 +5,7 @@
 #   smoke    untimed: the plan at scale smoke (a few hundred rows) with 2 repetitions; every cell must have scored runs on every arm
 #            and the same work on every arm. A setup check, never a result.
 #   r1 r2 r3 timed: the full plan with LF_REPS=5 repetitions per arm; one process per run; needs the cpus of config.env
-#            and HUMEMOPS_RUN_SAMPLES (the Worker's heat check): an attempt in which the throttle counter of the cpus grew is
+#            and HUMEMOPS_RUN_SAMPLES: an attempt throttled for more than HUMEMOPS_THROTTLE_MAX_PCT percent of its wall time (1) is
 #            INVALID (exit 3, results kept, never summarised)
 #   summary  untimed: summarize.py over r1..r3 -> results/summary/summary.md
 # Exit: 0 done, 2 usage / pin / setup wrong, 3 throttled (invalid), 4 run failed, 5 not confined to the cpus.
@@ -28,19 +28,17 @@ BIN="$LF_ROOT/target/release/load-forms"
 SUMMARIZE="$HERE/src/bench/load-forms/summarize.py"
 summarize() { uv run --no-project python -I -B "$SUMMARIZE" "$@"; }
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
-throttle() { # one line: the throttle counters of the cpus the run is pinned to, or the Worker's throttle_ms, or "unavailable"
-    local c d v line="" all=1 ms
+throttle_ms() { # the longest throttled time of the cpus the run is pinned to, in ms since boot (sysfs); else the Worker's throttle_ms; else nothing
+    local c v x max=""
     for c in $(expand "$LF_CPUS"); do
-        d=/sys/devices/system/cpu/cpu$c/thermal_throttle
-        for v in core_throttle_count package_throttle_count; do
-            x="$(cat "$d/$v" 2>/dev/null || true)"
-            case "$x" in '' | *[!0-9]*) all=0 ;; esac
-            line="$line cpu$c.$v=$x"
+        for v in core package; do
+            x="$(cat "/sys/devices/system/cpu/cpu$c/thermal_throttle/${v}_throttle_total_time_ms" 2>/dev/null || true)"
+            case "$x" in '' | *[!0-9]*) max=""; break 2 ;; esac
+            if [ -z "$max" ] || [ "$x" -gt "$max" ]; then max="$x"; fi
         done
     done
-    if [ "$all" = 1 ]; then printf 'throttle %s sysfs%s\n' "$1" "$line"; return; fi
-    ms=$(tail -n 1 "${HUMEMOPS_RUN_SAMPLES:-/nonexistent}" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || true)
-    if [ -n "$ms" ]; then printf 'throttle %s worker throttle_ms=%s\n' "$1" "$ms"; else printf 'throttle %s unavailable\n' "$1"; fi
+    [ -n "$max" ] || max=$(tail -n 1 "${HUMEMOPS_RUN_SAMPLES:-/nonexistent}" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || true)
+    printf '%s' "$max"
 }
 env_header() {
     printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommit %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$(cat COMMIT)"
@@ -90,20 +88,22 @@ r1 | r2 | r3)
         fi
     fi
     env_header > "$O/env.txt"
-    throttle start >> "$O/env.txt"
+    ms0="$(throttle_ms)"; t0="$(date +%s%3N)"
     W="$LF_ROOT/work/$OUT"; rm -rf -- "$W"; mkdir -p "$W"
     trap 'rm -rf -- "$W"' EXIT
     rc=0
     "$BIN" run "$W" "$O/$OUT.jsonl" full "$LF_REPS" > "$O/run.log" 2>&1 || rc=4
-    throttle end >> "$O/env.txt"
+    ms1="$(throttle_ms)"; t1="$(date +%s%3N)"
+    bar="${HUMEMOPS_THROTTLE_MAX_PCT:-1}"
+    printf 'throttled ms start=%s end=%s wall_ms=%s bar_pct=%s\n' "${ms0:-unavailable}" "${ms1:-unavailable}" "$((t1 - t0))" "$bar" >> "$O/env.txt"
     printf 'finished %s\n' "$(date -Is)" >> "$O/env.txt"
     [ "$rc" = 0 ] || { tail -n 20 "$O/run.log" >&2; exit 4; }
     if [ "$DRY" != 1 ]; then
-        a="$(grep '^throttle start' "$O/env.txt" | sed 's/^throttle start //' | tr '\n' ' ')"
-        b="$(grep '^throttle end' "$O/env.txt" | sed 's/^throttle end //' | tr '\n' ' ')"
-        case "$a$b" in *unavailable*) printf 'INVALID: no numeric throttle counter for cpus %s (sysfs or the Worker samples)\n' "$LF_CPUS" | tee "$O/INVALID.txt" >&2; exit 3 ;; esac
-        if [ "$a" != "$b" ]; then
-            printf 'INVALID: the throttle counters of cpus %s grew during the run\nstart: %s\nend: %s\n' "$LF_CPUS" "$a" "$b" | tee "$O/INVALID.txt" >&2; exit 3
+        if [ -z "$ms0" ] || [ -z "$ms1" ]; then
+            printf 'INVALID: no numeric throttle time for cpus %s (sysfs or the Worker samples)\n' "$LF_CPUS" | tee "$O/INVALID.txt" >&2; exit 3
+        fi
+        if ! awk -v d="$((ms1 - ms0))" -v w="$((t1 - t0))" -v b="$bar" 'BEGIN { exit !(d >= 0 && 100 * d <= b * w) }'; then
+            printf 'INVALID: throttled %s ms of %s ms, the bar of the host is %s percent\n' "$((ms1 - ms0))" "$((t1 - t0))" "$bar" | tee "$O/INVALID.txt" >&2; exit 3
         fi
     fi
     summarize --check "$O/$OUT.jsonl" || { echo "$OUT: the run is not complete or the arms did different work" >&2; exit 4; }

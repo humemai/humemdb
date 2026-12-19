@@ -3298,6 +3298,117 @@ impl Planner<'_> {
         Ok(guarded)
     }
 
+    /// The comparison of a key of a JSON column ([`Planner::json_kind`]) with a value, or `None`
+    /// when neither side is one. Kept out of line: `binary` recurses once for each level of an
+    /// expression, and this much code in its frame overflows the stack at the depth of #390.
+    #[inline(never)]
+    fn json_equality(
+        &mut self,
+        op: BinaryOp,
+        (a, b): (&Expr, &Expr),
+        (ta, tb): (&Type, &Type),
+        x: &SExpr,
+        y: &SExpr,
+    ) -> Result<Option<SExpr>, Error> {
+        let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
+        {
+            let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
+            let words = |k: &SExpr, w: &[&str]| {
+                SExpr::InValues(
+                    Box::new(k.clone()),
+                    w.iter().map(|w| SExpr::Str((*w).into())).collect(),
+                )
+            };
+            // what a JSON type compares as: true and false are booleans, integer and real are
+            // numbers, text a string; an array or an object only equals its own kind
+            let class = |k: &SExpr| SExpr::Case {
+                subject: Some(Box::new(k.clone())),
+                branches: vec![
+                    (SExpr::Str("true".into()), SExpr::Str("b".into())),
+                    (SExpr::Str("false".into()), SExpr::Str("b".into())),
+                    (SExpr::Str("integer".into()), SExpr::Str("n".into())),
+                    (SExpr::Str("real".into()), SExpr::Str("n".into())),
+                ],
+                otherwise: Some(Box::new(k.clone())),
+            };
+            let (eq_op, ne_op) = (SqlOp::Eq, SqlOp::Ne);
+            let cmp = if op == BinaryOp::Eq { eq_op } else { ne_op };
+            let is_null = |e: &SExpr| SExpr::IsNull(false, Box::new(e.clone()));
+            let not_null = |e: &SExpr| SExpr::IsNull(true, Box::new(e.clone()));
+            if let (Some(ka), Some(kb)) = (&ka, &kb) {
+                // two keys of JSON columns: a null stays null, a value of another kind differs
+                let null = bin(SqlOp::Or, is_null(x), is_null(y));
+                let differ = bin(SqlOp::Ne, class(ka), class(kb));
+                return Ok(Some(SExpr::Case {
+                    subject: None,
+                    branches: vec![
+                        (null, SExpr::Null),
+                        (differ, SExpr::Bool(op == BinaryOp::Ne)),
+                    ],
+                    otherwise: Some(Box::new(bin(cmp, x.clone(), y.clone()))),
+                }));
+            }
+            for prop_first in [true, false] {
+                let other_type = if prop_first { &tb } else { &ta };
+                let Some(kind) = (if prop_first { ka.clone() } else { kb.clone() }) else {
+                    continue;
+                };
+                let (px, ox) = if prop_first { (x, y) } else { (y, x) };
+                match other_type {
+                    Type::Boolean => {
+                        let word = SExpr::Case {
+                            subject: None,
+                            branches: vec![
+                                (is_null(ox), SExpr::Null),
+                                (ox.clone(), SExpr::Str("true".into())),
+                            ],
+                            otherwise: Some(Box::new(SExpr::Str("false".into()))),
+                        };
+                        return Ok(Some(SExpr::Case {
+                            subject: None,
+                            branches: vec![(bin(SqlOp::Or, is_null(px), is_null(ox)), SExpr::Null)],
+                            otherwise: Some(Box::new(bin(cmp, kind, word))),
+                        }));
+                    }
+                    // the test is a conjunct beside the comparison, so that an index on the key
+                    // still serves it
+                    Type::Integer
+                    | Type::Float
+                    | Type::String
+                    | Type::List(_)
+                    | Type::Map
+                    | Type::Json => {
+                        let own: &[&str] = match other_type {
+                            Type::String => &["text"],
+                            Type::List(_) | Type::Map | Type::Json => &["array", "object"],
+                            _ => &["integer", "real"],
+                        };
+                        let own = words(&kind, own);
+                        return Ok(Some(if op == BinaryOp::Eq {
+                            bin(
+                                SqlOp::And,
+                                bin(SqlOp::Eq, px.clone(), ox.clone()),
+                                bin(SqlOp::Or, own, bin(SqlOp::Or, is_null(px), is_null(ox))),
+                            )
+                        } else {
+                            bin(
+                                SqlOp::Or,
+                                bin(SqlOp::Ne, px.clone(), ox.clone()),
+                                bin(
+                                    SqlOp::And,
+                                    SExpr::Not(Box::new(own)),
+                                    bin(SqlOp::And, not_null(px), not_null(ox)),
+                                ),
+                            )
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(None)
+        }
+    }
+
     /// `json_type` of a property that is read from a JSON column of properties (it is not a
     /// listed property of any table of its variable), else `None`.
     fn json_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
@@ -3403,97 +3514,10 @@ impl Planner<'_> {
         // never equals it, and a boolean equals only a boolean. The test is a conjunct beside
         // the comparison, so that an index on the key still serves it, and a null on either
         // side stays null.
-        if matches!(op, B::Eq | B::Ne) {
-            let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
-            let words = |k: &SExpr, w: &[&str]| {
-                SExpr::InValues(
-                    Box::new(k.clone()),
-                    w.iter().map(|w| SExpr::Str((*w).into())).collect(),
-                )
-            };
-            // what a JSON type compares as: true and false are booleans, integer and real are
-            // numbers, text a string; an array or an object only equals its own kind
-            let class = |k: &SExpr| SExpr::Case {
-                subject: Some(Box::new(k.clone())),
-                branches: vec![
-                    (SExpr::Str("true".into()), SExpr::Str("b".into())),
-                    (SExpr::Str("false".into()), SExpr::Str("b".into())),
-                    (SExpr::Str("integer".into()), SExpr::Str("n".into())),
-                    (SExpr::Str("real".into()), SExpr::Str("n".into())),
-                ],
-                otherwise: Some(Box::new(k.clone())),
-            };
-            let (eq_op, ne_op) = (SqlOp::Eq, SqlOp::Ne);
-            let cmp = if op == B::Eq { eq_op } else { ne_op };
-            let is_null = |e: &SExpr| SExpr::IsNull(false, Box::new(e.clone()));
-            let not_null = |e: &SExpr| SExpr::IsNull(true, Box::new(e.clone()));
-            if let (Some(ka), Some(kb)) = (&ka, &kb) {
-                // two keys of JSON columns: a null stays null, a value of another kind differs
-                let null = bin(SqlOp::Or, is_null(&x), is_null(&y));
-                let differ = bin(SqlOp::Ne, class(ka), class(kb));
-                return Ok(SExpr::Case {
-                    subject: None,
-                    branches: vec![(null, SExpr::Null), (differ, SExpr::Bool(op == B::Ne))],
-                    otherwise: Some(Box::new(bin(cmp, x, y))),
-                });
-            }
-            for prop_first in [true, false] {
-                let other_type = if prop_first { &tb } else { &ta };
-                let Some(kind) = (if prop_first { ka.clone() } else { kb.clone() }) else {
-                    continue;
-                };
-                let (px, ox) = if prop_first { (&x, &y) } else { (&y, &x) };
-                match other_type {
-                    Type::Boolean => {
-                        let word = SExpr::Case {
-                            subject: None,
-                            branches: vec![
-                                (is_null(ox), SExpr::Null),
-                                (ox.clone(), SExpr::Str("true".into())),
-                            ],
-                            otherwise: Some(Box::new(SExpr::Str("false".into()))),
-                        };
-                        return Ok(SExpr::Case {
-                            subject: None,
-                            branches: vec![(bin(SqlOp::Or, is_null(px), is_null(ox)), SExpr::Null)],
-                            otherwise: Some(Box::new(bin(cmp, kind, word))),
-                        });
-                    }
-                    // the test is a conjunct beside the comparison, so that an index on the key
-                    // still serves it
-                    Type::Integer
-                    | Type::Float
-                    | Type::String
-                    | Type::List(_)
-                    | Type::Map
-                    | Type::Json => {
-                        let own: &[&str] = match other_type {
-                            Type::String => &["text"],
-                            Type::List(_) | Type::Map | Type::Json => &["array", "object"],
-                            _ => &["integer", "real"],
-                        };
-                        let own = words(&kind, own);
-                        return Ok(if op == B::Eq {
-                            bin(
-                                SqlOp::And,
-                                bin(SqlOp::Eq, px.clone(), ox.clone()),
-                                bin(SqlOp::Or, own, bin(SqlOp::Or, is_null(px), is_null(ox))),
-                            )
-                        } else {
-                            bin(
-                                SqlOp::Or,
-                                bin(SqlOp::Ne, px.clone(), ox.clone()),
-                                bin(
-                                    SqlOp::And,
-                                    SExpr::Not(Box::new(own)),
-                                    bin(SqlOp::And, not_null(px), not_null(ox)),
-                                ),
-                            )
-                        });
-                    }
-                    _ => {}
-                }
-            }
+        if matches!(op, B::Eq | B::Ne)
+            && let Some(e) = self.json_equality(op, (a, b), (&ta, &tb), &x, &y)?
+        {
+            return Ok(e);
         }
         Ok(match op {
             B::And => bin(SqlOp::And, x, y),

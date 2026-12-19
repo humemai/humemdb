@@ -1149,6 +1149,9 @@ pub(crate) fn meaning_kept(
             _ => {}
         }
     }
+    sum_times_constant(&toks, |c| {
+        numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
+    })?;
     concat_ok(&toks, params)?;
     // arithmetic on text: SQLite reads the number in it (`? - '5.0'` is REAL), DuckDB casts to another type (#651)
     let mut k = 0;
@@ -1198,6 +1201,45 @@ pub(crate) fn meaning_kept(
         maybe_real,
         &aliases,
     )
+}
+
+/// A `sum` of an INTEGER column that is multiplied by a constant stays on SQLite (#738). `humemdb_sum_int` raises
+/// where SQLite raises `integer overflow`, but for `c * x = d` with `d` not a multiple of `c`, and for `0 * x`,
+/// DuckDB's optimizer (`MoveConstantsRule`, `ArithmeticSimplificationRule`) decides the comparison without
+/// the value of `x`, so the sum is never added and nothing raises, where SQLite raises when it adds the sum.
+/// `int_col` says whether a name is an INTEGER column.
+fn sum_times_constant(
+    toks: &[Tok],
+    int_col: impl Fn(&str) -> bool,
+) -> std::result::Result<(), String> {
+    let has_int_sum = |r: std::ops::Range<usize>| {
+        r.into_iter().any(|k| {
+            matches!(
+                (&toks[k], toks.get(k + 1), toks.get(k + 2), toks.get(k + 3)),
+                (Tok::Word(f), Some(Tok::Punct("(")), Some(Tok::Word(c)), Some(Tok::Punct(")")))
+                    if f == "sum" && int_col(c)
+            )
+        })
+    };
+    let constant = |r: std::ops::Range<usize>| {
+        !r.is_empty()
+            && toks[r].iter().all(|t| {
+                matches!(
+                    t,
+                    Tok::Num(false) | Tok::Param | Tok::Punct("+" | "-" | "*" | "(" | ")")
+                )
+            })
+    };
+    for j in 0..toks.len() {
+        if toks[j] != Tok::Punct("*") || !binary_arith(toks, j) {
+            continue;
+        }
+        let (l, r) = (operand_range(toks, j, false), operand_range(toks, j, true));
+        if (has_int_sum(l.clone()) && constant(r.clone())) || (has_int_sum(r) && constant(l)) {
+            return Err("a sum of integers times a constant: DuckDB may decide the comparison without adding the sum, where SQLite raises on an overflow".into());
+        }
+    }
+    Ok(())
 }
 
 /// Whether the `+`, `-` or `*` at `j` has an operand before it (it is not a sign, nor the `*` of `count(*)` or
@@ -2925,6 +2967,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_sum_of_integers_times_a_constant_stays_on_sqlite() {
+        let numeric = ["i", "j", "id"];
+        let ok = |sql: &str| meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok();
+        for no in [
+            "SELECT id FROM t WHERE 4 * (SELECT sum(i) FROM t) = 3",
+            "SELECT id FROM t WHERE (SELECT sum(i) FROM t) * 4 <> 3",
+            "SELECT id FROM t WHERE 0 * (SELECT sum(i) FROM t) = 0",
+            "SELECT id FROM t WHERE (1 + 3) * (SELECT sum(i) FROM t) = 5",
+            "SELECT id FROM t WHERE 2 * 2 * (SELECT sum(i) FROM t) = 5",
+            "SELECT j FROM t GROUP BY j HAVING 4 * sum(i) = 3",
+        ] {
+            assert!(!ok(no), "{no}");
+        }
+        for yes in [
+            "SELECT sum(i) FROM t",
+            "SELECT sum(i) * j FROM t GROUP BY j",
+            "SELECT 4 * max(i), sum(i) * 2.5 FROM t",
+        ] {
+            assert!(
+                meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),
+                "{yes}: {:?}",
+                meaning_kept(yes, &[], &facts(&[], &numeric))
+            );
+        }
     }
 
     fn kept(sql: &str) -> bool {

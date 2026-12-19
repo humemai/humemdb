@@ -68,9 +68,11 @@ From the timed run of 2026-12-01 ([the note](duckdb-integration.md)): catching u
 
 `crates/humemdb/tests/analytics.rs` compares the copy with SQLite on eight aggregates after random inserts, updates, deletes, `REPLACE`, rollbacks, and a second handle writing; deletes, damages, and half-builds the copy; kills a child process between the commit and the catch-up; and fails a catch-up. `cargo run -p humemdb --features analytics --example analytics_smoke` times three TPC-H-style aggregates through the copy and through DuckDB alone on the same rows and prints the ratio; it is a smoke in CI (the job `analytics`), not a figure.
 
-## A REAL with no value (#737)
+## A REAL with no value, and a sum times a constant (#737, #738)
 
 `0 * inf` and `inf - inf` have no value: SQLite gives NULL, DuckDB gives NaN, which is a value there (it sorts after every number, `NaN = NaN` is true, `count` counts it, `GROUP BY` and `DISTINCT` keep it). A stored infinity (`9e999`) or an overflowing `*` makes one. `exact_form` wraps each expression of `+ - *` that may be a REAL, whole and once, in the macro `humemdb_nan_null(x)` (`CASE WHEN isnan(x) THEN NULL ELSE x END`, a temp macro made when the copy is opened, so the type of `x` is kept). A NaN stays NaN through `+ - *`, as a NULL stays NULL in SQLite, so one wrap around the chain gives SQLite's NULL; a chain of integers, of literals alone, or in the `||` of a text is not wrapped (a chain beside `||` stays on SQLite). `sum` and `avg` over infinities that cancel are NULL in SQLite; the exact aggregates give up on any value or sum that is not finite, so those reads run on SQLite.
+
+DuckDB's optimizer decides `c * x = d` (with `d` not a multiple of `c`) and `0 * x` without the value of `x`, so a scalar subquery `4 * (SELECT sum(i) FROM e) = 3` is never added and nothing raises, where SQLite raises `integer overflow`. The sum is not the cause (`humemdb_sum_int` raises on its own). A `sum` of an INTEGER column that is multiplied by an integer constant (a literal, a parameter, a bracket of those) stays on SQLite (`sum_times_constant`).
 
 ## `sum` and `avg` in the copy (#678)
 

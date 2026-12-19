@@ -438,16 +438,6 @@ pub(crate) fn mapping(
 ) -> Result<Mapping> {
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
-    mapping.add_open_graph(&catalog, open_graph);
-    if let Some(open) = &mut mapping.open {
-        let mut st = db.prepare(&format!(
-            "SELECT name FROM pragma_index_list('{}', 'main')",
-            humemdb_cypher::open_graph::NODE_TABLE
-        ))?;
-        open.indexed = st
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<_>>()?;
-    }
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
     for (name, sql) in read_graphs(db)? {
         let fit = |why: String| {
@@ -463,12 +453,29 @@ pub(crate) fn mapping(
             graph_ddl::Statement::Drop { .. } => {}
         }
     }
+    // after the declared tables and graphs, which are checked without it
+    mapping.add_open_graph(&catalog, open_graph);
+    if let Some(open) = &mut mapping.open {
+        let mut st = db.prepare(&format!(
+            "SELECT name FROM pragma_index_list('{}', 'main')",
+            humemdb_cypher::open_graph::NODE_TABLE
+        ))?;
+        open.indexed = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
     mapping.record(read_record(db)?);
     // the facts that a write needs, of the tables of nodes and of relationships
+    let open_edge = mapping
+        .open
+        .as_ref()
+        .and_then(|o| o.edge.as_ref())
+        .map(|_| humemdb_cypher::open_graph::EDGE_TABLE.to_owned());
     let tables: BTreeSet<String> = mapping
         .nodes
         .iter()
         .map(|n| n.table.clone())
+        .chain(open_edge)
         .chain(mapping.relationships.iter().map(|r| match &r.origin {
             RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
                 table.clone()

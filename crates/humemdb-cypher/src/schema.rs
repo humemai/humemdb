@@ -1170,12 +1170,11 @@ mod tests {
         );
     }
 
-    fn refused(q: &str, m: &crate::mapping::Mapping) -> (&'static str, &'static str) {
+    fn refused(q: &str, m: &crate::mapping::Mapping) -> (&'static str, String) {
         match compile(q, m, Dialect::Sqlite, &Options::default()) {
-            Err(Error::Unsupported(u)) => match u.fix {
-                Some(std::borrow::Cow::Borrowed(fix)) => (u.feature, fix),
-                _ => (u.feature, ""),
-            },
+            Err(Error::Unsupported(u)) => {
+                (u.feature, u.fix.map(|f| f.into_owned()).unwrap_or_default())
+            }
             other => panic!("{q}: expected a refusal, got {other:?}"),
         }
     }

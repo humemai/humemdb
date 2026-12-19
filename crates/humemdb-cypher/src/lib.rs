@@ -469,6 +469,14 @@ pub fn compile_with_types(
         syntax::ast::Statement::Query(tree) => tree,
         syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
     };
+    let original = mapping;
+    // the open graph's relationships, a source for each type the statement names
+    let expanded = open_graph::expand(
+        mapping,
+        &open_graph::named_types(&tree),
+        open_graph::deletes(&tree),
+    );
+    let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;
     if tree.clauses.iter().any(|c| {
         matches!(
@@ -549,6 +557,28 @@ pub fn compile_with_types(
             sql,
             binds: planned.binds,
         }),
+    }
+    // a type that no table declares and the open graph may hold: none may have been written
+    if let Some(open) = original.open.as_ref().filter(|o| o.edge.is_some()) {
+        let _ = open;
+        for kind in open_graph::named_types(&tree) {
+            if !original.relationships.iter().any(|r| r.rel_type == kind) {
+                steps.push(Step::Notice {
+                    sql: open_graph::type_never_written(&kind),
+                });
+            }
+        }
+        if open_graph::names_no_type(&tree) {
+            steps.push(Step::Notice {
+                sql: format!(
+                    "SELECT {} WHERE EXISTS (SELECT 1 FROM {} LIMIT 1)",
+                    open_graph::literal(
+                        "a relationship with no type in its pattern reads the declared tables only: name the type to read the relationships of the open graph, as in [:KNOWS]"
+                    ),
+                    open_graph::EDGE_TABLE
+                ),
+            });
+        }
     }
     // a lookup by a key that has no index yet scans: say how to make one
     if let Some(open) = &mapping.open {

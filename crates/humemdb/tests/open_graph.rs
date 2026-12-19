@@ -457,3 +457,313 @@ fn a_lookup_or_merge_by_key_does_not_read_every_node_of_the_label() {
     });
     assert!(unindexed > 1000, "the control scan took {unindexed}");
 }
+
+// ---- slice 3: relationships --------------------------------------------------------------
+
+fn people(db: &Database, n: i64) {
+    let rows_: Vec<Value> = (0..n)
+        .map(|i| {
+            Value::Map(
+                [
+                    ("id".to_owned(), Value::Integer(i)),
+                    ("name".to_owned(), Value::Text(format!("n{i}"))),
+                ]
+                .into(),
+            )
+        })
+        .collect();
+    db.cypher(
+        "UNWIND $rows AS row CREATE (:Person {id: row.id, name: row.name})",
+        &[("rows", Value::List(rows_))],
+    )
+    .unwrap();
+}
+
+#[test]
+fn relationships_with_undeclared_types_and_properties_row_by_row_and_by_unwind() {
+    let db = open();
+    people(&db, 6);
+    db.cypher(
+        "CREATE INDEX person_id IF NOT EXISTS FOR (p:Person) ON (p.id)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (a:Person {id: $src}), (b:Person {id: $dst}) CREATE (a)-[:KNOWS {since: $since}]->(b)",
+        &[
+            ("src", Value::Integer(0)),
+            ("dst", Value::Integer(1)),
+            ("since", Value::Integer(2020)),
+        ],
+    )
+    .unwrap();
+    let list = Value::List(
+        (1..5)
+            .map(|i| {
+                Value::Map(
+                    [
+                        ("src".to_owned(), Value::Integer(i)),
+                        ("dst".to_owned(), Value::Integer(i + 1)),
+                        ("since".to_owned(), Value::Integer(2000 + i)),
+                    ]
+                    .into(),
+                )
+            })
+            .collect(),
+    );
+    db.cypher(
+        "UNWIND $rows AS r MATCH (a:Person {id: r.src}), (b:Person {id: r.dst}) CREATE (a)-[:KNOWS {since: r.since}]->(b)",
+        &[("rows", list)],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 5);
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[k:KNOWS]->(:Person) RETURN count(k)"),
+        5
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (a:Person)-[r:KNOWS]->(b:Person {id: 1}) RETURN a.id, r.since, b.name, type(r)",
+            &[]
+        ),
+        vec![vec![
+            Value::Integer(0),
+            Value::Integer(2020),
+            Value::Text("n1".into()),
+            Value::Text("KNOWS".into())
+        ]]
+    );
+    // the other direction, and another type does not match
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (b:Person {id: 2})<-[r:KNOWS]-(a:Person) RETURN count(r)"
+        ),
+        1
+    );
+    assert_eq!(int(&db, "MATCH ()-[r:LIKES]->() RETURN count(r)"), 0);
+    // a whole relationship carries its properties
+    let whole = format!(
+        "{:?}",
+        rows(&db, "MATCH ()-[r:KNOWS {since: 2020}]->() RETURN r", &[])
+    );
+    assert!(whole.contains("2020") && whole.contains("KNOWS"), "{whole}");
+    // two types between the same pair do not mix
+    db.cypher(
+        "MATCH (a:Person {id: 0}), (b:Person {id: 1}) CREATE (a)-[:LIKES {why: 'x'}]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 5);
+    assert_eq!(int(&db, "MATCH ()-[r:LIKES]->() RETURN count(r)"), 1);
+    assert_eq!(
+        rows(&db, "MATCH ()-[r:LIKES]->() RETURN r.why", &[]),
+        vec![vec![Value::Text("x".into())]]
+    );
+}
+
+#[test]
+fn merge_set_and_delete_of_open_relationships() {
+    let db = open();
+    people(&db, 4);
+    for _ in 0..2 {
+        db.cypher(
+            "MATCH (a:Person {id: 0}), (b:Person {id: 1}) MERGE (a)-[r:KNOWS]->(b) ON CREATE SET r.since = 1 SET r.seen = 2",
+            &[],
+        )
+        .unwrap();
+    }
+    assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 1);
+    assert_eq!(
+        rows(&db, "MATCH ()-[r:KNOWS]->() RETURN r.since, r.seen", &[]),
+        vec![vec![Value::Integer(1), Value::Integer(2)]]
+    );
+    db.cypher(
+        "MATCH (:Person {id: 0})-[r:KNOWS]->() SET r.since = 5, r.extra = 'e'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&db, "MATCH ()-[r:KNOWS]->() RETURN r.since, r.extra", &[]),
+        vec![vec![Value::Integer(5), Value::Text("e".into())]]
+    );
+    db.cypher(
+        "MATCH (a:Person {id: 2}), (b:Person {id: 3}) CREATE (a)-[:KNOWS]->(b)",
+        &[],
+    )
+    .unwrap();
+    // a node with relationships is deleted with DETACH, and its relationships go
+    db.cypher("MATCH (p:Person {id: 1}) DETACH DELETE p", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 1);
+    db.cypher("MATCH ()-[r:KNOWS]->() DELETE r", &[]).unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 0);
+}
+
+#[test]
+fn a_type_never_written_matches_nothing_and_the_refusal_names_the_option_when_off() {
+    let db = open();
+    people(&db, 2);
+    let r = db
+        .cypher("MATCH ()-[r:NOPE]->() RETURN count(r)", &[])
+        .unwrap();
+    assert_eq!(r.to_values()[0][0], Value::Integer(0));
+    assert!(
+        r.notices.iter().any(|n| n.contains("NOPE")),
+        "{:?}",
+        r.notices
+    );
+    let off = Database::open_in_memory().unwrap();
+    off.execute_batch("CREATE TABLE p(id INTEGER PRIMARY KEY)")
+        .unwrap();
+    let e = off
+        .cypher(
+            "MATCH (a:p {id: 1}), (b:p {id: 2}) CREATE (a)-[:KNOWS]->(b)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("CREATE REL TABLE"), "{e}");
+    assert!(e.contains("humemdb.connect(path, open_graph=True)"), "{e}");
+}
+
+#[test]
+fn a_relationship_between_a_declared_row_and_an_open_node_is_refused_with_the_fix() {
+    let db = open();
+    db.execute_batch("CREATE TABLE Pet(id INTEGER PRIMARY KEY, name TEXT)")
+        .unwrap();
+    db.cypher("CREATE (:Pet {id: 1, name: 'Rex'})", &[])
+        .unwrap();
+    db.cypher("CREATE (:Person {id: 1})", &[]).unwrap();
+    let e = db
+        .cypher(
+            "MATCH (a:Pet {id: 1}), (b:Person {id: 1}) CREATE (a)-[:OWNED_BY]->(b)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("CREATE REL TABLE") && e.contains("declared table"),
+        "{e}"
+    );
+}
+
+#[test]
+fn paths_predicates_filters_and_undirected_reads_over_open_relationships() {
+    let db = open();
+    people(&db, 4);
+    for (a, b, since) in [(0, 1, 5), (1, 2, 6), (2, 3, 7)] {
+        db.cypher(
+            "MATCH (a:Person {id: $a}), (b:Person {id: $b}) CREATE (a)-[:KNOWS {since: $s}]->(b)",
+            &[
+                ("a", Value::Integer(a)),
+                ("b", Value::Integer(b)),
+                ("s", Value::Integer(since)),
+            ],
+        )
+        .unwrap();
+    }
+    let ids = |q: &str| -> Vec<Value> {
+        let mut v: Vec<Value> = rows(&db, q, &[])
+            .into_iter()
+            .map(|mut r| r.remove(0))
+            .collect();
+        v.sort_by_key(|x| format!("{x:?}"));
+        v
+    };
+    assert_eq!(
+        ids("MATCH (a:Person {id: 0})-[:KNOWS*1..3]->(b:Person) RETURN b.id"),
+        vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)]
+    );
+    assert_eq!(
+        ids("MATCH (a:Person)-[r:KNOWS]->(b:Person) WHERE r.since > 5 RETURN a.id"),
+        vec![Value::Integer(1), Value::Integer(2)]
+    );
+    assert_eq!(
+        ids("MATCH (a:Person) WHERE (a)-[:KNOWS]->() RETURN a.id"),
+        vec![Value::Integer(0), Value::Integer(1), Value::Integer(2)]
+    );
+    assert_eq!(
+        int(&db, "MATCH (a:Person)-[r:KNOWS]-(b:Person) RETURN count(r)"),
+        6
+    );
+    // a pattern with no type reads the declared tables only, and says so
+    let r = db
+        .cypher("MATCH (a:Person {id: 0})-[r]->(b) RETURN b.id", &[])
+        .unwrap();
+    assert!(
+        r.notices.iter().any(|n| n.contains("name the type")),
+        "{:?}",
+        r.notices
+    );
+}
+
+#[test]
+fn a_declared_table_of_a_label_the_open_graph_holds_is_refused_until_they_are_deleted() {
+    let db = open();
+    db.cypher("CREATE (:Thing {id: 1})", &[]).unwrap();
+    let e = db
+        .cypher("CREATE NODE TABLE Thing(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("open graph") && e.contains("DETACH DELETE"),
+        "{e}"
+    );
+    db.cypher("MATCH (n:Thing) DETACH DELETE n", &[]).unwrap();
+    db.cypher("CREATE NODE TABLE Thing(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    db.cypher("CREATE (:Thing {id: 2})", &[]).unwrap();
+    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 1);
+}
+
+#[test]
+fn a_constraint_on_a_label_the_open_graph_holds_is_refused() {
+    let db = open();
+    db.cypher("CREATE (:Thing {id: 1})", &[]).unwrap();
+    let e = db
+        .cypher(
+            "CREATE CONSTRAINT t IF NOT EXISTS FOR (n:Thing) REQUIRE n.id IS UNIQUE",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("open graph"), "{e}");
+    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 1);
+}
+
+#[test]
+fn merge_of_a_relationship_looks_only_at_its_own_type() {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:U {w: 1}]->(b)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) MERGE (a)-[:T]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:T]->() RETURN count(r)"), 1);
+    assert_eq!(int(&db, "MATCH ()-[r:U]->() RETURN count(r)"), 1);
+}
+
+#[test]
+fn a_type_named_only_in_a_map_projection_is_read() {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:KNOWS]->(b)",
+        &[],
+    )
+    .unwrap();
+    let r = rows(
+        &db,
+        "MATCH (a:P {id: 1}) RETURN a {has: (a)-[:KNOWS]->()}.has",
+        &[],
+    );
+    assert_eq!(r[0][0], Value::Boolean(true), "{r:?}");
+}

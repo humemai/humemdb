@@ -1546,6 +1546,19 @@ impl<'a> Typer<'a> {
             {
                 return None;
             }
+            if let VarKind::Relationship { sources, .. } = &self.b.vars[v].kind
+                && sources.iter().any(|&i| {
+                    let r = &self.m.relationships[i];
+                    let (RelationshipOrigin::Table { table, .. }
+                    | RelationshipOrigin::ForeignKey { table }) = &r.origin;
+                    self.m
+                        .dynamic
+                        .get(table)
+                        .is_some_and(|d| d.properties.is_some())
+                })
+            {
+                return None;
+            }
             return Some(Certain::Is(Type::Null));
         };
         if types.iter().all(|&t| t == first) {
@@ -2671,7 +2684,7 @@ impl<'a> Writer<'a> {
                     key: one.clone(),
                     properties: &r.properties,
                     fixed,
-                    open: None,
+                    open: m.dynamic.get(table).and_then(|d| d.properties.clone()),
                 })
             }
             VarKind::Value(_) => Err(self.refuse(
@@ -3832,7 +3845,11 @@ pub(crate) fn compile(
                         (
                             CREATE_REL,
                             r.span,
-                            r.properties.iter().map(|(_, e)| e).collect(),
+                            r.properties
+                                .iter()
+                                .map(|(_, e)| e)
+                                .chain(r.open.iter().map(|(_, e)| e))
+                                .collect(),
                         )
                     }));
                 for (feature, span, properties) in values {
@@ -4075,8 +4092,16 @@ pub(crate) fn compile(
     let opened = creates
         .iter()
         .map(|(n, _)| (n.var, n.properties.len(), &n.open))
+        .chain(
+            relationships
+                .iter()
+                .map(|r| (r.rel.var, r.rel.properties.len(), &r.rel.open)),
+        )
         .chain(writes.iter().filter_map(|c| match c {
             Clause::Merge { node, .. } => Some((node.var, node.properties.len(), &node.open)),
+            Clause::MergeRelationship { rel, .. } => {
+                Some((rel.var, rel.properties.len(), &rel.open))
+            }
             _ => None,
         }));
     for (var, base, open) in opened {

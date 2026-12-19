@@ -241,10 +241,19 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
             on(&s.from, "a").join(" AND ")
         ));
     }
+    let mut on_b = on(&s.to, "b");
+    // the open graph's edge table holds every type: a row is of this one only when its kind says so
+    if edge.table == crate::open_graph::EDGE_TABLE && !s.rel_type.is_empty() {
+        on_b.push(format!(
+            "w.{} = '{}'",
+            quote(crate::open_graph::KIND),
+            s.rel_type.replace('\'', "''")
+        ));
+    }
     from.push_str(&format!(
         " JOIN main.{} AS b ON {}",
         quote(&s.to.table),
-        on(&s.to, "b").join(" AND ")
+        on_b.join(" AND ")
     ));
     (from, [start, "b"])
 }
@@ -369,11 +378,13 @@ impl<'a> Writer<'a> {
         let rel_type = &edge.source.rel_type;
         let table = edge.table;
         let Some(holder) = edge.holder else {
-            let shared = m.relationships.iter().enumerate().any(|(i, r)| {
-                let (RelationshipOrigin::Table { table: t, .. }
-                | RelationshipOrigin::ForeignKey { table: t }) = &r.origin;
-                i != j && t.eq_ignore_ascii_case(table)
-            });
+            // the sources of the open graph's edge table are one type each, and a row is of one
+            let shared = m.open_kind(j).is_none()
+                && m.relationships.iter().enumerate().any(|(i, r)| {
+                    let (RelationshipOrigin::Table { table: t, .. }
+                    | RelationshipOrigin::ForeignKey { table: t }) = &r.origin;
+                    i != j && t.eq_ignore_ascii_case(table)
+                });
             if shared || m.node_of(table).is_some() {
                 return Err(self.refuse(
                     span,

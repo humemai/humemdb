@@ -7,7 +7,10 @@
 //! are the stored fact. Without the permission the tables are read as they are, and a write that
 //! would put a name into them is refused with the way to switch it on.
 
-use crate::mapping::{Catalog, DynamicColumns, Mapping, NodeSource};
+use crate::mapping::{
+    Catalog, DynamicColumns, End, Mapping, NodeSource, RelationshipOrigin, RelationshipSource,
+};
+use std::borrow::Cow;
 
 /// The prefix of the tables of the open graph. Names that start with `humemdb_` are HumemDB's,
 /// and no mapping infers anything from these.
@@ -23,19 +26,34 @@ pub const KIND: &str = "kind";
 pub const PROPS: &str = "props";
 
 /// What a statement run by [`crate::compile`] may know of the open graph.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenGraph {
     /// Whether this connection may write names that are not declared.
     pub writable: bool,
     /// The names of the indexes of [`NODE_TABLE`] that the database has now (see [`index_name`]).
     pub indexed: std::collections::BTreeSet<String>,
+    /// The source of the relationships, with no type: a statement names the types it uses, and
+    /// [`expand`] makes one source for each (a type is a value of the `kind` column, which the
+    /// compiler cannot list).
+    pub edge: Option<RelationshipSource>,
 }
+
+/// The table of the relationships: `eid` is the identity of a row, `src` and `dst` the `nid` of
+/// its two ends, `kind` its type, `props` a JSON object.
+pub const EDGE_TABLE: &str = "humemdb_open_edge";
+/// The key column of [`EDGE_TABLE`].
+pub const EDGE_KEY: &str = "eid";
 
 /// The SQL that creates the tables of the open graph, each statement `IF NOT EXISTS`, to run in
 /// one transaction.
 pub const DDL: &str = "\
 CREATE TABLE IF NOT EXISTS humemdb_open_node (nid INTEGER PRIMARY KEY, kind TEXT, props TEXT);\
-CREATE INDEX IF NOT EXISTS humemdb_open_node_kind ON humemdb_open_node (kind);";
+CREATE INDEX IF NOT EXISTS humemdb_open_node_kind ON humemdb_open_node (kind);\
+CREATE TABLE IF NOT EXISTS humemdb_open_edge (eid INTEGER PRIMARY KEY, \
+src INTEGER NOT NULL REFERENCES humemdb_open_node (nid), \
+dst INTEGER NOT NULL REFERENCES humemdb_open_node (nid), kind TEXT NOT NULL, props TEXT);\
+CREATE INDEX IF NOT EXISTS humemdb_open_edge_out ON humemdb_open_edge (src, kind, dst);\
+CREATE INDEX IF NOT EXISTS humemdb_open_edge_in ON humemdb_open_edge (dst, kind, src);";
 
 /// What a refusal says to switch the open graph on.
 pub const SWITCH_ON: &str = "turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)";
@@ -62,9 +80,41 @@ impl Mapping {
                 properties: Some(PROPS.to_owned()),
             },
         );
+        let mut edge = None;
+        if let Some(t) = catalog.tables.iter().find(|t| t.name == EDGE_TABLE) {
+            let enforced = |column: &str| {
+                t.foreign_keys.iter().any(|f| {
+                    f.enforced && f.table == NODE_TABLE && f.columns == [column.to_owned()]
+                })
+            };
+            let end = |column: &str| End {
+                table: NODE_TABLE.to_owned(),
+                columns: vec![column.to_owned()],
+                referenced: vec![NODE_KEY.to_owned()],
+            };
+            edge = Some(RelationshipSource {
+                rel_type: String::new(),
+                origin: RelationshipOrigin::Table {
+                    table: EDGE_TABLE.to_owned(),
+                    key: vec![EDGE_KEY.to_owned()],
+                },
+                from: end("src"),
+                to: end("dst"),
+                properties: Vec::new(),
+                enforced: enforced("src") && enforced("dst"),
+            });
+            self.dynamic.insert(
+                EDGE_TABLE.to_owned(),
+                DynamicColumns {
+                    label: Some(KIND.to_owned()),
+                    properties: Some(PROPS.to_owned()),
+                },
+            );
+        }
         self.open = Some(OpenGraph {
             writable,
             indexed: Default::default(),
+            edge,
         });
     }
 
@@ -159,4 +209,156 @@ pub fn lookup_keys(tree: &crate::syntax::ast::Query, mapping: &Mapping) -> Vec<S
 /// A SQL string literal.
 pub fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The relationship types that `tree` names in the patterns of its clauses.
+pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
+    use crate::syntax::ast::{Clause, Expr, ExprKind, PathPattern};
+    let mut out: Vec<String> = Vec::new();
+    let mut take = |p: &PathPattern| {
+        for (rp, _) in &p.steps {
+            for t in &rp.types {
+                if !out.contains(&t.text) {
+                    out.push(t.text.clone());
+                }
+            }
+        }
+    };
+    // a pattern used as a predicate, as in WHERE (a)-[:KNOWS]->()
+    fn predicates<'t>(e: &'t Expr, out: &mut Vec<&'t PathPattern>) {
+        match &e.kind {
+            ExprKind::Pattern(p) => out.push(p),
+            ExprKind::List(xs) => xs.iter().for_each(|x| predicates(x, out)),
+            ExprKind::Map(es) => es.iter().for_each(|(_, x)| predicates(x, out)),
+            ExprKind::Property(b, _) | ExprKind::Unary(_, b) => predicates(b, out),
+            ExprKind::IsNull { operand, .. } => predicates(operand, out),
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                predicates(a, out);
+                predicates(b, out);
+            }
+            ExprKind::Function { arguments, .. } => {
+                arguments.iter().for_each(|x| predicates(x, out))
+            }
+            ExprKind::Case {
+                subject,
+                branches,
+                otherwise,
+            } => {
+                subject.iter().for_each(|x| predicates(x, out));
+                for (w, t) in branches {
+                    predicates(w, out);
+                    predicates(t, out);
+                }
+                otherwise.iter().for_each(|x| predicates(x, out));
+            }
+            ExprKind::Quantifier {
+                list, predicate, ..
+            } => {
+                predicates(list, out);
+                predicates(predicate, out);
+            }
+            ExprKind::MapProjection { items, .. } => {
+                for item in items {
+                    if let crate::syntax::ast::MapProjectionItem::Entry(_, x) = item {
+                        predicates(x, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut inner: Vec<&PathPattern> = Vec::new();
+    for c in &tree.clauses {
+        match c {
+            Clause::Match(m) => {
+                m.patterns.iter().for_each(&mut take);
+                m.where_clause
+                    .iter()
+                    .for_each(|e| predicates(e, &mut inner));
+            }
+            Clause::Create(c) => c.patterns.iter().for_each(&mut take),
+            Clause::Merge(m) => take(&m.pattern),
+            Clause::With(p) | Clause::Return(p) => {
+                p.items
+                    .iter()
+                    .for_each(|i| predicates(&i.expression, &mut inner));
+                p.where_clause
+                    .iter()
+                    .for_each(|e| predicates(e, &mut inner));
+            }
+            _ => {}
+        }
+    }
+    inner.into_iter().for_each(&mut take);
+    out
+}
+
+/// Whether `tree` has a relationship pattern with no type, which the open graph's relationships
+/// do not answer (the type is how they are told apart).
+pub fn names_no_type(tree: &crate::syntax::ast::Query) -> bool {
+    use crate::syntax::ast::Clause;
+    tree.clauses.iter().any(|c| match c {
+        Clause::Match(m) => m
+            .patterns
+            .iter()
+            .any(|p| p.steps.iter().any(|(rp, _)| rp.types.is_empty())),
+        _ => false,
+    })
+}
+
+/// The mapping a statement is compiled against: with the open graph's relationships, a source for
+/// each type that the statement names. A source of the open graph is a row of the edge table
+/// whose `kind` is its type ([`Mapping::open_kind`]).
+pub fn expand<'a>(mapping: &'a Mapping, types: &[String], deletes: bool) -> Cow<'a, Mapping> {
+    let Some(edge) = mapping.open.as_ref().and_then(|o| o.edge.as_ref()) else {
+        return Cow::Borrowed(mapping);
+    };
+    if types.is_empty() && !deletes {
+        return Cow::Borrowed(mapping);
+    }
+    let mut m = mapping.clone();
+    if deletes {
+        // a DETACH DELETE of a node removes its relationships whatever their types: the source
+        // with no type stands for them (its type is the empty text, which no row holds)
+        m.relationships.push(edge.clone());
+    }
+    for t in types {
+        let mut source = edge.clone();
+        source.rel_type = t.clone();
+        m.relationships.push(source);
+    }
+    Cow::Owned(m)
+}
+
+impl Mapping {
+    /// The column that holds the type of the rows of this relationship source, when the source
+    /// is one of the open graph's (its type is a value of that column).
+    pub fn open_kind(&self, source: usize) -> Option<&str> {
+        let RelationshipOrigin::Table { table, .. } = &self.relationships.get(source)?.origin
+        else {
+            return None;
+        };
+        if table != EDGE_TABLE {
+            return None;
+        }
+        self.dynamic.get(table)?.label.as_deref()
+    }
+}
+
+/// The query of a [`crate::Step::Notice`] that tells a relationship type nobody has written.
+pub fn type_never_written(kind: &str) -> String {
+    format!(
+        "SELECT {} WHERE NOT EXISTS (SELECT 1 FROM {EDGE_TABLE} WHERE {KIND} = {})",
+        literal(&format!(
+            "no relationship has the type {kind} yet (the open graph holds no row with it): check the spelling"
+        )),
+        literal(kind)
+    )
+}
+
+/// Whether `tree` has a `DELETE`.
+pub fn deletes(tree: &crate::syntax::ast::Query) -> bool {
+    tree.clauses
+        .iter()
+        .any(|c| matches!(c, crate::syntax::ast::Clause::Delete(_)))
 }

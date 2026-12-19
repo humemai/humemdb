@@ -2435,7 +2435,11 @@ impl Connection {
         if let Some(m) = held {
             return Ok(m);
         }
-        let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)?);
+        let m = Arc::new(catalog::mapping(
+            &self.conn,
+            sh.declared.as_ref(),
+            sh.open_graph,
+        )?);
         // the notice state is updated before the mapping is published, as `compile` does: the next
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m);
@@ -3644,7 +3648,11 @@ impl Connection {
                 if let Some(m) = held {
                     return Ok(m);
                 }
-                let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)?);
+                let m = Arc::new(catalog::mapping(
+                    &self.conn,
+                    sh.declared.as_ref(),
+                    sh.open_graph,
+                )?);
                 self.note_traversal(sh, &m);
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)

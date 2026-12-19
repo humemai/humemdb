@@ -1126,15 +1126,23 @@ impl Mapping {
     /// whose label is a column, which hold a node of any label (a row matches when the column
     /// says `label`).
     pub fn sources_reading<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
+        // a label that a table of the user's carries is not read from the open graph (#752):
+        // nodes of that label cannot be there
+        let declared = self.open.is_some()
+            && self
+                .nodes
+                .iter()
+                .any(|n| !self.is_open_table(&n.table) && n.labels.iter().any(|l| l == label));
         self.nodes
             .iter()
             .enumerate()
             .filter(move |(_, n)| {
                 n.labels.iter().any(|l| l == label)
-                    || self
+                    || (self
                         .dynamic
                         .get(&n.table)
                         .is_some_and(|d| d.label.is_some())
+                        && !(declared && self.is_open_table(&n.table)))
             })
             .map(|(i, _)| i)
     }

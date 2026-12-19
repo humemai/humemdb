@@ -2261,6 +2261,19 @@ impl Planner<'_> {
     /// The hidden members that a node variable has in every layout when one of its tables is
     /// a table with dynamic columns.
     fn open_names(&self, v: VarId) -> Vec<String> {
+        if let VarKind::Relationship { sources, .. } = &self.b.vars[v].kind {
+            // the properties of an open relationship are in a JSON column of its table
+            let opens = sources.iter().any(|&i| {
+                matches!(&self.m.relationships[i].origin,
+                    RelationshipOrigin::Table { table, .. }
+                        if self.m.dynamic.get(table).is_some_and(|d| d.properties.is_some()))
+            });
+            return if opens {
+                vec![OPEN_PROPS.to_string()]
+            } else {
+                Vec::new()
+            };
+        }
         let VarKind::Node { labels } = &self.b.vars[v].kind else {
             return Vec::new();
         };
@@ -2374,6 +2387,17 @@ impl Planner<'_> {
                 (name, e)
             })
             .collect();
+        let mut props: Vec<(String, SExpr)> = props;
+        // the properties that the mapping does not list, in the JSON column of the open graph
+        if let Some(c) = self
+            .m
+            .dynamic
+            .get(table)
+            .and_then(|d| d.properties.as_ref())
+            && self.open_names(v).iter().any(|n| n == OPEN_PROPS)
+        {
+            props.push((OPEN_PROPS.to_owned(), col(holder, c)));
+        }
         Layout {
             id,
             label: SExpr::Str(s.rel_type.clone()),
@@ -2477,6 +2501,10 @@ impl Planner<'_> {
                 })
                 .collect();
             preds.push(SExpr::Not(Box::new(and(same))));
+        }
+        // a source of the open graph is the rows of its table that hold its type
+        if let Some(kind) = m.open_kind(c.source) {
+            preds.push(eq(col(&holder, kind), SExpr::Str(s.rel_type.clone())));
         }
         let key = match &s.origin {
             RelationshipOrigin::Table { key, .. } => key

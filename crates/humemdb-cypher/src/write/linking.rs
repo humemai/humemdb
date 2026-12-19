@@ -525,6 +525,49 @@ impl<'a> Writer<'a> {
                 })
             },
         )?;
+        let mut values = values;
+        // an edge table of the open graph holds the type in a column, and the properties the
+        // mapping does not list in a JSON column
+        let dynamic = self.m.dynamic.get(table);
+        let mut kind = None;
+        if let Some(name) = self.m.open_kind(rel.source) {
+            match facts
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name))
+            {
+                Some(c) if !c.generated => kind = Some((c.name.clone(), source.rel_type.clone())),
+                _ => {
+                    return Err(self.refuse(
+                        rel.span,
+                        format!("the type column {name} of {table} is missing or generated: correct the mapping, or insert the row in SQL"),
+                    ));
+                }
+            }
+        }
+        let mut open = None;
+        if !rel.open.is_empty() {
+            let Some(name) = dynamic.and_then(|d| d.properties.as_ref()) else {
+                return Err(self.refuse(rel.span, format!("the table {table} has no JSON column for properties: list them in the mapping")));
+            };
+            let Some(c) = facts
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name) && !c.generated)
+            else {
+                return Err(self.refuse(
+                    rel.span,
+                    format!("the JSON column {name} of {table} is missing or generated: correct the mapping, or insert the row in SQL"),
+                ));
+            };
+            let (entries, checks) =
+                self.open_entries(rel.var, rel.properties.len(), &rel.open, rel.span)?;
+            values.extend(checks);
+            open = Some(super::Open {
+                column: c.name.clone(),
+                entries,
+            });
+        }
         // the columns of the ends, each with the value of the node's row that it takes
         let mut ends: Vec<(String, String)> = Vec::new();
         let mut missing = Vec::new();
@@ -673,8 +716,8 @@ impl<'a> Writer<'a> {
             }),
             fills: Vec::new(),
             relationships: 0,
-            kind: None,
-            open: None,
+            kind,
+            open,
             sql: Default::default(),
         };
         Ok((

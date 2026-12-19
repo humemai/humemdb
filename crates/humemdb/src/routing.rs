@@ -172,8 +172,21 @@ impl Memo {
         if sql.len() > KEY_MAX {
             return None;
         }
-        let key = format!("\u{1}{sql}\u{1}{params:?}");
-        (key.len() <= 2 * KEY_MAX).then(|| key.into())
+        // formatting stops at the limit, so a huge value (a blob) is never written out whole
+        struct Limited(String);
+        impl std::fmt::Write for Limited {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                if self.0.len() + s.len() > 2 * KEY_MAX {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push_str(s);
+                Ok(())
+            }
+        }
+        use std::fmt::Write;
+        let mut key = Limited(String::new());
+        write!(key, "\u{1}{sql}\u{1}{params:?}").ok()?;
+        Some(key.0.into())
     }
 
     /// The data that `sql` with `params` gave up on, if it did.

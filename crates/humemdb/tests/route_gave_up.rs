@@ -155,3 +155,13 @@ fn the_memory_of_gave_up_reads_stays_bounded() {
     assert!(db.route_memo_len() <= 1024, "{}", db.route_memo_len());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_huge_value_is_not_remembered() {
+    let (db, _, dir) = open("huge");
+    let blob = [Value::Blob(vec![255; 1 << 20])];
+    let sql = "SELECT sum(x) FROM t WHERE g = 1 AND length(?) > 0";
+    on_duck(&db, sql, &blob);
+    assert_eq!(db.route_memo_len(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

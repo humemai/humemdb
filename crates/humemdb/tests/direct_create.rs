@@ -1117,3 +1117,56 @@ fn a_set_or_on_match_set_of_a_list_meets_a_unique_constraint_in_the_order_of_the
         "the direct path ran {direct_total} times"
     );
 }
+
+/// The keys of a batch are handed to the check of the referring tables as JSON: a text key with a
+/// zero byte, a quote, or a character outside of ASCII that a dangling row already names must be
+/// refused as the steps refuse it.
+#[test]
+fn a_batch_of_text_keys_that_json_escapes_finds_the_rows_that_name_them() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for key in ["a\0b", "\0", "a\"b", "a\\b", "\u{1}", "é\u{1F600}", ""] {
+        for q in [
+            "UNWIND $rows AS r CREATE (:P {t: r.t})",
+            "UNWIND $rows AS r MERGE (n:P {t: r.t})",
+        ] {
+            let mut seen = Vec::new();
+            for direct in [true, false] {
+                let db = Database::open_in_memory().unwrap();
+                db.execute_batch(
+                    "CREATE TABLE p(t TEXT PRIMARY KEY NOT NULL); \
+                     CREATE TABLE c(id INTEGER PRIMARY KEY, pt TEXT REFERENCES p(t)); \
+                     CREATE INDEX c_pt ON c(pt); \
+                     CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, c LABEL C)",
+                )
+                .unwrap();
+                db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+                db.execute(
+                    "INSERT INTO c(id, pt) VALUES (1, ?1)",
+                    &[Value::Text(key.to_owned())],
+                )
+                .unwrap();
+                db.execute("PRAGMA foreign_keys = ON", &[]).unwrap();
+                let rows = ["other", key]
+                    .map(|t| {
+                        Value::Map(BTreeMap::from([(
+                            "t".to_owned(),
+                            Value::Text(t.to_owned()),
+                        )]))
+                    })
+                    .to_vec();
+                failpoints::set_direct(direct);
+                let r = db
+                    .cypher(q, &[("rows", Value::List(rows))])
+                    .map(|r| format!("{:?}", r.counters))
+                    .map_err(|e| e.to_string());
+                failpoints::set_direct(false);
+                let stored = db
+                    .query("SELECT hex(t) FROM p ORDER BY t", &[])
+                    .unwrap()
+                    .to_values();
+                seen.push((r, stored));
+            }
+            assert_eq!(seen[0], seen[1], "{q} with the key {key:?}");
+        }
+    }
+}

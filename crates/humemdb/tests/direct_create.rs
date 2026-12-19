@@ -192,7 +192,7 @@ const WORLDS: &[World] = &[
             "DROP TRIGGER IF EXISTS mt",
             "CREATE TRIGGER mi AFTER INSERT ON m BEGIN UPDATE m SET a = 9 WHERE id = new.id; END",
             "DROP TRIGGER IF EXISTS mi",
-            "CREATE TEMP TRIGGER mtt AFTER UPDATE ON main.m BEGIN UPDATE main.m SET s = 't' WHERE id = new.id; END",
+            "CREATE TEMP TRIGGER mtt AFTER UPDATE ON main.m BEGIN UPDATE m SET s = 't' WHERE id = new.id AND s IS NOT 't'; END",
             "DROP TRIGGER IF EXISTS temp.mtt",
             "DROP TRIGGER IF EXISTS mt",
             "DROP TRIGGER IF EXISTS mi",
@@ -816,7 +816,7 @@ fn a_trigger_or_a_schema_change_of_another_connection_is_seen_by_the_next_call()
     // a temporary trigger of the connection that writes: the steps, and the same rows
     failpoints::set_direct(true);
     db.execute_batch(
-        "CREATE TEMP TRIGGER tt AFTER INSERT ON main.m BEGIN UPDATE main.m SET s = 't' WHERE id = new.id; END",
+        "CREATE TEMP TRIGGER tt AFTER INSERT ON main.m BEGIN UPDATE m SET s = 't' WHERE id = new.id AND s IS NOT 't'; END",
     )
     .unwrap();
     let ran = failpoints::direct_runs();
@@ -962,4 +962,47 @@ fn keys_of_list_rows_that_need_quoting_read_the_same_on_both_paths() {
         }
     }
     assert!(direct_ran > 0, "none of the statements ran direct");
+}
+
+#[test]
+fn a_set_after_a_merge_of_a_list_waits_for_the_whole_merge_where_a_unique_column_is_set() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = Vec::new();
+    for direct in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER UNIQUE DEFAULT 10); \
+             INSERT INTO u VALUES (1, 10); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (u LABEL U)",
+        )
+        .unwrap();
+        failpoints::set_direct(direct);
+        let before = failpoints::direct_runs();
+        let r = db
+            .cypher(
+                "UNWIND $rows AS r MERGE (n:U {id: r.id}) SET n.a = r.a",
+                &[(
+                    "rows",
+                    rows(&[(1, Value::Integer(20)), (2, Value::Integer(30))]),
+                )],
+            )
+            .map(|r| format!("{:?}", r.counters))
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            failpoints::direct_runs(),
+            before,
+            "a list that sets a unique column"
+        );
+        failpoints::set_direct(false);
+        let stored = db
+            .query("SELECT id, a FROM u ORDER BY id", &[])
+            .unwrap()
+            .to_values();
+        seen.push((r, stored));
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert!(
+        seen[0].0.is_err(),
+        "the steps refuse the insert of the default: {seen:?}"
+    );
 }

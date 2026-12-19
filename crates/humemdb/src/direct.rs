@@ -149,7 +149,11 @@ fn key_bytes(v: &ValueRef<'_>, out: &mut Vec<u8>) {
             (0, &bytes)
         }
         ValueRef::Real(f) => {
-            bytes = f.to_bits().to_le_bytes().to_vec();
+            // 0.0 and -0.0 are one key to SQLite
+            bytes = (if *f == 0.0 { 0.0f64 } else { *f })
+                .to_bits()
+                .to_le_bytes()
+                .to_vec();
             (1, &bytes)
         }
         ValueRef::Text(t) => (2, t),

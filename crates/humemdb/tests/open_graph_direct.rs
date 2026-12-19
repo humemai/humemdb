@@ -178,11 +178,13 @@ fn a_merge_of_a_label_that_the_open_graph_holds_is_guarded_on_both_paths() {
     }
     failpoints::set_direct(false);
     assert_eq!(seen[0].0, seen[1].0, "direct and steps agree");
-    assert!(
-        seen[0].0.iter().any(|o| o.contains("error")),
-        "the guard refuses a MERGE: {:?}",
-        seen[0].0
-    );
+    for (i, o) in seen[0].0.iter().take(3).enumerate() {
+        assert!(
+            o.contains("error"),
+            "the guard refuses MERGE {i}: {:?}",
+            seen[0].0
+        );
+    }
     // the MERGEs are refused by the guard, so only the MATCH ... SET statements may run direct
     assert!(seen[0].1 <= 2, "{} direct runs", seen[0].1);
 }

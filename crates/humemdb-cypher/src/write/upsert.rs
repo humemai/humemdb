@@ -368,6 +368,19 @@ fn merge<'a>(
     if after.iter().any(referenced) || matching.iter().any(referenced) {
         return None;
     }
+    // the steps run the whole MERGE before the SET, a row at a time here: a constraint over
+    // rows (a unique column) may see the rows in another order, so a list takes the steps
+    if unwind.is_some()
+        && after.iter().any(|a| {
+            mapping.tables.get(&source.table).is_none_or(|f| {
+                f.unique
+                    .iter()
+                    .any(|u| u.iter().any(|c| c.eq_ignore_ascii_case(&a.0.column)))
+            })
+        })
+    {
+        return None;
+    }
     if after.iter().any(clash)
         || matching.iter().any(clash)
         || after.iter().any(|a| {

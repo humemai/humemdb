@@ -43,6 +43,8 @@ def check(sections, rows, pending=None):
     if not any(r["kind"] == "done" for r in rows):
         bad.append("no done line")
     for sec in sections.split(","):
+        if not any(r["kind"] == "mem" and r["section"] == sec and r["peak_rss_kib"] > 0 for r in rows):
+            bad.append(f"{sec}: no memory row")
         for key, name, arm in ARMS[sec]:
             ok = [
                 r
@@ -138,6 +140,27 @@ def first_table(rows):
     print()
 
 
+def mem_table(rows):
+    cells = defaultdict(list)
+    for r in rows:
+        if r["kind"] == "mem":
+            cells[(r["build"], r["rows"], r["section"])].append(r)
+    if not cells:
+        return
+    print("### Memory of the process, per section (no mark)\n")
+    print(
+        "The peak is reset before each section. `at start` holds what earlier sections left with the allocator. `large` uses both "
+        "engines, so its peak is the two together; SQLite alone against the engine choice is in `bench/route-scenario`.\n"
+    )
+    print("| build | rows | section | at start MiB | peak MiB | at end MiB | reps |")
+    print("|---|---:|---|---:|---:|---:|---:|")
+    for key in sorted(cells):
+        rs = cells[key]
+        s, p, e = (st.median(r[f] for r in rs) / 1024 for f in ("start_rss_kib", "peak_rss_kib", "end_rss_kib"))
+        print(f"| {key[0]} | {key[1]:,} | {key[2]} | {s:.0f} | {p:.0f} | {e:.0f} | {len(rs)} |")
+    print()
+
+
 def large_table(rows):
     cells = defaultdict(lambda: defaultdict(list))
     whole = defaultdict(list)
@@ -211,3 +234,4 @@ if __name__ == "__main__":
     repeat_table(rows)
     first_table(rows)
     large_table(rows)
+    mem_table(rows)

@@ -6,16 +6,20 @@
 //! data models, with small write transactions, bursts, constant lookups, and at fixed points of the
 //! growth ("checkpoints") the heavy reads of every model. The arms:
 //!
-//! * `sqlite`: every read on SQLite (`Engine::Sqlite`; the copy never exists).
+//! * `sqlite`: every read on SQLite, by a program built without the feature `analytics` (HumemDB as it ships): no DuckDB, no
+//!   copy, no engine choice. The program built with the feature refuses this arm: there, `Database::cypher` picks the engine
+//!   itself, and an earlier version of this arm ran graph reads on DuckDB through it without saying so.
 //! * `duckdb`: every read on the DuckDB copy as hand-written DuckDB SQL (catch-up before each read,
 //!   charged to it); a read the copy cannot hold (a table that is not in it) runs on SQLite and is
 //!   marked `avail:false`.
-//! * `router`: every read through `Database::query_routed`; a Cypher read has no route (#49) and runs
-//!   on SQLite.
+//! * `router`: every read on the engine HumemDB picks: `Database::query_routed`, and `Database::cypher` for a Cypher read
+//!   (its `engine` is written as `auto`: the call does not say which engine answered).
 //!
 //! The oracle is not an arm: `summarize.py` takes, for each read, the faster of the `sqlite` and the
 //! `duckdb` arm at the same position of the same trace, after the fact.
-use humemdb::{Database, Engine, Value};
+#[cfg(feature = "analytics")]
+use humemdb::Engine;
+use humemdb::{Database, Value};
 use std::io::Write;
 use std::time::Instant;
 
@@ -220,9 +224,10 @@ struct Q {
     class: &'static str,
     lite: String,
     /// DuckDB's form when it differs from SQLite's.
+    #[cfg_attr(not(feature = "analytics"), allow(dead_code))]
     duck: Option<String>,
     params: Vec<Value>,
-    /// A Cypher read (graph): SQLite only through `Database::cypher`, hand-written SQL on DuckDB.
+    /// A Cypher read (graph): `Database::cypher` in the `sqlite` and `router` arms, hand-written SQL in the `duckdb` arm.
     cypher: Option<(String, Vec<(&'static str, Value)>)>,
 }
 
@@ -449,6 +454,7 @@ struct Ran {
     sync_ns: u64,
 }
 
+#[cfg(feature = "analytics")]
 fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
     let key = op
         .cypher
@@ -456,7 +462,7 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
         .map_or(op.lite.as_str(), |(c, _)| c.as_str());
     let sqlite = |db: &Database| -> R<humemdb::Rows> {
         Ok(match &op.cypher {
-            Some((c, p)) => db.cypher(c, p)?,
+            Some((c, p)) => db.cypher_on(c, p, Engine::Sqlite)?.rows,
             None => db.query_on(&op.lite, &op.params, Engine::Sqlite)?.rows,
         })
     };
@@ -470,7 +476,7 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
     }
     let t = Instant::now();
     let (rows, engine, avail, reason) = match arm {
-        Arm::Sqlite => (sqlite(db)?, "sqlite", true, String::new()),
+        Arm::Sqlite => unreachable!("main refuses the sqlite arm in this build"),
         Arm::DuckDb => {
             let sql = op.duck.as_deref().unwrap_or(&op.lite);
             match db.analytical_internal(sql, &op.params) {
@@ -491,12 +497,8 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
             }
         }
         Arm::Router => match &op.cypher {
-            Some(_) => (
-                sqlite(db)?,
-                "sqlite",
-                true,
-                "Cypher has no route to DuckDB".into(),
-            ),
+            // `Database::cypher` picks the engine itself and does not say which one it took
+            Some((c, p)) => (db.cypher(c, p)?, "auto", true, String::new()),
             None => {
                 let r = db.query_routed(&op.lite, &op.params)?;
                 let e = if r.engine == Engine::DuckDb {
@@ -516,6 +518,25 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
         sum: checksum(key, &rows),
         reason,
         sync_ns,
+    })
+}
+
+/// The build without the feature `analytics`: HumemDB as it ships, with no DuckDB in the program.
+#[cfg(not(feature = "analytics"))]
+fn run(db: &Database, _arm: Arm, op: &Q, _probe: bool) -> R<Ran> {
+    let t = Instant::now();
+    let (key, rows) = match &op.cypher {
+        Some((c, p)) => (c.as_str(), db.cypher(c, p)?),
+        None => (op.lite.as_str(), db.query(&op.lite, &op.params)?),
+    };
+    let ns = t.elapsed().as_nanos() as u64;
+    Ok(Ran {
+        engine: "sqlite",
+        avail: true,
+        ns,
+        sum: checksum(key, &rows),
+        reason: String::new(),
+        sync_ns: 0,
     })
 }
 
@@ -621,6 +642,9 @@ fn main() -> R<()> {
         "router" => Arm::Router,
         other => return Err(format!("arm `{other}`").into()),
     };
+    if (arm == Arm::Sqlite) == cfg!(feature = "analytics") {
+        return Err("the `sqlite` arm runs on the build without the feature `analytics`, the other arms on the build with it".into());
+    }
     let threads: u32 = a[4].parse()?;
     let path = &a[5];
     for sfx in ["", "-wal", "-shm", "-duckdb", "-duckdb.wal"] {
@@ -644,7 +668,8 @@ fn main() -> R<()> {
             vec![Value::Integer(t), Value::from(format!("topic {t}"))],
         )?;
     }
-    if arm != Arm::Sqlite {
+    #[cfg(feature = "analytics")]
+    {
         // the copy is made before the first write: empty, so setup costs nothing, and every write is logged
         db.analytical_internal(&format!("SET threads = {threads}"), &[])?;
         let got = db

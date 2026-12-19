@@ -8,13 +8,24 @@ WORK="${1:?a work folder}"
 ROWS="${2:-20000}"
 mkdir -p "$WORK/smoke"
 BIN="${ROUTE_SCENARIO_BIN:-}"
+PLAIN="${ROUTE_SCENARIO_PLAIN_BIN:-}"
+# absolute, because the builds run in another folder
+T="$(realpath -m "${CARGO_TARGET_DIR:-$HERE/target}")"
 if [ -z "$BIN" ]; then
-  (cd "$HERE" && cargo build --release --locked ${CARGO_TARGET_DIR:+--target-dir "$CARGO_TARGET_DIR"})
-  BIN="${CARGO_TARGET_DIR:-$HERE/target}/release/route-scenario"
+  (cd "$HERE" && cargo build --release --locked --target-dir "$T/analytics")
+  BIN="$T/analytics/release/route-scenario"
 fi
+if [ -z "$PLAIN" ]; then
+  (cd "$HERE" && cargo build --release --locked --no-default-features --target-dir "$T/plain")
+  PLAIN="$T/plain/release/route-scenario"
+fi
+# each build refuses the arms of the other, so no arm can run on the wrong one
+if "$BIN" tune 10 sqlite 1 "$WORK/smoke/run.db" "$WORK/smoke/refused.out" 2> /dev/null; then echo "smoke: the build with DuckDB ran the sqlite arm" >&2; exit 1; fi
+if "$PLAIN" tune 10 router 1 "$WORK/smoke/run.db" "$WORK/smoke/refused.out" 2> /dev/null; then echo "smoke: the build without DuckDB ran the router arm" >&2; exit 1; fi
 for trace in tune held series; do
   for arm in sqlite duckdb router; do
-    "$BIN" "$trace" "$ROWS" "$arm" 2 "$WORK/smoke/run.db" "$WORK/smoke/$trace-$arm.jsonl" > /dev/null
+    exe="$BIN"; [ "$arm" != sqlite ] || exe="$PLAIN"
+    "$exe" "$trace" "$ROWS" "$arm" 2 "$WORK/smoke/run.db" "$WORK/smoke/$trace-$arm.jsonl" > /dev/null
   done
 done
 for f in "$WORK"/smoke/*.jsonl; do

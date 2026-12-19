@@ -54,14 +54,16 @@ Reported per read: time per arm, the sync cost (the catch-up paid before the rea
 
 | arm | what runs |
 |---|---|
-| `sqlite` | every read on SQLite; the copy never exists, so no triggers |
+| `sqlite` | every read on SQLite, by a program built without the feature `analytics` (HumemDB as it ships): no DuckDB, no copy, no triggers, no engine choice |
 | `duckdb` | every read on the copy as hand-written DuckDB SQL (`Database::analytical_internal`), catch-up before each read charged to it; `SET threads` as the claim says. A read on a table the copy cannot hold (`WITHOUT ROWID`) runs on SQLite and is marked `avail: false` |
-| `router` | every read through `Database::query_routed`; a Cypher read has no route (#49) and runs on SQLite |
+| `router` | every read on the engine HumemDB picks: `Database::query_routed`, and `Database::cypher` for a Cypher read, which picks by itself and does not say which engine answered (`engine: auto`) |
 | oracle | not run: for each read, the faster of the `sqlite` and `duckdb` arm at the same place of the same trace, taken by `summarize.py` after the run |
 
 The copy of the two copy arms is created empty, before the first write (setup costs nothing, every write is logged). The router's settings (break-even margin, when the copy is built, pending limit, idle catch-up, copy dropping) are the constants of `worth.rs` and the code as they are: this kit measures, it does not tune. The one setting the claims vary is DuckDB's thread count (`SET threads`, the value read back is in the first line of every result file).
 
 The oracle is optimistic: its DuckDB side comes from a run that catches up before every read, which is not the catch-up pattern of a mixed policy.
+
+Amended 2026-12-19: the `sqlite` arm used to run on the build with DuckDB. Since #704 `Database::cypher` picks the engine itself there, so in the runs of kit 42716c18 some graph reads of the `sqlite` arm ran on DuckDB and that arm kept a copy. Its graph times, whole-run times and peak memory on `tune` and `held` are void; `series` has no graph read and no copy, and stands. The arm now runs on the build without DuckDB, each build refuses the other's arms, and `summarize.py` reports a `sqlite` arm with a copy as incomplete.
 
 ## Reading rule per model
 
@@ -124,7 +126,7 @@ These are estimates: the 1M claims run first, and the 10M claims are queued only
 
 ## Side by side
 
-Claims of this kit may run beside each other and beside other jobs; nothing in the kit assumes a quiet host. `$SCEN_ROOT` carries the first 8 characters of the harness commit, so kits of two commits on one host share neither the binary nor the result files. Each claim owns its work folder `$SCEN_ROOT/work/<claim>/` (the SQLite file, its write-ahead log, the DuckDB copy `run.db-duckdb`, and DuckDB's temporary files next to it), which `run_ab.sh` empties after every attempt and removes on exit by a trap that touches only that folder. The only shared paths are the read-only binary `$SCEN_ROOT/target/release/route-scenario`, and the counted results `$SCEN_ROOT/results/r<k>/<claim>.jsonl`, one distinct file per claim. A claim needs room in `$SCEN_ROOT` for the claims of its size that run at the same time: about 9 GiB each at 10M and 1 GiB at 1M; at most 4 claims of 10M overlap (a claim starts only with 41 GiB free, `SCEN_MIN_FREE_GIB_10M`, and 9 GiB free at 1M). CPU and memory are the claim's own limits (table above), so neighbours cost time through the shared memory bus and cache, not space: the report names the neighbours of every claim (the Tower's record of what ran beside it), and the heat rule still voids an attempt that was throttled.
+Claims of this kit may run beside each other and beside other jobs; nothing in the kit assumes a quiet host. `$SCEN_ROOT` carries the first 8 characters of the harness commit, so kits of two commits on one host share neither the binary nor the result files. Each claim owns its work folder `$SCEN_ROOT/work/<claim>/` (the SQLite file, its write-ahead log, the DuckDB copy `run.db-duckdb`, and DuckDB's temporary files next to it), which `run_ab.sh` empties after every attempt and removes on exit by a trap that touches only that folder. The only shared paths are the read-only binaries `$SCEN_ROOT/target/release/route-scenario` and `$SCEN_ROOT/target-plain/release/route-scenario`, and the counted results `$SCEN_ROOT/results/r<k>/<claim>.jsonl`, one distinct file per claim. A claim needs room in `$SCEN_ROOT` for the claims of its size that run at the same time: about 9 GiB each at 10M and 1 GiB at 1M; at most 4 claims of 10M overlap (a claim starts only with 41 GiB free, `SCEN_MIN_FREE_GIB_10M`, and 9 GiB free at 1M). CPU and memory are the claim's own limits (table above), so neighbours cost time through the shared memory bus and cache, not space: the report names the neighbours of every claim (the Tower's record of what ran beside it), and the heat rule still voids an attempt that was throttled.
 
 A ratio close to its limit is not decided from one run: when the DuckDB-over-SQLite ratio of a model at some size is within 10 percent of its limit (0.45 to 0.55 against 0.5 at 10M, 0.9 to 1.1 against 1.0 at 1M), r2 and r3 of the trace and size are run, and the verdict uses the median of the three ratios (from `summary-r1`, `summary-r2` and `summary-r3`). Written before any run.
 

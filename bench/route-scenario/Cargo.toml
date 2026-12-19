@@ -13,7 +13,12 @@ publish = false
 [workspace]
 
 [dependencies]
-humemdb = { path = "../../crates/humemdb", features = ["analytics"] }
+humemdb = { path = "../../crates/humemdb" }
+
+[features]
+# On by default for the `duckdb` and `router` arms. `--no-default-features` is the build that ships today: the `sqlite` arm only.
+default = ["analytics"]
+analytics = ["humemdb/analytics"]
 
 # The release profile of the workspace.
 [profile.release]

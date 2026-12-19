@@ -30,6 +30,10 @@
 //!           against `query_on(Sqlite)` on texts never seen: the whole decision up to the estimate (`forced` in `large` skips
 //!           the estimate and has the pending count and the gate); the run fails unless every call ends at the cost rule.
 //!           The arm `decision` (same fields as in `large`, without a gate) is the router's own timer on these unseen texts.
+//!   mem     `{section, start_rss_kib, peak_rss_kib, end_rss_kib}`: the memory of the whole process over one section of one
+//!           repetition, from before the file is opened to the end of the section. The peak is reset before each section, so
+//!           it belongs to that section, but `start_rss_kib` holds what earlier sections left with the allocator. `large` uses
+//!           both engines, so its peak is the two together; SQLite alone against the choice is in `bench/route-scenario`.
 //! Every answer is checked against the other arm's (rows, outside the timed interval) before and while it is timed.
 
 use humemdb::{Database, Value};
@@ -234,6 +238,26 @@ fn fixture(base: &Path, rows: i64) -> R<()> {
 /// Ids spread over the table, the same sequence for both arms.
 fn id_at(i: i64, off: i64, rows: i64) -> i64 {
     1 + ((i * 7919 + off) % rows)
+}
+
+/// A `Vm*` field of `/proc/self/status`, in KiB. An error, never a zero, when it cannot be read.
+fn vm_kib(field: &str) -> R<u64> {
+    std::fs::read_to_string("/proc/self/status")?
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(field)?
+                .strip_prefix(':')?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .ok_or_else(|| format!("no {field} in /proc/self/status").into())
+}
+
+/// Sets the peak (`VmHWM`) back to the memory in use now (proc(5), `clear_refs`, value 5).
+fn reset_peak() -> R<()> {
+    Ok(std::fs::write("/proc/self/clear_refs", "5")?)
 }
 
 struct Out(std::fs::File);
@@ -673,6 +697,8 @@ fn main() -> R<()> {
                 (&base, &cell)
             };
             copy_db(from, to)?;
+            reset_peak()?;
+            let start = vm_kib("VmRSS")?;
             let db = Database::open(to)?;
             match *section {
                 "repeat" => repeat(&db, rows, rep, &mut out)?,
@@ -683,6 +709,15 @@ fn main() -> R<()> {
                 "choice" => choice(&db, TINY_ROWS, rep, CHOICE_TEXTS, &mut out)?,
                 s => return Err(format!("unknown section {s}").into()),
             }
+            let (peak, end) = (vm_kib("VmHWM")?, vm_kib("VmRSS")?);
+            out.line(
+                "mem",
+                rows,
+                rep,
+                &format!(
+                    "\"section\":\"{section}\",\"start_rss_kib\":{start},\"peak_rss_kib\":{peak},\"end_rss_kib\":{end}"
+                ),
+            )?;
             drop(db);
             remove_db(to);
         }

@@ -64,7 +64,15 @@ fn trace(name: &str) -> R<Trace> {
             burst_every: 400,
             burst_rows: 400,
         },
-        other => return Err(format!("trace `{other}`: tune, held or series").into()),
+        // the series reads at ten times the checkpoints (#783): all of them stay on SQLite, and the unused background
+        // starts of the copy come fast enough for it to be given up well before 1M rows (at 160 checkpoints one run did and one did not)
+        "series400" => Trace {
+            seed: 2_026_121_804,
+            checkpoints: 400,
+            burst_every: 400,
+            burst_rows: 400,
+        },
+        other => return Err(format!("trace `{other}`: tune, held, series or series400").into()),
     })
 }
 
@@ -540,6 +548,46 @@ fn run(db: &Database, _arm: Arm, op: &Q, _probe: bool) -> R<Ran> {
     })
 }
 
+/// Whether the change capture of the copy (its triggers, log and state table, which one write transaction drops when the
+/// copy is given up, #783) is in the file now. The build without the feature has none.
+#[cfg(feature = "analytics")]
+fn capture_present(db: &Database) -> R<bool> {
+    let rows = db.query(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('humemdb_analytics_state', 'humemdb_analytics_log')",
+        &[],
+    )?;
+    Ok(matches!(rows.to_values()[0][0], Value::Integer(n) if n > 0))
+}
+
+#[cfg(not(feature = "analytics"))]
+fn capture_present(_db: &Database) -> R<bool> {
+    Ok(false)
+}
+
+/// The state of the copy that a write found: `none` (no capture yet, or never in this build), `present`, `given_up`
+/// (it was there and is gone).
+fn copy_state(present: bool, seen: &mut bool) -> &'static str {
+    if present {
+        *seen = true;
+        "present"
+    } else if *seen {
+        "given_up"
+    } else {
+        "none"
+    }
+}
+
+/// How many background starts of the copy the automatic choice made (the give-up comes at the fourth unused one, #783).
+#[cfg(feature = "analytics")]
+fn builds_started(db: &Database) -> usize {
+    db.copy_builds_started()
+}
+
+#[cfg(not(feature = "analytics"))]
+fn builds_started(_db: &Database) -> usize {
+    0
+}
+
 fn ins(db: &Database, sql: &str, p: Vec<Value>) -> R<()> {
     db.execute(sql, &p)?;
     Ok(())
@@ -651,7 +699,7 @@ fn main() -> R<()> {
         let _ = std::fs::remove_file(format!("{path}{sfx}"));
     }
     let mut out = std::io::BufWriter::new(std::fs::File::create(&a[6])?);
-    let series = a[1] == "series";
+    let series = a[1].starts_with("series");
     let label = format!(
         "\"trace\":\"{}\",\"rows\":{total_rows},\"arm\":\"{}\",\"threads\":{threads}",
         a[1], a[3]
@@ -689,6 +737,9 @@ fn main() -> R<()> {
     // samples of lookups and writes by (decile of the growth, class); decile 10 holds all
     let mut lk: std::collections::BTreeMap<(u64, &'static str), Vec<u64>> = Default::default();
     let mut wr: std::collections::BTreeMap<u64, Vec<u64>> = Default::default();
+    // write transactions by (state of the copy when the write began, burst or steady) (#783)
+    let mut ws: std::collections::BTreeMap<(&'static str, bool), Vec<u64>> = Default::default();
+    let (mut seen_capture, mut last_state) = (false, "");
     let mut lookup_engines = [0u64; 2];
     let (mut unavailable, mut heavy_n) = (0u64, 0u64);
     let total = |d: &[u64; 5]| {
@@ -718,6 +769,20 @@ fn main() -> R<()> {
         if series {
             m = 1;
         }
+        // the state check is a read outside the timed part; the sqlite arm has no copy to look for
+        let state = if arm == Arm::Sqlite {
+            "none"
+        } else {
+            copy_state(capture_present(&db)?, &mut seen_capture)
+        };
+        if state != last_state {
+            writeln!(
+                out,
+                "{{\"k\":\"copy_state\",{label},\"state\":\"{state}\",\"tick\":{tick},\"rows_total\":{}}}",
+                total(&done)
+            )?;
+            last_state = state;
+        }
         let t = Instant::now();
         if series {
             write_points(&db, done[1], done[1] + n, tr.seed)?;
@@ -728,6 +793,7 @@ fn main() -> R<()> {
         let dec = total(&done) * 10 / total_rows;
         wr.entry(dec).or_default().push(ns);
         wr.entry(10).or_default().push(ns);
+        ws.entry((state, burst)).or_default().push(ns);
         done[m] += n;
         pend_txns += 1;
         pend_rows += rows_of(m, n);
@@ -807,6 +873,18 @@ fn main() -> R<()> {
             v.iter().sum::<u64>()
         )?;
     }
+    for ((state, burst), v) in ws.iter_mut() {
+        v.sort_unstable();
+        writeln!(
+            out,
+            "{{\"k\":\"write_state\",{label},\"state\":\"{state}\",\"burst\":{burst},\"n\":{},\"p50\":{},\"p99\":{},\"max\":{},\"sum_ns\":{}}}",
+            v.len(),
+            quantile(v, 0.5),
+            quantile(v, 0.99),
+            v.last().unwrap(),
+            v.iter().sum::<u64>()
+        )?;
+    }
     let size = |s: &str| {
         std::fs::metadata(format!("{path}{s}"))
             .map(|m| m.len())
@@ -814,7 +892,7 @@ fn main() -> R<()> {
     };
     writeln!(
         out,
-        "{{\"k\":\"done\",{label},\"heavy_reads\":{heavy_n},\"unavailable\":{unavailable},\"ticks\":{tick},\"digest\":\"{digest:016x}\",\"rows_done\":{},\"lookups_sqlite\":{},\"lookups_duckdb\":{},\"wall_s\":{:.1},\"peak_rss_kib\":{},\"sqlite_bytes\":{},\"duckdb_bytes\":{}}}",
+        "{{\"k\":\"done\",{label},\"heavy_reads\":{heavy_n},\"unavailable\":{unavailable},\"ticks\":{tick},\"digest\":\"{digest:016x}\",\"rows_done\":{},\"lookups_sqlite\":{},\"lookups_duckdb\":{},\"wall_s\":{:.1},\"peak_rss_kib\":{},\"sqlite_bytes\":{},\"duckdb_bytes\":{},\"copy_builds_started\":{}}}",
         total(&done),
         lookup_engines[0],
         lookup_engines[1],
@@ -822,7 +900,8 @@ fn main() -> R<()> {
         vm_hwm_kib(),
         // the file and its write-ahead logs: committed pages can still be in the `-wal` files
         size("") + size("-wal"),
-        size("-duckdb") + size("-duckdb.wal")
+        size("-duckdb") + size("-duckdb.wal"),
+        builds_started(&db)
     )?;
     out.flush()?;
     for sfx in ["", "-wal", "-shm", "-duckdb", "-duckdb.wal"] {

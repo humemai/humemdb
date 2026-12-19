@@ -31,7 +31,7 @@ use rusqlite::OptionalExtension;
 
 use crate::analytics::{CopyState, Gate, Gated, Started, Ty};
 use crate::worth::{self, Estimate};
-use crate::{Connection, Database, Result, Rows, Value, lock};
+use crate::{Database, Result, Rows, Value, lock};
 
 /// What `query_routed` remembers of a text, per database (#616). Staying on SQLite is always a right
 /// answer, so a remembered "stays" can cost time and never correctness. A text is remembered as staying
@@ -750,16 +750,28 @@ impl Database {
         if let Some(known) = lock(&facts.names).get(sql) {
             return Ok(known.clone());
         }
-        let names = |c: &Connection| -> Result<Option<Vec<String>>> {
+        let (version, found) = self.snapshot(|c| {
+            // `prepare` uses the schema this connection loaded last, however old: a statement that runs on the
+            // schema table makes it load the one of this snapshot
+            crate::analytics::row_cached(
+                c,
+                "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?;
+            let version: i64 =
+                crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
             let st = c.conn.prepare(sql)?;
-            Ok(st
+            let names: Option<Vec<String>> = st
                 .readonly()
-                .then(|| st.column_names().map(String::from).collect()))
-        };
-        let found = match self.reader()? {
-            Some(lease) => names(&lease),
-            None => self.on_writer(names),
-        }?;
+                .then(|| st.column_names().map(String::from).collect());
+            Ok((version, names))
+        })?;
+        // kept for the schema of the facts only, and only from a reader: on the writer a caller can change how
+        // SQLite names columns (`PRAGMA full_column_names`)
+        if version != facts.version || self.shared.readers.max == 0 {
+            return Ok(found);
+        }
         let mut known = lock(&facts.names);
         if known.len() >= NAMES_MAX {
             known.clear();
@@ -2675,6 +2687,38 @@ fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
 
 #[cfg(test)]
 mod tests {
+    /// A reader that has not run since the schema changed still prepares with the old one, and its names must not be kept.
+    #[test]
+    fn the_names_kept_are_never_those_of_a_reader_that_has_not_seen_the_new_schema() {
+        let dir = std::env::temp_dir().join(format!("humemdb-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = crate::Options {
+            readers: 2,
+            ..Default::default()
+        };
+        let db = crate::Database::open_with(dir.join("s.db"), options).unwrap();
+        db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, y INTEGER)")
+            .unwrap();
+        // both readers know the first schema
+        let (one, two) = (db.reader().unwrap().unwrap(), db.reader().unwrap().unwrap());
+        for c in [&one, &two] {
+            c.conn.prepare("SELECT * FROM t").unwrap();
+        }
+        db.execute_batch("ALTER TABLE t RENAME COLUMN y TO z")
+            .unwrap();
+        // the facts are read on the second reader, the names on the first
+        drop(two);
+        let (_, facts) = db.facts().unwrap();
+        let two = db.reader().unwrap().unwrap();
+        drop(one);
+        let new = Some(vec!["id".to_string(), "z".to_string()]);
+        assert_eq!(db.sqlite_columns("SELECT * FROM t", &facts).unwrap(), new);
+        assert_eq!(db.sqlite_columns("SELECT * FROM t", &facts).unwrap(), new);
+        drop(two);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_column_names_kept_for_a_schema_version_are_bounded_and_right() {
         let dir = std::env::temp_dir().join(format!("humemdb-names-{}", std::process::id()));

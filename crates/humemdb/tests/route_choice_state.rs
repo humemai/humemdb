@@ -29,6 +29,7 @@ fn two_handles(name: &str, rows: i64) -> (Database, Database, std::path::PathBuf
 /// the same rows.
 fn same(db: &Database, dir: &std::path::Path, sql: &str) -> Vec<String> {
     let copy = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(copy.engine, Engine::DuckDb, "{sql}: {}", copy.reason);
     let truth = Database::open(dir.join("c.db")).unwrap();
     let sqlite = truth.query_on(sql, &[], Engine::Sqlite).unwrap();
     assert_eq!(copy.rows.columns, sqlite.rows.columns, "{sql}");
@@ -88,6 +89,7 @@ fn many_distinct_texts_each_get_their_own_names() {
     for i in 0..40 {
         let sql = format!("SELECT id + {i} AS v{i} FROM t WHERE id = 3");
         let r = a.query_on(&sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(r.engine, Engine::DuckDb, "{sql}: {}", r.reason);
         assert_eq!(&r.rows.columns[..], [format!("v{i}")]);
         assert_eq!(r.rows.to_values(), vec![vec![Value::Integer(3 + i)]]);
     }

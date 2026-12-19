@@ -1289,21 +1289,30 @@ fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_
 fn a_judgement_that_comes_out_the_same_again_is_kept_for_longer_and_a_schema_change_takes_it_back()
 {
     let (db, dir) = unbuilt("window-span", 100);
+    // only the estimate decides: a read that took longer than DuckDB's fixed cost (a busy machine, a debug build) keeps its
+    // time (#748), and a text judged again with that time can go to the copy, which is not what this test is about
+    db.set_route_observing(false);
     db.set_route_window(std::time::Duration::from_millis(500));
     let gap = std::time::Duration::from_millis(600);
     let read = |db: &Database| db.query_routed(AGG, &[]).unwrap().reason.to_string();
-    assert!(read(&db).contains("SQLite is enough"));
+    let first = read(&db);
+    assert!(first.contains("SQLite is enough"), "first read: {first}");
     // expired at 600 ms: judged again, the same, so the window is 1 s from here
     std::thread::sleep(gap);
-    assert!(read(&db).contains("SQLite is enough"));
+    let second = read(&db);
+    assert!(second.contains("SQLite is enough"), "second read: {second}");
     std::thread::sleep(gap);
     let third = read(&db);
-    assert!(third.contains("remembered"), "{third}");
+    assert!(third.contains("remembered"), "third read: {third}");
     // a change of the schema: after the window the text is judged again, and the window is back to 500 ms
     db.execute_batch("CREATE INDEX big_amount ON big (amount)")
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    assert!(read(&db).contains("SQLite is enough"));
+    let judged = read(&db);
+    assert!(
+        judged.contains("SQLite is enough"),
+        "after the schema change: {judged}"
+    );
     std::thread::sleep(gap);
     let again = read(&db);
     assert!(!again.contains("remembered"), "{again}");

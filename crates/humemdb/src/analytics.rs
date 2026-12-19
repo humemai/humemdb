@@ -39,6 +39,15 @@
 //!   than the read saves. When the savings it missed pass the price, the thread of the background build
 //!   (`start_build`, one at a time, the same failure rule, abandoned at its start when the database is closed)
 //!   runs the same catch-up, and the reads meanwhile run on SQLite.
+//! * Giving the capture up (#783): the triggers cost every write a few microseconds for as long as they stay, used or not.
+//!   When the background work of the copy has gone unused `GIVE_UP_AFTER` times in a row (`Memo::unrepaid`, the count
+//!   that backs the next start off), the next start drops the triggers, the log and the state table in one write
+//!   transaction instead of refreshing the copy, and deletes the copy's file. The copy then counts as missing
+//!   (`present` is false for every connection and process, from their next snapshot on; a read that began before the
+//!   commit answers from its own earlier snapshot, which the copy matched), and the first-build path sets it up
+//!   again with a new epoch when the savings it missed pay for a rebuild, the back-off still counted. The state
+//!   table goes with the log so that the epoch is new: a copy that was caught up to log position 900 must never meet
+//!   a new log that has grown past 900 again.
 //! * A file at those paths that this code cannot show to be its own (it does not open as DuckDB, or
 //!   has no `humemdb_analytics.meta` with a format) is never changed or deleted: the call fails and
 //!   names the path.
@@ -55,6 +64,11 @@ use rusqlite::types::ValueRef;
 use crate::exact_sum::Duck;
 use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
+/// The background starts of the copy that no read repaid, in a row, after which the next one drops the capture instead
+/// (#783). Three refreshes that nothing used have backed the next start off to eight prices of missed savings, and
+/// every write in that time paid for the log; one more would make the writes pay for a copy that reads have not
+/// wanted since it was made.
+const GIVE_UP_AFTER: u32 = 3;
 const LOG: &str = "humemdb_analytics_log";
 const STATE: &str = "humemdb_analytics_state";
 const FORMAT: &str = "4";
@@ -691,6 +705,21 @@ impl Database {
         (s.lite_ns, s.duck_ns)
     }
 
+    /// Test only: give the capture up now, as the background start after `GIVE_UP_AFTER` unused ones does.
+    #[doc(hidden)]
+    pub fn give_up_copy_capture(&self) -> Result<()> {
+        self.give_up_capture()
+    }
+
+    /// Test only: how many background starts have gone unused in a row (`Memo::unrepaid`).
+    #[doc(hidden)]
+    pub fn set_route_unrepaid(&self, n: u32) {
+        self.shared
+            .judged
+            .unrepaid
+            .store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Test only: how long a judgement of a text stays, in place of 1 s.
     #[doc(hidden)]
     pub fn set_route_window(&self, window: std::time::Duration) {
@@ -728,10 +757,12 @@ impl Database {
             .build_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
-        self.shared
+        let unrepaid = self
+            .shared
             .judged
             .unrepaid
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
         self.shared
             .analytics
             .3
@@ -740,7 +771,12 @@ impl Database {
         let spawned = std::thread::Builder::new()
             .name("humemdb-copy-build".into())
             .spawn(move || {
-                let outcome = db.build_copy();
+                // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
+                let outcome = if unrepaid > GIVE_UP_AFTER {
+                    db.give_up_capture()
+                } else {
+                    db.build_copy()
+                };
                 db.shared
                     .judged
                     .catch_up_price_ns
@@ -759,6 +795,44 @@ impl Database {
             return Started::Failed(format!("no thread: {e}"));
         }
         Started::Building
+    }
+
+    /// Drop the triggers, the log and the state table in one write transaction, and the copy's file (#783); with no
+    /// capture to drop, build the copy as any start does. Every connection and process finds the state table gone in
+    /// its next snapshot and treats the copy as missing, and a crash leaves the transaction whole or not at all.
+    fn give_up_capture(&self) -> Result<()> {
+        let Some(file) = self.path() else {
+            return Ok(());
+        };
+        let path = sidecar_path(file);
+        let mut slot = lock(&self.shared.analytics.0);
+        let dropped = self.on_writer(|c| {
+            self.in_schema_change(c, |c| {
+                let held: i64 = c.conn.query_row(
+                    "SELECT count(*) FROM main.sqlite_schema WHERE name IN (?1, ?2)",
+                    [STATE, LOG],
+                    |r| r.get(0),
+                )?;
+                for name in capture_triggers(c)? {
+                    c.conn
+                        .execute_batch(&format!("DROP TRIGGER main.{}", quote(&name)))?;
+                }
+                c.conn.execute_batch(&format!(
+                    "DROP TABLE IF EXISTS main.{LOG}; DROP TABLE IF EXISTS main.{STATE}"
+                ))?;
+                Ok(held > 0)
+            })
+        })?;
+        if !dropped {
+            drop(slot);
+            return self.build_copy();
+        }
+        *slot = None;
+        // under the lock file, so that no process is publishing a copy now; one that is found missing is built again
+        if let Ok(_lock) = lock_file(&path) {
+            remove_copy(&path);
+        }
+        Ok(())
     }
 
     fn build_copy(&self) -> Result<()> {
@@ -956,24 +1030,14 @@ impl Database {
     /// schema (the old ones dropped).
     fn setup(&self) -> Result<()> {
         self.on_writer(|c| {
-            c.conn.execute_batch("BEGIN IMMEDIATE")?;
-            // under the write lock, so no other connection changes the schema until the commit
-            let was: i64 = c.conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-            let out = (|| -> Result<i64> {
+            self.in_schema_change(c, |c| {
                 c.conn.execute_batch(&format!(
                     "CREATE TABLE IF NOT EXISTS main.{LOG} (seq INTEGER PRIMARY KEY AUTOINCREMENT, \
                      tbl TEXT NOT NULL, rid INTEGER NOT NULL);\
                      CREATE TABLE IF NOT EXISTS main.{STATE} (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;\
                      INSERT OR IGNORE INTO main.{STATE} VALUES ('epoch', lower(hex(randomblob(16))))"
                 ))?;
-                let old: Vec<String> = {
-                    let mut st = c.conn.prepare(
-                        "SELECT name FROM main.sqlite_schema WHERE type = 'trigger' \
-                         AND name LIKE 'humemdb\\_analytics\\_%' ESCAPE '\\'",
-                    )?;
-                    st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-                };
-                for name in old {
+                for name in capture_triggers(c)? {
                     c.conn.execute_batch(&format!("DROP TRIGGER main.{}", quote(&name)))?;
                 }
                 for t in tables(c)? {
@@ -1007,35 +1071,63 @@ impl Database {
                     &format!("INSERT OR REPLACE INTO main.{STATE} VALUES ('triggers', ?1)"),
                     [sv.to_string()],
                 )?;
-                Ok(sv)
-            })();
-            match out {
-                Ok(sv) => {
-                    // The log and the triggers are no part of any mapping (`humemdb_` tables and
-                    // this prefix are left out of it), so the programs compiled for the schema
-                    // before are the programs of the schema after (#780). They are kept for it
-                    // before the commit, so that no call sees the new version without them.
-                    if sv != was {
-                        crate::lock(&self.shared.programs).alias(was, sv);
-                    }
-                    if let Err(e) = c.conn.execute_batch("COMMIT") {
-                        if sv != was {
-                            crate::lock(&self.shared.programs).forget(sv);
-                        }
-                        return Err(e.into());
-                    }
-                    if sv != was {
-                        crate::lock(&self.shared.programs).moved(was);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    let _ = c.conn.execute_batch("ROLLBACK");
-                    Err(e)
-                }
-            }
+                Ok(())
+            })
         })
     }
+
+    /// Run `body` in one write transaction (the writer's, under the write lock, so no other connection changes the schema
+    /// until the commit). The log, the state and the triggers are no part of any mapping (`humemdb_` tables and this
+    /// prefix are left out of it), so the programs compiled for the schema before are the programs of the schema after
+    /// (#780): they are kept for the new version before the commit, so that no call sees it without them.
+    fn in_schema_change<T>(
+        &self,
+        c: &Connection,
+        body: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        c.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let was: i64 = c
+            .conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        let out = body(c).and_then(|v| {
+            let sv: i64 = c
+                .conn
+                .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            Ok((v, sv))
+        });
+        match out {
+            Ok((v, sv)) => {
+                if sv != was {
+                    crate::lock(&self.shared.programs).alias(was, sv);
+                }
+                if let Err(e) = c.conn.execute_batch("COMMIT") {
+                    if sv != was {
+                        crate::lock(&self.shared.programs).forget(sv);
+                    }
+                    return Err(e.into());
+                }
+                if sv != was {
+                    crate::lock(&self.shared.programs).moved(was);
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = c.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The names of the triggers this module made.
+fn capture_triggers(c: &Connection) -> Result<Vec<String>> {
+    let mut st = c.conn.prepare(
+        "SELECT name FROM main.sqlite_schema WHERE type = 'trigger' \
+         AND name LIKE 'humemdb\\_analytics\\_%' ESCAPE '\\'",
+    )?;
+    Ok(st
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// The user's tables that the copy holds: ordinary tables with a rowid, whose names do not begin

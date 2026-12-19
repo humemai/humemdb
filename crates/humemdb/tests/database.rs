@@ -1466,3 +1466,32 @@ fn a_cached_read_that_still_runs_after_a_column_appears_is_compiled_again() {
         assert_eq!(one(&ask(1)), Value::Null);
     }
 }
+
+/// Giving the capture up is a schema change of HumemDB's own, like its setup: the compiled program stays valid (#783).
+#[cfg(feature = "analytics")]
+#[test]
+fn the_cache_survives_giving_the_capture_up() {
+    let f = TempFile::new("cache-give-up");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) RETURN count(p) AS c";
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let routed = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(one(&routed.rows), Value::from(2), "{}", routed.reason);
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let version = |db: &Database| one(&db.query("PRAGMA schema_version", &[]).unwrap());
+    let before = version(&db);
+    db.give_up_copy_capture().unwrap();
+    assert_ne!(
+        version(&db),
+        before,
+        "giving up is meant to move the schema version"
+    );
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    // forced, it sets the capture up again, which is no reason to compile
+    let again = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(one(&again.rows), Value::from(2), "{}", again.reason);
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.entries), (1, 1), "{s:?}");
+}

@@ -1912,15 +1912,30 @@ fn check_sql_params(params: &[Value]) -> Result<()> {
 /// The rows of a prepared query, as SQLite stored them.
 fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
     check_sql_params(params)?;
-    let columns = st.column_names();
-    let n = columns.len();
+    let before = st.column_names();
+    let prepared = st.get_status(rusqlite::StatementStatus::RePrepare);
     let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut next = found.next()?;
+    let Some(first) = next else {
+        drop(found);
+        return Ok(Rows::with_columns(st.column_names()));
+    };
+    // the first step prepares the statement again when the schema has changed since the last run: the names and
+    // the number of columns are then those of the new statement (#739)
+    let now: &rusqlite::Statement<'_> = first.as_ref();
+    let columns = if now.get_status(rusqlite::StatementStatus::RePrepare) == prepared {
+        before
+    } else {
+        now.column_names().map(str::to_owned).collect()
+    };
+    let n = columns.len();
     let mut out = Rows::with_columns(columns);
-    while let Some(r) = found.next()? {
+    while let Some(r) = next {
         for i in 0..n {
             out.push_sql(r.get_ref(i)?)?;
         }
         out.end_row()?;
+        next = found.next()?;
     }
     Ok(out)
 }

@@ -604,9 +604,17 @@ def op_cypher2(rec, sc):
     # the usual way to load or update a graph: a list of rows merged on the key, or matched by it
     ten = fresh_pair("um", 10000)
     ten[0].conn.execute(GRAPH)
+    # every sample writes values that differ from the ones stored: the arms count the samples
+    # and add the count to each value
     upd = [(i, i + 1) for i in range(10_000)]
+    sample = {"hdb": 0, "sqlite3": 0}
+
+    def shifted(k):
+        sample[k] += 1
+        return [(i, v + sample[k]) for i, v in upd]
 
     def merge_rows(k, a):
+        upd = shifted(k)
         if k == "hdb":
             with a.txn():
                 a.conn.cypher(
@@ -629,6 +637,7 @@ def op_cypher2(rec, sc):
     )
 
     def match_rows(k, a):
+        upd = shifted(k)
         if k == "hdb":
             with a.txn():
                 a.conn.cypher(

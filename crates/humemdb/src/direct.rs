@@ -305,6 +305,13 @@ impl Connection {
             if let Err(e) = self.conn.execute_batch("ROLLBACK TO humemdb_program") {
                 return Err(done.err().unwrap_or(e).into());
             }
+            // a call that the caller cancelled (a progress handler, an interrupt) stays cancelled:
+            // the steps are not run in its place
+            if let Err(e @ rusqlite::Error::SqliteFailure(f, _)) = done
+                && f.code == rusqlite::ErrorCode::OperationInterrupted
+            {
+                return Err(e.into());
+            }
             return Ok(None);
         }
         #[cfg(feature = "failpoints")]
@@ -478,6 +485,13 @@ impl Connection {
             // has no savepoint left to go back to: the error of the write is the one to give
             if let Err(e) = self.conn.execute_batch("ROLLBACK TO humemdb_program") {
                 return Err(done.err().unwrap_or(e).into());
+            }
+            // a call that the caller cancelled (a progress handler, an interrupt) stays cancelled:
+            // the steps are not run in its place
+            if let Err(e @ rusqlite::Error::SqliteFailure(f, _)) = done
+                && f.code == rusqlite::ErrorCode::OperationInterrupted
+            {
+                return Err(e.into());
             }
             return Ok(None);
         };

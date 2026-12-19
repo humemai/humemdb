@@ -510,6 +510,9 @@ pub fn compile_with_types(
             if !ensure.is_empty() {
                 ensure.append(&mut program.steps);
                 program.steps = ensure;
+                // a step that is put before the program is not run by a direct plan
+                program.direct = None;
+                program.upsert = None;
             }
         }
         // MERGE of a label that a table of the user's carries, and that the open graph holds
@@ -526,6 +529,9 @@ pub fn compile_with_types(
             if !guards.is_empty() {
                 guards.append(&mut program.steps);
                 program.steps = guards;
+                // the guard refuses a statement that a direct plan would run
+                program.direct = None;
+                program.upsert = None;
             }
         }
         return Ok(program);

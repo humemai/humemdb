@@ -632,6 +632,38 @@ fn the_cache_hits_across_clones_threads_and_readers() {
     assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(1));
 }
 
+/// The copy sets up its log and triggers on the first read it answers, which moves SQLite's schema
+/// version; no mapping depends on them, so the compiled program stays valid and is not compiled
+/// again (#780).
+#[cfg(feature = "analytics")]
+#[test]
+fn the_cache_survives_the_setup_of_the_analytical_copy() {
+    let f = TempFile::new("cache-setup");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) RETURN count(p) AS c";
+    let version = |db: &Database| one(&db.query("PRAGMA schema_version", &[]).unwrap());
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let before = version(&db);
+    assert_eq!(db.cache_stats().misses, 1);
+    // the copy answers, which sets it up
+    let routed = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(one(&routed.rows), Value::from(2), "{}", routed.reason);
+    assert_ne!(
+        version(&db),
+        before,
+        "the setup is meant to move the schema version"
+    );
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.entries), (1, 1), "{s:?}");
+    // a schema change of the user's does compile again
+    db.execute("CREATE INDEX person_name_idx ON person(name)", &[])
+        .unwrap();
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    assert_eq!(db.cache_stats().misses, 2);
+}
+
 #[test]
 fn the_cache_evicts_the_least_recently_used() {
     let mut options = Options::default();
@@ -1433,4 +1465,34 @@ fn a_cached_read_that_still_runs_after_a_column_appears_is_compiled_again() {
     for _ in 0..3 {
         assert_eq!(one(&ask(1)), Value::Null);
     }
+}
+
+/// Giving the capture up is a schema change of HumemDB's own, like its setup: the compiled program stays valid (#783).
+#[cfg(feature = "analytics")]
+#[test]
+fn the_cache_survives_giving_the_capture_up() {
+    let f = TempFile::new("cache-give-up");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) RETURN count(p) AS c";
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let routed = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(one(&routed.rows), Value::from(2), "{}", routed.reason);
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let version = |db: &Database| one(&db.query("PRAGMA schema_version", &[]).unwrap());
+    let before = version(&db);
+    db.give_up_copy_capture().unwrap();
+    assert_ne!(
+        version(&db),
+        before,
+        "giving up is meant to move the schema version"
+    );
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    // forced, it sets the capture up again, which is no reason to compile
+    let again = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(again.engine, humemdb::Engine::DuckDb, "{}", again.reason);
+    assert_eq!(one(&again.rows), Value::from(2), "{}", again.reason);
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.entries), (1, 1), "{s:?}");
 }

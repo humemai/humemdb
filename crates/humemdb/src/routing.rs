@@ -74,6 +74,10 @@ pub(crate) struct Memo {
     pub(crate) catch_up_price_ns: std::sync::atomic::AtomicU64,
     /// How many background builds and catch-ups were started: a read that waits for the one it priced waits for no other.
     pub(crate) build_gen: std::sync::atomic::AtomicU64,
+    /// How many background builds and catch-ups were started since the last read that the copy answered (#748). A
+    /// copy that is rebuilt or caught up and then never answers a read was work that nobody repaid, and the next
+    /// start must be paid for by what was missed, over and over as much again (`Memo::backoff`).
+    pub(crate) unrepaid: std::sync::atomic::AtomicU32,
     /// Whether the times that the reads really took are kept (always, but in the tests that need the prediction alone).
     pub(crate) observing: std::sync::atomic::AtomicBool,
 }
@@ -119,7 +123,19 @@ struct Judged {
     gave_up: Option<(i64, i64)>,
     /// What the reads of this shape really took (#748). It outlives the window of the judgement.
     seen: worth::Observed,
+    /// How many times the window doubled for this text: each judgement that comes out as the one before it (same verdict,
+    /// same schema, the tables not 2 times larger or smaller than at the first of them) doubles it, up to `SPAN_MAX`; any
+    /// other judgement, a schema change or a verdict that what was seen contradicts takes it back to one window (#748).
+    span: u32,
+    /// The schema version and the rows DuckDB scans of the judgement that began the span.
+    version: i64,
+    rows: f64,
 }
+
+/// The most times the window of a judgement doubles: 32 s from 1 s. The longest a choice can be wrong is this window
+/// after a change of the schema or of more than twice the size of the tables, and a wrong choice is only which engine
+/// answers (SQLite when DuckDB would have paid, or DuckDB's check on a read that it no longer pays for), never an answer.
+const SPAN_MAX: u32 = 5;
 
 /// The most texts the map keeps.
 const MEMO_MAX: usize = 1024;
@@ -138,6 +154,7 @@ impl Default for Memo {
             decision_ns: Default::default(),
             catch_up_price_ns: Default::default(),
             build_gen: Default::default(),
+            unrepaid: Default::default(),
             observing: std::sync::atomic::AtomicBool::new(true),
         }
     }
@@ -224,7 +241,27 @@ impl Database {
     }
 }
 
+/// A rough count of rows per page of the file, to size a rebuild (which copies every table) when the pages are all that is
+/// known. It can be too high for wide rows (a 1,536-dimension vector needs more than one page) and the index and free
+/// pages count too; the only effect of a size that is too high is that a rebuild which no read used starts later.
+const ROWS_PER_PAGE: i64 = 4;
+
+/// The most times the price of unrepaid background work doubles.
+const BACKOFF_MAX: u32 = 8;
+
 impl Memo {
+    /// How many extra prices of a background build or catch-up the missed savings must pass before another one starts:
+    /// none while the copy answered a read since the last one, then one, three, seven, and so on (#748). A trace that
+    /// only appends, with one read between the batches, finds the copy stale at each read and would start a build at
+    /// each; the sum of what was missed pays for one in a few reads, then in many.
+    pub(crate) fn backoff(&self) -> f64 {
+        let d = self
+            .unrepaid
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(BACKOFF_MAX);
+        ((1u32 << d) - 1) as f64
+    }
+
     fn window(&self) -> std::time::Duration {
         std::time::Duration::from_nanos(self.window_ns.load(std::sync::atomic::Ordering::Relaxed))
     }
@@ -234,7 +271,7 @@ impl Memo {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
             map.get(key)
-                .is_some_and(|j| j.stays && j.at.elapsed() < self.window())
+                .is_some_and(|j| j.stays && j.at.elapsed() < self.window() * (1u32 << j.span))
         })
     }
 
@@ -243,14 +280,14 @@ impl Memo {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
             map.get(key)
-                .filter(|j| j.at.elapsed() < self.window())
+                .filter(|j| j.at.elapsed() < self.window() * (1u32 << j.span))
                 .map(|j| j.est.clone())
         })
     }
 
-    fn record(&self, sql: &str, est: Option<Estimate>, stays: bool) {
+    fn record(&self, sql: &str, est: Option<Estimate>, stays: bool, version: i64) {
         let key: Box<str> = with_key(sql, |key| key.into());
-        self.insert(key, est, stays, None);
+        self.insert(key, est, stays, None, version);
     }
 
     fn insert(
@@ -259,6 +296,7 @@ impl Memo {
         est: Option<Estimate>,
         stays: bool,
         gave_up: Option<(i64, i64)>,
+        version: i64,
     ) {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MEMO_MAX && !map.contains_key(&key) {
@@ -272,6 +310,22 @@ impl Memo {
         }
         // a new judgement keeps what the reads of the shape took
         let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        let rows = est.as_ref().map_or(0.0, |e| e.duck_rows);
+        // the judgement that comes out as the one before it keeps its text longer
+        let (span, rows) = match map.get(&key) {
+            Some(p)
+                if gave_up.is_none()
+                    && p.gave_up.is_none()
+                    && p.stays == stays
+                    && p.version == version
+                    && version >= 0
+                    && rows <= p.rows * 2.0
+                    && rows * 2.0 >= p.rows =>
+            {
+                ((p.span + 1).min(SPAN_MAX), p.rows)
+            }
+            _ => (0, rows),
+        };
         map.insert(
             key,
             Judged {
@@ -280,6 +334,9 @@ impl Memo {
                 stays,
                 gave_up,
                 seen,
+                span,
+                version,
+                rows,
             },
         );
     }
@@ -314,6 +371,7 @@ impl Memo {
                     && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0).duckdb
                 {
                     j.stays = false;
+                    j.span = 0;
                 }
             }
         });
@@ -662,6 +720,12 @@ impl Database {
                     .into(),
             );
         }
+        // the build that was last started when this read began: a build that starts after it was not used by this read
+        let started_builds = self
+            .shared
+            .judged
+            .build_gen
+            .load(std::sync::atomic::Ordering::Relaxed);
         // the first call sets up the copy's log and triggers, which is a schema change of its own:
         // a change seen between the facts and the answer is tried once more
         let mut attempt = 0;
@@ -767,7 +831,23 @@ impl Database {
             }
             let (rows, answered_at) =
                 match gated.map_err(|e| format!("the copy could not answer: {e}"))? {
-                    Gated::Rows(rows, v) => (rows, v),
+                    Gated::Rows(rows, v) => {
+                        // the copy answered: the work done for it was repaid
+                        if automatic
+                            && self
+                                .shared
+                                .judged
+                                .build_gen
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                                == started_builds
+                        {
+                            self.shared
+                                .judged
+                                .unrepaid
+                                .store(0, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        (rows, v)
+                    }
                     Gated::Refused(why) => return Err(why.into()),
                     Gated::GaveUp(e, watermark, answered) => {
                         // the aggregate of exact_sum.rs could not prove SQLite's bits; SQLite answers, and
@@ -781,6 +861,7 @@ impl Database {
                                     None,
                                     false,
                                     Some((answered, watermark)),
+                                    -1,
                                 );
                             }
                             return Err(format!("the copy could not answer: {e}").into());
@@ -834,12 +915,16 @@ impl Database {
             // the cache holds the plan's own estimate; what was seen is applied to a copy at each read
             let raw = est;
             let est = raw.clone().map(|e| e.with_observed(seen));
+            // a plan that the estimate cannot size is never sent to the copy: it stays on SQLite, and is remembered as such
             let stays = est
                 .as_ref()
-                .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
+                .is_none_or(|e| !worth::decide(e, 0, 0.0).duckdb);
             // only a new estimate starts a window: a text read every second must still be judged again
             if made {
-                judged.record(sql, raw.clone(), stays);
+                judged.record(sql, raw.clone(), stays, facts.version);
+            }
+            if stays && est.is_none() {
+                return Err("SQLite: the plan names something the estimate cannot size".into());
             }
             if stays {
                 if est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {
@@ -889,16 +974,17 @@ impl Database {
                     .into(),
             );
         }
-        let (pending, signal, rebuild) = match self
+        let (pending, signal, rebuild, copy_pages) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high >> 10, None),
+            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0),
             CopyState::Rebuild { version, pages } => (
                 0,
                 // negative: never equal to a signal of the ready state
                 -1 - ((pages.max(0) as f64 + 1.0).log2() * 8.0) as i64,
                 Some(version),
+                pages.max(0),
             ),
             CopyState::Busy => {
                 return Err("SQLite: copy building or catching up on another thread".into());
@@ -949,7 +1035,12 @@ impl Database {
                 "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
             ));
         }
-        if verdict.catch_up && rebuild.is_none() {
+        // background work that was not used since it was last started is paid for again by what was missed (#748)
+        let debt = self.shared.judged.backoff();
+        let missed = self.shared.missed.get();
+        let wait = worth::cost::catchup_ns(est.duck_rows, pending);
+        let held_back = verdict.catch_up && verdict.saving + missed <= wait * (1.0 + debt);
+        if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
             self.shared.missed.reset();
@@ -980,6 +1071,12 @@ impl Database {
                     lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
                 }));
             }
+            if held_back {
+                return Err(format!(
+                    "SQLite: the catch-up is held back, the last background work of the copy has not answered a read yet. {}",
+                    verdict.reason
+                ));
+            }
             return Err(verdict.reason);
         }
         match rebuild {
@@ -989,7 +1086,26 @@ impl Database {
                 }
                 Ok((verdict.reason, est, None))
             }
-            Some(version) => Err(match self.start_build(version) {
+            Some(version) => {
+                // a rebuild copies every table, not the ones of this statement: the pages of the file give a rough count of
+                // rows (`ROWS_PER_PAGE`), which only sets how late a rebuild that no read used starts
+                let price =
+                    worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
+                if debt > 0.0 && verdict.saving + missed <= price * debt {
+                    // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum
+                    if verdict.saving > 0.0 {
+                        note(Some(Note::Miss {
+                            duck: est.duck_ns(),
+                            lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                        }));
+                    }
+                    return Err(format!(
+                        "SQLite: the rebuild of the copy is held back, the last background work of the copy has not answered a read yet. If it were ready: {}",
+                        verdict.reason
+                    ));
+                }
+                self.shared.missed.reset();
+                Err(match self.start_build(version) {
                 Started::Building => format!(
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                     verdict.reason
@@ -998,7 +1114,8 @@ impl Database {
                 Started::Failed(why) => format!(
                     "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
                 ),
-            }),
+                })
+            }
         }
     }
 

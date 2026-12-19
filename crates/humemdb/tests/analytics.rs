@@ -812,3 +812,107 @@ fn a_foreign_duckdb_file_with_a_log_is_not_replayed_by_the_refusal() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn capture_objects(db: &Database) -> i64 {
+    match db
+        .query(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb\\_analytics\\_%' ESCAPE '\\'",
+            &[],
+        )
+        .unwrap()
+        .to_values()[0][0]
+    {
+        Value::Integer(n) => n,
+        ref v => panic!("{v:?}"),
+    }
+}
+
+// Giving the capture up (#783): the triggers, the log and the state go in one transaction, the copy's file with them, and
+// the copy is set up again, with a new epoch, by the next call that needs it. Writes by this handle, by another handle
+// that still believes the copy is ready, and by another process in between never give an old answer.
+#[test]
+fn a_capture_given_up_is_set_up_again_and_no_handle_answers_from_the_old_copy() {
+    if let Ok(path) = std::env::var("HUMEMDB_GIVE_UP_CHILD") {
+        let db = Database::open(&path).unwrap();
+        db.execute_batch("INSERT INTO tags (slug, weight) VALUES ('child', 99); DELETE FROM notes WHERE score < 90; UPDATE memories SET hits = hits + 7")
+            .unwrap();
+        return;
+    }
+    let dir = scratch("give-up");
+    let path = dir.join("g.db");
+    let db = Database::open(&path).unwrap();
+    // a handle that holds the copy open and believes it ready
+    let other = Database::open(&path).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let mut g = Lcg(11);
+    for _ in 0..30 {
+        change(&mut g, &db);
+    }
+    agree(&db, 0);
+    agree(&other, 0);
+    assert!(capture_objects(&db) > 0);
+    let epoch = |d: &Database| {
+        d.query(
+            "SELECT v FROM humemdb_analytics_state WHERE k = 'epoch'",
+            &[],
+        )
+        .unwrap()
+        .to_values()[0][0]
+            .clone()
+    };
+    let before = epoch(&db);
+
+    db.give_up_copy_capture().unwrap();
+    assert_eq!(capture_objects(&db), 0, "triggers, log and state are gone");
+    assert!(!sidecar(&path).exists(), "the copy's file goes with them");
+    // no trigger runs: a write finds no log to write to
+    db.execute("INSERT INTO tags (slug, weight) VALUES ('quiet', 5)", &[])
+        .unwrap();
+    assert_eq!(
+        capture_objects(&other),
+        0,
+        "the other handle sees it at once"
+    );
+
+    // writes by this handle, by the other handle and by another process, none of them logged
+    for _ in 0..20 {
+        change(&mut g, &db);
+        change(&mut g, &other);
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "a_capture_given_up_is_set_up_again_and_no_handle_answers_from_the_old_copy",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env("HUMEMDB_GIVE_UP_CHILD", &path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child process failed: {status}");
+    assert_eq!(capture_objects(&db), 0, "a write sets nothing up");
+
+    // the handle that believed the copy ready asks first: forced, it sets the capture up again and is right
+    agree(&other, 1);
+    assert!(capture_objects(&db) > 0);
+    assert_ne!(
+        epoch(&db),
+        before,
+        "a new epoch: the old copy can never be caught up from the new log"
+    );
+    agree(&db, 2);
+    // and from there on writes are caught up, from both handles
+    for _ in 0..20 {
+        change(&mut g, &other);
+        change(&mut g, &db);
+    }
+    agree(&db, 3);
+    agree(&other, 3);
+
+    // a second time, with the copy open in both handles and a process that opens the file after the give-up
+    other.give_up_copy_capture().unwrap();
+    assert_eq!(capture_objects(&db), 0);
+    agree(&db, 4);
+    assert!(capture_objects(&db) > 0);
+    drop((db, other));
+    let _ = std::fs::remove_dir_all(dir);
+}

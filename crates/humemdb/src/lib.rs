@@ -60,6 +60,7 @@ mod direct;
 mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
+mod import;
 /// A DuckDB database with the exact aggregates registered, for the cost kit `bench/exact-sum-cost` only.
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -103,6 +104,7 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
+pub use import::{Format, ImportOptions, Imported, Kind as ImportKind, OnConflict};
 #[cfg(feature = "analytics")]
 pub use routing::{Engine, Routed};
 pub use rows::{CellRef, Row, Rows};
@@ -825,6 +827,16 @@ impl Database {
         Ok(value)
     }
 
+    /// Import a CSV, JSON Lines, or JSON array file (#751), in a transaction of its own: all the
+    /// rows, or none. See [`ImportOptions`]. The file is read by this call and never by a
+    /// statement.
+    pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        let tx = self.begin()?;
+        let out = tx.import_file(path, options)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     /// Begin a transaction that owns the writer until [`OwnedTransaction::commit`] or
     /// [`OwnedTransaction::rollback`], or until it is dropped, which rolls back: the same
     /// transaction as [`Database::transaction`], for a caller that cannot pass a closure, such as
@@ -1037,6 +1049,12 @@ impl Transaction<'_> {
         self.sql(sql, || self.conn.change_many(sql, batch))
     }
 
+    /// Import a file in the transaction, under a savepoint: a failed import undoes only itself
+    /// ([`Database::import_file`]).
+    pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        import::import_file(self, path.as_ref(), options)
+    }
+
     /// Start a savepoint for one call that runs [`Transaction::query_many`] in several parts,
     /// so that [`Transaction::end_call`] can undo the call and leave the block's earlier
     /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
@@ -1218,6 +1236,11 @@ impl OwnedTransaction {
         batch: &[Vec<Value>],
     ) -> Result<(Option<u64>, Option<i64>)> {
         self.held().query_many(sql, batch)
+    }
+
+    /// Import a file in the transaction, as [`Transaction::import_file`].
+    pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        import::import_file(self, path.as_ref(), options)
     }
 
     /// Start the savepoint of a call, as [`Transaction::begin_call`].

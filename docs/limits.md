@@ -31,7 +31,7 @@
 
 ## Loading files
 
-- There is no import command for CSV, JSON, or other files, and `LOAD CSV` is refused. Read the file in Python and insert its rows ([example](data-models.md#load-a-csv-or-json-file)). An import function is planned ([#751](https://github.com/humemai/humemdb/issues/751)).
+- `LOAD CSV` is refused: a statement never reads a file. `conn.import_file` reads a CSV, JSON Lines, or JSON array file into a table, documents, nodes, or relationships ([example](data-models.md#load-a-csv-or-json-file)); there is no Parquet or XML import ([#751](https://github.com/humemai/humemdb/issues/751)).
 
 ## Mapping
 

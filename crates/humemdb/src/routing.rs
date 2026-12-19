@@ -64,6 +64,10 @@ struct Judged {
 /// The most texts the map keeps.
 const MEMO_MAX: usize = 1024;
 
+/// A text longer than this many bytes is its own key in the memory: it is not masked, so the buffer of a
+/// thread never grows past it.
+const KEY_MAX: usize = 4096;
+
 impl Default for Memo {
     fn default() -> Self {
         Memo {
@@ -108,26 +112,31 @@ impl Memo {
 
     /// Whether `sql` is remembered as staying on SQLite, and the memory is still fresh.
     fn stays(&self, sql: &str) -> bool {
-        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-        map.get(sql)
-            .is_some_and(|j| j.stays && j.at.elapsed() < self.window())
+        with_key(sql, |key| {
+            let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+            map.get(key)
+                .is_some_and(|j| j.stays && j.at.elapsed() < self.window())
+        })
     }
 
     /// The fresh estimate at zero changes waiting of `sql`, if one was made.
     fn fresh(&self, sql: &str) -> Option<Option<Estimate>> {
-        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-        map.get(sql)
-            .filter(|j| j.at.elapsed() < self.window())
-            .map(|j| j.est.clone())
+        with_key(sql, |key| {
+            let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+            map.get(key)
+                .filter(|j| j.at.elapsed() < self.window())
+                .map(|j| j.est.clone())
+        })
     }
 
     fn record(&self, sql: &str, est: Option<Estimate>, stays: bool) {
+        let key: Box<str> = with_key(sql, |key| key.into());
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MEMO_MAX && !map.contains_key(sql) {
+        if map.len() >= MEMO_MAX && !map.contains_key(&key) {
             map.clear();
         }
         map.insert(
-            sql.into(),
+            key,
             Judged {
                 at: std::time::Instant::now(),
                 est,
@@ -139,6 +148,79 @@ impl Memo {
     pub(crate) fn len(&self) -> usize {
         self.map.read().unwrap_or_else(|e| e.into_inner()).len()
     }
+}
+
+/// Runs `f` on the key of `sql` in the memory: the text with the integer written after each `=` replaced by
+/// `?` (so `WHERE id = 12345` and `WHERE id = ?` share a verdict), built in a buffer that each thread keeps
+/// (no allocation on a hit).
+///
+/// Why this is safe: the estimate reads SQLite's plan, which names a value as `?` and, with no partial
+/// index and no `sqlite_stat4` (the cases that are never remembered), is the same for every integer.
+/// Two rare cases differ, a comparison of two constants (`1 = 0` and `1 = 1`) and an index on an
+/// expression that holds a literal (`t(a = 1)`), and there a shared verdict costs only time within the
+/// window. Only an integer directly after `=` is masked:
+/// `<=`, `>=`, `!=`, ranges, `LIMIT`, `ORDER BY 2`, `IN` lists, `LIKE` patterns, strings and every other
+/// literal keep their text and are judged for their exact text, as before. A verdict is a right answer
+/// only for staying on SQLite, which is always correct, so a wrong one costs time within the window.
+/// Quoted strings and names (`'`, `"`, backtick, `[ ]`, blob literals) and comments are copied unchanged.
+fn with_key<R>(sql: &str, f: impl FnOnce(&str) -> R) -> R {
+    if sql.len() > KEY_MAX {
+        return f(sql);
+    }
+    thread_local! {
+        static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    KEY.with(|k| match k.try_borrow_mut() {
+        Ok(mut buf) => {
+            buf.clear();
+            mask_equalities(sql, &mut buf);
+            f(&buf)
+        }
+        // not reached: `f` runs no routing
+        Err(_) => f(sql),
+    })
+}
+
+fn mask_equalities(sql: &str, out: &mut String) {
+    let b = sql.as_bytes();
+    let (mut i, mut from) = (0, 0);
+    let skip_to = |i: usize, close: &[u8]| -> usize {
+        b[i + 1..]
+            .windows(close.len())
+            .position(|w| w == close)
+            .map_or(b.len(), |p| i + 1 + p + close.len())
+    };
+    while i < b.len() {
+        match b[i] {
+            // a quoted string, name or blob literal; a doubled quote reads as two adjacent quoted parts
+            q @ (b'\'' | b'"' | b'`') => i = skip_to(i, &[q]),
+            b'[' => i = skip_to(i, b"]"),
+            b'-' if b.get(i + 1) == Some(&b'-') => i = skip_to(i, b"\n"),
+            b'/' if b.get(i + 1) == Some(&b'*') => i = skip_to(i, b"*/"),
+            b'=' if i == 0 || !matches!(b[i - 1], b'<' | b'>' | b'!') => {
+                let mut j = i + 1;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let mut k = j;
+                while k < b.len() && b[k].is_ascii_digit() {
+                    k += 1;
+                }
+                // a whole integer: not a real, a hex number, a name or a longer token
+                let whole = b.get(k).is_none_or(|c| {
+                    !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$') || *c >= 0x80)
+                });
+                if k > j && whole {
+                    out.push_str(&sql[from..j]);
+                    out.push('?');
+                    from = k;
+                }
+                i = k.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&sql[from..]);
 }
 
 /// The reason of a read that a remembered verdict sent to SQLite.
@@ -2393,6 +2475,68 @@ fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn masking_replaces_an_integer_after_an_equality_and_nothing_else() {
+        let m = |s: &str| {
+            let mut o = String::new();
+            super::mask_equalities(s, &mut o);
+            o
+        };
+        assert_eq!(
+            m("SELECT a FROM t WHERE id = 12345"),
+            "SELECT a FROM t WHERE id = ?"
+        );
+        assert_eq!(
+            m("WHERE a=1 AND b ==  22 AND c = 3"),
+            "WHERE a=? AND b ==  ? AND c = ?"
+        );
+        assert_eq!(m("WHERE id = ?"), "WHERE id = ?");
+        // not equalities, not whole integers
+        for s in [
+            "WHERE a >= 5",
+            "WHERE a <= 5",
+            "WHERE a != 5",
+            "WHERE a > 5",
+            "LIMIT 5",
+            "ORDER BY 2",
+            "WHERE a = 5.0",
+            "WHERE a = 1e3",
+            "WHERE a = 0x10",
+            "WHERE a = 5abc",
+            "WHERE a = b2",
+            "WHERE a = -5",
+            "WHERE a IN (1, 2)",
+            "WHERE a LIKE 'x%'",
+        ] {
+            assert_eq!(m(s), s, "{s}");
+        }
+        // strings, names, blobs, comments are copied unchanged, and masking goes on after them
+        for (s, want) in [
+            ("WHERE a = 'x = 5' AND b = 6", "WHERE a = 'x = 5' AND b = ?"),
+            (
+                "WHERE a = 'it''s = 5' AND b = 6",
+                "WHERE a = 'it''s = 5' AND b = ?",
+            ),
+            ("WHERE \"c = 5\" = 1", "WHERE \"c = 5\" = ?"),
+            ("WHERE [c = 5] = 1", "WHERE [c = 5] = ?"),
+            ("WHERE `c = 5` = 1", "WHERE `c = 5` = ?"),
+            ("WHERE a = x'3d35' AND b = 7", "WHERE a = x'3d35' AND b = ?"),
+            (
+                "WHERE a = 1 -- b = 2\nAND c = 3",
+                "WHERE a = ? -- b = 2\nAND c = ?",
+            ),
+            (
+                "WHERE a = 1 /* b = 2 */ AND c = 3",
+                "WHERE a = ? /* b = 2 */ AND c = ?",
+            ),
+            ("WHERE a = 'é' AND b = 4", "WHERE a = 'é' AND b = ?"),
+            ("WHERE a = 'open", "WHERE a = 'open"),
+            ("WHERE a =", "WHERE a ="),
+        ] {
+            assert_eq!(m(s), want, "{s}");
+        }
+    }
+
     use super::*;
 
     fn facts(unfaithful: &[&str], numeric: &[&str]) -> Facts {

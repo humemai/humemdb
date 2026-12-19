@@ -24,8 +24,8 @@ use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUse
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyCapsule, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple,
-    PyType,
+    PyBool, PyByteArray, PyBytes, PyCapsule, PyDict, PyFloat, PyInt, PyIterator, PyList, PyString,
+    PyTuple, PyType,
 };
 
 pyo3::create_exception!(
@@ -339,11 +339,18 @@ impl Target<'_> {
     }
 }
 
+/// The error of a call that ran in a block, when the block ended while it ran.
+fn ended_block() -> humemdb::Error {
+    humemdb::Error::Rollback("the transaction block ended while executemany ran".into())
+}
+
 /// What failed before the engine ran.
 enum Refusal {
     Closed,
     Nested,
     NoBlock,
+    /// A call of `executemany` with chunks runs in the block.
+    Busy(&'static str),
 }
 
 impl Refusal {
@@ -356,6 +363,7 @@ impl Refusal {
             Refusal::NoBlock => {
                 ProgrammingError::new_err("no transaction block is open on this connection")
             }
+            Refusal::Busy(why) => ProgrammingError::new_err(why),
         }
     }
 }
@@ -365,6 +373,9 @@ struct State {
     opened: Option<Arc<Opened>>,
     /// The open `with conn.transaction():` block.
     tx: Option<OwnedTransaction>,
+    /// A call of `executemany` with chunks runs in the block: its savepoint must not cross
+    /// another call's, and the block must not end under it.
+    call: bool,
 }
 
 /// A connection: a thin handle on the shared database of its file. Statements outside a block
@@ -435,6 +446,199 @@ impl Connection {
         }
     }
 
+    /// A call of `executemany` whose rows are all in `batch`: all or nothing. Outside a block it
+    /// is a transaction of its own; inside one, a savepoint that a failure rolls back, so that
+    /// the block's earlier writes stay.
+    fn run_many_whole(&self, py: Python<'_>, sql: &str, batch: &[Vec<Value>]) -> PyResult<Changed> {
+        self.run(py, |t| match t {
+            Target::Tx(tx) => {
+                tx.begin_call()?;
+                let out = tx.query_many(sql, batch);
+                tx.end_call(out.is_ok())?;
+                out
+            }
+            Target::Db(db) => {
+                let tx = db.begin()?;
+                let out = tx.query_many(sql, batch)?;
+                tx.commit()?;
+                Ok(out)
+            }
+        })
+    }
+
+    /// A call of `executemany` with more rows than one chunk, all or nothing: `first` is the
+    /// first chunk, the rest comes from `rows` one chunk at a time, so that memory does not grow
+    /// with the number of rows. The writer is held from the first chunk to the end, also while
+    /// `rows` runs Python code. That code runs with no lock of this connection held and with the
+    /// interpreter lock held only by itself: it may use the connection. A read sees the last
+    /// commit (the call's own rows too, inside a block); a write waits for the writer, which this
+    /// call holds, so outside a block it fails after the wait of any other writer, and inside a
+    /// block it joins the block.
+    fn run_many_chunked(
+        &self,
+        py: Python<'_>,
+        sql: &str,
+        first: Vec<Vec<Value>>,
+        rows: &mut Bound<'_, PyIterator>,
+    ) -> PyResult<Changed> {
+        self.check_fork()?;
+        // outside a block this call owns a transaction, kept here and not in the state, so that
+        // other statements on the connection keep their own meaning
+        let own = match self.begin_call(py)? {
+            Some(tx) => Some(tx),
+            None => {
+                self.claim_block(py)?;
+                let began = self.run(py, |t| match t {
+                    Target::Tx(tx) => tx.begin_call(),
+                    Target::Db(_) => Err(ended_block()),
+                });
+                if let Err(e) = began {
+                    py.detach(|| lock(&self.state).call = false);
+                    return Err(e);
+                }
+                None
+            }
+        };
+        let mut own = own;
+        let mut total: Changed = (None, None);
+        let mut chunk = first;
+        let mut more = true;
+        let outcome = loop {
+            let step = match own.take() {
+                Some(tx) => {
+                    let (tx, step) = self.chunk_in(py, tx, sql, &chunk);
+                    own = Some(tx);
+                    step
+                }
+                None => self.run(py, |t| match t {
+                    Target::Tx(tx) => tx.query_many(sql, &chunk),
+                    Target::Db(_) => Err(ended_block()),
+                }),
+            };
+            match step {
+                Ok((c, l)) => {
+                    total.0 = match (total.0, c) {
+                        (t, None) => t,
+                        (t, Some(c)) => Some(t.unwrap_or(0) + c),
+                    };
+                    total.1 = l.or(total.1);
+                }
+                Err(e) => break Err(e),
+            }
+            if !more {
+                break Ok(total);
+            }
+            // a Ctrl-C that arrived while no code of the engine ran
+            if let Err(e) = py.check_signals() {
+                break Err(e);
+            }
+            match many_chunk(rows) {
+                Ok((next, m)) => (chunk, more) = (next, m),
+                Err(e) => break Err(e),
+            }
+        };
+        self.end_call(py, own, outcome.is_ok())?;
+        outcome
+    }
+
+    /// Mark the open block as running a call of `executemany` with chunks.
+    fn claim_block(&self, py: Python<'_>) -> PyResult<()> {
+        let out = py.detach(|| {
+            let mut st = lock(&self.state);
+            if st.tx.is_none() {
+                return Err(Refusal::NoBlock);
+            }
+            if st.call {
+                return Err(Refusal::Busy(
+                    "another executemany is already running in this transaction block",
+                ));
+            }
+            st.call = true;
+            Ok(())
+        });
+        out.map_err(Refusal::into_err)
+    }
+
+    /// The transaction a call of `executemany` owns: `None` when a block is open on the
+    /// connection, which the call then runs in.
+    fn begin_call(&self, py: Python<'_>) -> PyResult<Option<OwnedTransaction>> {
+        let out = py.detach(
+            || -> Result<humemdb::Result<Option<OwnedTransaction>>, Refusal> {
+                let db = {
+                    let st = lock(&self.state);
+                    if st.tx.is_some() {
+                        return Ok(Ok(None));
+                    }
+                    st.opened.as_ref().ok_or(Refusal::Closed)?.db.clone()
+                };
+                // the writer is waited for with no lock of the connection held
+                Ok(db.begin().map(Some))
+            },
+        );
+        match out {
+            Ok(done) => done.map_err(|e| error(py, e)),
+            Err(refusal) => Err(refusal.into_err()),
+        }
+    }
+
+    /// One chunk in the call's own transaction, which is handed back with the result. The
+    /// connection closing meanwhile ends the call.
+    fn chunk_in(
+        &self,
+        py: Python<'_>,
+        tx: OwnedTransaction,
+        sql: &str,
+        chunk: &[Vec<Value>],
+    ) -> (OwnedTransaction, PyResult<Changed>) {
+        // a generator may have forked: the child must not use the inherited transaction
+        if let Err(e) = self.check_fork() {
+            return (tx, Err(e));
+        }
+        let (tx, out) = py.detach(move || {
+            if lock(&self.state).opened.is_none() {
+                return (tx, Err(Refusal::Closed));
+            }
+            let out = tx.query_many(sql, chunk);
+            (tx, Ok(out))
+        });
+        let out = match take_signal() {
+            Some(signal) => Err(signal),
+            None => match out {
+                Ok(done) => done.map_err(|e| error(py, e)),
+                Err(refusal) => Err(refusal.into_err()),
+            },
+        };
+        (tx, out)
+    }
+
+    /// Finish a call of `executemany` with chunks: commit it, or undo it. A failure to undo does
+    /// not hide the error that caused it, since the rollback happens when the transaction drops.
+    fn end_call(&self, py: Python<'_>, own: Option<OwnedTransaction>, keep: bool) -> PyResult<()> {
+        match own {
+            Some(tx) => {
+                if let Err(e) = self.check_fork() {
+                    // in a child after fork: the parent's transaction is leaked, as in `Drop`
+                    std::mem::forget(tx);
+                    return if keep { Err(e) } else { Ok(()) };
+                }
+                let out = py.detach(move || if keep { tx.commit() } else { tx.rollback() });
+                if keep {
+                    out.map_err(|e| error(py, e))?;
+                }
+                Ok(())
+            }
+            None => {
+                let ended = self.run(py, |t| match t {
+                    Target::Tx(tx) => tx.end_call(keep),
+                    Target::Db(_) => Ok(()),
+                });
+                py.detach(|| lock(&self.state).call = false);
+                // closed meanwhile: the block went with it
+                if keep { ended } else { Ok(()) }
+            }
+        }
+    }
+
     fn begin_block(&self, py: Python<'_>) -> PyResult<()> {
         self.check_fork()?;
         let out = py.detach(|| -> Result<humemdb::Result<()>, Refusal> {
@@ -472,7 +676,15 @@ impl Connection {
     fn end_block(&self, py: Python<'_>, commit: bool) -> PyResult<()> {
         self.check_fork()?;
         let out = py.detach(|| -> Result<humemdb::Result<()>, Refusal> {
-            let tx = lock(&self.state).tx.take().ok_or(Refusal::NoBlock)?;
+            let tx = {
+                let mut st = lock(&self.state);
+                if st.call {
+                    return Err(Refusal::Busy(
+                        "the transaction block cannot end while an executemany of it is running",
+                    ));
+                }
+                st.tx.take().ok_or(Refusal::NoBlock)?
+            };
             Ok(if commit { tx.commit() } else { tx.rollback() })
         });
         match out {
@@ -504,6 +716,41 @@ impl Connection {
         }
         Ok(())
     }
+}
+
+/// The rows changed and the last rowid inserted, as `query_many` gives them.
+type Changed = (Option<u64>, Option<i64>);
+
+/// The most rows of one chunk of `executemany`.
+const CHUNK_ROWS: usize = 10_000;
+/// The most bytes of values in one chunk of `executemany`, as far as they are counted: a chunk
+/// ends at the row that passes it, so a single large row is a chunk of its own.
+const CHUNK_BYTES: usize = 4 << 20;
+
+/// The size of a value in a chunk, roughly: its own bytes and a fixed cost.
+fn value_size(v: &Value) -> usize {
+    16 + match v {
+        Value::Text(s) | Value::Date(s) | Value::DateTime(s) => s.len(),
+        Value::Blob(b) => b.len(),
+        Value::List(l) => l.iter().map(value_size).sum(),
+        Value::Map(m) => m.iter().map(|(k, v)| k.len() + value_size(v)).sum(),
+        _ => 0,
+    }
+}
+
+/// The next chunk of the rows of `executemany`, and whether the sequence has more after it.
+fn many_chunk(rows: &mut Bound<'_, PyIterator>) -> PyResult<(Vec<Vec<Value>>, bool)> {
+    let mut chunk = Vec::new();
+    let mut bytes = 0usize;
+    for p in rows.by_ref() {
+        let row = sql_params(Some(&p?))?;
+        bytes += row.iter().map(value_size).sum::<usize>();
+        chunk.push(row);
+        if chunk.len() >= CHUNK_ROWS || bytes >= CHUNK_BYTES {
+            return Ok((chunk, true));
+        }
+    }
+    Ok((chunk, false))
 }
 
 /// The parameters of a SQL statement: a sequence, for the `qmark` style.
@@ -984,6 +1231,7 @@ fn connect(
         state: Mutex::new(State {
             opened: Some(opened),
             tx: None,
+            call: false,
         }),
         forks,
     })
@@ -1304,19 +1552,15 @@ impl Cursor {
 
     fn run_many(&mut self, py: Python<'_>, sql: &str, seq: &Bound<'_, PyAny>) -> PyResult<()> {
         self.open()?;
-        let all = seq
-            .try_iter()?
-            .map(|p| sql_params(Some(&p?)))
-            .collect::<PyResult<Vec<_>>>()?;
-        let (changes, last) = self.conn.get().run(py, |t| match t {
-            Target::Tx(tx) => tx.query_many(sql, &all),
-            Target::Db(db) => {
-                let tx = db.begin()?;
-                let out = tx.query_many(sql, &all)?;
-                tx.commit()?;
-                Ok(out)
-            }
-        })?;
+        let conn = self.conn.get();
+        let mut rows = seq.try_iter()?;
+        let (first, more) = many_chunk(&mut rows)?;
+        let (changes, last) = if more {
+            conn.run_many_chunked(py, sql, first, &mut rows)?
+        } else {
+            // the whole call fits in one chunk: drained before the transaction starts
+            conn.run_many_whole(py, sql, &first)?
+        };
         self.rowcount = changes.map_or(-1, |n| n as i64);
         if last.is_some() {
             self.lastrowid = last;

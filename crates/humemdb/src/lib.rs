@@ -1002,6 +1002,37 @@ impl Transaction<'_> {
         self.sql(sql, || self.conn.change_many(sql, batch))
     }
 
+    /// Start a savepoint for one call that runs [`Transaction::query_many`] in several parts,
+    /// so that [`Transaction::end_call`] can undo the call and leave the block's earlier
+    /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
+    #[doc(hidden)]
+    pub fn begin_call(&self) -> Result<()> {
+        self.conn.block_open()?;
+        self.conn.execute_batch("SAVEPOINT humemdb_call")?;
+        Ok(())
+    }
+
+    /// End the savepoint of [`Transaction::begin_call`]: keep its writes, or undo them. After
+    /// SQLite rolled the whole transaction back by itself there is nothing left to end.
+    #[doc(hidden)]
+    pub fn end_call(&self, keep: bool) -> Result<()> {
+        if !self.conn.in_transaction() {
+            return Ok(());
+        }
+        let sql = if keep {
+            "RELEASE humemdb_call"
+        } else {
+            "ROLLBACK TO humemdb_call; RELEASE humemdb_call"
+        };
+        self.conn.execute_batch(sql)?;
+        if !keep {
+            // a rollback can bring back or remove a temp table or an attached database
+            self.conn.seen.recheck.store(true, Ordering::Relaxed);
+            self.conn.after_write(self.shared);
+        }
+        Ok(())
+    }
+
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         let sql = &*self.pgvector(sql)?;
@@ -1152,6 +1183,18 @@ impl OwnedTransaction {
         batch: &[Vec<Value>],
     ) -> Result<(Option<u64>, Option<i64>)> {
         self.held().query_many(sql, batch)
+    }
+
+    /// Start the savepoint of a call, as [`Transaction::begin_call`].
+    #[doc(hidden)]
+    pub fn begin_call(&self) -> Result<()> {
+        self.held().begin_call()
+    }
+
+    /// End the savepoint of a call, as [`Transaction::end_call`].
+    #[doc(hidden)]
+    pub fn end_call(&self, keep: bool) -> Result<()> {
+        self.held().end_call(keep)
     }
 
     /// The declared types of a statement's columns, as [`Database::declared_types`].

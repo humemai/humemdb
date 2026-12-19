@@ -421,6 +421,47 @@ print(
 
 To start from the graph instead, `CREATE NODE TABLE` and `CREATE REL TABLE` make the tables for you. [Tables as a graph](mapping.md) says how names become labels, and [Cypher support](cypher.md) lists what is read, written, and refused.
 
+## Graph with names nobody declared
+
+By default a `CREATE` of a label that has no table is refused, and the refusal says what to write: `CREATE NODE TABLE`, or the open graph below. Open the file with `open_graph=True` and a write may use any label, relationship type, or property, with no setup. The names are kept in two tables that HumemDB owns, never one table per label.
+
+```python
+import humemdb
+
+og = humemdb.connect("open.db", open_graph=True)
+og.cypher("CREATE (:City {id: 1, name: 'Seoul'}), (:City {id: 2, name: 'Oslo'})")
+og.cypher(
+    "MATCH (a:City {id: 1}), (b:City {id: 2}) CREATE (a)-[:SISTER {since: 1990}]->(b)"
+)
+print(
+    og.cypher(
+        "MATCH (a:City)-[r:SISTER]->(b:City) "
+        "RETURN a.name AS a, type(r) AS type, r.since AS since, b.name AS b"
+    ).data()
+)
+```
+
+```text
+[{'a': 'Seoul', 'type': 'SISTER', 'since': 1990, 'b': 'Oslo'}]
+```
+
+The rules:
+
+| | |
+|---|---|
+| Where the rows go | `humemdb_open_node(nid, kind, props)` holds a node (its label in `kind`, its properties as JSON text in `props`, so `id` is a property like any other) and `humemdb_open_edge(eid, src, dst, kind, props)` a relationship (its type in `kind`). They are made when the file is opened with the option, and a table you declared is never changed. |
+| Who may write | The option is per database handle. A handle opened without it still reads the open tables, and refuses a write to them with the way to switch it on. In Rust, `Options::with_open_graph(true)`. In Python, every `connect()` of one file in one process shares the first handle, so it uses the setting of the first open, and passing a different value raises an error. |
+| One label per node | `(:A:B)` is refused. Pick one label, or declare the table. |
+| A name nobody wrote | `MATCH (n:Citty)` returns no rows and a notice says that no node has the label yet, so a misspelling is not mistaken for an empty graph. The same holds for a relationship type. |
+| Types of values | A property keeps its JSON type: `1`, `'1'`, `1.0`, and `true` are stored as four different JSON values, `true` reads back as a boolean, a number never equals `true` or a string, and `1` and `1.0` compare equal, as in Cypher. A key with a quote, a backslash, or a control character is refused: rename it. |
+| Finding a node by a property | `MATCH (n:City {id: $id})` and `MERGE (n:City {id: $id})` use an index on that property. A write that looks a property up makes the index in its own transaction, once, and a read only says in a notice which `CREATE INDEX IF NOT EXISTS FOR (n:City) ON (n.id)` would help. One index serves a property for every label. |
+| A pattern with no type | `-[r]->` reads the open relationships too, and `type(r)` tells each one's type. |
+| A key that must be unique | A unique index on an open label is refused. `CREATE CONSTRAINT ... REQUIRE n.id IS UNIQUE` declares the label as a table instead, and `CREATE NODE TABLE` does the same. |
+| A label declared later | `CREATE NODE TABLE City` while open `City` nodes exist is accepted: a read reads both, and new `CREATE`s go to the table. A `MERGE` of that label is refused until the open nodes are moved, since it would read the table only and could make a second node. Move them, in one transaction, with `INSERT INTO "City" (id, name) SELECT json_extract(props, '$.id'), json_extract(props, '$.name') FROM humemdb_open_node WHERE kind = 'City'`, then `DELETE FROM humemdb_open_node WHERE kind = 'City'`. This moves nodes only: a node that still has an open relationship cannot be deleted, so keep the label open unless you can delete the open relationships of those nodes first. A relationship type is read the same way. |
+| A relationship between a declared row and an open node | `MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)` works when `Pet` is a declared table and `Person` is open, in either direction, and `MERGE`, `SET`, `DELETE`, `DETACH DELETE` and reads of either end work as for any other relationship. The relationship type may be one that no table declares, between a declared row and an open node or between two declared rows. The table needs a key of one column (a table with more is refused with the fix). The first such relationship makes `humemdb_open_proxy`, which says which row of which table an end of `humemdb_open_edge` stands for, and two triggers on that table: a key that changes follows in the registry, and a row that is deleted (or replaced) takes its relationships with it, in SQL as well as in Cypher. A table that is dropped loses its triggers and not its registry rows, so the relationships that named its old rows, and the registry rows themselves, are not read; if the table is made again, the next relationship that names it clears them. A row written to `humemdb_open_node` or `humemdb_open_edge` with plain SQL, on any HumemDB connection (once committed), under a label or type that a table also carries, is read by the next statement. A table that no such relationship names has no trigger, no registry row and no extra step in its statements, and an insert into any table costs nothing more. HumemDB sets `recursive_triggers` on its own connections, which the replace case needs: a writer that turns it off leaves the relationships of a replaced row behind, hidden until the same key returns. |
+| Not built yet | A boolean key that passes through `WITH` stays a boolean (`WITH n.flag AS f RETURN f`, a test on `f` after it, `collect(f)`), with one exception: the elements of a list that `WITH collect(n.flag) AS l` made read back as `1` and `0` after `UNWIND l`, so `UNWIND` the keys before you collect them, or read the list as it is. A statement that names a first relationship between a declared row and an open node, and matches no row, still makes the empty registry and the triggers (the tables are made before the statement reads, so that one run does the work). `shortestPath()` over open relationships is refused with the fix (it does not test the type column): a bounded path such as `-[:R*1..4]->` is exact. `SET n = {...}` is refused on a node or relationship that keeps keys in a JSON column: use `SET n += {...}` and `REMOVE n.key`. |
+| What it costs | A point lookup by a property is 3.96 to 4.85 times the lookup in a table of its own at 1 million nodes ([the study](research/graph-scale-results.md)). Declare a table for a label that is large or hot. |
+
 ## Join the models in one query
 
 All of this is one file, so one statement can use several models. The query below takes the people that Ada knows (graph tables), keeps their memories that match a word (text), keeps only people who have an event document for the same user (document), and ranks what is left by distance to a vector (vector).
@@ -450,50 +491,90 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 ## Load a CSV or JSON file
 
-HumemDB has no import command yet ([#751](https://github.com/humemai/humemdb/issues/751)). Until it has one, read the file in Python and insert its rows. The steps are the same for every model:
+`conn.import_file(path, ...)` reads a CSV, JSON Lines (`.jsonl`), or JSON array (`.json`) file into any model, in one transaction: all rows or none. Name what the file holds with exactly one of `table=`, `documents=`, `node=`, or `relationship=`. It reads the file in chunks, so memory does not grow with its size, and it is not slower than `executemany` over the same rows. SQL and Cypher never read a file (`LOAD CSV` is refused and names this function), so a path never reaches a statement an agent wrote.
 
-1. Create the tables first. For a graph, load the nodes before the relationships.
-2. Put the whole load in one `with conn.transaction():` block, so a bad row leaves nothing behind.
-3. Turn the text of a CSV into numbers yourself: a column declared `INTEGER` stores `"12"` as `12`, but keeps `"n/a"` as text.
-4. Give `executemany` a generator over the file. It inserts in chunks, so memory does not depend on the size of the file.
+| The file holds | Call | If the table is missing |
+|---|---|---|
+| rows | `import_file("orders.csv", table="orders", key="id")` | made from the file: names from the header, a column is a number only if every value in the whole file is one (`007` stays text, an integer too long for 64 bits stays text), an empty unquoted CSV field is `NULL`, and a quoted empty field `""` is an empty string |
+| documents | `import_file("visits.jsonl", documents="visit")` | `visit(id, doc)`, one JSON object per row, as in [Document](#document) |
+| nodes | `import_file("cities.csv", node="city", key="id")` | `CREATE NODE TABLE`: a table with the label's name, so a lookup is as fast as in any table |
+| relationships | `import_file("trains.csv", relationship="train", source="city", target="city", source_key="from_id", target_key="to_id")` | `CREATE REL TABLE`, with foreign keys to the two node tables and the traversal indexes |
+
+The result says what it did: `rows`, `name`, `created`, `skipped`, `columns` (each with the SQL type used), and `statement` (what made the table). A table that exists is used as it is: its declared types decide how a value is read (an `INTEGER` column takes `"12"` and refuses `"abc"` with the line), and a column of the file that the table lacks is an error that names the `ALTER TABLE` to run. A bad row stops the import and names its line in the file (a quoted CSV field may hold line breaks, so it is the line of the file, not the number of the record), and nothing is kept. Inside `with conn.transaction():` the import runs under a savepoint: if it fails, only it is undone and the block goes on.
+
+`on_conflict` says what a duplicate key does: `"fail"` (the default), `"ignore"` (the row is skipped and counted in `skipped`), or `"replace"` (an upsert: the columns of the file are written over the row, which keeps its relationships and the columns the file does not have; the table needs a primary key). A graph relationship needs the nodes it joins, so load all nodes first; a missing end stops the import with the line and the key.
+
+The order of the load and its indexes, from [the study of #751](research/experiments/load-forms/results.md): load first and build the full-text index after (about a quarter of the time on an empty table). The other indexes made no measurable difference at the sizes measured. Do not drop an index of a table that has rows to make the load faster: dropping was never faster, and slower for documents and vectors. The import creates no index of its own: a table or documents table that it makes has only its key (a relationship table has its traversal indexes), so make the indexes you need after it.
 
 ```python
-import csv
 from pathlib import Path
 
-Path("cities.csv").write_text("id,name,people\n1,Seoul,9600000\n2,Busan,3300000\n3,Daegu,2400000\n")
-Path("trains.csv").write_text("src,dst,minutes\n1,3,100\n3,2,50\n")
+Path("orders.csv").write_text("id,customer,zip,total\n1,Ada,007,19.5\n2,Grace,12,5\n3,Linus,3,\n")
 Path("visits.jsonl").write_text('{"user": "u1", "city": "Seoul"}\n{"user": "u2", "city": "Busan"}\n')
+Path("cities.csv").write_text("id,name,people\n1,Seoul,9600000\n2,Busan,3300000\n3,Daegu,2400000\n")
+Path("trains.csv").write_text("from_id,to_id,minutes\n1,3,100\n3,2,50\n")
 
-conn.cypher("CREATE NODE TABLE city(id INT64 PRIMARY KEY, name STRING, people INT64)")
-conn.cypher("CREATE REL TABLE train(FROM city TO city, minutes INT64)")
+# a table: the types come from the whole file
+done = conn.import_file("orders.csv", table="orders", key="id")
+print(done.rows, done.created, done.columns)
+conn.execute("CREATE INDEX orders_customer ON orders(customer)")  # the index after the load
 
+# documents: one JSON object per row, the index after the load
+conn.import_file("visits.jsonl", documents="visit")
+conn.execute("CREATE INDEX visit_user ON visit(json_extract(doc, '$.user'))")
+print(conn.execute("SELECT json_extract(doc, '$.city') FROM visit WHERE json_extract(doc, '$.user') = 'u2'").fetchall())
 
-with (
-    open("cities.csv", newline="", encoding="utf-8") as cities,
-    open("trains.csv", newline="", encoding="utf-8") as trains,
-    open("visits.jsonl", encoding="utf-8") as visits,
-    conn.transaction(),
-):
-    conn.executemany(
-        "INSERT INTO city(id, name, people) VALUES (?, ?, ?)",
-        ((int(c["id"]), c["name"], int(c["people"])) for c in csv.DictReader(cities)),
-    )
-    conn.executemany(
-        "INSERT INTO train(src, dst, minutes) VALUES (?, ?, ?)",
-        ((int(t["src"]), int(t["dst"]), int(t["minutes"])) for t in csv.DictReader(trains)),
-    )
-    # one JSON document per line, into the table of the document section
-    conn.executemany("INSERT INTO event(doc) VALUES (?)", ((line.strip(),) for line in visits if line.strip()))
-
+# a graph: nodes first, then relationships
+conn.import_file("cities.csv", node="city", key="id")
+conn.import_file(
+    "trains.csv", relationship="train", source="city", target="city", source_key="from_id", target_key="to_id"
+)
 print([tuple(row) for row in conn.cypher("MATCH (a:city)-[t:train]->(b:city) RETURN a.name, t.minutes, b.name ORDER BY t.minutes")])
-print(conn.execute("SELECT count(*) FROM event WHERE json_extract(doc, '$.city') IS NOT NULL").fetchone())
 ```
 
 ```text
+3 True [('id', 'INTEGER'), ('customer', 'TEXT'), ('zip', 'TEXT'), ('total', 'REAL')]
+[('Busan',)]
 [('Daegu', 50, 'Busan'), ('Seoul', 100, 'Daegu')]
-(2,)
 ```
+
+The other models are tables with a special column or index, so they take the same call. Make the table first when it needs more than the file says (a `BLOB` vector column, `WITHOUT ROWID`, a full-text or vector index), and give the import the empty table.
+
+```python
+# vectors: a JSON array of numbers goes into an existing BLOB column; the index after the load
+conn.execute("CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT, embedding BLOB)")
+Path("notes.jsonl").write_text(
+    '{"id": 1, "body": "red apple", "embedding": [1, 0, 0]}\n{"id": 2, "body": "green pear", "embedding": [0, 1, 0]}\n'
+)
+conn.import_file("notes.jsonl", table="note")
+conn.execute("CREATE VECTOR INDEX IF NOT EXISTS note_embedding ON note(embedding) WITH (metric = 'cosine')")
+
+# full text: the index after the load, which fills it once
+conn.cypher("CREATE FULLTEXT INDEX note_body IF NOT EXISTS FOR (n:note) ON EACH [n.body]")
+print(conn.cypher("CALL db.index.fulltext.queryNodes('note_body', 'apple') YIELD node RETURN node.id AS id").data())
+
+# time series and key-value: a WITHOUT ROWID table made first, the file read into it
+conn.execute(
+    "CREATE TABLE reading(series TEXT NOT NULL, ts INTEGER NOT NULL, value REAL NOT NULL, "
+    "PRIMARY KEY (series, ts)) WITHOUT ROWID"
+)
+Path("readings.csv").write_text("series,ts,value\ncpu,1767225600,0.5\ncpu,1767226200,0.75\n")
+print(conn.import_file("readings.csv", table="reading").rows)
+conn.execute("CREATE TABLE setting(ns TEXT NOT NULL, k TEXT NOT NULL, v TEXT, PRIMARY KEY (ns, k)) WITHOUT ROWID")
+Path("settings.csv").write_text("ns,k,v\napp,theme,dark\napp,lang,en\n")
+Path("settings2.csv").write_text("ns,k,v\napp,theme,light\n")
+conn.import_file("settings.csv", table="setting")
+conn.import_file("settings2.csv", table="setting", on_conflict="replace")  # a put: the second value wins
+print(conn.execute("SELECT v FROM setting WHERE ns = 'app' AND k = 'theme'").fetchone())
+```
+
+```text
+[{'id': 1}]
+2
+('light',)
+```
+
+What it leaves out: no Parquet or XML (read a Parquet file in Python and give the rows to `executemany`); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the keys of a JSON object are read in alphabetical order, so the columns of a JSON file follow the first object that has each one, and a document's text has its keys in alphabetical order; a record may hold 64 MiB and a table 2,000 columns; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); a JSON integer beyond 64 bits that is not a string is read by the JSON parser as a float; relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row. A label of a database opened with `open_graph=True` that no table declares is imported into a declared table, which is the better form for a load (a lookup in the open tables costs about 4 times as much); the import refuses a label that already has open nodes, and says how to move them.
 
 ## What the released version does
 

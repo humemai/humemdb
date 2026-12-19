@@ -209,6 +209,7 @@ struct Opened {
     readers: usize,
     cache_entries: usize,
     durability: Durability,
+    open_graph: bool,
 }
 
 /// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
@@ -238,6 +239,8 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
         E::Statement { .. } => ProgrammingError::new_err(message),
         // a result of more than 4 GiB of text (#331): the fix is in the message
         E::ResultTooLarge(_) => DataError::new_err(message),
+        // a file or a row of it that an import cannot take (#751)
+        E::Data(_) => DataError::new_err(message),
         // a block whose transaction SQLite rolled back by itself (#175)
         // and a wait for the writer that a block held for too long
         E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) => {
@@ -1266,19 +1269,24 @@ fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
 
 /// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
 ///
+/// `open_graph=True` lets Cypher writes use labels, relationship types, and properties that
+/// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
+/// then refused).
+///
 /// Connecting again to a file that is open in this process returns another handle on the same
 /// database. Options given must match the ones it was opened with; options left out take
 /// those. `":memory:"` opens a new database each time. A file is found under any name: symlinks
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None))]
 fn connect(
     py: Python<'_>,
     database: PathBuf,
     readers: Option<usize>,
     cache_entries: Option<usize>,
     durability: Option<&str>,
+    open_graph: Option<bool>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1294,6 +1302,7 @@ fn connect(
     options.durability = durability.unwrap_or(options.durability);
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
+    options.open_graph = open_graph.unwrap_or(options.open_graph);
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1305,6 +1314,7 @@ fn connect(
         readers: options.readers,
         cache_entries: options.cache_entries,
         durability: options.durability,
+        open_graph: options.open_graph,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1337,16 +1347,18 @@ fn connect(
         if let Some(opened) = found {
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
-                || durability.is_some_and(|d| d != opened.durability);
+                || durability.is_some_and(|d| d != opened.durability)
+                || open_graph.is_some_and(|o| o != opened.open_graph);
             if differs {
                 return Err(Err(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, open_graph={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
                     opened.durability.name(),
+                    opened.open_graph,
                 )));
             }
             return Ok(opened);
@@ -1411,6 +1423,94 @@ impl Connection {
             Target::Tx(tx) => tx.execute_batch(sql_script),
         })?;
         Ok(Cursor::new(slf))
+    }
+
+    /// Import a CSV, JSON Lines, or JSON array file into a table, documents, graph nodes, or graph
+    /// relationships: all rows or none (#751). The file is read by this call, never by a statement.
+    #[pyo3(signature = (path, *, table=None, documents=None, node=None, relationship=None, key=None, source=None, target=None, source_key=None, target_key=None, format=None, on_conflict="fail"))]
+    #[allow(clippy::too_many_arguments)]
+    fn import_file(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        table: Option<String>,
+        documents: Option<String>,
+        node: Option<String>,
+        relationship: Option<String>,
+        key: Option<String>,
+        source: Option<String>,
+        target: Option<String>,
+        source_key: Option<&str>,
+        target_key: Option<&str>,
+        format: Option<&str>,
+        on_conflict: &str,
+    ) -> PyResult<ImportResult> {
+        let wrong = |m: &str| ProgrammingError::new_err(m.to_owned());
+        let named = [&table, &documents, &node, &relationship]
+            .iter()
+            .filter(|n| n.is_some())
+            .count();
+        if named != 1 {
+            return Err(wrong(
+                "name what the file holds with exactly one of table=, documents=, node=, or relationship=",
+            ));
+        }
+        if key.is_some() && table.is_none() && node.is_none() {
+            return Err(wrong("key= is for table= and node="));
+        }
+        if (source.is_some() || target.is_some() || source_key.is_some() || target_key.is_some())
+            && relationship.is_none()
+        {
+            return Err(wrong(
+                "source=, target=, source_key=, and target_key= are for relationship=",
+            ));
+        }
+        let kind = if let Some(name) = table {
+            humemdb::ImportKind::Table { name, key }
+        } else if let Some(name) = documents {
+            humemdb::ImportKind::Documents { name }
+        } else if let Some(label) = node {
+            humemdb::ImportKind::Node { label, key }
+        } else {
+            humemdb::ImportKind::Relationship {
+                name: relationship.unwrap_or_default(),
+                source,
+                target,
+                source_key: source_key.unwrap_or("src").to_owned(),
+                target_key: target_key.unwrap_or("dst").to_owned(),
+            }
+        };
+        let format = match format {
+            None => None,
+            Some("csv") => Some(humemdb::Format::Csv),
+            Some("jsonl") => Some(humemdb::Format::JsonLines),
+            Some("json") => Some(humemdb::Format::JsonArray),
+            Some(other) => {
+                return Err(wrong(&format!(
+                    "format= is 'csv', 'jsonl', or 'json', not '{other}'"
+                )));
+            }
+        };
+        let on_conflict = match on_conflict {
+            "fail" => humemdb::OnConflict::Fail,
+            "ignore" => humemdb::OnConflict::Ignore,
+            "replace" => humemdb::OnConflict::Replace,
+            other => {
+                return Err(wrong(&format!(
+                    "on_conflict= is 'fail', 'ignore', or 'replace', not '{other}'"
+                )));
+            }
+        };
+        let options = humemdb::ImportOptions {
+            kind,
+            format,
+            on_conflict,
+        };
+        let done = self.run(py, |t| match t {
+            Target::Tx(tx) => tx.import_file(&path, &options),
+            Target::Db(db) => db.import_file(&path, &options),
+        })?;
+        Ok(ImportResult(done))
     }
 
     /// The graph mapping now in force, as one `CREATE PROPERTY GRAPH` statement: what inference
@@ -2000,6 +2100,56 @@ fn borrowed_parameters<'a>(
         .collect()
 }
 
+/// What `Connection.import_file` did: the rows the file held, the table that took them, and the
+/// columns it declares for the file's columns.
+#[pyclass(frozen, module = "humemdb", name = "ImportResult")]
+struct ImportResult(humemdb::Imported);
+
+#[pymethods]
+impl ImportResult {
+    /// Rows the file held.
+    #[getter]
+    fn rows(&self) -> u64 {
+        self.0.rows
+    }
+    /// The table that holds the rows (the label or type for a graph import).
+    #[getter]
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+    /// Whether the import made the table.
+    #[getter]
+    fn created(&self) -> bool {
+        self.0.created
+    }
+    /// Rows that `on_conflict="ignore"` skipped.
+    #[getter]
+    fn skipped(&self) -> u64 {
+        self.0.skipped
+    }
+    /// The columns of the file: name and declared SQL type.
+    #[getter]
+    fn columns(&self) -> Vec<(String, String)> {
+        self.0.columns.clone()
+    }
+    /// The statement that made the table, or `None` when it existed.
+    #[getter]
+    fn statement(&self) -> Option<&str> {
+        self.0.statement.as_deref()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ImportResult(name={:?}, rows={}, created={}, skipped={}, columns={:?})",
+            self.0.name,
+            self.0.rows,
+            if self.0.created { "True" } else { "False" },
+            self.0.skipped,
+            self.0.columns
+        )
+    }
+}
+
 /// What a Cypher write changed, as Neo4j counts it: the nodes and relationships created and
 /// deleted, and the properties set. `Result.counters` holds one for a write, and `None` for a
 /// read.
@@ -2295,6 +2445,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Record>()?;
     m.add_class::<CypherResult>()?;
     m.add_class::<PyCounters>()?;
+    m.add_class::<ImportResult>()?;
     for (name, ty) in [
         ("Warning", py.get_type::<Warning>()),
         ("Error", py.get_type::<Error>()),

@@ -1617,7 +1617,8 @@ fn create_node(
     m.key = key;
     m.open = false;
     m.exists = false;
-    Ok(program(finish(q, w, m)?))
+    let steps = finish(q, w, m)?;
+    Ok(program(steps))
 }
 
 /// State the type of a column that exists: untyped, it is typed in the element; typed, it must be

@@ -429,9 +429,61 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
     Ok(facts)
 }
 
+/// The labels (nodes) and types (relationships) that a table of the user's carries and that the
+/// open graph could hold rows of too, if the table was declared after them (#752): what
+/// [`held_of`] looks up. Empty when the open graph is not there.
+pub(crate) fn watched(mapping: &Mapping) -> Vec<(bool, String)> {
+    let Some(open) = &mapping.open else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for n in mapping
+        .nodes
+        .iter()
+        .filter(|n| !n.table.starts_with(humemdb_cypher::open_graph::PREFIX))
+    {
+        out.extend(n.labels.iter().map(|l| (false, l.clone())));
+    }
+    if open.edge.is_some() {
+        out.extend(
+            mapping
+                .relationships
+                .iter()
+                .map(|r| (true, r.rel_type.clone())),
+        );
+    }
+    out
+}
+
+/// Of the `watched` names, those that the open graph holds a row of (one lookup of the index on
+/// `kind` for each).
+pub(crate) fn held_of(
+    db: &Connection,
+    watched: &[(bool, String)],
+) -> Result<std::collections::BTreeSet<String>> {
+    use humemdb_cypher::open_graph::{EDGE_TABLE, KIND, NODE_TABLE};
+    let mut held = std::collections::BTreeSet::new();
+    for (edge, name) in watched {
+        let table = if *edge { EDGE_TABLE } else { NODE_TABLE };
+        if db
+            .prepare_cached(&format!(
+                "SELECT 1 FROM main.{table} WHERE {KIND} = ?1 LIMIT 1"
+            ))?
+            .exists([name])?
+        {
+            held.insert(name.clone());
+        }
+    }
+    Ok(held)
+}
+
 /// The mapping to compile against: the declared one, or the one inferred from the catalog, with
 /// the stored property graph on top, the record and the facts of its node tables added.
-pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+pub(crate) fn mapping(
+    db: &Connection,
+    declared: Option<&Mapping>,
+    open_graph: bool,
+) -> Result<Mapping> {
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
@@ -449,12 +501,42 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
             graph_ddl::Statement::Drop { .. } => {}
         }
     }
+    // after the declared tables and graphs, which are checked without it
+    mapping.add_open_graph(&catalog, open_graph);
+    let held = held_of(db, &watched(&mapping))?;
+    if let Some(open) = &mut mapping.open {
+        let mut st = db.prepare(&format!(
+            "SELECT name FROM pragma_index_list('{}', 'main')",
+            humemdb_cypher::open_graph::NODE_TABLE
+        ))?;
+        open.indexed = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // the tables that an open relationship joins have a trigger of the registry
+        let proxied: std::collections::BTreeSet<String> = db
+            .prepare(
+                "SELECT substr(name, 18) FROM main.sqlite_schema \
+                 WHERE type = 'trigger' AND name LIKE 'humemdb\\_open\\_del\\_%' ESCAPE '\\'",
+            )?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if let Some(open) = &mut mapping.open {
+            open.held = held;
+            open.proxied = proxied;
+        }
+    }
     mapping.record(read_record(db)?);
     // the facts that a write needs, of the tables of nodes and of relationships
+    let open_edge = mapping
+        .open
+        .as_ref()
+        .and_then(|o| o.edge.as_ref())
+        .map(|_| humemdb_cypher::open_graph::EDGE_TABLE.to_owned());
     let tables: BTreeSet<String> = mapping
         .nodes
         .iter()
         .map(|n| n.table.clone())
+        .chain(open_edge)
         .chain(mapping.relationships.iter().map(|r| match &r.origin {
             RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
                 table.clone()

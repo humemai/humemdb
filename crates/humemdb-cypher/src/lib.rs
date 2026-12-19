@@ -14,6 +14,7 @@ pub mod functions;
 pub mod graph_ddl;
 pub mod graph_schema;
 pub mod mapping;
+pub mod open_graph;
 pub mod plan;
 mod prune;
 pub mod render;
@@ -468,6 +469,15 @@ pub fn compile_with_types(
         syntax::ast::Statement::Query(tree) => tree,
         syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
     };
+    let original = mapping;
+    // the open graph's relationships, a source for each type the statement names
+    let expanded = open_graph::expand(
+        mapping,
+        &open_graph::named_types(&tree),
+        open_graph::deletes(&tree) || open_graph::names_no_type(&tree),
+        &open_graph::written_types(&tree),
+    );
+    let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;
     if tree.clauses.iter().any(|c| {
         matches!(
@@ -480,6 +490,39 @@ pub fn compile_with_types(
     }) {
         let mut program = write::compile(query, &bound, mapping, dialect)?;
         program.searches = searches(&bound, mapping);
+        // a lookup of open nodes by a key is served by an index, made in the transaction of the
+        // statement (it rolls back with it), once: a key that has one adds nothing
+        if let Some(open) = mapping.open.as_ref().filter(|o| o.writable) {
+            let mut ensure: Vec<Step> = Vec::new();
+            for key in open_graph::lookup_keys(&tree, mapping) {
+                if !open.indexed.contains(&open_graph::index_name(&[&key])) {
+                    ensure.push(Step::Execute {
+                        sql: open_graph::index_ddl(&[&key]),
+                        binds: Vec::new(),
+                    });
+                }
+            }
+            if !ensure.is_empty() {
+                ensure.append(&mut program.steps);
+                program.steps = ensure;
+            }
+        }
+        // MERGE of a label that a table of the user's carries, and that the open graph holds
+        // nodes of too: it would not find them and would make a second one
+        if let Some(open) = &mapping.open {
+            let mut guards: Vec<Step> = open_graph::merged_labels(&tree)
+                .into_iter()
+                .filter(|l| open.held.contains(l))
+                .map(|l| Step::Check {
+                    sql: open_graph::merge_guard(&l),
+                    binds: Vec::new(),
+                })
+                .collect();
+            if !guards.is_empty() {
+                guards.append(&mut program.steps);
+                program.steps = guards;
+            }
+        }
         return Ok(program);
     }
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
@@ -531,6 +574,39 @@ pub fn compile_with_types(
             sql,
             binds: planned.binds,
         }),
+    }
+    // a type that no table declares and the open graph may hold: none may have been written
+    if let Some(open) = original.open.as_ref().filter(|o| o.edge.is_some()) {
+        let _ = open;
+        for kind in open_graph::named_types(&tree) {
+            if !original.relationships.iter().any(|r| r.rel_type == kind) {
+                steps.push(Step::Notice {
+                    sql: open_graph::type_never_written(&kind),
+                });
+            }
+        }
+    }
+    // a lookup by a key that has no index yet scans: say how to make one
+    if let Some(open) = &mapping.open {
+        for key in open_graph::lookup_keys(&tree, mapping) {
+            if !open.indexed.contains(&open_graph::index_name(&[&key])) {
+                steps.push(Step::Notice {
+                    sql: format!(
+                        "SELECT {} WHERE EXISTS (SELECT 1 FROM {} LIMIT 1)",
+                        open_graph::literal(&format!(
+                            "no index serves a lookup by the property {key} of the open graph: a write that looks it up makes one, or run CREATE INDEX IF NOT EXISTS FOR (n:Label) ON (n.`{key}`)"
+                        )),
+                        open_graph::NODE_TABLE
+                    ),
+                });
+            }
+        }
+    }
+    // a label that only the open graph holds, and that no node has yet
+    for label in &bound.open_labels {
+        steps.push(Step::Notice {
+            sql: open_graph::never_written(label),
+        });
     }
     let mut program = Program::new(
         steps,

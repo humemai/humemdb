@@ -164,6 +164,9 @@ pub struct Var {
     /// A vector column projected unchanged (`WITH d.embedding AS e`): it reads as floats, as
     /// the property does.
     pub vector: bool,
+    /// A key of a JSON column projected unchanged (`WITH n.flag AS f`), or such a value passed on:
+    /// the planner carries its `json_type` beside it, so that true stays true.
+    pub open_key: bool,
     /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
     /// the path, as an integer, and only `length(path)` and `size(relationships(path))` read it.
     pub path: bool,
@@ -299,6 +302,9 @@ pub struct NewRel {
     pub to: VarId,
     /// The properties written, as in [`NewNode::properties`].
     pub properties: Vec<(usize, Expr)>,
+    /// On an edge table with `DYNAMIC PROPERTIES` (the open graph): the properties written that
+    /// the mapping does not list, each with its value, as in [`NewNode::open`].
+    pub open: Vec<(String, Expr)>,
     pub span: Span,
 }
 
@@ -459,6 +465,8 @@ pub struct Bound {
     /// each is an integer of 0 or more ([`crate::ParameterCheck::NonNegativeInteger`]).
     pub count_parameters: Vec<String>,
     pub notices: Vec<Notice>,
+    /// The labels that only the open graph reads (#752): a runner tells when none was written.
+    pub open_labels: Vec<String>,
 }
 
 impl Bound {
@@ -476,6 +484,9 @@ impl Bound {
                     };
                     let ty = if vector {
                         Type::Vector
+                    } else if self.is_open_key(m, &i.expr) && !i.aggregate {
+                        // read as JSON text, so that a stored true comes back as one
+                        Type::Json
                     } else {
                         self.type_of(m, &i.expr)
                     };
@@ -514,12 +525,47 @@ impl Bound {
         })
     }
 
+    /// Whether `e` reads a property that no source of its variable lists and a JSON column of
+    /// properties holds: its value is read as JSON text, so that a boolean stays one.
+    pub fn is_open_key(&self, m: &Mapping, e: &Expr) -> bool {
+        open_key(&self.vars, m, e)
+    }
+
     /// Whether the property `name` of `v` is a vector column in every table the variable may
     /// stand for (`Mapping::is_vector`).
     pub fn holds_vector(&self, m: &Mapping, v: VarId, name: &str) -> bool {
         every_column(&self.vars, m, v, name, |table, column| {
             m.is_vector(table, column)
         })
+    }
+}
+
+/// Whether `e` reads a key of a JSON column of properties, or a value made from one.
+fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
+    let (v, name) = match e {
+        Expr::Var(v) => return vars[*v].open_key,
+        Expr::Prop(v, name) => (v, name),
+        _ => return false,
+    };
+    match &vars[*v].kind {
+        VarKind::Node { labels } => {
+            labels
+                .iter()
+                .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
+                && !labels
+                    .iter()
+                    .any(|&i| m.nodes[i].properties.iter().any(|p| &p.name == name))
+        }
+        VarKind::Relationship { sources, .. } => {
+            sources.iter().any(|&i| opens_properties(m, i))
+                && !sources.iter().any(|&i| {
+                    m.relationships[i]
+                        .properties
+                        .iter()
+                        .any(|p| &p.name == name)
+                })
+        }
+        VarKind::Value(_) => false,
     }
 }
 
@@ -568,7 +614,19 @@ fn open_node(m: &Mapping, vars: &[Var], v: VarId) -> bool {
         VarKind::Node { labels } => labels
             .iter()
             .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some())),
+        VarKind::Relationship { sources, .. } => sources.iter().any(|&i| opens_properties(m, i)),
         _ => false,
+    }
+}
+
+/// Whether the rows of this relationship source keep the properties the mapping does not list
+/// in a JSON column.
+fn opens_properties(m: &Mapping, source: usize) -> bool {
+    match &m.relationships[source].origin {
+        RelationshipOrigin::Table { table, .. } => {
+            m.dynamic.get(table).is_some_and(|d| d.properties.is_some())
+        }
+        RelationshipOrigin::ForeignKey { .. } => false,
     }
 }
 
@@ -770,6 +828,7 @@ pub fn resolve_with(
         param_types,
         count_params: BTreeSet::new(),
         notices: Vec::new(),
+        open_labels: BTreeSet::new(),
         unknown: Vec::new(),
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
@@ -818,6 +877,7 @@ pub fn resolve_with(
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
+        open_labels: r.open_labels.into_iter().collect(),
     })
 }
 
@@ -1007,6 +1067,7 @@ struct Resolver<'a> {
     /// Parameters that are the whole of a `SKIP` or `LIMIT`.
     count_params: BTreeSet<String>,
     notices: Vec<Notice>,
+    open_labels: BTreeSet<String>,
     /// Variables whose unknown property (read as null) an expression reads outside aggregates,
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
@@ -1193,6 +1254,13 @@ impl Resolver<'_> {
                 "a foreign key relationship holds no property, so ON CREATE SET and ON MATCH SET have nothing to write: use an edge table, or leave them out",
             ));
         }
+        if !rel.open.is_empty() {
+            return Err(self.refuse(
+                MERGE_REL,
+                rp.span,
+                "MERGE of an open relationship finds it by its ends and its type: write its properties in ON CREATE SET, as in MERGE (a)-[r:KNOWS]->(b) ON CREATE SET r.since = $since",
+            ));
+        }
         let pattern = rel.properties.len();
         let mut seen: BTreeSet<&str> = rp
             .properties
@@ -1209,7 +1277,7 @@ impl Resolver<'_> {
             rel.var,
             (&source.properties, table),
             &mut rel.properties,
-            (&mut Vec::new(), false),
+            (&mut rel.open, opens_properties(m, rel.source)),
             &mut seen,
         )?;
         let on_match = self.merge_on_match(MERGE_REL, c, rel.var)?;
@@ -1580,9 +1648,22 @@ impl Resolver<'_> {
                         all.into_iter().collect::<Vec<_>>().join(", ")
                     }
                 };
-                let why = if found.is_empty() {
+                let mixed = m.open.is_some()
+                    && (m.is_open_table(start) != m.is_open_table(end)
+                        || (!m.is_open_table(start) && !m.is_open_table(end)));
+                let why = if found.is_empty() && mixed {
                     format!(
-                        "the mapping has no relationship of the type {} from {} to {}; the types from the first to the second are: {}; from the second to the first: {}; to create it, run CREATE REL TABLE {}(FROM {} TO {}) (add its properties after the two ends, for example `, since INT64`)",
+                        "the mapping has no relationship of the type {} from {} to {}, and the open graph joins a row of a declared table only when its key is one column: create the type with CREATE REL TABLE {}(FROM {} TO {}), or create the node of the open graph as a declared table first",
+                        rel_type.text,
+                        pattern(a),
+                        pattern(b),
+                        rel_type.text,
+                        m.nodes[a].labels.first().map_or("<label>", String::as_str),
+                        m.nodes[b].labels.first().map_or("<label>", String::as_str),
+                    )
+                } else if found.is_empty() {
+                    format!(
+                        "the mapping has no relationship of the type {} from {} to {}; the types from the first to the second are: {}; from the second to the first: {}; to create it, run CREATE REL TABLE {}(FROM {} TO {}) (add its properties after the two ends, for example `, since INT64`){}",
                         rel_type.text,
                         pattern(a),
                         pattern(b),
@@ -1591,6 +1672,14 @@ impl Resolver<'_> {
                         rel_type.text,
                         m.nodes[a].labels.first().map_or("<label>", String::as_str),
                         m.nodes[b].labels.first().map_or("<label>", String::as_str),
+                        if m.open.is_none() {
+                            format!(
+                                "; or keep types that nobody declared: {}",
+                                crate::open_graph::SWITCH_ON
+                            )
+                        } else {
+                            String::new()
+                        },
                     )
                 } else {
                     format!(
@@ -1617,6 +1706,8 @@ impl Resolver<'_> {
         let r = &m.relationships[source];
         let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
             &r.origin;
+        let mut open: Vec<(String, Expr)> = Vec::new();
+        let dynamic = opens_properties(m, source);
         let properties = self.created_properties(
             feature,
             entries,
@@ -1625,7 +1716,7 @@ impl Resolver<'_> {
             rp.variable.as_ref(),
             (nodes, relationships),
             merging,
-            None,
+            dynamic.then_some(&mut open),
         )?;
         if matches!(r.origin, RelationshipOrigin::ForeignKey { .. }) && !properties.is_empty() {
             return Err(self.refuse(
@@ -1653,6 +1744,7 @@ impl Resolver<'_> {
             from,
             to,
             properties,
+            open,
             span: rp.span,
         })
     }
@@ -1888,6 +1980,17 @@ impl Resolver<'_> {
                     .copied()
                     .filter(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()))
                     .collect();
+                // the open graph takes a name only when no table of the user's would
+                let open = if open
+                    .iter()
+                    .any(|&i| !self.m.is_open_table(&self.m.nodes[i].table))
+                {
+                    open.into_iter()
+                        .filter(|&i| !self.m.is_open_table(&self.m.nodes[i].table))
+                        .collect()
+                } else {
+                    open
+                };
                 if wider.is_empty() && !open.is_empty() {
                     // a label the mapping does not list goes into the label column of the
                     // table that has one: the listed labels written are the table's, and one
@@ -1924,10 +2027,11 @@ impl Resolver<'_> {
                 } else if wider.is_empty() {
                     let name = written.iter().copied().collect::<Vec<_>>().join("_");
                     format!(
-                        "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}",
+                        "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}; or keep names that nobody declared: {}",
                         pattern(&written),
                         quote(&name),
-                        listed(&every)
+                        listed(&every),
+                        crate::open_graph::SWITCH_ON
                     )
                 } else {
                     format!("write every label of the node's table: {}", listed(&wider))
@@ -1943,6 +2047,7 @@ impl Resolver<'_> {
             kind,
             hidden,
             vector: false,
+            open_key: false,
             path: false,
         });
         self.vars.len() - 1
@@ -1974,6 +2079,13 @@ impl Resolver<'_> {
                     .cloned();
                 self.notices
                     .push(Notice::UnknownLabel(l.text.clone(), hint));
+            }
+            if !set.is_empty()
+                && set
+                    .iter()
+                    .all(|&i| self.m.is_open_table(&self.m.nodes[i].table))
+            {
+                self.open_labels.insert(l.text.clone());
             }
             out = Some(match out {
                 None => set,
@@ -2685,6 +2797,11 @@ impl Resolver<'_> {
             if !rp.types.is_empty() && !rp.types.iter().any(|t| t.text == s.rel_type) {
                 continue;
             }
+            // a pattern with no type reads the open graph through its source with no type, not
+            // through the source that another pattern of the statement names a type for
+            if rp.types.is_empty() && self.m.open_kind(i).is_some() && !s.rel_type.is_empty() {
+                continue;
+            }
             match rp.direction {
                 ast::Direction::Out => out.push(RelChoice {
                     source: i,
@@ -2854,6 +2971,7 @@ impl Resolver<'_> {
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
             self.vars[var].vector = self.carries_vector(&expr);
+            self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }

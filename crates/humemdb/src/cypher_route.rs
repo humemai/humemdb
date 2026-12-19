@@ -221,9 +221,9 @@ impl Database {
         if !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {
-            return reader.mapping_version();
+            return reader.mapping_version(&self.shared);
         }
-        self.on_writer(|c| c.mapping_version())
+        self.on_writer(|c| c.mapping_version(&self.shared))
     }
 
     /// The program of a read compiled now, with the mapping version it was compiled under and what
@@ -235,7 +235,7 @@ impl Database {
     ) -> Result<(MappingVersion, Arc<Program>, Input)> {
         let sh = &*self.shared;
         let made = |c: &Connection| -> Result<(MappingVersion, Arc<Program>, Input)> {
-            let version = c.mapping_version()?;
+            let version = c.mapping_version(sh)?;
             let types = params
                 .iter()
                 .map(|(n, v)| ((*n).to_owned(), value_type(v)))

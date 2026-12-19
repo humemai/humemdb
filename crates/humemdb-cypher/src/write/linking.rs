@@ -525,14 +525,101 @@ impl<'a> Writer<'a> {
                 })
             },
         )?;
+        let mut values = values;
+        // an edge table of the open graph holds the type in a column, and the properties the
+        // mapping does not list in a JSON column
+        let dynamic = self.m.dynamic.get(table);
+        let mut kind = None;
+        if let Some(name) = self.m.open_kind(rel.source) {
+            match facts
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name))
+            {
+                Some(c) if !c.generated => kind = Some((c.name.clone(), source.rel_type.clone())),
+                _ => {
+                    return Err(self.refuse(
+                        rel.span,
+                        format!("the type column {name} of {table} is missing or generated: correct the mapping, or insert the row in SQL"),
+                    ));
+                }
+            }
+        }
+        let mut open = None;
+        if !rel.open.is_empty() {
+            let Some(name) = dynamic.and_then(|d| d.properties.as_ref()) else {
+                return Err(self.refuse(rel.span, format!("the table {table} has no JSON column for properties: list them in the mapping")));
+            };
+            let Some(c) = facts
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name) && !c.generated)
+            else {
+                return Err(self.refuse(
+                    rel.span,
+                    format!("the JSON column {name} of {table} is missing or generated: correct the mapping, or insert the row in SQL"),
+                ));
+            };
+            let (entries, checks) =
+                self.open_entries(rel.var, rel.properties.len(), &rel.open, rel.span)?;
+            values.extend(checks);
+            open = Some(super::Open {
+                column: c.name.clone(),
+                entries,
+            });
+        }
         // the columns of the ends, each with the value of the node's row that it takes
         let mut ends: Vec<(String, String)> = Vec::new();
         let mut missing = Vec::new();
+        // an end that is a row of a table of the user's is named by its registry row
+        let mut registry: Vec<Before> = Vec::new();
+        let mut registry_ddl: Vec<Step> = Vec::new();
+        let open_edge = self.m.open_kind(rel.source).is_some();
         for (side, alias) in [(&source.from, "x"), (&source.to, "y")] {
             for (c, referenced) in side.columns.iter().zip(&side.referenced) {
                 let value = format!("{alias}.{}", quote(referenced));
                 missing.push(format!("{value} IS NULL"));
-                ends.push((c.clone(), value));
+                if open_edge && self.m.is_proxy_end(side) {
+                    let (from, on) = (
+                        format!(
+                            "{HELD_SQL} AS h, main.{} AS x, main.{} AS y",
+                            quote(&source.from.table),
+                            quote(&source.to.table)
+                        ),
+                        format!("{} AND {}", same_key("x", &start), same_key("y", &end)),
+                    );
+                    let lookup = crate::open_graph::proxy_of(&side.table, &value);
+                    // the registry row, made when the first relationship needs it
+                    registry.push(Before::Run(format!(
+                        "INSERT INTO main.{node} (kind, props) SELECT NULL, NULL FROM {from} \
+                         WHERE h.rowid = ?1 AND {on} AND {value} IS NOT NULL AND {lookup} IS NULL",
+                        node = crate::open_graph::NODE_TABLE
+                    )));
+                    registry.push(Before::Run(format!(
+                        "INSERT INTO main.{reg} (nid, tbl, key) SELECT last_insert_rowid(), {tl}, {value} FROM {from} \
+                         WHERE h.rowid = ?1 AND {on} AND {value} IS NOT NULL AND {lookup} IS NULL AND changes() = 1",
+                        reg = crate::open_graph::PROXY_TABLE,
+                        tl = crate::open_graph::literal(&side.table)
+                    )));
+                    if !self
+                        .m
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| o.proxied.contains(&side.table))
+                    {
+                        registry_ddl.extend(
+                            crate::open_graph::proxy_ddl(&side.table, referenced)
+                                .into_iter()
+                                .map(|sql| Step::Execute {
+                                    sql,
+                                    binds: Vec::new(),
+                                }),
+                        );
+                    }
+                    ends.push((c.clone(), lookup));
+                } else {
+                    ends.push((c.clone(), value));
+                }
             }
         }
         let tables = format!(
@@ -544,6 +631,7 @@ impl<'a> Writer<'a> {
         let mut before = Vec::new();
         before.extend(Self::end_there(rel.from, &start, created, &at));
         before.extend(Self::end_there(rel.to, &end, created, &at));
+        before.extend(registry);
         before.push(Before::Check(RowCheck {
             sql: format!(
                 "SELECT 1 FROM {HELD_SQL} AS h{tables} WHERE h.rowid = ?1 AND {on} AND ({})",
@@ -643,6 +731,7 @@ impl<'a> Writer<'a> {
         // two nodes
         let mut holds = vec![same_key("w", &key)];
         holds.extend(columns.iter().map(Written::kept));
+        holds.extend(open.iter().flat_map(|o| o.kept()));
         let (from, _) = joined(edge);
         let row = holds.join(" AND ");
         let fix = format!(
@@ -673,8 +762,8 @@ impl<'a> Writer<'a> {
             }),
             fills: Vec::new(),
             relationships: 0,
-            kind: None,
-            open: None,
+            kind,
+            open,
             sql: Default::default(),
         };
         Ok((
@@ -684,7 +773,7 @@ impl<'a> Writer<'a> {
                 table: table.to_owned(),
                 key,
                 held,
-                schema: Vec::new(),
+                schema: registry_ddl,
                 values,
                 read_back,
                 fix,

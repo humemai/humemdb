@@ -27,11 +27,11 @@
 - A node pattern that stands alone in a `MATCH`, with no name, no property, and no relationship, as `(:Genre)` in `MATCH (g:Genre), (:Genre) RETURN g.name`, only repeats every row once for each row of its table. Under `RETURN DISTINCT` or `WITH DISTINCT` with no aggregate, it is a test that its table has a row, and no product is built. Otherwise the rows are counted before the statement runs, over all the `MATCH` clauses of the statement together (`MATCH (:Genre) MATCH (:Genre) ...` counts as `MATCH (:Genre), (:Genre), ...`), and a statement whose such patterns would repeat each row more than 1,000,000 times (`MAX_UNREAD_PRODUCT`) is refused as `read.match.unread_product`: 19 of them over a table of 3 rows were 1.2 billion repeats and over a minute of work. The error asks you to delete the patterns, to write `DISTINCT`, or to name a pattern and connect it. A pattern that is named, has a property, or is read keeps its product, as in Neo4j.
 - Point values are not supported.
 
-- A label, relationship type, or property must be declared before a write uses it ([declare a graph](mapping.md)). An option that accepts new names is planned ([#752](https://github.com/humemai/humemdb/issues/752)).
+- A label, relationship type, or property must be declared before a write uses it ([declare a graph](mapping.md)), unless the file is opened with `open_graph=True`: then a write may use labels, relationship types, and properties of open nodes and relationships that nobody declared (a table's row still needs a column for a new property), with one label per node, no unique key, and a relationship to a row of a declared table only when that table has a key of one column ([the rules](data-models.md#graph-with-names-nobody-declared)). Two limits remain there: a list that `WITH collect(n.flag)` made reads its booleans as `1` and `0` after `UNWIND`, and a statement that creates a first relationship between a declared row and an open node but matches no row still makes the empty registry table and its triggers.
 
 ## Loading files
 
-- There is no import command for CSV, JSON, or other files, and `LOAD CSV` is refused. Read the file in Python and insert its rows ([example](data-models.md#load-a-csv-or-json-file)). An import function is planned ([#751](https://github.com/humemai/humemdb/issues/751)).
+- `LOAD CSV` is refused: a statement never reads a file. `conn.import_file` reads a CSV, JSON Lines, or JSON array file into a table, documents, nodes, or relationships ([example](data-models.md#load-a-csv-or-json-file)); there is no Parquet or XML import ([#751](https://github.com/humemai/humemdb/issues/751)).
 
 ## Mapping
 

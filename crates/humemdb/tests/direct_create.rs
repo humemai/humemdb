@@ -1006,3 +1006,71 @@ fn a_set_after_a_merge_of_a_list_waits_for_the_whole_merge_where_a_unique_column
         "the steps refuse the insert of the default: {seen:?}"
     );
 }
+
+/// The steps SET (and ON MATCH SET) one held row after the other, items in order, held rows in
+/// the order of the list: the direct path does the same, so a unique constraint sees the same
+/// states. This compares them for lists that swap or free values, in list and reverse key order.
+#[test]
+fn a_set_or_on_match_set_of_a_list_meets_a_unique_constraint_in_the_order_of_the_steps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let row = |id: i64, a: i64, b: i64| {
+        Value::Map(BTreeMap::from([
+            ("id".to_owned(), Value::Integer(id)),
+            ("a".to_owned(), Value::Integer(a)),
+            ("b".to_owned(), Value::Integer(b)),
+        ]))
+    };
+    let lists = [
+        vec![row(1, 2, 2), row(2, 1, 1)],
+        vec![row(2, 1, 1), row(1, 2, 2)],
+        vec![row(1, 2, 1), row(2, 1, 2), row(3, 3, 3)],
+        vec![row(3, 4, 4), row(2, 3, 3), row(1, 2, 2)],
+        vec![row(1, 4, 4), row(2, 1, 1), row(3, 2, 2)],
+        vec![row(3, 2, 2), row(2, 1, 1), row(1, 4, 4)],
+        vec![row(1, 2, 1), row(2, 2, 2)],
+    ];
+    let queries = [
+        "UNWIND $rows AS r MATCH (n:V {id: r.id}) SET n.a = r.a, n.b = r.b",
+        "UNWIND $rows AS r MATCH (n:V {id: r.id}) SET n.b = r.b, n.a = r.a",
+        "UNWIND $rows AS r MERGE (n:V {id: r.id}) ON MATCH SET n.a = r.a, n.b = r.b",
+        "UNWIND $rows AS r MERGE (n:V {id: r.id}) ON MATCH SET n.a = r.a ON CREATE SET n.a = 0",
+        "UNWIND $rows AS r MATCH (n:V {id: r.id}) SET n.a = r.a",
+    ];
+    let mut direct_total = 0;
+    for unique in ["UNIQUE (a, b)", "UNIQUE (a)", "UNIQUE (b)"] {
+        for q in queries {
+            for list in &lists {
+                let mut seen = Vec::new();
+                for direct in [true, false] {
+                    let db = Database::open_in_memory().unwrap();
+                    db.execute_batch(&format!(
+                        "CREATE TABLE v(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, {unique}); \
+                         INSERT INTO v VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3); \
+                         CREATE PROPERTY GRAPH g VERTEX TABLES (v LABEL V)"
+                    ))
+                    .unwrap();
+                    failpoints::set_direct(direct);
+                    let before = failpoints::direct_runs();
+                    let r = db
+                        .cypher(q, &[("rows", Value::List(list.clone()))])
+                        .map(|r| format!("{:?}", r.counters))
+                        .map_err(|e| e.to_string());
+                    if direct {
+                        direct_total += failpoints::direct_runs() - before;
+                    }
+                    failpoints::set_direct(false);
+                    let stored = db
+                        .query("SELECT id, a, b FROM v ORDER BY id", &[])
+                        .unwrap()
+                        .to_values();
+                    seen.push((r, stored));
+                }
+                assert_eq!(seen[0], seen[1], "{unique} {q} {list:?}");
+            }
+        }
+    }
+    assert!(
+        direct_total > 20,
+        "the direct path ran {direct_total} times"
+    );
+}

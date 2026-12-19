@@ -3184,7 +3184,8 @@ impl Connection {
         }
         let mut buf = self.key_buf.take();
         let key = cache_key(query, params, &mut buf);
-        let found = lock(&sh.programs).latest(key);
+        let counted = self.counts_hits();
+        let found = lock(&sh.programs).latest(key, counted);
         self.key_buf.replace(buf);
         let Some((version, program)) = found else {
             return Ok(None);
@@ -3200,6 +3201,7 @@ impl Connection {
             if self.mapping_version().is_ok_and(|now| now == version) {
                 return Ok(Some(Ran::Heavy(version, program)));
             }
+            // the router is on here, so the hit was counted
             lock(&sh.programs).retract_fast_hit();
             return Ok(None);
         }
@@ -3239,8 +3241,23 @@ impl Connection {
                 return Ok(Some(Ran::Rows(rows)));
             }
         }
-        lock(&sh.programs).retract_fast_hit();
+        if counted {
+            lock(&sh.programs).retract_fast_hit();
+        }
         Ok(None)
+    }
+
+    /// Whether a lookup in the program cache counts as a hit: not when the router handed the read
+    /// back to SQLite, because the same call counted it on its way to the router.
+    fn counts_hits(&self) -> bool {
+        #[cfg(feature = "analytics")]
+        {
+            !self.route_off.get()
+        }
+        #[cfg(not(feature = "analytics"))]
+        {
+            true
+        }
     }
 
     /// Run a write outside a block: its own transaction, which takes the write lock before it
@@ -3339,7 +3356,7 @@ impl Connection {
                 // the key is made in the connection's own buffer, taken out while it is used
                 let mut buf = self.key_buf.take();
                 let key = cache_key(query, params, &mut buf);
-                let cached = lock(&sh.programs).get(key, version);
+                let cached = lock(&sh.programs).get(key, version, self.counts_hits());
                 let found = match cached {
                     Some(p) => Ok(p),
                     None => self.compile(sh, query, &types(), version, true).map(|p| {

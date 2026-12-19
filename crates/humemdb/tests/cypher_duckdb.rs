@@ -145,11 +145,11 @@ fn counts_extremes_and_groups_over_typed_properties() {
             ),
             (
                 "MATCH (p:person) WHERE p.age > 15 RETURN count(*) AS n",
-                Route::Sqlite,
+                Route::Duck,
             ),
             (
                 "MATCH (p:person) WHERE p.age > 1000 RETURN count(*) AS n, min(p.age) AS lo",
-                Route::Sqlite,
+                Route::Duck,
             ),
             (
                 "MATCH (p:person) WHERE p.age IS NULL RETURN count(*) AS n",
@@ -199,14 +199,14 @@ fn text_that_differs_in_case_and_a_mixed_property_keep_sqlites_answer() {
         &db,
         &[
             // a comparison reads a column through the alias of a derived table, which the router
-            // does not trace to its column yet: SQLite answers
+            // traces to its column (#714)
             (
                 "MATCH (p:person) WHERE p.name = 'a' RETURN count(*) AS n",
-                Route::Sqlite,
+                Route::Duck,
             ),
             (
                 "MATCH (p:person) WHERE p.name < 'b' RETURN count(*) AS n",
-                Route::Sqlite,
+                Route::Duck,
             ),
             (
                 "MATCH (p:person) RETURN p.name AS name, count(*) AS n ORDER BY name",

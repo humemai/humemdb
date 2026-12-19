@@ -420,6 +420,9 @@ enum Step {
 /// What a gated call to the copy did (see [`Database::analytical_gated`]).
 pub(crate) enum Gated {
     Rows(Rows, i64),
+    /// The exact aggregate gave up (`exact_sum::gave_up`): its error, and the copy's watermark and schema
+    /// version, which say what data the refusal was about.
+    GaveUp(Error, i64, i64),
     Refused(String),
 }
 
@@ -436,6 +439,7 @@ impl Database {
     pub(crate) fn analytical_at(&self, sql: &str, params: &[Value]) -> Result<(Rows, i64)> {
         match self.analytical_gated(sql, params, None)? {
             Gated::Rows(rows, version) => Ok((rows, version)),
+            Gated::GaveUp(e, ..) => Err(e),
             Gated::Refused(why) => unreachable!("a call with no gate refused: {why}"),
         }
     }
@@ -508,10 +512,31 @@ impl Database {
             return Ok(Gated::Refused(why));
         }
         let side = slot.as_ref().expect("sync leaves a copy");
-        Ok(Gated::Rows(
-            run_duck(&side.duck, sql, params)?,
-            side.schema_version,
-        ))
+        match run_duck(&side.duck, sql, params) {
+            Ok(rows) => Ok(Gated::Rows(rows, side.schema_version)),
+            Err(e) if crate::exact_sum::gave_up(&e) => {
+                Ok(Gated::GaveUp(e, side.watermark, side.schema_version))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The schema version and the position of the change log of the committed data, from any
+    /// connection or process (the log is written by triggers in the file). The copy answers from
+    /// the position of its watermark, so a read whose answer was about that data is about the same
+    /// data while this is unchanged (#719).
+    pub(crate) fn data_mark(&self) -> Result<(i64, i64)> {
+        self.snapshot(|c| {
+            let version: i64 = c
+                .conn
+                .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            let high: i64 = c.conn.query_row(
+                "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
+                [LOG],
+                |r| r.get(0),
+            )?;
+            Ok((version, high))
+        })
     }
 
     /// Whether a background build of the copy runs now.
@@ -1710,7 +1735,9 @@ mod tests {
         );
         match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
             Gated::Refused(_) => {}
-            Gated::Rows(..) => panic!("the counts differ, so a gated call must refuse"),
+            Gated::Rows(..) | Gated::GaveUp(..) => {
+                panic!("the counts differ, so a gated call must refuse")
+            }
         }
         assert!(matches!(
             db.copy_pending().unwrap(),
@@ -1800,7 +1827,7 @@ mod tests {
             .unwrap()
         {
             Gated::Refused(why) => why,
-            Gated::Rows(..) => panic!("the gate did not refuse"),
+            Gated::Rows(..) | Gated::GaveUp(..) => panic!("the gate did not refuse"),
         };
         assert!(refused(&|_| None).contains("never waits"));
         assert!(!dir.join("g.db-duckdb").exists());
@@ -1819,6 +1846,7 @@ mod tests {
         match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
             Gated::Rows(rows, _) => assert_eq!(rows.len(), 1),
             Gated::Refused(why) => panic!("{why}"),
+            Gated::GaveUp(e, ..) => panic!("{e}"),
         }
         assert_eq!(ready_pending(&db), 0);
         let _ = std::fs::remove_dir_all(dir);

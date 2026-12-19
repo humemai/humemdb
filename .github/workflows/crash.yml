@@ -38,7 +38,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: crash${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
+  # the label is in the name, so that adding another label does not stop the run that `run-slow` started
+  group: crash${{ github.event_name == 'pull_request' && format('-pr-{0}-{1}', github.event.pull_request.number, github.event.label.name) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last

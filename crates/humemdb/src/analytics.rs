@@ -364,6 +364,18 @@ fn open_duck(path: &Path) -> std::result::Result<Duck, duckdb::Error> {
     Duck::open(Some(path), false)
 }
 
+/// Whether `sql` is one statement by its text alone: only `;` ends a statement, and DuckDB splits only a `PIVOT` by
+/// itself. It saves [`statement_count`], which opens a DuckDB database of its own, with its threads: several
+/// milliseconds, more than the rest of a small read (#695).
+fn surely_one_statement(sql: &str) -> bool {
+    let word = b"pivot";
+    !sql.contains(';')
+        && !sql
+            .as_bytes()
+            .windows(word.len())
+            .any(|w| w.eq_ignore_ascii_case(word))
+}
+
 /// How many statements DuckDB's own parser finds in `sql`, with nothing prepared or run (so that
 /// `$$a;b$$` is one, which a splitter that follows SQLite's rules does not see). A syntax error is
 /// DuckDB's message.
@@ -492,7 +504,7 @@ impl Database {
                     .into(),
             ));
         }
-        if statement_count(sql)? != 1 {
+        if !surely_one_statement(sql) && statement_count(sql)? != 1 {
             return Err(Error::Misuse(
                 "an analytical query is one statement: a batch would run its first statements before the \
                  last is read, and the copy is read only"
@@ -1704,7 +1716,7 @@ fn civil(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CopyState, Gated, civil};
+    use super::{CopyState, Gated, civil, statement_count, surely_one_statement};
     use crate::Database;
     use std::cell::RefCell;
     use std::path::Path;
@@ -1713,6 +1725,33 @@ mod tests {
 
     thread_local! {
         static BEFORE_STALE_REMOVAL: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// The quick answer agrees with DuckDB's parser wherever it is given, and is not given for a batch or a `PIVOT`.
+    #[test]
+    fn a_text_taken_for_one_statement_is_one_for_duckdb() {
+        for sql in [
+            "SELECT 1",
+            "WITH x AS (SELECT 1) SELECT * FROM x -- a comment",
+            "FROM (VALUES (1), (2)) t",
+            "VALUES ('a')",
+            "EXPLAIN SELECT 1",
+        ] {
+            assert!(surely_one_statement(sql), "{sql}");
+            assert_eq!(statement_count(sql).unwrap(), 1, "{sql}");
+        }
+        for sql in [
+            "SELECT 1; SELECT 2",
+            "SELECT 1;",
+            "SELECT ';'",
+            "PIVOT t ON a",
+            "SELECT * FROM (Pivot t ON a)",
+        ] {
+            assert!(!surely_one_statement(sql), "{sql}");
+        }
+        // two statements with nothing between them are a syntax error, not a batch
+        assert!(surely_one_statement("SELECT 1 SELECT 2"));
+        assert!(statement_count("SELECT 1 SELECT 2").is_err());
     }
 
     /// Runs once, on the thread that set it, where `open_existing` has seen a copy with another

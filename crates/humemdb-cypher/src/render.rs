@@ -1027,9 +1027,12 @@ impl Renderer {
                 a(0)
             ),
             SqlFn::JsonGet => named("json_extract"),
+            SqlFn::JsonQuote => named("json_quote"),
+            SqlFn::JsonSub => format!("({} -> {})", a(0), a(1)),
             SqlFn::JsonType => named("json_type"),
             SqlFn::JsonSet => named("json_set"),
             SqlFn::JsonLength => named("json_array_length"),
+            SqlFn::JsonPatch => format!("json_patch({}, {})", a(0), a(1)),
             SqlFn::JsonDropNulls => format!("json_patch('{{}}', {})", a(0)),
             // a double of 2^52 or more is whole already, and CAST truncates towards zero; abs of the
             // smallest integer raises in SQLite, so the test reads the number as a double first (#395)

@@ -137,6 +137,36 @@ pub struct OpenEntry {
 impl Open {
     /// The JSON object of the held row `h`: a key whose value is null is left out, as Neo4j
     /// sets no property that is null (`json_patch` removes the nulls of its second argument).
+    /// Whether the row `w` holds, under each key, the value of the held row `h` with the type
+    /// it was written with, where there is one: a trigger that rewrites the JSON is found.
+    pub(super) fn kept(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|e| {
+                let c = format!(
+                    "json_extract(w.{}, {})",
+                    quote(&self.column),
+                    text(&format!("$.\"{}\"", e.key))
+                );
+                let (t, jt) = (
+                    format!(
+                        "json_type(w.{}, {})",
+                        quote(&self.column),
+                        text(&format!("$.\"{}\"", e.key))
+                    ),
+                    &e.json_type,
+                );
+                // the same JSON type too: a true that a trigger made 1 reads as 1 either way
+                format!(
+                    "(h.{h} IS NULL OR (typeof({c}) = typeof({r}) AND {c} IS {r} COLLATE BINARY \
+                     AND ({t} = {jt} OR ({t} IN ('integer', 'real') AND {jt} IN ('integer', 'real')))))",
+                    h = quote(&e.held),
+                    r = e.read
+                )
+            })
+            .collect()
+    }
+
     fn object(&self) -> String {
         let pairs: Vec<String> = self
             .entries
@@ -1546,6 +1576,19 @@ impl<'a> Typer<'a> {
             {
                 return None;
             }
+            if let VarKind::Relationship { sources, .. } = &self.b.vars[v].kind
+                && sources.iter().any(|&i| {
+                    let r = &self.m.relationships[i];
+                    let (RelationshipOrigin::Table { table, .. }
+                    | RelationshipOrigin::ForeignKey { table }) = &r.origin;
+                    self.m
+                        .dynamic
+                        .get(table)
+                        .is_some_and(|d| d.properties.is_some())
+                })
+            {
+                return None;
+            }
             return Some(Certain::Is(Type::Null));
         };
         if types.iter().all(|&t| t == first) {
@@ -1963,6 +2006,15 @@ impl<'a> Writer<'a> {
                 format!("the table {table} is not described to the compiler, so it cannot be written (Mapping::describe)"),
             ));
         };
+        if m.open.as_ref().is_some_and(|o| !o.writable) && m.is_open_table(table) {
+            return Err(self.refuse(
+                span,
+                format!(
+                    "the names that nobody declared are kept in {table}, and this connection may not write them: {}",
+                    crate::open_graph::SWITCH_ON
+                ),
+            ));
+        }
         if facts.view || table.eq_ignore_ascii_case(HELD) || table.eq_ignore_ascii_case(GONE) {
             return Err(self.refuse(
                 span,
@@ -2662,7 +2714,7 @@ impl<'a> Writer<'a> {
                     key: one.clone(),
                     properties: &r.properties,
                     fixed,
-                    open: None,
+                    open: m.dynamic.get(table).and_then(|d| d.properties.clone()),
                 })
             }
             VarKind::Value(_) => Err(self.refuse(
@@ -2714,12 +2766,20 @@ impl<'a> Writer<'a> {
                 };
                 let columns = property
                     .map(|name| {
-                        entity
+                        let mut columns = entity
                             .properties
                             .iter()
                             .filter(|p| p.name == name)
                             .map(|p| p.column.to_ascii_lowercase())
-                            .collect::<BTreeSet<_>>()
+                            .collect::<BTreeSet<_>>();
+                        // a key that the mapping does not list is read from the JSON column,
+                        // which a write of any key changes
+                        if columns.is_empty()
+                            && let Some(open) = &entity.open
+                        {
+                            columns.insert(open.to_ascii_lowercase());
+                        }
+                        columns
                     })
                     // a generated column changes with the columns it is computed from
                     .filter(|columns| !columns.iter().any(|c| generated(c)));
@@ -2752,6 +2812,12 @@ impl<'a> Writer<'a> {
         };
         let entity = self.entity(target, op.span)?;
         let table = entity.table.clone();
+        if matches!(op.change, Change::Map { replace: true, .. }) && entity.open.is_some() {
+            return Err(self.refuse(
+                op.span,
+                format!("SET n = {{...}} would leave the keys that {table} keeps in its JSON column as they are: write SET n += {{...}} to change keys, and REMOVE n.key to take one away"),
+            ));
+        }
         self.keys.insert(target);
         let key = (entity.key.clone(), held_key(target, 0));
         let facts = self.facts(&table, std::slice::from_ref(&entity.key), op.span)?;
@@ -3823,7 +3889,11 @@ pub(crate) fn compile(
                         (
                             CREATE_REL,
                             r.span,
-                            r.properties.iter().map(|(_, e)| e).collect(),
+                            r.properties
+                                .iter()
+                                .map(|(_, e)| e)
+                                .chain(r.open.iter().map(|(_, e)| e))
+                                .collect(),
                         )
                     }));
                 for (feature, span, properties) in values {
@@ -4066,8 +4136,16 @@ pub(crate) fn compile(
     let opened = creates
         .iter()
         .map(|(n, _)| (n.var, n.properties.len(), &n.open))
+        .chain(
+            relationships
+                .iter()
+                .map(|r| (r.rel.var, r.rel.properties.len(), &r.rel.open)),
+        )
         .chain(writes.iter().filter_map(|c| match c {
             Clause::Merge { node, .. } => Some((node.var, node.properties.len(), &node.open)),
+            Clause::MergeRelationship { rel, .. } => {
+                Some((rel.var, rel.properties.len(), &rel.open))
+            }
             _ => None,
         }));
     for (var, base, open) in opened {
@@ -4450,6 +4528,13 @@ pub(crate) fn compile(
                         .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
                         .map(Written::kept),
                 );
+                if let Some(o) = insert
+                    .open
+                    .as_ref()
+                    .filter(|o| !changed.iter().any(|c| c.eq_ignore_ascii_case(&o.column)))
+                {
+                    row.extend(o.kept());
+                }
                 let ends = format!("{} AND {}", same_key("a", start), same_key("b", end));
                 let exists = |row: &str, flag: &str| {
                     format!(

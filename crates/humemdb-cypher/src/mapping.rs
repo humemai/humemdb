@@ -231,6 +231,8 @@ pub struct Mapping {
     /// write then keeps the checks that ask. The mapping is read again whenever the schema
     /// version changes, so these facts are as old as the schema they were read from.
     pub schema: Option<SchemaFacts>,
+    /// The open graph of this database (#752), when its tables exist: see [`crate::open_graph`].
+    pub open: Option<crate::open_graph::OpenGraph>,
 }
 
 /// Facts of the main schema that depend on the schema only (#575, #577). Names are in lower case
@@ -780,6 +782,7 @@ impl Mapping {
             if t.name == RECORD_TABLE
                 || t.name == crate::plan::REACH
                 || t.name.starts_with(ANALYTICS_PREFIX)
+                || t.name.starts_with(crate::open_graph::PREFIX)
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
                 || t.name.starts_with(crate::schema::VEC_PREFIX)
                 || t.name.starts_with(crate::schema::KEY_PREFIX)
@@ -1123,15 +1126,23 @@ impl Mapping {
     /// whose label is a column, which hold a node of any label (a row matches when the column
     /// says `label`).
     pub fn sources_reading<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
+        // a label that a table of the user's carries is not read from the open graph (#752):
+        // nodes of that label cannot be there
+        let declared = self.open.as_ref().is_some_and(|o| !o.held.contains(label))
+            && self
+                .nodes
+                .iter()
+                .any(|n| !self.is_open_table(&n.table) && n.labels.iter().any(|l| l == label));
         self.nodes
             .iter()
             .enumerate()
             .filter(move |(_, n)| {
                 n.labels.iter().any(|l| l == label)
-                    || self
+                    || (self
                         .dynamic
                         .get(&n.table)
                         .is_some_and(|d| d.label.is_some())
+                        && !(declared && self.is_open_table(&n.table)))
             })
             .map(|(i, _)| i)
     }

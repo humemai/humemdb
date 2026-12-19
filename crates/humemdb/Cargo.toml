@@ -63,3 +63,8 @@ serde_json = "1.0.157"
 [[test]]
 name = "direct_create"
 required-features = ["failpoints"]
+
+# An open label must not take the direct insert (#752).
+[[test]]
+name = "open_graph_direct"
+required-features = ["failpoints"]

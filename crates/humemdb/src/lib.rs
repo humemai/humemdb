@@ -184,6 +184,10 @@ pub struct Options {
     /// What a commit promises on a file after a power cut ([`Durability`]); relaxed by default
     /// (#434). A database in memory has no file to lose.
     pub durability: Durability,
+    /// Allow Cypher writes that use labels, relationship types, and properties that nobody
+    /// declared (#752). They go to two tables that HumemDB owns, made when the database is
+    /// opened with this on. Off by default: such a write is refused.
+    pub open_graph: bool,
 }
 
 /// What a commit promises about a power cut or an operating system crash, the two classes of
@@ -237,6 +241,7 @@ impl Default for Options {
             search_scan_up_to: humemdb_cypher::Options::default().search_scan_up_to,
             checksums: true,
             durability: Durability::Relaxed,
+            open_graph: false,
         }
     }
 }
@@ -254,6 +259,13 @@ impl Options {
     #[must_use]
     pub fn with_checksums(mut self, on: bool) -> Options {
         self.checksums = on;
+        self
+    }
+
+    /// These options, with the open graph on or off (see [`Options::open_graph`]).
+    #[must_use]
+    pub fn with_open_graph(mut self, on: bool) -> Options {
+        self.open_graph = on;
         self
     }
 
@@ -327,6 +339,8 @@ struct Shared {
     target: String,
     path: Option<PathBuf>,
     declared: Option<Mapping>,
+    /// This connection may write names that are not declared (#752).
+    open_graph: bool,
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
     search_scan_up_to: i64,
@@ -466,9 +480,15 @@ impl Database {
             .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
             .to_owned();
         refuse_uri(&target)?;
+        let open_graph = options.open_graph;
         let db = Database::new(target, Some(path), None, options);
         // open the writer: it sets the file up (WAL is kept in the file)
         drop(db.writer_lease()?);
+        if open_graph {
+            // not a caller's statement: the thread that runs the first one is not this one's
+            let lease = db.writer_lease()?;
+            lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
+        }
         Ok(db)
     }
 
@@ -532,8 +552,14 @@ impl Database {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let keep = open_sqlite(&target, false, false, Durability::default())?;
+        let open_graph = options.open_graph;
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer_lease()?);
+        if open_graph {
+            // not a caller's statement: the thread that runs the first one is not this one's
+            let lease = db.writer_lease()?;
+            lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
+        }
         Ok(db)
     }
 
@@ -550,6 +576,7 @@ impl Database {
                 target,
                 path,
                 declared: options.mapping,
+                open_graph: options.open_graph,
                 search_scan_up_to: options.search_scan_up_to,
                 traversal: Mutex::new(TraversalNotice::default()),
                 traversal_pending: AtomicBool::new(false),
@@ -2401,6 +2428,7 @@ impl Connection {
             return Ok(Arc::new(catalog::mapping(
                 &self.conn,
                 sh.declared.as_ref(),
+                sh.open_graph,
             )?));
         }
         let version = self.mapping_version()?;
@@ -2411,7 +2439,11 @@ impl Connection {
         if let Some(m) = held {
             return Ok(m);
         }
-        let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+        let m = Arc::new(catalog::mapping(
+            &self.conn,
+            sh.declared.as_ref(),
+            sh.open_graph,
+        )?);
         // the notice state is updated before the mapping is published, as `compile` does: the next
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m);
@@ -2879,7 +2911,7 @@ impl Connection {
                 catalog::traversal_drop(&self.conn)?;
                 // the traversal indexes of the declared tables (#511) belong to them, not to the graph
                 let tables = catalog::read_catalog(&self.conn)?;
-                let own = catalog::mapping(&self.conn, sh.declared.as_ref())?;
+                let own = catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)?;
                 let declared = catalog::read_declared(&self.conn)?;
                 for index in catalog::traversal_gap(&self.conn, &tables, &own)?.missing {
                     if declared
@@ -2909,7 +2941,7 @@ impl Connection {
     /// stored graph on top (#444). The name is the stored graph's, or `graph`.
     fn property_graph_ddl(&self, sh: &Shared) -> Result<String> {
         let tables = catalog::read_catalog(&self.conn)?;
-        let mapping = catalog::mapping(&self.conn, sh.declared.as_ref())?;
+        let mapping = catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)?;
         let name = catalog::read_graphs(&self.conn)?
             .into_iter()
             .next()
@@ -3459,7 +3491,7 @@ impl Connection {
         // that waits for a statement to carry it stays
         // optional: a mapping that cannot be read (a declared table that is gone, which compile
         // recovers from for a DROP TABLE) gives no notice, and explain goes on
-        let traversal = catalog::mapping(&self.conn, sh.declared.as_ref())
+        let traversal = catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)
             .ok()
             .and_then(|m| catalog::traversal_notice(&self.conn, &m, sh.declared.as_ref()).ok())
             .flatten();
@@ -3620,7 +3652,11 @@ impl Connection {
                 if let Some(m) = held {
                     return Ok(m);
                 }
-                let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
+                let m = Arc::new(catalog::mapping(
+                    &self.conn,
+                    sh.declared.as_ref(),
+                    sh.open_graph,
+                )?);
                 self.note_traversal(sh, &m);
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)
@@ -3630,6 +3666,7 @@ impl Connection {
                 Ok(Arc::new(catalog::mapping(
                     &self.conn,
                     sh.declared.as_ref(),
+                    sh.open_graph,
                 )?))
             }
         };

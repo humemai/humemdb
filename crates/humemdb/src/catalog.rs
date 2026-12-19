@@ -431,7 +431,11 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
 
 /// The mapping to compile against: the declared one, or the one inferred from the catalog, with
 /// the stored property graph on top, the record and the facts of its node tables added.
-pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+pub(crate) fn mapping(
+    db: &Connection,
+    declared: Option<&Mapping>,
+    open_graph: bool,
+) -> Result<Mapping> {
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
@@ -449,12 +453,61 @@ pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Map
             graph_ddl::Statement::Drop { .. } => {}
         }
     }
+    // after the declared tables and graphs, which are checked without it
+    mapping.add_open_graph(&catalog, open_graph);
+    if let Some(open) = &mut mapping.open {
+        let mut st = db.prepare(&format!(
+            "SELECT name FROM pragma_index_list('{}', 'main')",
+            humemdb_cypher::open_graph::NODE_TABLE
+        ))?;
+        open.indexed = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // a label or a type that a table of the user's carries and that the open graph holds
+        // rows of too (the table was declared after them)
+        let has = |table: &str, name: &str| -> Result<bool> {
+            Ok(db
+                .prepare(&format!(
+                    "SELECT 1 FROM main.{table} WHERE {} = ?1 LIMIT 1",
+                    humemdb_cypher::open_graph::KIND
+                ))?
+                .exists([name])?)
+        };
+        let mut held = std::collections::BTreeSet::new();
+        for n in mapping
+            .nodes
+            .iter()
+            .filter(|n| !n.table.starts_with(humemdb_cypher::open_graph::PREFIX))
+        {
+            for l in &n.labels {
+                if has(humemdb_cypher::open_graph::NODE_TABLE, l)? {
+                    held.insert(l.clone());
+                }
+            }
+        }
+        if mapping.open.as_ref().is_some_and(|o| o.edge.is_some()) {
+            for r in &mapping.relationships {
+                if has(humemdb_cypher::open_graph::EDGE_TABLE, &r.rel_type)? {
+                    held.insert(r.rel_type.clone());
+                }
+            }
+        }
+        if let Some(open) = &mut mapping.open {
+            open.held = held;
+        }
+    }
     mapping.record(read_record(db)?);
     // the facts that a write needs, of the tables of nodes and of relationships
+    let open_edge = mapping
+        .open
+        .as_ref()
+        .and_then(|o| o.edge.as_ref())
+        .map(|_| humemdb_cypher::open_graph::EDGE_TABLE.to_owned());
     let tables: BTreeSet<String> = mapping
         .nodes
         .iter()
         .map(|n| n.table.clone())
+        .chain(open_edge)
         .chain(mapping.relationships.iter().map(|r| match &r.origin {
             RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
                 table.clone()

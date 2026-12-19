@@ -421,6 +421,47 @@ print(
 
 To start from the graph instead, `CREATE NODE TABLE` and `CREATE REL TABLE` make the tables for you. [Tables as a graph](mapping.md) says how names become labels, and [Cypher support](cypher.md) lists what is read, written, and refused.
 
+## Graph with names nobody declared
+
+By default a `CREATE` of a label that has no table is refused, and the refusal says what to write: `CREATE NODE TABLE`, or the open graph below. Open the file with `open_graph=True` and a write may use any label, relationship type, or property, with no setup. The names are kept in two tables that HumemDB owns, never one table per label.
+
+```python
+import humemdb
+
+og = humemdb.connect("open.db", open_graph=True)
+og.cypher("CREATE (:City {id: 1, name: 'Seoul'}), (:City {id: 2, name: 'Oslo'})")
+og.cypher(
+    "MATCH (a:City {id: 1}), (b:City {id: 2}) CREATE (a)-[:SISTER {since: 1990}]->(b)"
+)
+print(
+    og.cypher(
+        "MATCH (a:City)-[r:SISTER]->(b:City) "
+        "RETURN a.name AS a, type(r) AS type, r.since AS since, b.name AS b"
+    ).data()
+)
+```
+
+```text
+[{'a': 'Seoul', 'type': 'SISTER', 'since': 1990, 'b': 'Oslo'}]
+```
+
+The rules:
+
+| | |
+|---|---|
+| Where the rows go | `humemdb_open_node(nid, kind, props)` holds a node (its label in `kind`, its properties as JSON text in `props`, so `id` is a property like any other) and `humemdb_open_edge(eid, src, dst, kind, props)` a relationship (its type in `kind`). They are made when the file is opened with the option, and a table you declared is never changed. |
+| Who may write | The option is per database handle. A handle opened without it still reads the open tables, and refuses a write to them with the way to switch it on. In Rust, `Options::with_open_graph(true)`. In Python, every `connect()` of one file in one process shares the first handle, so it uses the setting of the first open, and passing a different value raises an error. |
+| One label per node | `(:A:B)` is refused. Pick one label, or declare the table. |
+| A name nobody wrote | `MATCH (n:Citty)` returns no rows and a notice says that no node has the label yet, so a misspelling is not mistaken for an empty graph. The same holds for a relationship type. |
+| Types of values | A property keeps its JSON type: `1`, `'1'`, `1.0`, and `true` are stored as four different JSON values, `true` reads back as a boolean, a number never equals `true` or a string, and `1` and `1.0` compare equal, as in Cypher. A key with a quote, a backslash, or a control character is refused: rename it. |
+| Finding a node by a property | `MATCH (n:City {id: $id})` and `MERGE (n:City {id: $id})` use an index on that property. A write that looks a property up makes the index in its own transaction, once, and a read only says in a notice which `CREATE INDEX IF NOT EXISTS FOR (n:City) ON (n.id)` would help. One index serves a property for every label. |
+| A pattern with no type | `-[r]->` reads the open relationships too, and `type(r)` tells each one's type. |
+| A key that must be unique | A unique index on an open label is refused. `CREATE CONSTRAINT ... REQUIRE n.id IS UNIQUE` declares the label as a table instead, and `CREATE NODE TABLE` does the same. |
+| A label declared later | `CREATE NODE TABLE City` while open `City` nodes exist is accepted: a read reads both, and new `CREATE`s go to the table. A `MERGE` of that label is refused until the open nodes are moved, since it would read the table only and could make a second node. Move them, in one transaction, with `INSERT INTO "City" (id, name) SELECT json_extract(props, '$.id'), json_extract(props, '$.name') FROM humemdb_open_node WHERE kind = 'City'`, then `DELETE FROM humemdb_open_node WHERE kind = 'City'`. This moves nodes only: a node that still has an open relationship cannot be deleted, so keep the label open unless you can delete the open relationships of those nodes first. A relationship type is read the same way. |
+| A relationship from a declared row to an open node | Refused, with the fix: declare the relationship with `CREATE REL TABLE` between declared nodes, or keep both ends in the open graph. |
+| Not built yet | A boolean that passes through `WITH` (`WITH n.flag AS f RETURN f`) reads back as `1` or `0`: read it in the `RETURN` that ends the statement. `shortestPath()` over open relationships is refused with the fix (it does not test the type column): a bounded path such as `-[:R*1..4]->` is exact. `SET n = {...}` is refused on a node or relationship that keeps keys in a JSON column: use `SET n += {...}` and `REMOVE n.key`. A row written to `humemdb_open_node` with plain SQL, under a label that a table also carries, is read after the next schema change. |
+| What it costs | A point lookup by a property is 3.96 to 4.85 times the lookup in a table of its own at 1 million nodes ([the study](research/graph-scale-results.md)). Declare a table for a label that is large or hot. |
+
 ## Join the models in one query
 
 All of this is one file, so one statement can use several models. The query below takes the people that Ada knows (graph tables), keeps their memories that match a word (text), keeps only people who have an event document for the same user (document), and ranks what is left by distance to a vector (vector).

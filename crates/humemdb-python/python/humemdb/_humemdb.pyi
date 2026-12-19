@@ -62,6 +62,7 @@ def connect(
     readers: int | None = None,
     cache_entries: int | None = None,
     durability: Literal["strict", "relaxed"] | None = None,
+    open_graph: bool | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:".
 
@@ -70,7 +71,9 @@ def connect(
     programs kept (256), `durability` what a commit promises for a file after a power cut:
     "relaxed" (the default: WAL with synchronous=NORMAL; a power cut or an operating system crash
     may lose the newest commits, never corrupts the file; a process crash loses none) or "strict"
-    (synchronous=FULL; the log is on the device when the commit returns).
+    (synchronous=FULL; the log is on the device when the commit returns). `open_graph=True` lets
+    Cypher writes use labels, relationship types, and properties that nobody declared: they go to two
+    tables that HumemDB owns (off by default, and the write is then refused).
 
     The graph mapping is inferred from the tables; override it per table with the standard SQL/PGQ
     statement `conn.execute("CREATE PROPERTY GRAPH ...")`, and read it back with

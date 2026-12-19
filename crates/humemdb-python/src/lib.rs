@@ -209,6 +209,7 @@ struct Opened {
     readers: usize,
     cache_entries: usize,
     durability: Durability,
+    open_graph: bool,
 }
 
 /// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
@@ -1266,19 +1267,24 @@ fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
 
 /// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
 ///
+/// `open_graph=True` lets Cypher writes use labels, relationship types, and properties that
+/// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
+/// then refused).
+///
 /// Connecting again to a file that is open in this process returns another handle on the same
 /// database. Options given must match the ones it was opened with; options left out take
 /// those. `":memory:"` opens a new database each time. A file is found under any name: symlinks
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None))]
 fn connect(
     py: Python<'_>,
     database: PathBuf,
     readers: Option<usize>,
     cache_entries: Option<usize>,
     durability: Option<&str>,
+    open_graph: Option<bool>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1294,6 +1300,7 @@ fn connect(
     options.durability = durability.unwrap_or(options.durability);
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
+    options.open_graph = open_graph.unwrap_or(options.open_graph);
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1305,6 +1312,7 @@ fn connect(
         readers: options.readers,
         cache_entries: options.cache_entries,
         durability: options.durability,
+        open_graph: options.open_graph,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1337,16 +1345,18 @@ fn connect(
         if let Some(opened) = found {
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
-                || durability.is_some_and(|d| d != opened.durability);
+                || durability.is_some_and(|d| d != opened.durability)
+                || open_graph.is_some_and(|o| o != opened.open_graph);
             if differs {
                 return Err(Err(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, open_graph={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
                     opened.durability.name(),
+                    opened.open_graph,
                 )));
             }
             return Ok(opened);

@@ -3,7 +3,7 @@
 # copy in docs/brand, that the "early release" banner is on every page, and that the shell commands the
 # pages show run and print what the pages say. The Python blocks of the pages run in ci.yml, against the
 # wheel it builds, and the Rust blocks run as doctests in ci.yml's `cargo test`. Nothing is published
-# here: deploy-docs.yml publishes, and only from main.
+# here: deploy-docs.yml publishes, and only from a version tag.
 name: build docs
 
 on:

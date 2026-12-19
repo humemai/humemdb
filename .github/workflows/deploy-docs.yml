@@ -1,8 +1,8 @@
 # Publishes the documentation to https://docs.humem.ai/humemdb/ with mike, into the shared
-# humemai/humemai-docs repository under the prefix `humemdb`. HumemDB has no release yet, so there is
-# one version, `dev`: the docs of main, deployed on every push to main that changes a doc file, and the
-# default of the site. The folder also holds the docs of the earlier Python HumemDB (up to
-# 0.1.0.dev4, alias `latest`), which stay as they are: this workflow touches only `dev` and the default.
+# humemai/humemai-docs repository under the prefix `humemdb`. The job `deploy` publishes the docs of main
+# as the version `dev`, on every push to main that changes a doc file. It leaves the default of the site
+# alone: a reader who opens the site gets the docs of the latest release. The folder also holds the docs
+# of the earlier Python HumemDB (up to 0.1.0.dev4), which stay as they are.
 # The release path (#25) is the job `release` below: started by hand from a version tag, it deploys
 # the docs of that tag as `<tag>` with the alias `latest`, and makes `latest` the default. It never
 # runs on a push or a tag, and it needs the environment `docs-release`, which the owner protects.
@@ -104,12 +104,6 @@ jobs:
             --push \
             --config-file ../mkdocs.yml \
             --title "dev (unreleased changes)" \
-            dev
-          mike set-default \
-            --deploy-prefix "$DOCS_PREFIX" \
-            --branch "$DOCS_BRANCH" \
-            --push \
-            --config-file ../mkdocs.yml \
             dev
 
   release:

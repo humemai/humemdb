@@ -9,11 +9,13 @@
 //! steps would refuse.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use humemdb_cypher::Program;
-use humemdb_cypher::write::{Counters, Direct, DirectSource, Want};
+use humemdb_cypher::write::{Counters, Direct, DirectColumn, DirectSource, Upsert, Want};
 use rusqlite::types::ValueRef;
 
+use crate::statements::Held;
 use crate::value::Value;
 use crate::{Connection, Given, Result, Rows, notice};
 
@@ -46,6 +48,167 @@ fn tag(v: &ValueRef<'_>) -> &'static str {
     }
 }
 
+/// The values of one statement that are the same on every row, and the list of rows.
+struct Gathered<'g> {
+    consts: Vec<Option<Cow<'g, Value>>>,
+    list: Option<Cow<'g, Value>>,
+    count: usize,
+}
+
+/// Read the parameters a plan's values come from: `None` when an `UNWIND` has no list, or an
+/// empty one, which the steps answer.
+fn gather<'g>(
+    columns: &[DirectColumn],
+    unwind: Option<&str>,
+    given: &'g Given<'_>,
+) -> Option<Gathered<'g>> {
+    let consts = columns
+        .iter()
+        .map(|c| match &c.source {
+            DirectSource::Param(name) | DirectSource::Entry(name, _) => given.get(name),
+            _ => None,
+        })
+        .collect();
+    let list = unwind.and_then(|n| given.get(n));
+    let count = match (unwind, list.as_deref()) {
+        (None, _) => 1,
+        (Some(_), Some(Value::List(v))) if !v.is_empty() => v.len(),
+        _ => return None,
+    };
+    Some(Gathered {
+        consts,
+        list,
+        count,
+    })
+}
+
+impl Gathered<'_> {
+    /// Every value of every row, each as its column stores it unchanged; `None` at the first one
+    /// that is not (a null, another type, a missing key), before anything is written.
+    fn cells<'v>(&'v self, columns: &'v [DirectColumn]) -> Option<Vec<ValueRef<'v>>> {
+        let rows: &[Value] = match self.list.as_deref() {
+            Some(Value::List(v)) => v,
+            _ => &[],
+        };
+        let mut cells = Vec::with_capacity(self.count * columns.len());
+        for r in 0..self.count {
+            for (i, c) in columns.iter().enumerate() {
+                cells.push(fetch(c, self.consts[i].as_deref(), rows, r)?);
+            }
+        }
+        Some(cells)
+    }
+}
+
+fn fetch<'v>(
+    c: &'v DirectColumn,
+    constant: Option<&'v Value>,
+    rows: &'v [Value],
+    r: usize,
+) -> Option<ValueRef<'v>> {
+    match &c.source {
+        DirectSource::Int(v) if matches!(c.want, Want::Integer | Want::Any) => {
+            Some(ValueRef::Integer(*v))
+        }
+        DirectSource::Float(v) if matches!(c.want, Want::Float | Want::Any) => {
+            Some(ValueRef::Real(*v))
+        }
+        DirectSource::Str(s) if matches!(c.want, Want::Text | Want::Any) => {
+            Some(ValueRef::Text(s.as_bytes()))
+        }
+        DirectSource::Param(_) => cell(constant?, c.want),
+        DirectSource::Entry(_, key) => match constant? {
+            Value::Map(m) => cell(m.get(key)?, c.want),
+            _ => None,
+        },
+        DirectSource::Field(key) => match rows.get(r)? {
+            Value::Map(m) => cell(m.get(key)?, c.want),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a stored value is the given one, as Cypher compares: the same type and the same bytes.
+fn same(stored: ValueRef<'_>, given: ValueRef<'_>) -> bool {
+    match (stored, given) {
+        (ValueRef::Integer(a), ValueRef::Integer(b)) => a == b,
+        (ValueRef::Real(a), ValueRef::Real(b)) => a.to_bits() == b.to_bits(),
+        (ValueRef::Text(a), ValueRef::Text(b)) => a == b,
+        (ValueRef::Blob(a), ValueRef::Blob(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// A key of one row as bytes, for telling whether a list holds it twice.
+fn key_bytes(v: &ValueRef<'_>, out: &mut Vec<u8>) {
+    let bytes: Vec<u8>;
+    let (tag, body): (u8, &[u8]) = match v {
+        ValueRef::Integer(i) => {
+            bytes = i.to_le_bytes().to_vec();
+            (0, &bytes)
+        }
+        ValueRef::Real(f) => {
+            bytes = f.to_bits().to_le_bytes().to_vec();
+            (1, &bytes)
+        }
+        ValueRef::Text(t) => (2, t),
+        ValueRef::Blob(b) => (3, b),
+        ValueRef::Null => (4, &[]),
+    };
+    out.push(tag);
+    out.extend((body.len() as u64).to_le_bytes());
+    out.extend(body);
+}
+
+/// One prepared write of the direct path, with the variant that reads back the types.
+struct Writing<'c> {
+    plain: Option<Held<'c>>,
+    checked: Option<Held<'c>>,
+}
+
+impl Connection {
+    /// Write one row with `plain`, or, where a column could change a value, with `checked`, whose
+    /// types are compared with those given. `Ok(None)` is a doubt: the caller rolls back.
+    fn write_row<'c>(
+        &'c self,
+        slot: &mut Writing<'c>,
+        (plain, checked): (&str, &str),
+        bind: &[ValueRef<'_>],
+        values: usize,
+        careful: bool,
+    ) -> rusqlite::Result<Option<usize>> {
+        if !careful {
+            if slot.plain.is_none() {
+                slot.plain = Some(self.statements.take(&self.conn, plain)?);
+            }
+            let st = slot.plain.as_mut().expect("taken above");
+            for (i, c) in bind.iter().enumerate() {
+                st.raw_bind_parameter(i + 1, rusqlite::types::ToSqlOutput::Borrowed(*c))?;
+            }
+            return Ok(Some(st.raw_execute()?));
+        }
+        if slot.checked.is_none() {
+            slot.checked = Some(self.statements.take(&self.conn, checked)?);
+        }
+        let st = slot.checked.as_mut().expect("taken above");
+        for (i, c) in bind.iter().enumerate() {
+            st.raw_bind_parameter(i + 1, rusqlite::types::ToSqlOutput::Borrowed(*c))?;
+        }
+        let mut found = st.raw_query();
+        let mut n = 0;
+        while let Some(got) = found.next()? {
+            for (i, c) in bind[..values].iter().enumerate() {
+                if got.get_ref(i)?.as_str()? != tag(c) {
+                    return Ok(None);
+                }
+            }
+            n += 1;
+        }
+        Ok(Some(n))
+    }
+}
+
 impl Connection {
     /// Run `program` by its direct plan: its rows when it ran, `None` when nothing is written and
     /// the steps must run.
@@ -60,65 +223,15 @@ impl Connection {
             return Ok(None);
         }
         crate::failpoints::hit("program.step")?;
-        // the values that are the same on every row, and the list of rows
-        let consts: Vec<Option<Cow<'_, Value>>> = d
-            .columns
-            .iter()
-            .map(|c| match &c.source {
-                DirectSource::Param(name) => given.get(name),
-                DirectSource::Entry(name, _) => given.get(name),
-                _ => None,
-            })
-            .collect();
-        let list = match &d.unwind {
-            Some(name) => match given.get(name).as_deref() {
-                // the list is read again below; this only finds out that it is one
-                Some(Value::List(v)) if !v.is_empty() => Some(v.len()),
-                _ => return Ok(None),
-            },
-            None => None,
-        };
-        let list_cow = d.unwind.as_ref().and_then(|n| given.get(n));
-        let rows: &[Value] = match list_cow.as_deref() {
-            Some(Value::List(v)) => v,
-            _ => &[],
-        };
-        let count = list.unwrap_or(1);
-        let fetch = |r: usize, i: usize| -> Option<ValueRef<'_>> {
-            let c = &d.columns[i];
-            match &c.source {
-                DirectSource::Int(v) if matches!(c.want, Want::Integer | Want::Any) => {
-                    Some(ValueRef::Integer(*v))
-                }
-                DirectSource::Float(v) if matches!(c.want, Want::Float | Want::Any) => {
-                    Some(ValueRef::Real(*v))
-                }
-                DirectSource::Str(s) if matches!(c.want, Want::Text | Want::Any) => {
-                    Some(ValueRef::Text(s.as_bytes()))
-                }
-                DirectSource::Param(_) => cell(consts[i].as_deref()?, c.want),
-                DirectSource::Entry(_, key) => match consts[i].as_deref()? {
-                    Value::Map(m) => cell(m.get(key)?, c.want),
-                    _ => None,
-                },
-                DirectSource::Field(key) => match rows.get(r)? {
-                    Value::Map(m) => cell(m.get(key)?, c.want),
-                    _ => None,
-                },
-                _ => None,
-            }
-        };
         // every row is checked before any is written, and the values are kept for the insert
+        let Some(gathered) = gather(&d.columns, d.unwind.as_deref(), given) else {
+            return Ok(None);
+        };
         let width = d.columns.len();
-        let mut cells: Vec<ValueRef<'_>> = Vec::with_capacity(count * width);
-        for r in 0..count {
-            for i in 0..width {
-                match fetch(r, i) {
-                    Some(c) => cells.push(c),
-                    None => return Ok(None),
-                }
-            }
-        }
+        let count = gathered.count;
+        let Some(cells) = gathered.cells(&d.columns) else {
+            return Ok(None);
+        };
         if !d.referring.is_empty() && count > 1 {
             return Ok(None);
         }
@@ -202,6 +315,187 @@ impl Connection {
         out.counters = Some(Counters {
             nodes_created: n,
             properties_set: n * d.columns.len() as u64,
+            ..Counters::default()
+        });
+        out.types = Some(program.column_types.clone());
+        Ok(Some(out))
+    }
+}
+
+impl Connection {
+    /// Run `program` by its upsert plan (a `MERGE` on a key, or a `MATCH` by key with `SET`): its
+    /// rows when it ran, `None` when nothing is written and the steps must run. Every value is
+    /// checked first; each row is found by its key, and inserted or updated through one prepared
+    /// statement; whatever is in doubt, an error of SQLite included, rolls the savepoint back.
+    pub(crate) fn run_upsert(
+        &self,
+        program: &Program,
+        u: &Upsert,
+        given: &Given<'_>,
+    ) -> Result<Option<Rows>> {
+        #[cfg(feature = "failpoints")]
+        if !crate::failpoints::direct_on() {
+            return Ok(None);
+        }
+        crate::failpoints::hit("program.step")?;
+        let Some(gathered) = gather(&u.columns, u.unwind.as_deref(), given) else {
+            return Ok(None);
+        };
+        let width = u.columns.len();
+        let count = gathered.count;
+        let Some(cells) = gathered.cells(&u.columns) else {
+            return Ok(None);
+        };
+        if count > 1 {
+            // a key that the list holds twice: the steps tell whether the rows agree
+            let mut seen = HashSet::with_capacity(count);
+            let mut bytes = Vec::new();
+            for row in cells.chunks(width) {
+                bytes.clear();
+                for &k in &u.key {
+                    key_bytes(&row[k], &mut bytes);
+                }
+                if !seen.insert(bytes.clone()) {
+                    return Ok(None);
+                }
+            }
+            // a batch of new nodes into a table that others refer to is checked by the steps
+            if u.create.is_some() && !u.referring.is_empty() {
+                return Ok(None);
+            }
+        }
+        let asks = |sql: &str| -> rusqlite::Result<bool> {
+            Ok(self
+                .statements
+                .take(&self.conn, sql)?
+                .query([])?
+                .next()?
+                .is_some())
+        };
+        if asks(&u.shadow)?
+            || u.null_key
+                .as_deref()
+                .map(&asks)
+                .transpose()?
+                .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        // `Some((rows made, properties set))` when every row ran
+        let done = (|| -> rusqlite::Result<Option<(u64, u64)>> {
+            let mut find = self.statements.take(&self.conn, &u.find)?;
+            let (mut inserting, mut created_set, mut found_set) = (
+                Writing {
+                    plain: None,
+                    checked: None,
+                },
+                Writing {
+                    plain: None,
+                    checked: None,
+                },
+                Writing {
+                    plain: None,
+                    checked: None,
+                },
+            );
+            let (mut made, mut properties) = (0u64, 0u64);
+            let mut bind: Vec<ValueRef<'_>> = Vec::new();
+            for row in cells.chunks(width) {
+                let mut hits = 0;
+                {
+                    let key = u
+                        .key
+                        .iter()
+                        .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(row[k]));
+                    let mut found = find.query(rusqlite::params_from_iter(key))?;
+                    while let Some(r) = found.next()? {
+                        hits += 1;
+                        for (j, &k) in u.key.iter().enumerate() {
+                            if !same(r.get_ref(j)?, row[k]) {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+                let careful = |values: &[usize]| {
+                    values
+                        .iter()
+                        .any(|&v| !u.columns[v].affinity.keeps(class(&row[v])))
+                };
+                let (update, slot) = match (hits, &u.create) {
+                    (0, None) => continue,
+                    (0, Some(create)) => {
+                        bind.clear();
+                        bind.extend(create.values.iter().map(|&v| row[v]));
+                        let n = self.write_row(
+                            &mut inserting,
+                            (&create.insert, &create.checked),
+                            &bind,
+                            bind.len(),
+                            careful(&create.values),
+                        )?;
+                        if n != Some(1) {
+                            return Ok(None);
+                        }
+                        made += 1;
+                        for sql in &u.referring {
+                            let key = u
+                                .node_key
+                                .iter()
+                                .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(row[k]));
+                            let mut st = self.statements.take(&self.conn, sql)?;
+                            if st.query(rusqlite::params_from_iter(key))?.next()?.is_some() {
+                                return Ok(None);
+                            }
+                        }
+                        properties += create.values.len() as u64;
+                        (&u.on_created, &mut created_set)
+                    }
+                    (1, _) => (&u.on_found, &mut found_set),
+                    _ => return Ok(None),
+                };
+                let Some(update) = update else { continue };
+                bind.clear();
+                bind.extend(update.values.iter().map(|&v| row[v]));
+                bind.extend(u.key.iter().map(|&k| row[k]));
+                let n = self.write_row(
+                    slot,
+                    (&update.sql, &update.checked),
+                    &bind,
+                    update.values.len(),
+                    careful(&update.values),
+                )?;
+                if n != Some(1) {
+                    return Ok(None);
+                }
+                properties += update.values.len() as u64;
+            }
+            Ok(Some((made, properties)))
+        })();
+        let Ok(Some((made, properties))) = done else {
+            // an error that SQLite answered with a rollback of the whole transaction (a full disk)
+            // has no savepoint left to go back to: the error of the write is the one to give
+            if let Err(e) = self.conn.execute_batch("ROLLBACK TO humemdb_program") {
+                return Err(done.err().unwrap_or(e).into());
+            }
+            return Ok(None);
+        };
+        #[cfg(feature = "failpoints")]
+        crate::failpoints::direct_ran();
+        let mut out = Rows::with_columns(program.column_names.clone());
+        out.notices = program.notes.iter().map(notice).collect();
+        if made > 0 {
+            let mut own: Vec<String> = Vec::new();
+            for n in &u.notices {
+                if !own.contains(n) {
+                    own.push(n.clone());
+                }
+            }
+            out.notices.extend(own);
+        }
+        out.counters = Some(Counters {
+            nodes_created: made,
+            properties_set: properties,
             ..Counters::default()
         });
         out.types = Some(program.column_types.clone());

@@ -402,6 +402,10 @@ pub struct Program {
     /// For a `CREATE` of nodes of one table that has a simple shape: the plan of the direct
     /// insert, which a runner may take instead of the steps (see [`write::Direct`]).
     pub direct: Option<write::Direct>,
+    /// For a `MERGE` of a node on its key, or a `MATCH` by key with `SET`, that has a simple shape:
+    /// the plan of the direct path, which a runner may take instead of the steps (see
+    /// [`write::Upsert`]).
+    pub upsert: Option<write::Upsert>,
 }
 
 /// A read written for the analytical copy: `sql` numbers its placeholders as `?1`, and `binds`
@@ -433,6 +437,7 @@ impl Program {
             scan: false,
             copy: None,
             direct: None,
+            upsert: None,
         }
     }
 }

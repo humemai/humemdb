@@ -22,12 +22,14 @@ mod direct;
 mod linking;
 mod merging;
 mod removal;
+mod upsert;
 
 pub use direct::{Affinity, Column as DirectColumn, Direct, Source as DirectSource, Want};
 pub use linking::{Fill, Link};
 use merging::Last;
 pub use merging::{Made, Merge, merge};
 pub use removal::{Delete, GONE, Removal, delete};
+pub use upsert::{Creation, Update as DirectUpdate, Upsert};
 
 use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
 use crate::plan::{self, Bind, Compute, Keep};
@@ -4709,6 +4711,14 @@ pub(crate) fn compile(
         &names,
         returning.is_some(),
     );
+    let upsert = upsert::plan(
+        &w.typer,
+        &bound.clauses,
+        mapping,
+        &parts,
+        &names,
+        returning.is_some(),
+    );
     let mut program = Program::new(
         fold_checks(steps),
         parameters,
@@ -4725,5 +4735,6 @@ pub(crate) fn compile(
         notes,
     );
     program.direct = direct;
+    program.upsert = upsert;
     Ok(program)
 }

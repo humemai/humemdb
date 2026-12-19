@@ -12,8 +12,11 @@ use super::{
 };
 use crate::resolve::{Clause, Expr, NewNode};
 
-/// The most tables that refer to the node's table for which the plan looks each of them up.
-const MOST_REFERRING: usize = 16;
+/// The most tables that refer to the node's table for which the plan looks each of them up, one
+/// prepared statement each. The connection keeps 128 prepared statements (`STATEMENTS` in the
+/// `humemdb` crate): more lookups than that would be prepared again on every call, and the steps
+/// do better (#575).
+pub(super) const MOST_REFERRING: usize = 112;
 
 /// What a column stores unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +55,7 @@ pub enum Affinity {
 }
 
 impl Affinity {
-    fn of(declared: &str) -> Affinity {
+    pub(super) fn of(declared: &str) -> Affinity {
         let d = declared.to_ascii_uppercase();
         if d.contains("INT") {
             Affinity::Integer
@@ -152,29 +155,7 @@ pub(super) fn plan<'a>(
     if mapping.may_have_trigger(std::iter::once(source.table.as_str())) {
         return None;
     }
-    // a column that the statement leaves out must get what the steps' read-back expects: a
-    // literal default (a default that reads the connection, as `last_insert_rowid()` does, sees
-    // another state without the held table), no generated value, and no relationship from a default
-    let facts = mapping.tables.get(&source.table)?;
-    let related = relationship_columns(mapping, source);
-    for c in &facts.columns {
-        if insert
-            .columns
-            .iter()
-            .any(|w| w.column.eq_ignore_ascii_case(&c.name))
-        {
-            continue;
-        }
-        let in_relationship = related.iter().any(|(r, _)| r.eq_ignore_ascii_case(&c.name));
-        let ok = !c.generated
-            && match &c.default {
-                None => true,
-                Some(d) => !in_relationship && literal(d),
-            };
-        if !ok {
-            return None;
-        }
-    }
+    leftovers(mapping, source, insert)?;
     let mut columns = Vec::new();
     let mut lists = false;
     for ((property, value), written) in node.properties.iter().zip(&insert.columns) {
@@ -269,13 +250,44 @@ pub(super) fn plan<'a>(
     })
 }
 
-fn key_columns(key: &[(String, String)]) -> Vec<String> {
+/// A column that the statement leaves out must get what the steps' read-back expects: a literal
+/// default (a default that reads the connection, as `last_insert_rowid()` does, sees another
+/// state without the held table), no generated value, and no relationship from a default.
+pub(super) fn leftovers(
+    mapping: &Mapping,
+    source: &crate::mapping::NodeSource,
+    insert: &Insert,
+) -> Option<()> {
+    let facts = mapping.tables.get(&source.table)?;
+    let related = relationship_columns(mapping, source);
+    for c in &facts.columns {
+        if insert
+            .columns
+            .iter()
+            .any(|w| w.column.eq_ignore_ascii_case(&c.name))
+        {
+            continue;
+        }
+        let in_relationship = related.iter().any(|(r, _)| r.eq_ignore_ascii_case(&c.name));
+        let ok = !c.generated
+            && match &c.default {
+                None => true,
+                Some(d) => !in_relationship && literal(d),
+            };
+        if !ok {
+            return None;
+        }
+    }
+    Some(())
+}
+
+pub(super) fn key_columns(key: &[(String, String)]) -> Vec<String> {
     key.iter().map(|(c, _)| c.clone()).collect()
 }
 
 /// Whether the insert is of a node of one table with nothing else to do: no relationship filled,
 /// no label or JSON column, nothing before it.
-fn plain(insert: &Insert, _node: &NewNode) -> Option<()> {
+pub(super) fn plain(insert: &Insert, _node: &NewNode) -> Option<()> {
     (insert.ends.is_none()
         && insert.fills.is_empty()
         && insert.relationships == 0
@@ -288,7 +300,7 @@ fn plain(insert: &Insert, _node: &NewNode) -> Option<()> {
 
 /// Whether a column default, as the schema writes it, is a number or a string that no connection
 /// state or clock changes.
-fn literal(default: &str) -> bool {
+pub(super) fn literal(default: &str) -> bool {
     let d = default.trim();
     let number = {
         let n = d.strip_prefix(['-', '+']).unwrap_or(d);

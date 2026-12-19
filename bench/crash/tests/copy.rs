@@ -378,42 +378,174 @@ fn a_side_file_from_an_older_state_beside_a_newer_database() {
     assert!(!recover(&dir, 7).unwrap());
 }
 
-/// A known limit, found here and not fixed (#723): the copy knows SQLite by an epoch and a log
-/// position, and a backup of the SQLite file has the same epoch, so once new writes carry the log
-/// past the copy's position the copy is taken for current and answers from the newer state. The
-/// test says what must hold, and is an expected failure.
-#[test]
-#[should_panic(expected = "answered after an older file was put back")]
-fn an_older_sqlite_file_put_back_beside_a_newer_copy_and_written_past_its_position() {
-    let dir = prepared("older-sqlite", 5);
-    let backup = dir.join(format!("{FILE}.backup"));
-    std::fs::copy(dir.join(FILE), &backup).unwrap();
+/// SQLite's log position (the last log entry ever written).
+fn log_position(db: &Database) -> i64 {
+    match db
+        .query(
+            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'humemdb_analytics_log'), 0)",
+            &[],
+        )
+        .unwrap()
+        .to_values()[0][0]
     {
-        let db = Database::open(dir.join(FILE)).unwrap();
-        for r in 6..=8 {
-            round(&db, r).unwrap();
-            assert_eq!(read(&db, r).unwrap(), Read::Same);
-        }
+        humemdb::Value::Integer(n) => n,
+        ref v => panic!("{v:?}"),
     }
-    std::fs::copy(&backup, dir.join(FILE)).unwrap();
-    // other writes than the copy saw, more of them than its position, before any read
-    let db = Database::open(dir.join(FILE)).unwrap();
-    for i in 0..60 {
+}
+
+fn add_rows(db: &Database, n: i64) {
+    for i in 0..n {
         db.execute(
             "INSERT INTO ledger (v, tag) VALUES (?1, 'q')",
             &[(1000 + i).into()],
         )
         .unwrap();
     }
-    drop(db);
-    let db = Database::open(dir.join(FILE)).unwrap();
+}
+
+/// The copy's answer equals SQLite's, on a query over the whole ledger.
+fn copy_equals_sqlite(db: &Database, what: &str) {
     let q = "SELECT count(*), sum(v) FROM ledger";
     let sqlite = db.query(q, &[]).unwrap().to_values();
     let copy = db.analytical_internal(q, &[]).map(|r| r.to_values());
-    println!("sqlite {sqlite:?} copy {copy:?}");
+    println!("{what}: sqlite {sqlite:?} copy {copy:?}");
     assert_eq!(
         copy.unwrap(),
         sqlite,
-        "the copy of a newer state answered after an older file was put back"
+        "{what}: the copy of a newer state answered after an older file was put back"
     );
+}
+
+/// #723: an older SQLite file put back beside a newer copy, then written past the copy's log
+/// position before any analytical read. The token that SQLite's state table and the copy share
+/// changes with each catch-up, so the backup's token is not the copy's and the copy is rebuilt.
+/// Fewer, as many and more writes than the copy's position: all three give SQLite's answer.
+#[test]
+fn an_older_sqlite_file_put_back_beside_a_newer_copy_and_written_past_its_position() {
+    for (name, extra) in [("fewer", -3i64), ("equal", 0), ("more", 52)] {
+        let dir = prepared(&format!("older-sqlite-{name}"), 5);
+        let backup = dir.join(format!("{FILE}.backup"));
+        std::fs::copy(dir.join(FILE), &backup).unwrap();
+        let (low, high) = {
+            let db = Database::open(dir.join(FILE)).unwrap();
+            let low = log_position(&db);
+            for r in 6..=8 {
+                round(&db, r).unwrap();
+                assert_eq!(read(&db, r).unwrap(), Read::Same);
+            }
+            (low, log_position(&db))
+        };
+        std::fs::copy(&backup, dir.join(FILE)).unwrap();
+        // other writes than the copy saw, before any read
+        let db = Database::open(dir.join(FILE)).unwrap();
+        add_rows(&db, (high - low + extra).max(1));
+        drop(db);
+        let db = Database::open(dir.join(FILE)).unwrap();
+        copy_equals_sqlite(&db, name);
+    }
+}
+
+#[cfg(unix)]
+fn copy_inode(dir: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir.join(format!("{FILE}-duckdb")))
+        .unwrap()
+        .ino()
+}
+
+/// A normal run of writes, reads and reopens builds the copy once and then only catches it up: the
+/// file of the copy stays the same file (a rebuild renames a new one over it).
+#[cfg(unix)]
+#[test]
+fn writes_reads_and_reopens_cause_no_rebuild() {
+    let dir = prepared("no-extra-rebuild", 4);
+    let ino = copy_inode(&dir);
+    for r in 5..=8 {
+        let db = Database::open(dir.join(FILE)).unwrap();
+        round(&db, r).unwrap();
+        assert_eq!(read(&db, r).unwrap(), Read::Same);
+        assert_eq!(copy_inode(&dir), ino, "round {r}: the copy was rebuilt");
+    }
+    // more writes than the reads saw, then a read
+    let db = Database::open(dir.join(FILE)).unwrap();
+    add_rows(&db, 30);
+    copy_equals_sqlite(&db, "after more rows");
+    assert_eq!(copy_inode(&dir), ino, "the copy was rebuilt");
+}
+
+/// A kill between the commit of the token in SQLite and the commit of the copy (and at the other
+/// points of a catch-up and a trim): the next read is SQLite's answer, and the copy is caught up,
+/// not rebuilt.
+#[cfg(unix)]
+#[test]
+fn a_kill_between_the_two_commits_gives_the_right_answer_without_a_rebuild() {
+    for point in [
+        "consumer.mid_apply",
+        "consumer.before_commit",
+        "consumer.after_apply",
+        "log.mid_truncate",
+        "log.after_truncate",
+    ] {
+        let dir = root(&format!("between-{point}"));
+        let ran = run(&dir, &format!("{point}:abort:1"));
+        assert!(!ran.status.success(), "{point}: the worker was not killed");
+        let k = acked(&ran.lines);
+        assert!(k > 0, "{point}: {:?}", ran.lines);
+        let ino = copy_inode(&dir);
+        {
+            let db = Database::open(dir.join(FILE)).unwrap();
+            assert_eq!(read(&db, k).unwrap(), Read::Same, "{point}");
+        }
+        assert_eq!(copy_inode(&dir), ino, "{point}: the copy was rebuilt");
+        assert!(!recover(&dir, k).unwrap());
+    }
+}
+
+/// A backup taken in the window itself (SQLite holds a token that the copy has not committed yet),
+/// put back after the copy has moved on, is not trusted either.
+#[test]
+fn a_backup_taken_between_the_two_commits_is_not_trusted_later() {
+    let dir = root("backup-in-window");
+    let ran = run(&dir, "consumer.before_commit:abort:1");
+    assert!(!ran.status.success(), "the worker was not killed");
+    let k = acked(&ran.lines);
+    assert!((1..3).contains(&k), "{:?}", ran.lines);
+    // opened and closed once, so that SQLite's log of the killed worker is in the file
+    drop(Database::open(dir.join(FILE)).unwrap());
+    let backup = dir.join(format!("{FILE}.backup"));
+    std::fs::copy(dir.join(FILE), &backup).unwrap();
+    let (low, high) = {
+        let db = Database::open(dir.join(FILE)).unwrap();
+        let low = log_position(&db);
+        // up to round 3: round 4 changes the schema, which a copy of another schema is rebuilt for
+        for r in k + 1..=3 {
+            round(&db, r).unwrap();
+            assert_eq!(read(&db, r).unwrap(), Read::Same);
+        }
+        (low, log_position(&db))
+    };
+    std::fs::copy(&backup, dir.join(FILE)).unwrap();
+    // exactly as many writes as the copy's position: it looks current, with nothing pending
+    let db = Database::open(dir.join(FILE)).unwrap();
+    add_rows(&db, (high - low).max(1));
+    drop(db);
+    let db = Database::open(dir.join(FILE)).unwrap();
+    copy_equals_sqlite(&db, "backup in the window");
+}
+
+/// The database and its copy copied together keep working as a pair: the two are told apart by
+/// what they hold, not by where they are.
+#[cfg(unix)]
+#[test]
+fn a_database_and_its_copy_copied_together_stay_a_pair() {
+    let dir = prepared("pair", 5);
+    let twin = dir.join("twin");
+    std::fs::create_dir_all(&twin).unwrap();
+    std::fs::copy(dir.join(FILE), twin.join(FILE)).unwrap();
+    copy_side(&dir, &twin);
+    let ino = copy_inode(&twin);
+    let db = Database::open(twin.join(FILE)).unwrap();
+    round(&db, 6).unwrap();
+    assert_eq!(read(&db, 6).unwrap(), Read::Same);
+    assert_eq!(copy_inode(&twin), ino, "the copied pair was rebuilt");
 }

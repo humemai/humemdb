@@ -858,6 +858,52 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The build records its token in SQLite at its end (#723). Another connection that holds the write lock for longer
+/// than the busy timeout ends that build, and a later read starts a new one, with no forced call.
+#[test]
+fn a_build_that_met_a_long_write_is_started_again_by_a_later_read() {
+    let (db, dir) = behind("busy-build", 100_000);
+    let probe = db.copy_build_probe();
+    probe.hold_at_second_page();
+    assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
+    probe.wait_parked();
+    let other = Database::open(dir.join("a.db")).unwrap();
+    let (locked, is_locked) = std::sync::mpsc::channel::<()>();
+    let (free, freed) = std::sync::mpsc::channel::<()>();
+    let long_write = std::thread::spawn(move || {
+        other
+            .transaction(|t| {
+                t.execute("INSERT INTO scratch (x) VALUES (1)", &[])?;
+                locked.send(()).unwrap();
+                // also ends when the test fails and drops its side
+                let _ = freed.recv();
+                Ok(())
+            })
+            .unwrap();
+    });
+    is_locked.recv().unwrap();
+    probe.release();
+    let mut why = String::new();
+    for _ in 0..600 {
+        let got = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+        why = got.reason.to_string();
+        if db.copy_builds_started() >= 2 || why.contains("last build of the copy failed") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        db.copy_builds_started() >= 2,
+        "no build was started again: {why}"
+    );
+    free.send(()).unwrap();
+    long_write.join().unwrap();
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &after.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A file with `n` rows in `big` and no copy: nothing has asked for one.
 fn unbuilt(name: &str, n: i64) -> (Database, PathBuf) {
     let dir = scratch(name);

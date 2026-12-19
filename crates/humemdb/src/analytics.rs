@@ -10,8 +10,15 @@
 //! * The copy: `<file>-duckdb`, a persistent DuckDB file. Each table is `hdb."t"` (its columns and
 //!   the rowid of the SQLite row under a name that no column has, no index on it, decided on #22)
 //!   with a view `"t"` over it that leaves the rowid out. `humemdb_analytics.meta`, in a schema of
-//!   its own, holds the format, the epoch of the SQLite file, its schema version, and the
-//!   watermark: the last log entry applied.
+//!   its own, holds the format, the epoch of the SQLite file, its schema version, the
+//!   watermark (the last log entry applied) and the token (#723).
+//! * The token: a random string that SQLite's state table (`token`, and `prev_token` beside it) and
+//!   the copy share. Each catch-up and each rebuild writes a new one to SQLite first, in a small
+//!   commit of its own, and then commits it in the copy with the watermark. A backup of the SQLite
+//!   file put back later holds the tokens of its time, so a copy that has moved on since does not
+//!   match and is rebuilt, whatever the log positions say. A kill between the two commits leaves the
+//!   copy with the token that is `prev_token`: the copy is behind, never ahead, and is caught up.
+//!   A rebuild leaves no `prev_token`. A catch-up with nothing to apply writes nothing.
 //! * Catch-up, before each query, in one SQLite read transaction: the rowids that the log names
 //!   after the watermark are deleted from the copy and read again from SQLite (a row that is gone
 //!   stays gone), and the new watermark is written in the same DuckDB transaction. Applying a log
@@ -21,7 +28,7 @@
 //!   but only when the log has moved since the counts last agreed (a replace by a program without
 //!   recursive triggers logs its insert in the same commit, so it always moves the log; #695).
 //! * Rebuild, from SQLite, when the copy is missing, damaged, from another file, from another schema
-//!   (any DDL, `VACUUM` included, moves SQLite's schema version), further on than the log reaches,
+//!   (any DDL, `VACUUM` included, moves SQLite's schema version), with no token of this file, further on than the log reaches,
 //!   far enough behind that building a new copy costs less than applying the log (`worth::cost::rebuild_is_cheaper`,
 //!   about 11% to 12% of the rows changed; #710), or has a different row count than SQLite in a table with a unique index (a program that
 //!   replaces rows without recursive triggers, which would not log the removed row). The new file is
@@ -45,7 +52,7 @@ use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
 const LOG: &str = "humemdb_analytics_log";
 const STATE: &str = "humemdb_analytics_state";
-const FORMAT: &str = "3";
+const FORMAT: &str = "4";
 /// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
 const META: &str = "humemdb_analytics.meta";
 const RIDS: &str = "humemdb_analytics_rids";
@@ -186,8 +193,17 @@ impl BuildProbe {
     }
 }
 
+/// Whether a call ended because the write lock of SQLite was held by another for too long.
+fn busy(e: &Error) -> bool {
+    match e {
+        Error::Busy(_) => true,
+        Error::Sqlite(e) => e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy),
+        _ => false,
+    }
+}
+
 /// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
-/// failure none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
+/// failure (other than a busy write lock) none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
 #[derive(Default)]
 enum Build {
     #[default]
@@ -212,6 +228,9 @@ struct Sidecar {
     epoch: String,
     schema_version: i64,
     watermark: i64,
+    /// The token of this state of the copy (see [`Database::mark_token`]): SQLite's state table holds
+    /// it, or the one after it, while the copy belongs to that file.
+    token: String,
     /// The log position at which the row counts of the guarded tables last agreed between SQLite
     /// and the copy (see `step`); `None` until a count has agreed on this copy.
     counted: Option<i64>,
@@ -621,6 +640,10 @@ impl Database {
                 let outcome = db.build_copy();
                 *lock(&db.shared.analytics.2) = match outcome {
                     Ok(()) => Build::Idle,
+                    // another connection held SQLite's write lock for longer than the busy timeout
+                    // when the build wanted to record its token (or set up the log): nothing is
+                    // wrong with the copy, so a later read starts a build again
+                    Err(e) if busy(&e) => Build::Idle,
                     Err(e) => Build::Failed(schema_version, e.to_string()),
                 };
             });
@@ -707,6 +730,7 @@ impl Database {
             let Some(epoch) = state("epoch") else {
                 return Ok(rebuild);
             };
+            let (token, prev) = (state("token"), state("prev_token"));
             let high: i64 = c.conn.query_row(
                 "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
                 [LOG],
@@ -728,6 +752,7 @@ impl Database {
                 .as_ref()
                 .and_then(|s| {
                     (s.epoch == epoch
+                        && token_ok(&s.token, token.as_deref(), prev.as_deref())
                         && s.schema_version == schema_version
                         && s.watermark <= high
                         && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1))
@@ -751,7 +776,19 @@ impl Database {
         gate: Option<Gate<'_>>,
     ) -> Result<Option<String>> {
         for _ in 0..4 {
-            match self.snapshot(|c| step(c, path, slot, abandon, gate, &self.shared.analytics.5))? {
+            // a gated read never waits for SQLite's write lock; the others wait as any write does
+            let mark = |prev: &str| self.mark_token(prev, gate.is_none());
+            match self.snapshot(|c| {
+                step(
+                    c,
+                    path,
+                    slot,
+                    abandon,
+                    gate,
+                    &self.shared.analytics.5,
+                    &mark,
+                )
+            })? {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
@@ -766,6 +803,40 @@ impl Database {
         Err(analytics_error(
             "the schema of the database kept changing while the analytical copy was set up: call again",
         ))
+    }
+
+    /// Record a new token in SQLite's state table, with `prev` (the token of the copy that is being
+    /// replaced, or empty) beside it, in one small commit of its own, and return it. It runs before
+    /// the copy commits the same token, so a copy is never ahead of the file it belongs to: a kill
+    /// between the two commits leaves the copy with the token that is now `prev_token`, which is
+    /// still a state of its own file and is caught up. A backup of the SQLite file carries the
+    /// tokens of its time; a copy that has moved on since holds a token that the backup does not
+    /// have, and is rebuilt. It runs on a connection of its own (the caller holds a read
+    /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does, except for a gated read (`wait` false),
+    /// which gives the copy up for this call instead.
+    fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
+        let sh = &*self.shared;
+        let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
+        if !wait {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+        }
+        let token: String =
+            conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let out = conn.execute(
+            &format!(
+                "INSERT OR REPLACE INTO main.{STATE} VALUES ('token', ?1), ('prev_token', ?2)"
+            ),
+            [&token, prev],
+        );
+        match out {
+            Ok(_) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
+        Ok(token)
     }
 
     /// Delete the log entries up to `watermark`. The writer's lease is held, so no write runs
@@ -958,6 +1029,7 @@ fn step(
     abandon: &dyn Fn() -> bool,
     gate: Option<Gate<'_>>,
     counts: &std::sync::atomic::AtomicUsize,
+    mark: &dyn Fn(&str) -> Result<String>,
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
@@ -990,6 +1062,7 @@ fn step(
     }
     let epoch =
         state("epoch")?.ok_or_else(|| analytics_error("the state of the copy has no epoch"))?;
+    let (token, prev) = (state("token")?, state("prev_token")?);
     let high: i64 = c.conn.query_row(
         "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
         [LOG],
@@ -1010,6 +1083,8 @@ fn step(
     }
     let usable = slot.as_ref().is_some_and(|s| {
         s.epoch == epoch
+            // a file with no token yet (set up before the token) has no copy that belongs to it
+            && token_ok(&s.token, token.as_deref(), prev.as_deref())
             && s.schema_version == schema_version
             && s.watermark <= high
             // the log still holds every entry after the watermark
@@ -1038,7 +1113,18 @@ fn step(
     let tables = tables(c)?;
     if usable {
         let side = slot.as_mut().expect("usable");
-        let applied = catch_up(c, side, &tables, high)?;
+        let applied = match catch_up(c, side, &tables, high, mark)? {
+            Caught::Nothing => false,
+            Caught::Applied => true,
+            // SQLite's write lock was not to be had: the copy is as it was, and a read that can
+            // does not wait on it
+            Caught::NoLock(e) if gate.is_some() => {
+                return Ok(Step::Refused(format!(
+                    "SQLite: the write lock for the copy's token was busy ({e})"
+                )));
+            }
+            Caught::NoLock(e) => return Err(e),
+        };
         // The counts are taken again only when the log has moved since they last agreed. A program
         // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but
         // the insert (or update) of the same statement is logged, in the same commit, so such a
@@ -1072,6 +1158,7 @@ fn step(
         schema_version,
         high,
         abandon,
+        mark,
     )?;
     Ok(Step::Done { trim: Some(high) })
 }
@@ -1137,13 +1224,15 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
             meta(&duck, "epoch")?,
             meta(&duck, "schema_version")?.parse().ok()?,
             meta(&duck, "watermark")?.parse().ok()?,
+            meta(&duck, "token")?,
         ))
     })();
     match read {
-        Some((epoch, schema_version, watermark)) => Ok(Some(Sidecar {
+        Some((epoch, schema_version, watermark, token)) => Ok(Some(Sidecar {
             epoch,
             schema_version,
             watermark,
+            token,
             counted: None,
             rows: copy_rows_total(&duck),
             duck,
@@ -1163,10 +1252,31 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
     }
 }
 
-/// Apply the log entries after the watermark, up to `high`. Whether any entry was applied.
-fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> Result<bool> {
+/// Whether a copy with the token `copy` belongs to a file whose state table holds `token` and
+/// `prev`: the token of the copy's present state, or the one before it (the copy had not yet
+/// committed what the file recorded; see `mark_token`). An empty `prev` is none.
+fn token_ok(copy: &str, token: Option<&str>, prev: Option<&str>) -> bool {
+    token == Some(copy) || prev.is_some_and(|p| !p.is_empty() && p == copy)
+}
+
+/// What `catch_up` did.
+enum Caught {
+    Nothing,
+    Applied,
+    /// The token could not be written to SQLite; the copy is as it was.
+    NoLock(Error),
+}
+
+/// Apply the log entries after the watermark, up to `high`.
+fn catch_up(
+    c: &Connection,
+    side: &mut Sidecar,
+    tables: &[Table],
+    high: i64,
+    mark: &dyn Fn(&str) -> Result<String>,
+) -> Result<Caught> {
     if side.watermark == high {
-        return Ok(false);
+        return Ok(Caught::Nothing);
     }
     let from = side.watermark;
     // the window of the log, read once: the changed rowids of each table, each once
@@ -1185,6 +1295,11 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
         rids.sort_unstable();
         rids.dedup();
     }
+    // SQLite first: its new token is there before the copy holds it
+    let token = match mark(&side.token) {
+        Ok(t) => t,
+        Err(e) => return Ok(Caught::NoLock(e)),
+    };
     side.duck.execute_batch("BEGIN").map_err(duck_error)?;
     let out = (|| -> Result<()> {
         for (name, rids) in &changed {
@@ -1222,6 +1337,12 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
                 [high.to_string()],
             )
             .map_err(duck_error)?;
+        side.duck
+            .execute(
+                &format!("UPDATE {META} SET v = ? WHERE k = 'token'"),
+                [&token],
+            )
+            .map_err(duck_error)?;
         crate::failpoints::hit("consumer.before_commit")?;
         Ok(())
     })();
@@ -1229,9 +1350,10 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
         Ok(()) => {
             side.duck.execute_batch("COMMIT").map_err(duck_error)?;
             side.watermark = high;
+            side.token = token;
             side.rows = copy_rows_total(&side.duck);
             crate::failpoints::hit("consumer.after_apply")?;
-            Ok(true)
+            Ok(Caught::Applied)
         }
         Err(e) => {
             let _ = side.duck.execute_batch("ROLLBACK");
@@ -1392,6 +1514,7 @@ fn rebuild(
     schema_version: i64,
     high: i64,
     abandon: &dyn Fn() -> bool,
+    mark: &dyn Fn(&str) -> Result<String>,
 ) -> Result<()> {
     // close and drop what is open, so that nothing of this process holds the old file
     *slot = None;
@@ -1409,6 +1532,7 @@ fn rebuild(
     }
     // the staging file is shown to be ours (or absent), and so is its log
     remove_copy(&new);
+    let token;
     {
         let duck = open_duck(&new).map_err(duck_error)?;
         // the format row first, so that a build that dies can be recognised as ours
@@ -1436,10 +1560,13 @@ fn rebuild(
             copy_rows(c, &duck, t, "", abandon)?;
             crate::failpoints::hit("rebuild.mid")?;
         }
+        // SQLite's new token first, with no earlier one beside it: the copy that is replaced is
+        // not shown to belong to this file, so a kill before the swap must not keep it
+        token = mark("")?;
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(
             "BEGIN; DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
-             ('watermark', '{high}'), ('format', '{FORMAT}'); COMMIT",
+             ('watermark', '{high}'), ('token', '{token}'), ('format', '{FORMAT}'); COMMIT",
             epoch.replace('\'', "''")
         ))
         .map_err(duck_error)?;
@@ -1462,6 +1589,7 @@ fn rebuild(
         epoch: epoch.to_owned(),
         schema_version,
         watermark: high,
+        token,
         // built from this snapshot of SQLite: its rows are the copy's rows
         counted: Some(high),
         rows: copy_rows_total(&duck),

@@ -98,3 +98,91 @@ fn a_merge_or_set_of_an_open_label_takes_the_steps_not_the_direct_path() {
     );
     failpoints::set_direct(false);
 }
+
+/// What a statement gives, and what the declared table and the open nodes hold afterwards.
+fn outcome(db: &Database, q: &str, p: &[(&str, Value)]) -> String {
+    let r = match db.cypher(q, p) {
+        Ok(r) => format!("{:?} {:?}", r.counters, r.notices),
+        Err(e) => format!("error {e}"),
+    };
+    let table = db
+        .query("SELECT id, a FROM Thing ORDER BY id", &[])
+        .map(|r| format!("{:?}", r.to_values()))
+        .unwrap_or_else(|e| e.to_string());
+    let open = db
+        .query(
+            "SELECT kind, props FROM humemdb_open_node ORDER BY nid",
+            &[],
+        )
+        .map(|r| format!("{:?}", r.to_values()))
+        .unwrap_or_else(|e| e.to_string());
+    format!("{r} | {table} | {open}")
+}
+
+/// A label that the open graph holds nodes of and a declared table carries: a MERGE is refused
+/// by a guard step that a direct plan would skip (#575), alone and under `UNWIND`.
+#[test]
+fn a_merge_of_a_label_that_the_open_graph_holds_is_guarded_on_both_paths() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = |ids: &[i64]| {
+        Value::List(
+            ids.iter()
+                .map(|i| {
+                    Value::Map(std::collections::BTreeMap::from([
+                        ("id".to_owned(), Value::Integer(*i)),
+                        ("a".to_owned(), Value::Integer(*i * 10)),
+                    ]))
+                })
+                .collect(),
+        )
+    };
+    let mut seen = Vec::new();
+    for direct in [true, false] {
+        failpoints::set_direct(direct);
+        let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+        // open nodes of the label first, then a table that carries it
+        db.cypher("CREATE (:Thing {id: 1, a: 1})", &[]).unwrap();
+        db.cypher(
+            "CREATE NODE TABLE Thing(id INT64, a INT64, PRIMARY KEY (id))",
+            &[],
+        )
+        .unwrap();
+        db.cypher("CREATE (:Thing {id: 2, a: 2})", &[])
+            .unwrap_or_else(|e| {
+                panic!("{e}");
+            });
+        let mut out = Vec::new();
+        let before = failpoints::direct_runs();
+        for (q, p) in [
+            ("MERGE (n:Thing {id: 5}) SET n.a = 1", vec![]),
+            (
+                "MERGE (n:Thing {id: $id}) SET n.a = 2",
+                vec![("id", Value::Integer(2))],
+            ),
+            (
+                "UNWIND $rows AS r MERGE (n:Thing {id: r.id}) SET n.a = r.a",
+                vec![("rows", rows(&[7, 8]))],
+            ),
+            (
+                "MATCH (n:Thing {id: $id}) SET n.a = 3",
+                vec![("id", Value::Integer(2))],
+            ),
+            (
+                "UNWIND $rows AS r MATCH (n:Thing {id: r.id}) SET n.a = r.a",
+                vec![("rows", rows(&[2]))],
+            ),
+        ] {
+            out.push(outcome(&db, q, &p));
+        }
+        seen.push((out, failpoints::direct_runs() - before));
+    }
+    failpoints::set_direct(false);
+    assert_eq!(seen[0].0, seen[1].0, "direct and steps agree");
+    assert!(
+        seen[0].0.iter().any(|o| o.contains("error")),
+        "the guard refuses a MERGE: {:?}",
+        seen[0].0
+    );
+    // the MERGEs are refused by the guard, so only the MATCH ... SET statements may run direct
+    assert!(seen[0].1 <= 2, "{} direct runs", seen[0].1);
+}

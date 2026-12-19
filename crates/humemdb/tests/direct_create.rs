@@ -886,3 +886,80 @@ fn a_set_keeps_its_item_boundaries_and_leaves_what_a_foreign_key_references_to_t
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0][2], Value::Text("x".into()));
 }
+
+fn quoted_row(entries: &[(&str, Option<Value>)]) -> Value {
+    Value::Map(
+        entries
+            .iter()
+            .filter_map(|(k, v)| v.clone().map(|v| ((*k).to_owned(), v)))
+            .collect(),
+    )
+}
+
+#[test]
+fn keys_of_list_rows_that_need_quoting_read_the_same_on_both_paths() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (steps, _o1, _p1) = small("quoting-steps");
+    let (direct, _o2, _p2) = small("quoting-direct");
+    let seed = "INSERT INTO m VALUES (1, 10, 0.5, 'x'), (2, 20, 0.5, 'y'), (7, 70, 0.5, 'z')";
+    steps.execute_batch(seed).unwrap();
+    direct.execute_batch(seed).unwrap();
+    let int = |i: i64| Some(Value::Integer(i));
+    let lists = [
+        // every row has the keys
+        vec![
+            quoted_row(&[("a\"b", int(7)), ("a b", int(1)), ("", int(2))]),
+            quoted_row(&[("a\"b", int(8)), ("a b", int(2)), ("", int(3))]),
+        ],
+        // a key that is missing in the second row, a null in the third
+        vec![
+            quoted_row(&[("a\"b", int(1)), ("a b", int(5)), ("", int(5))]),
+            quoted_row(&[("a\"b", int(2)), ("", int(6))]),
+            quoted_row(&[("a\"b", Some(Value::Null)), ("a b", int(6)), ("", int(7))]),
+        ],
+        // a key that no row has
+        vec![quoted_row(&[("a b", int(1))])],
+        // a key with a quote written two ways, and one with a dot
+        vec![quoted_row(&[
+            ("a\"b", int(7)),
+            ("a.b", int(3)),
+            ("a b", int(9)),
+        ])],
+    ];
+    let statements = [
+        "UNWIND $rows AS r MERGE (n:M {id: r['a\"b']}) SET n.a = r.`a b`",
+        "UNWIND $rows AS r MERGE (n:M {id: r['']}) SET n.a = r['a b']",
+        "UNWIND $rows AS r MATCH (n:M {id: r['a\"b']}) SET n.a = r.`a b`, n.s = 'q'",
+        "UNWIND $rows AS r MATCH (n:M {id: r.`a b`}) SET n.a = r['']",
+        "UNWIND $rows AS r CREATE (:M {id: r['a.b'], a: r.`a b`})",
+        "UNWIND $rows AS r MERGE (n:M {id: r['a\"b']}) ON CREATE SET n.s = 'new' ON MATCH SET n.s = 'old'",
+    ];
+    let mut direct_ran = 0;
+    for q in statements {
+        for list in &lists {
+            let mut out = Vec::new();
+            for (on, db) in [(true, &direct), (false, &steps)] {
+                failpoints::set_direct(on);
+                let before = failpoints::direct_runs();
+                let r = db
+                    .cypher(q, &[("rows", Value::List(list.clone()))])
+                    .map(|r| format!("{:?} {:?}", r.counters, r.notices))
+                    .map_err(|e| e.to_string());
+                if on {
+                    direct_ran += failpoints::direct_runs() - before;
+                }
+                let rows = db
+                    .query(
+                        "SELECT typeof(id), id, typeof(a), a, s FROM m ORDER BY id",
+                        &[],
+                    )
+                    .unwrap()
+                    .to_values();
+                out.push(format!("{r:?} {rows:?}"));
+            }
+            failpoints::set_direct(false);
+            assert_eq!(out[0], out[1], "{q} over {list:?}");
+        }
+    }
+    assert!(direct_ran > 0, "none of the statements ran direct");
+}

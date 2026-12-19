@@ -512,16 +512,19 @@ fn a_backup_taken_between_the_two_commits_is_not_trusted_later() {
     drop(Database::open(dir.join(FILE)).unwrap());
     let backup = dir.join(format!("{FILE}.backup"));
     std::fs::copy(dir.join(FILE), &backup).unwrap();
-    {
+    let (low, high) = {
         let db = Database::open(dir.join(FILE)).unwrap();
+        let low = log_position(&db);
         for r in k + 1..=ROUNDS.len() {
             round(&db, r).unwrap();
             assert_eq!(read(&db, r).unwrap(), Read::Same);
         }
-    }
+        (low, log_position(&db))
+    };
     std::fs::copy(&backup, dir.join(FILE)).unwrap();
+    // exactly as many writes as the copy's position: it looks current, with nothing pending
     let db = Database::open(dir.join(FILE)).unwrap();
-    add_rows(&db, 80);
+    add_rows(&db, (high - low).max(1));
     drop(db);
     let db = Database::open(dir.join(FILE)).unwrap();
     copy_equals_sqlite(&db, "backup in the window");

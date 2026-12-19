@@ -26,7 +26,7 @@ git -C "$repo" show "$commit:bench/overhead/python/results/audit-20261215-r2/res
     printf 'K_PYTHON=3.14\nK_MATURIN=1.16.0\n'
     printf '# operations of the audit that every audit-rN label runs: the Cypher writes of #575 (cypher: autocommit, SET, MERGE, DELETE, schema tables; cypher2: CREATE in a transaction, UNWIND)\n'
     printf 'K_ONLY=cypher,cypher2\nK_SCALE=full\nK_SMOKE_ONLY=cypher,cypher2\n'
-    printf 'K_CPUS=0-1\n'
+    printf 'K_CPUS=%s\n' "${K_CPUS:-0-1}"
 } >"$target/config.env"
 (cd "$target" && sha256sum run_ab.sh summary.py audit.py prior-r2.jsonl config.env >SHA256SUMS)
 echo "kit written to $target for A $commitA, B $commit"

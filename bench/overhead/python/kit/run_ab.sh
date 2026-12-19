@@ -6,8 +6,8 @@
 #   smoke    untimed: the ABBA pass at scale smoke with both wheels; asserts rows > 0 for both. A setup check, never a result.
 #   audit-rN timed: the ABBA pass at full scale on two P cores (K_CPUS). Per operation of K_ONLY the audit runs four times,
 #            each in its own process: A, B, B, A (--only <op>), each wheel against its own sqlite3 baseline in the same
-#            process, so every ratio is a same-run ratio. Needs HUMEMOPS_RUN_SAMPLES; an attempt in which the throttle
-#            counters of the cpus grew is INVALID (exit 3, results kept, never summarised)
+#            process, so every ratio is a same-run ratio. Needs HUMEMOPS_RUN_SAMPLES; an attempt in which the cpus were
+#            throttled for more than HUMEMOPS_THROTTLE_MAX_PCT (default 1) percent of the time is INVALID (exit 3, results kept, never summarised)
 #   summary  untimed: summary.py over audit-r1..r3 -> results/summary/summary.md
 # Exit: 0 done, 2 usage / pin / setup wrong, 3 throttled (invalid), 4 audit failed, 5 not confined to the cpus.
 # KIT_DRYRUN=1 skips the Worker-only checks (cpus, run samples) for a smoke on another host; a dry run is never a result.
@@ -38,13 +38,19 @@ pkg_temp() {
     done
     echo unknown
 }
-throttle() { # throttle <tag>: counters of the pinned cpus, one line per cpu
+throttle() { # throttle <tag>: throttled milliseconds of the pinned cpus (core and package), one line per cpu, with the clock
     local c d
     for c in $(expand "$K_CPUS"); do
         d=/sys/devices/system/cpu/cpu$c/thermal_throttle
-        printf 'throttle %s cpu%s core %s package %s\n' "$1" "$c" "$(cat "$d/core_throttle_count" 2>/dev/null || echo unknown)" \
-            "$(cat "$d/package_throttle_count" 2>/dev/null || echo unknown)"
+        printf 'throttle %s cpu%s core_ms %s package_ms %s at_ms %s\n' "$1" "$c" "$(cat "$d/core_throttle_total_time_ms" 2>/dev/null || echo unknown)" \
+            "$(cat "$d/package_throttle_total_time_ms" 2>/dev/null || echo unknown)" "$(date +%s%3N)"
     done
+}
+throttled_pct() { # throttled_pct <env file>: the largest share of the wall time that one counter of one cpu grew by, in percent; unknown without counters
+    awk '$1 == "throttle" { if ($5 == "unknown" || $7 == "unknown") bad = 1
+            if ($2 == "start") { c[$3] = $5; p[$3] = $7; t[$3] = $9 }
+            if ($2 == "end" && $9 > t[$3]) { n++; a = ($5 - c[$3]) * 100 / ($9 - t[$3]); b = ($7 - p[$3]) * 100 / ($9 - t[$3]); if (a > m) m = a; if (b > m) m = b } }
+        END { if (bad || !n) print "unknown"; else printf "%.3f\n", m }' "$1"
 }
 env_header() {
     printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommits A %s B %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$K_COMMIT_A" "$K_COMMIT_B"
@@ -152,9 +158,12 @@ audit-r*)
     printf 'finished %s rc %s pkg_temp_milli_c %s\n' "$(date -Is)" "$rc" "$(pkg_temp)" >>"$O/env.txt"
     if [ "$DRY" != 1 ] && [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] && [ -e "$HUMEMOPS_RUN_SAMPLES" ]; then cp "$HUMEMOPS_RUN_SAMPLES" "$O/run-samples-at-end.jsonl"; fi
     [ "$rc" = 0 ] || { tail -20 "$O/run.log" >&2; exit "$rc"; }
-    # throttle counters of the cpus: any growth between start and end voids the attempt
-    if [ "$(grep '^throttle start' "$O/env.txt" | sed 's/^throttle start //')" != "$(grep '^throttle end' "$O/env.txt" | sed 's/^throttle end //')" ]; then
-        printf 'INVALID: the throttle counters of cpus %s grew during this run; redo it as a new kit folder\n' "$K_CPUS" | tee "$O/INVALID.txt" >&2
+    # heat: an attempt in which one counter of the cpus was throttled for more than this share of the wall time is void
+    max="${HUMEMOPS_THROTTLE_MAX_PCT:-1}"
+    pct="$(throttled_pct "$O/env.txt")"
+    printf 'throttled_pct %s max %s\n' "$pct" "$max" >>"$O/env.txt"
+    if [ "$pct" != unknown ] && awk -v p="$pct" -v m="$max" 'BEGIN { exit !(p > m) }'; then
+        printf 'INVALID: cpus %s were throttled for %s%% of this run (at most %s%%); redo it as a new kit folder\n' "$K_CPUS" "$pct" "$max" | tee "$O/INVALID.txt" >&2
         exit 3
     fi
     ;;

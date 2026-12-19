@@ -92,6 +92,8 @@ fn run_cases(case: &str, runs: usize) {
             ])
             .env("HUMEMDB_EXIT_CASE", case)
             .env("HUMEMDB_EXIT_DIR", &dir)
+            // the shadow mode of the soak (#651) builds the copy inside the read, so no background work would be running
+            .env_remove("HUMEMDB_SHADOW")
             .output()
             .unwrap();
         assert!(

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The scenario study of the DuckDB path (humemai/humemdb#651), one claim per run. The Worker starts it as `bash ./run_ab.sh` with OUT=<claim>:
-#   build                          cargo build --release --locked of src/bench/route-scenario (untimed)
+#   build                          cargo build --release --locked of src/bench/route-scenario twice: with DuckDB, and without it for the sqlite arm (untimed)
 #   smoke                          20,000 rows, every trace and arm, one thread count; every model must print scored reads, no answer may differ (untimed, not a result)
 #   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series; size: 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
 #   summary-r<k>                   the tables and verdicts of run k from the counted result files (untimed)
@@ -19,16 +19,18 @@ mkdir -p "$OUT" "$SCEN_ROOT" "$SCEN_ROOT/work"
 WORKDIR="$SCEN_ROOT/work/$OUT"
 echo "COMMIT $(cat COMMIT) (the commit of humemai/humemdb that src/ is a git archive of)"
 BIN="$SCEN_ROOT/target/release/route-scenario"
-need_bin() { [ -x "$BIN" ] || { echo "run the claim build first" >&2; exit 2; }; }
+PLAIN="$SCEN_ROOT/target-plain/release/route-scenario"
+need_bin() { [ -x "$BIN" ] && [ -x "$PLAIN" ] || { echo "run the claim build first" >&2; exit 2; }; }
 case "$OUT" in
   build)
     # rustup picks the toolchain from the working directory: cargo runs inside src/
     (cd src && cargo build --release --locked --manifest-path bench/route-scenario/Cargo.toml --target-dir "$SCEN_ROOT/target") > "$OUT/cargo.log" 2>&1
+    (cd src && cargo build --release --locked --no-default-features --manifest-path bench/route-scenario/Cargo.toml --target-dir "$SCEN_ROOT/target-plain") > "$OUT/cargo-plain.log" 2>&1
     (cd src && cargo --version && rustc --version) > "$OUT/versions.txt"
     exit 0 ;;
   smoke)
     need_bin
-    ROUTE_SCENARIO_BIN="$BIN" bash src/bench/route-scenario/smoke.sh "$SCEN_ROOT/smoke-work" 20000 | tee "$OUT/smoke.txt"
+    ROUTE_SCENARIO_BIN="$BIN" ROUTE_SCENARIO_PLAIN_BIN="$PLAIN" bash src/bench/route-scenario/smoke.sh "$SCEN_ROOT/smoke-work" 20000 | tee "$OUT/smoke.txt"
     cp "$SCEN_ROOT/smoke-work/smoke/summary.md" "$OUT/summary.md"
     exit 0 ;;
   summary-r[1-3])
@@ -41,7 +43,7 @@ esac
 TRACE="${BASH_REMATCH[1]}"; SIZE="${BASH_REMATCH[2]}"; ARM="${BASH_REMATCH[3]}"; THREADS="${BASH_REMATCH[5]:-}"; RUN="${BASH_REMATCH[6]}"
 if [ "$ARM" = sqlite ]; then
   [ -z "$THREADS" ] || { echo "the sqlite arm has no thread count" >&2; exit 2; }
-  THREADS=1
+  THREADS=1; BIN="$PLAIN"
 else
   [ -n "$THREADS" ] || { echo "the $ARM arm needs -t1, -t2 or -t4" >&2; exit 2; }
 fi

@@ -105,6 +105,10 @@ def main():
             problems.append(f"{t} {r}: the arms did not replay the same trace")
         if wrong:
             problems.append(f"{t} {r}: {len(wrong)} answers differ from SQLite's: {sorted(set(wrong))}")
+        # the sqlite arm must be SQLite alone: a copy on disk means that DuckDB ran in it, and its times and memory are void
+        if done.get("sqlite", {}).get("duckdb_bytes", 0) > 0:
+            incomplete = True
+            problems.append(f"{t} {r}: the sqlite arm has a DuckDB copy, so it is not SQLite alone")
         unavail = sum(d["unavailable"] for d in done.values())
         heavy = max((d["heavy_reads"] for d in done.values()), default=0)
         p(

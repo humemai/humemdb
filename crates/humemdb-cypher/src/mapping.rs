@@ -1128,7 +1128,7 @@ impl Mapping {
     pub fn sources_reading<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
         // a label that a table of the user's carries is not read from the open graph (#752):
         // nodes of that label cannot be there
-        let declared = self.open.is_some()
+        let declared = self.open.as_ref().is_some_and(|o| !o.held.contains(label))
             && self
                 .nodes
                 .iter()

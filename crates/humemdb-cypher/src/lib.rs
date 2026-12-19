@@ -506,6 +506,22 @@ pub fn compile_with_types(
                 program.steps = ensure;
             }
         }
+        // MERGE of a label that a table of the user's carries, and that the open graph holds
+        // nodes of too: it would not find them and would make a second one
+        if let Some(open) = &mapping.open {
+            let mut guards: Vec<Step> = open_graph::merged_labels(&tree)
+                .into_iter()
+                .filter(|l| open.held.contains(l))
+                .map(|l| Step::Check {
+                    sql: open_graph::merge_guard(&l),
+                    binds: Vec::new(),
+                })
+                .collect();
+            if !guards.is_empty() {
+                guards.append(&mut program.steps);
+                program.steps = guards;
+            }
+        }
         return Ok(program);
     }
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;

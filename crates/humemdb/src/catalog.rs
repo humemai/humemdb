@@ -463,6 +463,38 @@ pub(crate) fn mapping(
         open.indexed = st
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<_>>()?;
+        // a label or a type that a table of the user's carries and that the open graph holds
+        // rows of too (the table was declared after them)
+        let has = |table: &str, name: &str| -> Result<bool> {
+            Ok(db
+                .prepare(&format!(
+                    "SELECT 1 FROM {table} WHERE {} = ?1 LIMIT 1",
+                    humemdb_cypher::open_graph::KIND
+                ))?
+                .exists([name])?)
+        };
+        let mut held = std::collections::BTreeSet::new();
+        for n in mapping
+            .nodes
+            .iter()
+            .filter(|n| !n.table.starts_with(humemdb_cypher::open_graph::PREFIX))
+        {
+            for l in &n.labels {
+                if has(humemdb_cypher::open_graph::NODE_TABLE, l)? {
+                    held.insert(l.clone());
+                }
+            }
+        }
+        if mapping.open.as_ref().is_some_and(|o| o.edge.is_some()) {
+            for r in &mapping.relationships {
+                if has(humemdb_cypher::open_graph::EDGE_TABLE, &r.rel_type)? {
+                    held.insert(r.rel_type.clone());
+                }
+            }
+        }
+        if let Some(open) = &mut mapping.open {
+            open.held = held;
+        }
     }
     mapping.record(read_record(db)?);
     // the facts that a write needs, of the tables of nodes and of relationships

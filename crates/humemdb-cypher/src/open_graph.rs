@@ -32,6 +32,10 @@ pub struct OpenGraph {
     pub writable: bool,
     /// The names of the indexes of [`NODE_TABLE`] that the database has now (see [`index_name`]).
     pub indexed: std::collections::BTreeSet<String>,
+    /// The labels and types that a declared table carries and that the open graph holds rows
+    /// of too, because the table was declared after the rows were written: a read reads both,
+    /// and a MERGE refuses while the open rows are there.
+    pub held: std::collections::BTreeSet<String>,
     /// The source of the relationships, with no type: a statement names the types it uses, and
     /// [`expand`] makes one source for each (a type is a value of the `kind` column, which the
     /// compiler cannot list).
@@ -53,7 +57,8 @@ CREATE TABLE IF NOT EXISTS humemdb_open_edge (eid INTEGER PRIMARY KEY, \
 src INTEGER NOT NULL REFERENCES humemdb_open_node (nid), \
 dst INTEGER NOT NULL REFERENCES humemdb_open_node (nid), kind TEXT NOT NULL, props TEXT);\
 CREATE INDEX IF NOT EXISTS humemdb_open_edge_out ON humemdb_open_edge (src, kind, dst);\
-CREATE INDEX IF NOT EXISTS humemdb_open_edge_in ON humemdb_open_edge (dst, kind, src);";
+CREATE INDEX IF NOT EXISTS humemdb_open_edge_in ON humemdb_open_edge (dst, kind, src);\
+CREATE INDEX IF NOT EXISTS humemdb_open_edge_kind ON humemdb_open_edge (kind);";
 
 /// What a refusal says to switch the open graph on.
 pub const SWITCH_ON: &str = "turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)";
@@ -114,6 +119,7 @@ impl Mapping {
         self.open = Some(OpenGraph {
             writable,
             indexed: Default::default(),
+            held: Default::default(),
             edge,
         });
     }
@@ -204,6 +210,38 @@ pub fn lookup_keys(tree: &crate::syntax::ast::Query, mapping: &Mapping) -> Vec<S
         }
     }
     out
+}
+
+/// The labels of the nodes that `tree` MERGEs.
+pub fn merged_labels(tree: &crate::syntax::ast::Query) -> Vec<String> {
+    use crate::syntax::ast::Clause;
+    let mut out: Vec<String> = Vec::new();
+    for c in &tree.clauses {
+        if let Clause::Merge(m) = c {
+            for n in std::iter::once(&m.pattern.start).chain(m.pattern.steps.iter().map(|(_, n)| n))
+            {
+                for l in &n.labels {
+                    if !out.contains(&l.text) {
+                        out.push(l.text.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A check that refuses a MERGE of `label` while the open graph holds nodes of it, beside a
+/// table of the user's that carries it: the MERGE reads the table only.
+pub fn merge_guard(label: &str) -> String {
+    format!(
+        "SELECT {}, {} FROM {NODE_TABLE} WHERE {KIND} = {} LIMIT 1",
+        literal(&format!("{}write.merge.node", crate::REFUSAL_PREFIX)),
+        literal(&format!(
+            "the open graph still holds nodes with the label {label}, and a MERGE reads the declared table only, so it could make a second node: move them into the table first, as in INSERT INTO \"{label}\" (id) SELECT json_extract(props, '$.id') FROM humemdb_open_node WHERE kind = '{label}', then DELETE FROM humemdb_open_node WHERE kind = '{label}' (list your columns in place of id), or delete them with MATCH (n:{label}) DETACH DELETE n"
+        )),
+        literal(label)
+    )
 }
 
 /// A SQL string literal.
@@ -316,6 +354,16 @@ pub fn expand<'a>(mapping: &'a Mapping, types: &[String], any_type: bool) -> Cow
     if types.is_empty() && !any_type {
         return Cow::Borrowed(mapping);
     }
+    let held = &mapping.open.as_ref().map(|o| &o.held);
+    // a type that a declared table carries is read from the open graph only while it holds
+    // rows of that type
+    let declared = |t: &str| {
+        mapping
+            .relationships
+            .iter()
+            .any(|r| r.rel_type == t && !matches!(&r.origin, RelationshipOrigin::Table { table, .. } if table == EDGE_TABLE))
+            && !held.is_some_and(|h| h.contains(t))
+    };
     let mut m = mapping.clone();
     if any_type {
         // a DETACH DELETE of a node removes its relationships whatever their types, and a
@@ -323,7 +371,7 @@ pub fn expand<'a>(mapping: &'a Mapping, types: &[String], any_type: bool) -> Cow
         // type is the empty text, which no row holds, and each row says its own)
         m.relationships.push(edge.clone());
     }
-    for t in types {
+    for t in types.iter().filter(|t| !declared(t)) {
         let mut source = edge.clone();
         source.rel_type = t.clone();
         m.relationships.push(source);

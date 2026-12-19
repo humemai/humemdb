@@ -1620,9 +1620,6 @@ fn create_node(
     let mut steps = finish(q, w, m)?;
     // the open graph's nodes of this label would be read beside the table, and a MERGE would
     // not look in both: refuse until they are moved (#752)
-    if let Some(guard) = open_label_guard(w, name) {
-        steps.insert(0, guard);
-    }
     Ok(program(steps))
 }
 
@@ -1817,37 +1814,10 @@ fn statement_text(q: &str) -> String {
     q.trim().trim_end_matches(';').trim().to_owned()
 }
 
-/// A check that refuses a declared table for a label that the open graph's nodes hold.
-fn open_label_guard(w: &World, name: &str) -> Option<Step> {
-    w.mapping.open.as_ref()?;
-    Some(check(format!(
-        "SELECT {}, {} FROM {} WHERE {} = {} LIMIT 1",
-        crate::open_graph::literal(&format!("{}schema.graph.table", crate::REFUSAL_PREFIX)),
-        crate::open_graph::literal(&format!(
-            "the open graph holds nodes with the label {name}, and a declared table of that name would not hold them: delete them first, as in MATCH (n:{name}) DETACH DELETE n, or keep the label undeclared, or declare the table under another name"
-        )),
-        crate::open_graph::NODE_TABLE,
-        crate::open_graph::KIND,
-        crate::open_graph::literal(name)
-    )))
-}
-
 fn constraint(q: &str, s: &Schema, w: &World) -> Result<Program, Error> {
     match &s.target {
         SchemaTarget::RelationshipType(t) => rel_constraint(q, s, w, &t.text),
-        SchemaTarget::Label(l) => {
-            let mut program = node_constraint(q, s, w, &l.text)?;
-            // a constraint on a label that no table carries makes the table (#752)
-            let carried = w
-                .mapping
-                .nodes
-                .iter()
-                .any(|n| n.labels.iter().any(|x| x == &l.text));
-            if !carried && let Some(guard) = open_label_guard(w, &l.text) {
-                program.steps.insert(0, guard);
-            }
-            Ok(program)
-        }
+        SchemaTarget::Label(l) => node_constraint(q, s, w, &l.text),
     }
 }
 

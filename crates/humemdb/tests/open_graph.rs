@@ -720,37 +720,50 @@ fn paths_predicates_filters_and_undirected_reads_over_open_relationships() {
 }
 
 #[test]
-fn a_declared_table_of_a_label_the_open_graph_holds_is_refused_until_they_are_deleted() {
+fn a_label_declared_after_open_nodes_exist_is_read_from_both_and_a_merge_waits_for_the_move() {
     let db = open();
-    db.cypher("CREATE (:Thing {id: 1})", &[]).unwrap();
+    db.cypher("CREATE (:Thing {id: 1, name: 'open'})", &[])
+        .unwrap();
+    db.cypher(
+        "CREATE NODE TABLE Thing(id INT64, name STRING, PRIMARY KEY (id))",
+        &[],
+    )
+    .unwrap();
+    // a new node goes to the declared table, and a read reads both
+    db.cypher("CREATE (:Thing {id: 2, name: 'declared'})", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 2);
+    // a MERGE would read the declared table only: refused while open nodes of the label exist
     let e = db
-        .cypher("CREATE NODE TABLE Thing(id INT64, PRIMARY KEY (id))", &[])
+        .cypher("MERGE (:Thing {id: 1})", &[])
         .unwrap_err()
         .to_string();
     assert!(
-        e.contains("open graph") && e.contains("DETACH DELETE"),
+        e.contains("open graph still holds") && e.contains("humemdb_open_node"),
         "{e}"
     );
-    db.cypher("MATCH (n:Thing) DETACH DELETE n", &[]).unwrap();
-    db.cypher("CREATE NODE TABLE Thing(id INT64, PRIMARY KEY (id))", &[])
-        .unwrap();
-    db.cypher("CREATE (:Thing {id: 2})", &[]).unwrap();
-    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 1);
+    // moved by the recipe, the label is whole in the table and MERGE works
+    db.execute_batch(
+        "INSERT INTO \"Thing\" (id, name) SELECT json_extract(props, '$.id'), json_extract(props, '$.name') \
+         FROM humemdb_open_node WHERE kind = 'Thing'; \
+         DELETE FROM humemdb_open_node WHERE kind = 'Thing'",
+    )
+    .unwrap();
+    db.cypher("MERGE (:Thing {id: 1})", &[]).unwrap();
+    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 2);
 }
 
 #[test]
-fn a_constraint_on_a_label_the_open_graph_holds_is_refused() {
+fn a_constraint_on_a_label_the_open_graph_holds_keeps_both_readable() {
     let db = open();
     db.cypher("CREATE (:Thing {id: 1})", &[]).unwrap();
-    let e = db
-        .cypher(
-            "CREATE CONSTRAINT t IF NOT EXISTS FOR (n:Thing) REQUIRE n.id IS UNIQUE",
-            &[],
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("open graph"), "{e}");
-    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 1);
+    db.cypher(
+        "CREATE CONSTRAINT t IF NOT EXISTS FOR (n:Thing) REQUIRE n.id IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE (:Thing {id: 2})", &[]).unwrap();
+    assert_eq!(int(&db, "MATCH (n:Thing) RETURN count(n)"), 2);
 }
 
 #[test]
@@ -962,4 +975,31 @@ fn a_named_index_that_an_automatic_one_already_serves_can_be_dropped_by_its_name
     .unwrap();
     db.cypher("DROP INDEX person_id", &[]).unwrap();
     assert!(open_indexes(&db).is_empty());
+}
+
+#[test]
+fn a_type_declared_after_open_relationships_exist_is_read_from_both() {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:KNOWS {since: 1}]->(b)",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE NODE TABLE City(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    db.cypher(
+        "CREATE REL TABLE KNOWS(FROM City TO City, since INT64)",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE (:City {id: 1}), (:City {id: 2})", &[])
+        .unwrap();
+    db.cypher(
+        "MATCH (a:City {id: 1}), (b:City {id: 2}) CREATE (a)-[:KNOWS {since: 2}]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:KNOWS]->() RETURN count(r)"), 2);
+    assert_eq!(int(&db, "MATCH (:P)-[r:KNOWS]->(:P) RETURN count(r)"), 1);
 }

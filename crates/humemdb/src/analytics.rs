@@ -1108,6 +1108,8 @@ impl Database {
                     if sv != was {
                         crate::lock(&self.shared.programs).forget(sv);
                     }
+                    // a failed COMMIT can leave the transaction open
+                    let _ = c.conn.execute_batch("ROLLBACK");
                     return Err(e.into());
                 }
                 if sv != was {

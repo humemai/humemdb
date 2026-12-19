@@ -229,6 +229,9 @@ impl Database {
     }
 }
 
+/// Rows of a table that one page of the file certainly holds at the least, to size a rebuild by the pages of the file.
+const ROWS_PER_PAGE: i64 = 4;
+
 /// The most times the price of unrepaid background work doubles.
 const BACKOFF_MAX: u32 = 8;
 
@@ -918,16 +921,17 @@ impl Database {
                     .into(),
             );
         }
-        let (pending, signal, rebuild) = match self
+        let (pending, signal, rebuild, copy_pages) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high >> 10, None),
+            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0),
             CopyState::Rebuild { version, pages } => (
                 0,
                 // negative: never equal to a signal of the ready state
                 -1 - ((pages.max(0) as f64 + 1.0).log2() * 8.0) as i64,
                 Some(version),
+                pages.max(0),
             ),
             CopyState::Busy => {
                 return Err("SQLite: copy building or catching up on another thread".into());
@@ -993,7 +997,7 @@ impl Database {
                 worth::cost::catchup_ns(est.duck_rows, pending) as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            let started = self.start_counted(facts.version);
+            let started = self.start_build(facts.version);
             if !matches!(started, Started::Building) {
                 price.store(0, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1030,7 +1034,10 @@ impl Database {
                 Ok((verdict.reason, est, None))
             }
             Some(version) => {
-                let price = worth::cost::rebuild_ns(est.duck_rows);
+                // a rebuild copies every table, not the ones of this statement: the pages of the file give a count of rows
+                // that is never above the real one (a page holds at least a few rows), so the price is not overstated
+                let price =
+                    worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
                 if debt > 0.0 && verdict.saving + missed <= price * debt {
                     // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum
                     if verdict.saving > 0.0 {
@@ -1045,7 +1052,7 @@ impl Database {
                     ));
                 }
                 self.shared.missed.reset();
-                Err(match self.start_counted(version) {
+                Err(match self.start_build(version) {
                 Started::Building => format!(
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                     verdict.reason
@@ -1057,19 +1064,6 @@ impl Database {
                 })
             }
         }
-    }
-
-    /// Start the background build or catch-up, and count it as work that is not repaid yet when it really started
-    /// (`Memo::backoff`): a start that finds one running is no start.
-    fn start_counted(&self, schema_version: i64) -> Started {
-        let memo = &self.shared.judged;
-        let before = memo.build_gen.load(std::sync::atomic::Ordering::Relaxed);
-        let started = self.start_build(schema_version);
-        if memo.build_gen.load(std::sync::atomic::Ordering::Relaxed) != before {
-            memo.unrepaid
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        started
     }
 
     /// The names SQLite gives the columns of a read, `None` when the statement is not read only.

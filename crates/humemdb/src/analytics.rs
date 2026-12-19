@@ -718,6 +718,11 @@ impl Database {
             .judged
             .build_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
+        self.shared
+            .judged
+            .unrepaid
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.shared
             .analytics
             .3

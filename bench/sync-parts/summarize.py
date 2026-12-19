@@ -6,7 +6,7 @@ Usage: summarize.py <file.jsonl> [...]            one table per number of rows a
 
 Reading rule (written before any number exists): per part, the median over the repetitions of the p50 and of the p99 of its
 calls. The parts are leaves that never nest; `total` is the library's whole call. The parts must sum to the total within 5%:
-the check is on the means (the sum of the leaves' means plus the mean of `unaccounted` is the mean of `total` by construction,
+the check is on the means over all calls of all repetitions (the sum of the leaves' means plus the mean of `unaccounted` is the mean of `total` by construction,
 so the share that matters is the mean of `unaccounted` over the mean of `total`). Over 5% the table says NOT within 5% and the
 part that no stamp covers is the finding. `outside` is the harness's wall time minus the library's total (routing, result copy).
 """
@@ -70,6 +70,11 @@ def med(rs, key):
     return st.median(r[key] for r in rs)
 
 
+def wmean(rs):
+    """The mean over all calls of all repetitions (the mean of each repetition weighted by its number of calls)."""
+    return sum(r["mean_ns"] * r["n"] for r in rs) / sum(r["n"] for r in rs)
+
+
 def check(pending, rows):
     bad = []
     if not any(r["kind"] == "done" for r in rows):
@@ -91,12 +96,14 @@ def check(pending, rows):
             bad.append(f"pending {k}: total p50 is 0")
         if "rebuild" in v and any(r["rebuilt"] > 0 for r in v["rebuild"]):
             bad.append(f"pending {k}: a call took the rebuild path, so it is not a catch-up")
-        if "cu_copy" in v:
-            caught = med(v["cu_copy"], "mean_ns") > 0
-            if k > 0 and not caught:
-                bad.append(f"pending {k}: no catch-up was timed")
-            if k == 0 and caught:
-                bad.append("pending 0: a catch-up ran with nothing pending")
+        for part in CATCH:
+            if part not in v:
+                continue
+            ran = wmean(v[part]) > 0
+            if k > 0 and not ran:
+                bad.append(f"pending {k}: {part} was not timed, so the catch-up did not run")
+            if k == 0 and ran:
+                bad.append(f"pending 0: {part} ran with nothing pending")
         if k == 0 and "counts" in v and med(v["counts"], "mean_ns") > 0:
             bad.append("pending 0: the recount ran (the log did not move, it must be skipped)")
     for b in bad:
@@ -119,9 +126,9 @@ def table(rows):
                 print(
                     f"| {part} | {ms(med(rs, 'p50_ns'))} | {ms(med(rs, 'p99_ns'))} | {ms(med(rs, 'mean_ns'))} | {WHAT[part]} |"
                 )
-        tot = med(v["total"], "mean_ns")
-        leaves = sum(med(v[p], "mean_ns") for p in LEAVES if p in v)
-        un = med(v["unaccounted"], "mean_ns")
+        tot = wmean(v["total"])
+        leaves = sum(wmean(v[p]) for p in LEAVES if p in v)
+        un = wmean(v["unaccounted"])
         share = abs(un) / tot * 100 if tot else 0
         verdict = "within 5%" if share <= 5 else "NOT within 5%"
         print(

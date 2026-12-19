@@ -613,6 +613,12 @@ impl Database {
         }
     }
 
+    /// Whether a background build or catch-up is still marked as running (for the tests).
+    #[doc(hidden)]
+    pub fn copy_is_building(&self) -> bool {
+        self.copy_building()
+    }
+
     /// How many background builds `Database::query` has started (for the tests).
     #[doc(hidden)]
     pub fn copy_builds_started(&self) -> usize {

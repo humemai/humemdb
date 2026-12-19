@@ -822,6 +822,9 @@ fn a_rebuild_that_no_read_used_is_not_started_again_at_the_next_read() {
     assert_eq!(db.copy_builds_started(), 1);
     // a forced read waits for the build and uses the copy: no automatic read has answered from it
     db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // the writes go on: the copy is far behind again
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 100000", &[])
         .unwrap();
@@ -858,6 +861,9 @@ fn a_catch_up_that_no_read_used_is_not_started_again_at_the_next_read() {
     assert_eq!(db.copy_builds_started(), 1);
     // a forced read waits for it and uses the copy: no automatic read has answered from it
     db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     db.execute(
         &format!("UPDATE big SET amount = amount + 1 WHERE id <= {BATCH}"),
         &[],

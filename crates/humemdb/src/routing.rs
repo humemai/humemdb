@@ -687,6 +687,12 @@ impl Database {
                     .into(),
             );
         }
+        // the build that was last started when this read began: a build that starts after it was not used by this read
+        let started_builds = self
+            .shared
+            .judged
+            .build_gen
+            .load(std::sync::atomic::Ordering::Relaxed);
         // the first call sets up the copy's log and triggers, which is a schema change of its own:
         // a change seen between the facts and the answer is tried once more
         let mut attempt = 0;
@@ -794,7 +800,14 @@ impl Database {
                 match gated.map_err(|e| format!("the copy could not answer: {e}"))? {
                     Gated::Rows(rows, v) => {
                         // the copy answered: the work done for it was repaid
-                        if automatic {
+                        if automatic
+                            && self
+                                .shared
+                                .judged
+                                .build_gen
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                                == started_builds
+                        {
                             self.shared
                                 .judged
                                 .unrepaid

@@ -475,12 +475,7 @@ pub fn compile_with_types(
         mapping,
         &open_graph::named_types(&tree),
         open_graph::deletes(&tree) || open_graph::names_no_type(&tree),
-        tree.clauses.iter().any(|c| {
-            matches!(
-                c,
-                syntax::ast::Clause::Create(_) | syntax::ast::Clause::Merge(_)
-            )
-        }),
+        &open_graph::written_types(&tree),
     );
     let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;

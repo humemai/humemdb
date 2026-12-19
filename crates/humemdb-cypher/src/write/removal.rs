@@ -789,8 +789,44 @@ impl<'a> Writer<'a> {
         };
         let mut relationships = Vec::new();
         // edge tables first, then the columns of foreign keys
+        // the sources of the open graph's edge table share its rows (one row may be found by
+        // several, as the relationship between two declared rows is by each of their ends), so
+        // they are removed together and a row is counted once
+        let open_codes: Vec<i64> = doomed
+            .values()
+            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
+            .map(|(e, _)| e.code())
+            .collect();
+        let mut open_done = false;
         for (edge, at) in doomed.values().filter(|(e, _)| e.holder.is_none()) {
-            let in_set = rows(edge.code(), &edge.key);
+            let (in_set, left) = if open_codes.len() > 1
+                && edge.table == crate::open_graph::EDGE_TABLE
+            {
+                if std::mem::replace(&mut open_done, true) {
+                    continue;
+                }
+                let list = open_codes
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!(
+                        "SELECT DISTINCT {} FROM {GONE_SQL} WHERE \"s\" IN ({list})",
+                        slots(edge.key.len())
+                    ),
+                    format!(
+                        "SELECT 1 FROM {GONE_SQL} AS g JOIN main.{} AS w ON {} WHERE g.\"s\" IN ({list}) LIMIT 1",
+                        quote(edge.table),
+                        is_entry("g", "w", &edge.key)
+                    ),
+                )
+            } else {
+                (
+                    rows(edge.code(), &edge.key),
+                    still(edge.code(), edge.table, &edge.key, ""),
+                )
+            };
             relationships.push(removal(
                 at,
                 edge.table,
@@ -800,7 +836,7 @@ impl<'a> Writer<'a> {
                     quote(edge.table),
                     columns_bare(&edge.key)
                 ),
-                still(edge.code(), edge.table, &edge.key, ""),
+                left,
             ));
         }
         for (edge, at) in doomed.values() {

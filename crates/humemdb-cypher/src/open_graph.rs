@@ -393,6 +393,30 @@ pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
     out
 }
 
+/// The relationship types that the `CREATE` and `MERGE` clauses of `tree` name: the ones that
+/// may need a registry row for a row of a declared table.
+pub fn written_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
+    use crate::syntax::ast::Clause;
+    let mut out: Vec<String> = Vec::new();
+    let mut take = |p: &crate::syntax::ast::PathPattern| {
+        for (rp, _) in &p.steps {
+            for t in &rp.types {
+                if !out.contains(&t.text) {
+                    out.push(t.text.clone());
+                }
+            }
+        }
+    };
+    for c in &tree.clauses {
+        match c {
+            Clause::Create(c) => c.patterns.iter().for_each(&mut take),
+            Clause::Merge(m) => take(&m.pattern),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Whether `tree` has a relationship pattern with no type, which the source of the open graph
 /// with no type answers.
 pub fn names_no_type(tree: &crate::syntax::ast::Query) -> bool {
@@ -410,7 +434,7 @@ pub fn expand<'a>(
     mapping: &'a Mapping,
     types: &[String],
     any_type: bool,
-    writes: bool,
+    written: &[String],
 ) -> Cow<'a, Mapping> {
     let Some(edge) = mapping.open.as_ref().and_then(|o| o.edge.as_ref()) else {
         return Cow::Borrowed(mapping);
@@ -431,21 +455,24 @@ pub fn expand<'a>(
     // the tables of the user's whose rows an open relationship may join: those that one does
     // already, and for a write any with a key of one column (the first such relationship
     // makes the registry for its table)
-    let joined: Vec<(String, String)> = mapping
-        .nodes
-        .iter()
-        .filter(|n| {
-            !mapping.is_open_table(&n.table)
-                && !n.labels.is_empty()
-                && n.key.len() == 1
-                && (writes
-                    || mapping
-                        .open
-                        .as_ref()
-                        .is_some_and(|o| o.proxied.contains(&n.table)))
-        })
-        .map(|n| (n.table.clone(), n.key[0].clone()))
-        .collect();
+    let joined_for = |rel_type: &str| -> Vec<(String, String)> {
+        let writes = written.iter().any(|t| t == rel_type);
+        mapping
+            .nodes
+            .iter()
+            .filter(|n| {
+                !mapping.is_open_table(&n.table)
+                    && !n.labels.is_empty()
+                    && n.key.len() == 1
+                    && (writes
+                        || mapping
+                            .open
+                            .as_ref()
+                            .is_some_and(|o| o.proxied.contains(&n.table)))
+            })
+            .map(|n| (n.table.clone(), n.key[0].clone()))
+            .collect()
+    };
     let mixed = |rel_type: &str| -> Vec<RelationshipSource> {
         let open = |column: &str| End {
             table: NODE_TABLE.to_owned(),
@@ -457,6 +484,7 @@ pub fn expand<'a>(
             columns: vec![column.to_owned()],
             referenced: vec![key.clone()],
         };
+        let joined = joined_for(rel_type);
         let mut out = Vec::new();
         let mut push = |from: End, to: End| {
             let mut source = edge.clone();
@@ -470,10 +498,10 @@ pub fn expand<'a>(
             push(declared_end("src", a), open("dst"));
             push(open("src"), declared_end("dst", a));
             // between two tables of the user's, unless a declared table already carries the type
-            // between them (the statement would not know which to write) or no type is named
+            // between them (a write would not know which to write)
             for b in &joined {
-                let taken = rel_type.is_empty()
-                    || mapping.relationships.iter().any(|r| {
+                let taken = !rel_type.is_empty()
+                    && mapping.relationships.iter().any(|r| {
                         r.rel_type == rel_type
                             && r.from.table == a.0
                             && r.to.table == b.0

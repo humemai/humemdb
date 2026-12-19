@@ -1543,3 +1543,62 @@ fn a_relationship_between_two_declared_rows_with_a_type_no_table_declares_and_se
         .unwrap();
     assert_eq!(int(&db, "MATCH ()-[r:FRIEND]->() RETURN count(r)"), 0);
 }
+
+#[test]
+fn an_unlabeled_end_does_not_find_the_registry_row_of_a_declared_row() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        int(&db, "MATCH (o:Person {id: 10})-[r]->(b) RETURN count(r)"),
+        1
+    );
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (o:Person {id: 10})-[r:OWNS]->(b) RETURN count(r)"
+        ),
+        1
+    );
+    assert_eq!(
+        int(&db, "MATCH (b)<-[r]-(o:Person {id: 10}) RETURN count(r)"),
+        1
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (o:Person {id: 10})-[r]->(b) RETURN labels(b)",
+            &[]
+        )
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn declared_rows_joined_by_an_open_type_are_found_untyped_and_detach_deleted_together() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (a:Pet {id: 1}), (b:Pet {id: 2}) CREATE (a)-[:FRIEND]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH (:Pet)-[r]->(:Pet) RETURN count(r)"), 1);
+    db.cypher(
+        "MATCH (a:Pet {id: 1}), (b:Pet {id: 2}) DETACH DELETE a, b",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_edge"), 0);
+}
+
+#[test]
+fn a_write_that_reads_before_any_registry_exists_runs() {
+    let db = mixed();
+    db.cypher("MATCH ()-[:R]->() CREATE (:Z {id: 1})", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH (z:Z) RETURN count(z)"), 0);
+}

@@ -2518,12 +2518,22 @@ impl Planner<'_> {
                     ),
                 ]);
             }
-            key_eq(
+            let same = key_eq(
                 col(&holder, c),
                 m.collation(holder_table, c),
                 col(node, r),
                 m.collation(&end.table, r),
-            )
+            );
+            // an end in the open graph is a node, not the registry row that stands for a row of
+            // a table of the user's (it has no label); there are none before the first
+            if mixed
+                && m.open.as_ref().is_some_and(|o| !o.proxied.is_empty())
+                && let Some(kind) = m.dynamic.get(&end.table).and_then(|d| d.label.as_ref())
+                && m.is_open_table(&end.table)
+            {
+                return and(vec![same, SExpr::IsNull(true, Box::new(col(node, kind)))]);
+            }
+            same
         };
         for (c, r) in s.from.columns.iter().zip(&s.from.referenced) {
             if !(holder == *fa && c == r) {

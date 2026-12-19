@@ -1926,7 +1926,7 @@ fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
     let columns = if now.get_status(rusqlite::StatementStatus::RePrepare) == prepared {
         before
     } else {
-        now.column_names().into_iter().map(str::to_owned).collect()
+        now.column_names().map(str::to_owned).collect()
     };
     let n = columns.len();
     let mut out = Rows::with_columns(columns);

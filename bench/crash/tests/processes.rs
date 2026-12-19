@@ -101,8 +101,11 @@ fn a_process_with_a_block_open_blocks_a_writer_by_name_and_not_a_reader() {
             .expect_err("the write lock is held by another process");
         assert!(busy(e), "an error that does not say busy: {e}");
     }
+    // The two waits can follow each other, and SQLite counts a wait in the sleeps it asked for, not
+    // in the time that passed: a macOS runner that oversleeps needed 20.04 s for what is 10 s on
+    // Linux. The upper bound only says that the wait ends.
     assert!(
-        waited >= BUSY_TIMEOUT - Duration::from_millis(500) && waited < BUSY_TIMEOUT * 4,
+        waited >= BUSY_TIMEOUT - Duration::from_millis(500) && waited < BUSY_TIMEOUT * 12,
         "waited {waited:?}"
     );
     // nothing of the failed writes is there, and the reader still reads

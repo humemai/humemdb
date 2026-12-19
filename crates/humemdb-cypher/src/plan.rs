@@ -2833,13 +2833,14 @@ impl Planner<'_> {
                     let (carry, kind) = if last { (None, kind) } else { (kind, None) };
                     if let Some(kind) = carry {
                         let n = self.name("j");
-                        // an integer and a real are one number: they group and compare as one
+                        // an integer and a real are one number, and a null is none: they group as one
                         let kind = SExpr::Case {
                             subject: Some(Box::new(kind.clone())),
-                            branches: vec![(
-                                SExpr::Str("integer".into()),
-                                SExpr::Str("real".into()),
-                            )],
+                            branches: vec![
+                                (SExpr::Str("integer".into()), SExpr::Str("real".into())),
+                                // an explicit null and a missing key are one value
+                                (SExpr::Str("null".into()), SExpr::Null),
+                            ],
                             otherwise: Some(Box::new(kind)),
                         };
                         if p.aggregating {

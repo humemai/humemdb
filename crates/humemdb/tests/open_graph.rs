@@ -1801,7 +1801,13 @@ fn a_boolean_key_stays_a_boolean_through_with() {
         one("MATCH (n:T {id: 1}) WITH n.nope AS z RETURN z"),
         vec![vec![Value::Null]]
     );
-    // 1 and 1.0 stay one value for a group and for DISTINCT
+    // 1 and 1.0 stay one value for a group and for DISTINCT, and so do a null and a missing key
+    db.cypher("CREATE (:V {id: 1}), (:V {id: 2, v: null})", &[])
+        .unwrap();
+    assert_eq!(
+        int(&db, "MATCH (n:V) WITH DISTINCT n.v AS v RETURN count(*)"),
+        1
+    );
     db.cypher("CREATE (:U {v: 1}), (:U {v: 1.0}), (:U {v: true})", &[])
         .unwrap();
     assert_eq!(

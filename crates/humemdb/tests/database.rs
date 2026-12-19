@@ -632,6 +632,38 @@ fn the_cache_hits_across_clones_threads_and_readers() {
     assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(1));
 }
 
+/// The copy sets up its log and triggers on the first read it answers, which moves SQLite's schema
+/// version; no mapping depends on them, so the compiled program stays valid and is not compiled
+/// again (#780).
+#[cfg(feature = "analytics")]
+#[test]
+fn the_cache_survives_the_setup_of_the_analytical_copy() {
+    let f = TempFile::new("cache-setup");
+    let db = Database::open(&f.0).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let q = "MATCH (p:person) RETURN count(p) AS c";
+    let version = |db: &Database| one(&db.query("PRAGMA schema_version", &[]).unwrap());
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let before = version(&db);
+    assert_eq!(db.cache_stats().misses, 1);
+    // the copy answers, which sets it up
+    let routed = db.cypher_on(q, &[], humemdb::Engine::DuckDb).unwrap();
+    assert_eq!(one(&routed.rows), Value::from(2), "{}", routed.reason);
+    assert_ne!(
+        version(&db),
+        before,
+        "the setup is meant to move the schema version"
+    );
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    let s = db.cache_stats();
+    assert_eq!((s.misses, s.entries), (1, 1), "{s:?}");
+    // a schema change of the user's does compile again
+    db.execute("CREATE INDEX person_name_idx ON person(name)", &[])
+        .unwrap();
+    assert_eq!(one(&db.cypher(q, &[]).unwrap()), Value::from(2));
+    assert_eq!(db.cache_stats().misses, 2);
+}
+
 #[test]
 fn the_cache_evicts_the_least_recently_used() {
     let mut options = Options::default();

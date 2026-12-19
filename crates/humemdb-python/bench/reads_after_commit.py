@@ -196,17 +196,11 @@ def main(rounds, opts):
         names = [opts["--peak"]]
     arms = {}
     for n in names:
-        path = (
-            os.path.join(opts["--file"] if "--file" in opts else d, n + ".db")
-            if "--file" in opts
-            else os.path.join(d, n + ".db")
-        )
+        path = os.path.join(opts.get("--file", d), n + ".db")
         have = os.path.exists(path)
         arms[n] = open_arm("humemdb" if n == "humemdb" else "sqlite3", path, sqlite_mod)
         if not have:
             (fill_mixed if mixed else fill)(arms[n])
-        if "--fill-only" in opts:
-            return
         if "--second-thread" in opts and n == "humemdb":
             # one statement from another thread ends the one-thread fast path of the handle (#718)
             import threading
@@ -214,6 +208,8 @@ def main(rounds, opts):
             t = threading.Thread(target=lambda c=arms[n]: c.execute("SELECT 1").fetchall())
             t.start()
             t.join()
+    if "--fill-only" in opts:
+        return
     if "--peak" in opts:
         # one arm alone: reset the high-water mark after the fill, then run the groups
         with open("/proc/self/clear_refs", "w") as f:

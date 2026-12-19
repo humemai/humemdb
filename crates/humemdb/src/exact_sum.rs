@@ -659,6 +659,8 @@ impl Duck {
             conn.execute_batch(
                 "CREATE OR REPLACE TEMP MACRO humemdb_nan_null(x) AS CASE WHEN isnan(x) THEN NULL ELSE x END",
             )?;
+            // a background thread of the copy interrupts it when the process ends or the database closes (#777)
+            crate::copy_life::duck_opened(conn.interrupt_handle());
             Ok(Duck { conn, _db: guard })
         }
     }

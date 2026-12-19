@@ -767,10 +767,16 @@ impl Database {
             .analytics
             .3
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // listed before it starts, and stopped and waited for when the database closes or the process ends (#777)
+        let guard = crate::copy_life::Guard::enter(std::sync::Arc::as_ptr(&self.shared) as usize);
         let db = self.clone();
         let spawned = std::thread::Builder::new()
             .name("humemdb-copy-build".into())
             .spawn(move || {
+                // dropped after `db`, whatever way the thread ends
+                let guard = guard;
+                guard.attach();
+                let db = db;
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
@@ -855,7 +861,8 @@ impl Database {
                 let starts = probe.checks.fetch_add(1, Relaxed) + 1;
                 probe.park_if_held(starts);
                 // the thread's own handle is one; any other means the database is still in use
-                let gone = std::sync::Arc::strong_count(&self.shared) == 1;
+                let gone =
+                    std::sync::Arc::strong_count(&self.shared) == 1 || crate::copy_life::stopping();
                 if gone {
                     probe.abandoned.fetch_add(1, Relaxed);
                     let _h = lock(&probe.hold);
@@ -1017,6 +1024,7 @@ impl Database {
         let run = |c: &Connection| -> Result<T> {
             // the two statements stay prepared: a choice opens a few snapshots (#616)
             c.conn.prepare_cached("BEGIN")?.execute([])?;
+            crate::copy_life::lite_used(c.conn.get_interrupt_handle());
             let out = f(c);
             let _ = c
                 .conn
@@ -1821,8 +1829,9 @@ fn rebuild(
     }
     // the staging file is shown to be ours (or absent), and so is its log
     remove_copy(&new);
-    let token;
-    {
+    // a staging file of this build that is left unfinished (an error, or a stop when the database closes or the
+    // process ends, #777) goes now: before its format row it is not shown to be ours, and the next build would refuse it
+    let staged = (|| -> Result<String> {
         let duck = open_duck(&new).map_err(duck_error)?;
         // the format row first, so that a build that dies can be recognised as ours
         duck.execute_batch(&format!(
@@ -1851,7 +1860,7 @@ fn rebuild(
         }
         // SQLite's new token first, with no earlier one beside it: the copy that is replaced is
         // not shown to belong to this file, so a kill before the swap must not keep it
-        token = mark("")?;
+        let token = mark("")?;
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(
             "BEGIN; DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
@@ -1860,7 +1869,15 @@ fn rebuild(
         ))
         .map_err(duck_error)?;
         duck.execute_batch("CHECKPOINT").map_err(duck_error)?;
-    }
+        Ok(token)
+    })();
+    let token = match staged {
+        Ok(token) => token,
+        Err(e) => {
+            remove_copy(&new);
+            return Err(e);
+        }
+    };
     crate::failpoints::hit("rebuild.before_publish")?;
     // an old copy of this code goes; a file that is not ours stops the call
     if let Some(old) = open_existing(path, true)? {

@@ -55,6 +55,8 @@ mod analytics;
 mod cache;
 mod catalog;
 #[cfg(feature = "analytics")]
+mod copy_life;
+#[cfg(feature = "analytics")]
 mod cypher_route;
 mod direct;
 mod error;

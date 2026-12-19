@@ -962,7 +962,9 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
         dq::ReadingClause::LoadCsv(l) => Err(Refusal::Feature(
             "ext.load_csv",
             sp(l.span),
-            Some("read the file in the host and send UNWIND $rows"),
+            Some(
+                "a statement never reads a file: import it with the function import_file (Python and Rust) into a table or a label, or read it in the host and send UNWIND $rows",
+            ),
         )),
     }
 }

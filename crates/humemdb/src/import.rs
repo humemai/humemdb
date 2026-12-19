@@ -1,0 +1,1548 @@
+//! Import a CSV, JSON Lines, or JSON array file into a table, documents, graph nodes, or graph
+//! relationships (#751).
+//!
+//! The file is read twice, in chunks, so memory does not grow with it. The first pass keeps no
+//! row: it reads the names of the columns and, for each column, the type of its values, so that
+//! a column is a number only if every value in the file is one. The second pass inserts the rows
+//! through one prepared statement, in chunks, all inside one savepoint. A widening plan (start
+//! with integers, rewrite the table when a text value comes) would need a rewrite of the table
+//! and its indexes, and the second read of a file comes from the page cache.
+//!
+//! SQL and Cypher cannot read a file: this function is the only way in, and a path is never
+//! part of a statement.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+
+use crate::{Error, OwnedTransaction, Result, Transaction, Value};
+
+/// Rows per chunk, and bytes per chunk, as in the `executemany` of the Python package.
+const CHUNK_ROWS: usize = 10_000;
+const CHUNK_BYTES: usize = 4 << 20;
+/// What one record of a file may hold, and how many columns a table is made with (SQLite's own
+/// limit): the memory of an import is bounded by these and the chunk, not by the file.
+const MAX_RECORD: usize = 64 << 20;
+const MAX_COLUMNS: usize = 2000;
+
+/// The format of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// Comma separated, a header on the first line, `"` quotes, a doubled `"` inside quotes.
+    Csv,
+    /// One JSON object per line.
+    JsonLines,
+    /// One JSON array of objects.
+    JsonArray,
+}
+
+impl Format {
+    /// The format that a file name's extension says.
+    pub fn from_path(path: &Path) -> Result<Format> {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("csv") => Ok(Format::Csv),
+            Some("jsonl" | "ndjson") => Ok(Format::JsonLines),
+            Some("json") => Ok(Format::JsonArray),
+            _ => Err(Error::Misuse(format!(
+                "cannot tell the format of {} from its name: pass format='csv', 'jsonl', or 'json'",
+                path.display()
+            ))),
+        }
+    }
+}
+
+/// What a duplicate key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnConflict {
+    /// The import fails and names the line.
+    #[default]
+    Fail,
+    /// The row is skipped.
+    Ignore,
+    /// The columns of the file are written over the row that has the key (an upsert: the row
+    /// keeps its identity, its relationships, and the columns the file does not have).
+    Replace,
+}
+
+/// What the file holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    /// The rows of a table.
+    Table { name: String, key: Option<String> },
+    /// One JSON document per row, in the column `doc`.
+    Documents { name: String },
+    /// The nodes of a label (a table with the label's name).
+    Node { label: String, key: Option<String> },
+    /// The relationships of a type: a table with the columns `src` and `dst`.
+    Relationship {
+        name: String,
+        source: Option<String>,
+        target: Option<String>,
+        source_key: String,
+        target_key: String,
+    },
+}
+
+/// The arguments of an import.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportOptions {
+    pub kind: Kind,
+    /// `None`: from the extension of the file name.
+    pub format: Option<Format>,
+    pub on_conflict: OnConflict,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Imported {
+    /// The table that holds the rows.
+    pub name: String,
+    /// The import made the table.
+    pub created: bool,
+    /// Rows the file holds.
+    pub rows: u64,
+    /// Rows that `on_conflict='ignore'` skipped.
+    pub skipped: u64,
+    /// The columns of the file as the table declares them: its name and SQL type.
+    pub columns: Vec<(String, String)>,
+    /// The statement that made the table.
+    pub statement: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// the host: a transaction of either kind
+
+pub(crate) trait Host {
+    fn query(&self, sql: &str, params: &[Value]) -> Result<crate::Rows>;
+    fn execute(&self, sql: &str) -> Result<()>;
+    fn cypher(&self, query: &str) -> Result<()>;
+    fn many(&self, sql: &str, batch: &[Vec<Value>]) -> Result<u64>;
+    fn begin_call(&self) -> Result<()>;
+    fn end_call(&self, keep: bool) -> Result<()>;
+}
+
+macro_rules! host {
+    ($t:ty) => {
+        impl Host for $t {
+            fn query(&self, sql: &str, params: &[Value]) -> Result<crate::Rows> {
+                <$t>::query(self, sql, params)
+            }
+            fn execute(&self, sql: &str) -> Result<()> {
+                <$t>::execute(self, sql, &[]).map(|_| ())
+            }
+            fn cypher(&self, query: &str) -> Result<()> {
+                <$t>::cypher(self, query, &[]).map(|_| ())
+            }
+            fn many(&self, sql: &str, batch: &[Vec<Value>]) -> Result<u64> {
+                Ok(<$t>::query_many(self, sql, batch)?.0.unwrap_or(0))
+            }
+            fn begin_call(&self) -> Result<()> {
+                <$t>::begin_call(self)
+            }
+            fn end_call(&self, keep: bool) -> Result<()> {
+                <$t>::end_call(self, keep)
+            }
+        }
+    };
+}
+host!(Transaction<'_>);
+host!(OwnedTransaction);
+
+/// Run an import under a savepoint: a failed import undoes only itself.
+pub(crate) fn import_file<H: Host>(
+    h: &H,
+    path: &Path,
+    options: &ImportOptions,
+) -> Result<Imported> {
+    run(h, path, options, &|| {})
+}
+
+/// [`import_file`], calling `between` after the first pass (a test changes the file there).
+fn run<H: Host>(
+    h: &H,
+    path: &Path,
+    options: &ImportOptions,
+    between: &dyn Fn(),
+) -> Result<Imported> {
+    h.begin_call()?;
+    let out = body(h, path, options, between);
+    let ended = h.end_call(out.is_ok());
+    match out {
+        Ok(v) => ended.map(|()| v),
+        Err(e) => Err(e),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// cells and types
+
+#[derive(Debug, Clone)]
+enum Cell {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    /// A JSON string.
+    Text(String),
+    /// The text of a CSV field, which has no type of its own.
+    Csv(String),
+    /// A JSON array or object, as JSON text.
+    Json(String),
+}
+
+/// The type of the values of a column in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ty {
+    Bool,
+    Int,
+    /// An integer that a REAL cannot hold exactly (more than 2^53).
+    BigInt,
+    Float,
+    Text,
+}
+
+fn int_ty(i: i64) -> Ty {
+    if i.unsigned_abs() > 1 << 53 {
+        Ty::BigInt
+    } else {
+        Ty::Int
+    }
+}
+
+impl Ty {
+    fn merge(a: Option<Ty>, b: Option<Ty>) -> Option<Ty> {
+        match (a, b) {
+            (None, x) | (x, None) => x,
+            (Some(x), Some(y)) if x == y => Some(x),
+            (Some(Ty::Int), Some(Ty::Float)) | (Some(Ty::Float), Some(Ty::Int)) => Some(Ty::Float),
+            (Some(Ty::Int), Some(Ty::BigInt)) | (Some(Ty::BigInt), Some(Ty::Int)) => {
+                Some(Ty::BigInt)
+            }
+            _ => Some(Ty::Text),
+        }
+    }
+}
+
+/// An integer as written by a program: no sign but `-`, no leading zero (`007` is text), not
+/// `-0`, and it fits 64 bits (a longer one stays text, so no digit is lost).
+fn csv_int(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    let ok = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && s != "-0";
+    if ok { s.parse().ok() } else { None }
+}
+
+/// A decimal or exponent number in the same canonical form, and finite (`nan`, `inf`, and
+/// `1e999` are text).
+fn csv_float(s: &str) -> Option<f64> {
+    let body = s.strip_prefix('-').unwrap_or(s);
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(i) => (&body[..i], Some(&body[i + 1..])),
+        None => (body, None),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (mantissa, None),
+    };
+    let whole_ok = whole == "0" || (!whole.starts_with('0') && !whole.is_empty());
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let exp_ok = exponent.is_none_or(|e| digits(e.strip_prefix(['+', '-']).unwrap_or(e)));
+    let frac_ok = fraction.is_none_or(digits);
+    if whole_ok && digits(whole) && frac_ok && exp_ok && (fraction.is_some() || exponent.is_some())
+    {
+        s.parse::<f64>().ok().filter(|f| f.is_finite())
+    } else {
+        None
+    }
+}
+
+fn kind_of(c: &Cell) -> Option<Ty> {
+    match c {
+        Cell::Null => None,
+        Cell::Bool(_) => Some(Ty::Bool),
+        Cell::Int(i) => Some(int_ty(*i)),
+        Cell::Float(_) => Some(Ty::Float),
+        Cell::Text(_) | Cell::Json(_) => Some(Ty::Text),
+        Cell::Csv(s) => Some(if let Some(i) = csv_int(s) {
+            int_ty(i)
+        } else if csv_float(s).is_some() {
+            Ty::Float
+        } else {
+            Ty::Text
+        }),
+    }
+}
+
+/// How a column of the table takes a value, from the type it declares (SQLite's affinity rules
+/// for the names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Int,
+    Real,
+    Text,
+    Bool,
+    /// A `BLOB` column takes a JSON array of numbers, made by `vec1_from_json`.
+    Vector,
+    /// No declared type, or one with no rule here: the value as it comes.
+    Any,
+}
+
+fn want_of(decl: &str) -> Want {
+    let d = decl.to_ascii_uppercase();
+    if d.contains("BOOL") {
+        Want::Bool
+    } else if d.contains("INT") {
+        Want::Int
+    } else if d.contains("CHAR") || d.contains("CLOB") || d.contains("TEXT") {
+        Want::Text
+    } else if d.contains("BLOB") {
+        Want::Vector
+    } else if d.contains("REAL") || d.contains("FLOA") || d.contains("DOUB") {
+        Want::Real
+    } else {
+        Want::Any
+    }
+}
+
+fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
+    // the common cases move the text and do not copy it
+    match (cell, want) {
+        (Cell::Csv(s) | Cell::Text(s) | Cell::Json(s), Want::Text) => Ok(Value::Text(s)),
+        (Cell::Text(s) | Cell::Json(s), Want::Any) => Ok(Value::Text(s)),
+        (Cell::Int(i), Want::Int | Want::Any) => Ok(Value::Integer(i)),
+        (cell, want) => coerce_other(cell, want),
+    }
+}
+
+fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
+    if matches!(cell, Cell::Json(_)) && matches!(want, Want::Int | Want::Real | Want::Bool) {
+        return Err("a JSON array or object does not fit a number or boolean column".to_owned());
+    }
+    let text = |c: &Cell| match c {
+        Cell::Text(s) | Cell::Csv(s) | Cell::Json(s) => Some(s.clone()),
+        _ => None,
+    };
+    Ok(match (&cell, want) {
+        (Cell::Null, _) => Value::Null,
+        (Cell::Int(i), Want::Int | Want::Any) => Value::Integer(*i),
+        (Cell::Float(f), Want::Int) => {
+            if f.fract() == 0.0
+                && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(f)
+            {
+                Value::Integer(*f as i64)
+            } else {
+                return Err(format!("{f} is not an integer"));
+            }
+        }
+        (Cell::Bool(b), Want::Int) => Value::Integer(i64::from(*b)),
+        (Cell::Int(i), Want::Real) => Value::Real(*i as f64),
+        (Cell::Float(f), Want::Real | Want::Any) => Value::Real(*f),
+        (Cell::Bool(b), Want::Bool | Want::Any) => Value::Boolean(*b),
+        (Cell::Int(i), Want::Bool) if *i == 0 || *i == 1 => Value::Boolean(*i == 1),
+        (Cell::Int(i), Want::Text) => Value::Text(i.to_string()),
+        (Cell::Float(f), Want::Text) => Value::Text(f.to_string()),
+        (Cell::Bool(b), Want::Text) => Value::Text(b.to_string()),
+        (Cell::Text(s) | Cell::Json(s), Want::Text | Want::Any) => Value::Text(s.clone()),
+        (Cell::Csv(s), Want::Text) => Value::Text(s.clone()),
+        (Cell::Csv(s), Want::Any) => match (csv_int(s), csv_float(s)) {
+            (Some(i), _) => Value::Integer(i),
+            (_, Some(f)) => Value::Real(f),
+            _ => Value::Text(s.clone()),
+        },
+        (Cell::Text(s) | Cell::Csv(s), Want::Int) => match s.parse::<i64>() {
+            Ok(i) => Value::Integer(i),
+            Err(_) => return Err(format!("`{s}` is not an integer")),
+        },
+        (Cell::Text(s) | Cell::Csv(s), Want::Real) => match s.parse::<f64>() {
+            Ok(f) if f.is_finite() => Value::Real(f),
+            _ => return Err(format!("`{s}` is not a number")),
+        },
+        (Cell::Text(s) | Cell::Csv(s), Want::Bool) => match s.to_ascii_lowercase().as_str() {
+            "true" | "1" => Value::Boolean(true),
+            "false" | "0" => Value::Boolean(false),
+            _ => return Err(format!("`{s}` is not true or false")),
+        },
+        (Cell::Json(s), Want::Vector) => Value::Text(s.clone()),
+        (Cell::Text(s) | Cell::Csv(s), Want::Vector) if s.trim_start().starts_with('[') => {
+            Value::Text(s.clone())
+        }
+        (_, Want::Vector) => {
+            return Err("the column holds vectors: give a JSON array of numbers".to_owned());
+        }
+        _ => match text(&cell) {
+            Some(s) => Value::Text(s),
+            None => return Err("the value does not fit the type of the column".to_owned()),
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// reading a file
+
+/// Where a row is in the file, for an error.
+#[derive(Debug, Clone, Copy)]
+struct Pos {
+    n: u64,
+    element: bool,
+}
+
+impl std::fmt::Display for Pos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {}",
+            if self.element { "element" } else { "line" },
+            self.n
+        )
+    }
+}
+
+enum Rec {
+    Csv(Vec<Option<String>>),
+    Obj(serde_json::Map<String, serde_json::Value>),
+}
+
+enum Event<'a> {
+    Header(&'a [String]),
+    Row(Pos, Rec),
+}
+
+fn data(message: impl Into<String>) -> Error {
+    Error::Data(message.into())
+}
+
+/// A regular file's identity, to notice that it changed between the two passes.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+fn not_regular(path: &Path) -> Error {
+    data(format!(
+        "{} is not a regular file: the file is read twice, so a pipe or a device cannot be imported; write it to a file first",
+        path.display()
+    ))
+}
+
+fn stamp_of(meta: &std::fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        inode,
+    }
+}
+
+fn open(path: &Path) -> Result<(File, Stamp)> {
+    // looked at before it is opened: opening a named pipe waits for a writer
+    let before = std::fs::metadata(path)
+        .map_err(|e| data(format!("cannot open {}: {e}", path.display())))?;
+    if !before.is_file() {
+        return Err(not_regular(path));
+    }
+    let file =
+        File::open(path).map_err(|e| data(format!("cannot open {}: {e}", path.display())))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
+    if !meta.is_file() {
+        return Err(not_regular(path));
+    }
+    Ok((file, stamp_of(&meta)))
+}
+
+fn changed(path: &Path) -> Error {
+    data(format!(
+        "{} changed while it was imported (its size or modification time differs between the two passes): nothing was imported, run it again when the file is complete",
+        path.display()
+    ))
+}
+
+struct CsvReader<R: BufRead> {
+    r: R,
+    line: u64,
+    buf: Vec<u8>,
+}
+
+impl<R: BufRead> CsvReader<R> {
+    /// The next record and the line of the file it starts on. A line break inside a quoted
+    /// field is part of the field. A field with nothing in it, not quoted, is `None`.
+    fn next(&mut self) -> Result<Option<(u64, Vec<Option<String>>)>> {
+        loop {
+            let start = self.line + 1;
+            let mut fields: Vec<Option<String>> = Vec::new();
+            let mut field: Vec<u8> = Vec::new();
+            let mut quoted = false;
+            let mut closed = false;
+            let mut in_q = false;
+            let mut any = false;
+            loop {
+                self.buf.clear();
+                let n = self
+                    .r
+                    .by_ref()
+                    .take(MAX_RECORD as u64 + 1)
+                    .read_until(b'\n', &mut self.buf)
+                    .map_err(|e| data(format!("line {}: cannot read: {e}", self.line + 1)))?;
+                if n == 0 {
+                    if in_q {
+                        return Err(data(format!(
+                            "line {start}: a quoted field is not closed before the end of the file"
+                        )));
+                    }
+                    if !any {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                if n > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {}: longer than {} MiB, the most a record may hold",
+                        self.line + 1,
+                        MAX_RECORD >> 20
+                    )));
+                }
+                let first = self.line == 0;
+                self.line += 1;
+                let mut i = 0;
+                if first && self.buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                    i = 3;
+                }
+                any = true;
+                while i < self.buf.len() {
+                    let c = self.buf[i];
+                    if in_q {
+                        if c == b'"' {
+                            if self.buf.get(i + 1) == Some(&b'"') {
+                                field.push(b'"');
+                                i += 1;
+                            } else {
+                                in_q = false;
+                                closed = true;
+                            }
+                        } else {
+                            field.push(c);
+                        }
+                    } else if c == b',' {
+                        fields.push(finish(start, &mut field, quoted)?);
+                        quoted = false;
+                        closed = false;
+                    } else if c == b'\n'
+                        || (c == b'\r' && matches!(self.buf.get(i + 1), None | Some(b'\n')))
+                    {
+                        // the end of the record
+                    } else if closed {
+                        return Err(data(format!(
+                            "line {}: text after the closing quote of a field",
+                            self.line
+                        )));
+                    } else if c == b'"' {
+                        if field.is_empty() && !quoted {
+                            in_q = true;
+                            quoted = true;
+                        } else {
+                            return Err(data(format!(
+                                "line {}: a quote inside an unquoted field: quote the whole field and double its quotes",
+                                self.line
+                            )));
+                        }
+                    } else {
+                        field.push(c);
+                    }
+                    i += 1;
+                }
+                if field.len() > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {start}: a record longer than {} MiB, the most one may hold",
+                        MAX_RECORD >> 20
+                    )));
+                }
+                if !in_q {
+                    break;
+                }
+            }
+            fields.push(finish(start, &mut field, quoted)?);
+            if fields.len() == 1 && fields[0].is_none() {
+                continue; // a blank line
+            }
+            return Ok(Some((start, fields)));
+        }
+    }
+}
+
+fn finish(line: u64, field: &mut Vec<u8>, quoted: bool) -> Result<Option<String>> {
+    let bytes = std::mem::take(field);
+    if bytes.is_empty() && !quoted {
+        return Ok(None);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| data(format!("line {line}: the file is not UTF-8 text")))
+}
+
+/// Read the file once, calling `f` with the header (CSV only) and then every row.
+fn scan(
+    path: &Path,
+    format: Format,
+    header_only: bool,
+    f: &mut dyn FnMut(Event<'_>) -> Result<()>,
+) -> Result<Stamp> {
+    let (file, stamp) = open(path)?;
+    let probe = file
+        .try_clone()
+        .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
+    let reader = BufReader::with_capacity(1 << 16, file);
+    match format {
+        Format::Csv => {
+            let mut csv = CsvReader {
+                r: reader,
+                line: 0,
+                buf: Vec::new(),
+            };
+            let (hline, head) = csv.next()?.ok_or_else(|| {
+                data("the file is empty: a CSV file starts with a header of column names")
+            })?;
+            let header: Vec<String> = head.into_iter().map(Option::unwrap_or_default).collect();
+            f(Event::Header(&header))?;
+            if header_only {
+                return Ok(stamp);
+            }
+            while let Some((line, fields)) = csv.next()? {
+                if fields.len() != header.len() {
+                    return Err(data(format!(
+                        "line {line}: {} fields, the header (line {hline}) has {}",
+                        fields.len(),
+                        header.len()
+                    )));
+                }
+                f(Event::Row(
+                    Pos {
+                        n: line,
+                        element: false,
+                    },
+                    Rec::Csv(fields),
+                ))?;
+            }
+        }
+        Format::JsonLines => {
+            let mut reader = reader;
+            let mut line = String::new();
+            let mut n = 0u64;
+            loop {
+                line.clear();
+                let read = reader
+                    .by_ref()
+                    .take(MAX_RECORD as u64 + 1)
+                    .read_line(&mut line)
+                    .map_err(|e| data(format!("line {}: cannot read: {e}", n + 1)))?;
+                if read > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {}: longer than {} MiB, the most a record may hold",
+                        n + 1,
+                        MAX_RECORD >> 20
+                    )));
+                }
+                if read == 0 {
+                    break;
+                }
+                n += 1;
+                let text = if n == 1 {
+                    line.trim_start_matches('\u{feff}')
+                } else {
+                    &line
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let pos = Pos { n, element: false };
+                match serde_json::from_str::<serde_json::Value>(text) {
+                    Ok(serde_json::Value::Object(o)) => f(Event::Row(pos, Rec::Obj(o)))?,
+                    Ok(_) => return Err(data(format!("{pos}: a row is one JSON object"))),
+                    Err(e) => return Err(data(format!("{pos}: not valid JSON: {e}"))),
+                }
+            }
+        }
+        Format::JsonArray => {
+            use serde::de::{Deserializer as _, Error as _, SeqAccess, Visitor};
+            struct Rows<'a, 'b> {
+                f: &'a mut dyn FnMut(Event<'_>) -> Result<()>,
+                failed: &'b mut Option<Error>,
+            }
+            impl<'de> Visitor<'de> for Rows<'_, '_> {
+                type Value = ();
+                fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    out.write_str("an array of JSON objects")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> std::result::Result<(), A::Error> {
+                    let mut n = 0u64;
+                    while let Some(v) = seq.next_element::<serde_json::Value>()? {
+                        n += 1;
+                        let pos = Pos { n, element: true };
+                        let step = match v {
+                            serde_json::Value::Object(o) => (self.f)(Event::Row(pos, Rec::Obj(o))),
+                            _ => Err(data(format!("{pos}: a row is one JSON object"))),
+                        };
+                        if let Err(e) = step {
+                            *self.failed = Some(e);
+                            return Err(A::Error::custom("stopped"));
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            let mut failed = None;
+            let mut de = serde_json::Deserializer::from_reader(reader);
+            let out = de.deserialize_seq(Rows {
+                f,
+                failed: &mut failed,
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            out.and_then(|()| de.end()).map_err(|e| {
+                data(format!(
+                    "not a JSON array of objects (line {}, column {}): {e}",
+                    e.line(),
+                    e.column()
+                ))
+            })?;
+        }
+    }
+    // the same handle again: a file edited in place while it was read
+    let end = probe
+        .metadata()
+        .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
+    if stamp_of(&end) != stamp {
+        return Err(changed(path));
+    }
+    Ok(stamp)
+}
+
+fn json_cell(v: &serde_json::Value) -> Cell {
+    use serde_json::Value as J;
+    match v {
+        J::Null => Cell::Null,
+        J::Bool(b) => Cell::Bool(*b),
+        J::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => Cell::Int(i),
+            // beyond 64 bits signed: text, so that no digit is lost
+            (None, Some(u)) => Cell::Text(u.to_string()),
+            _ => Cell::Float(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        J::String(s) => Cell::Text(s.clone()),
+        other => Cell::Json(other.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// names
+
+fn ident_ok(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn need_ident(what: &str, s: &str) -> Result<()> {
+    if ident_ok(s) {
+        Ok(())
+    } else {
+        Err(Error::Misuse(format!(
+            "{what} `{s}` is not a name that a table can be made with (letters, digits, and _, not starting with a digit): rename it, in the file or in the call"
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the import
+
+struct Col {
+    name: String,
+    decl: String,
+    pk: i64,
+}
+
+fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
+    let rows = h.query(
+        "SELECT name, type, pk FROM pragma_table_info(?1, 'main')",
+        &[Value::Text(table.to_owned())],
+    )?;
+    Ok(rows
+        .to_values()
+        .into_iter()
+        .map(|r| {
+            let s = |v: &Value| {
+                if let Value::Text(t) = v {
+                    t.clone()
+                } else {
+                    String::new()
+                }
+            };
+            Col {
+                name: s(&r[0]),
+                decl: s(&r[1]),
+                pk: if let Value::Integer(i) = r[2] { i } else { 0 },
+            }
+        })
+        .collect())
+}
+
+/// The table of that name: `None` when there is none. A table that differs only in case is an
+/// error, since SQLite would call it the same table and Cypher would not.
+fn find_table<H: Host>(h: &H, name: &str) -> Result<Option<()>> {
+    let rows = h.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) = lower(?1)",
+        &[Value::Text(name.to_owned())],
+    )?;
+    match rows.to_values().first().map(|r| &r[0]) {
+        None => Ok(None),
+        Some(Value::Text(t)) if t == name => Ok(Some(())),
+        Some(Value::Text(t)) => Err(Error::Misuse(format!(
+            "the table `{t}` exists and differs from `{name}` only in case: use `{t}`, or drop it"
+        ))),
+        Some(_) => Ok(None),
+    }
+}
+
+fn too_wide() -> Error {
+    data(format!(
+        "the file has more than {MAX_COLUMNS} different columns (keys), the most a table can have"
+    ))
+}
+
+/// What pass one learned about the file.
+struct Shape {
+    columns: Vec<String>,
+    types: Vec<Option<Ty>>,
+    rows: u64,
+}
+
+fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, Stamp)> {
+    let mut shape = Shape {
+        columns: Vec::new(),
+        types: Vec::new(),
+        rows: 0,
+    };
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let stamp = scan(path, format, header_only, &mut |ev| {
+        match ev {
+            Event::Header(h) => {
+                for name in h {
+                    if name.is_empty() || index.insert(name.clone(), shape.columns.len()).is_some()
+                    {
+                        return Err(data(format!(
+                            "the header has {} column name `{name}`: every column needs its own name",
+                            if name.is_empty() {
+                                "an empty"
+                            } else {
+                                "a repeated"
+                            }
+                        )));
+                    }
+                    shape.columns.push(name.clone());
+                    shape.types.push(None);
+                }
+                if shape.columns.len() > MAX_COLUMNS {
+                    return Err(too_wide());
+                }
+            }
+            Event::Row(_, Rec::Csv(fields)) => {
+                shape.rows += 1;
+                for (i, f) in fields.into_iter().enumerate() {
+                    let ty = f.map(Cell::Csv).as_ref().and_then(kind_of);
+                    shape.types[i] = Ty::merge(shape.types[i], ty);
+                }
+            }
+            Event::Row(_, Rec::Obj(o)) => {
+                shape.rows += 1;
+                for (k, v) in &o {
+                    let i = *index.entry(k.clone()).or_insert_with(|| {
+                        shape.columns.push(k.clone());
+                        shape.types.push(None);
+                        shape.columns.len() - 1
+                    });
+                    shape.types[i] = Ty::merge(shape.types[i], kind_of(&json_cell(v)));
+                }
+                if shape.columns.len() > MAX_COLUMNS {
+                    return Err(too_wide());
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok((shape, stamp))
+}
+
+fn sql_type(t: Option<Ty>) -> &'static str {
+    match t {
+        Some(Ty::Int | Ty::BigInt) => "INTEGER",
+        Some(Ty::Float) => "REAL",
+        Some(Ty::Bool) => "BOOLEAN",
+        _ => "TEXT",
+    }
+}
+
+fn cypher_type(t: Option<Ty>) -> &'static str {
+    match t {
+        Some(Ty::Int | Ty::BigInt) => "INT64",
+        Some(Ty::Float) => "DOUBLE",
+        Some(Ty::Bool) => "BOOL",
+        _ => "STRING",
+    }
+}
+
+fn column_error(table: &str, name: &str, columns: &[String]) -> Error {
+    Error::Misuse(format!(
+        "the table {table} has no column {name}: add it with ALTER TABLE {} ADD COLUMN {} <type>, or leave the column out of the file (the file has {})",
+        quote(table),
+        quote(name),
+        columns.join(", ")
+    ))
+}
+
+fn show(v: &Value) -> String {
+    match v {
+        Value::Text(s) => format!("'{s}'"),
+        Value::Integer(i) => i.to_string(),
+        Value::Real(f) => f.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> Result<Imported> {
+    let format = match o.format {
+        Some(f) => f,
+        None => Format::from_path(path)?,
+    };
+    let (name, documents) = match &o.kind {
+        Kind::Table { name, .. } => (name.as_str(), false),
+        Kind::Documents { name } => (name.as_str(), true),
+        Kind::Node { label, .. } => (label.as_str(), false),
+        Kind::Relationship { name, .. } => (name.as_str(), false),
+    };
+    if documents && format == Format::Csv {
+        return Err(Error::Misuse(
+            "documents are JSON objects: use a JSON Lines or a JSON array file, or import the CSV as a table".to_owned(),
+        ));
+    }
+    let exists = find_table(h, name)?.is_some();
+    // pass one: the names and types of the columns (a CSV file into a table that exists needs
+    // only its header: the table says the types)
+    let (shape, stamp) = if documents {
+        let (_, stamp) = open(path)?;
+        (
+            Shape {
+                columns: vec!["doc".to_owned()],
+                types: vec![Some(Ty::Text)],
+                rows: 0,
+            },
+            stamp,
+        )
+    } else {
+        pass_one(path, format, exists && format == Format::Csv)?
+    };
+    if !documents && shape.columns.is_empty() {
+        return Err(data(format!(
+            "{} has no rows to take column names from",
+            path.display()
+        )));
+    }
+
+    if let Kind::Relationship {
+        source,
+        target,
+        source_key,
+        target_key,
+        ..
+    } = &o.kind
+    {
+        for (what, col) in [("source", source_key), ("target", target_key)] {
+            if !shape.columns.contains(col) {
+                return Err(Error::Misuse(format!(
+                    "the file has no column {col} for the {what} of {name}; its columns are {}: name the columns of the two ends, as in import_file(path, relationship='{name}', source='{}', target='{}', source_key='{}', target_key='{}')",
+                    shape.columns.join(", "),
+                    source.as_deref().unwrap_or("<label>"),
+                    target.as_deref().unwrap_or("<label>"),
+                    shape.columns.first().map_or("<column>", String::as_str),
+                    shape.columns.get(1).map_or("<column>", String::as_str),
+                )));
+            }
+        }
+    }
+    let mut statement = None;
+    if !exists {
+        statement = Some(create(h, o, name, &shape)?);
+    }
+    let table_cols = table_columns(h, name)?;
+    if table_cols.is_empty() {
+        return Err(Error::Misuse(format!(
+            "{name} is not a table that rows can be inserted into"
+        )));
+    }
+
+    if exists && let Kind::Table { key: Some(k), .. } | Kind::Node { key: Some(k), .. } = &o.kind {
+        let pk: Vec<&str> = table_cols
+            .iter()
+            .filter(|c| c.pk > 0)
+            .map(|c| c.name.as_str())
+            .collect();
+        if !pk.is_empty() && !pk.contains(&k.as_str()) {
+            return Err(Error::Misuse(format!(
+                "key={k} is not the key of {name}, which is {}: leave key= out, or name it",
+                pk.join(", ")
+            )));
+        }
+    }
+
+    // which table column each file column goes to
+    let (src_col, dst_col) = match &o.kind {
+        Kind::Relationship {
+            source_key,
+            target_key,
+            ..
+        } => {
+            for c in ["src", "dst"] {
+                if !table_cols.iter().any(|t| t.name == c) {
+                    return Err(Error::Misuse(format!(
+                        "the relationship table {name} has no column {c}: a relationship table has the columns src and dst, as CREATE REL TABLE makes them"
+                    )));
+                }
+            }
+            if source_key == target_key {
+                return Err(Error::Misuse(format!(
+                    "source_key and target_key are both {source_key}: name the two columns that hold the ends of {name}"
+                )));
+            }
+            if exists {
+                let fks = h.query(
+                    "SELECT \"table\", \"from\" FROM pragma_foreign_key_list(?1, 'main')",
+                    &[Value::Text(name.to_owned())],
+                )?;
+                let found = fks.to_values();
+                let ends = found
+                    .iter()
+                    .filter(|r| matches!(&r[1], Value::Text(f) if f == "src" || f == "dst"))
+                    .count();
+                if ends < 2 {
+                    return Err(Error::Misuse(format!(
+                        "{name} has no foreign keys on src and dst to node tables, so a graph would not see its rows: declare it with CREATE REL TABLE"
+                    )));
+                }
+                for fk in found {
+                    let (Value::Text(to), Value::Text(from)) = (&fk[0], &fk[1]) else {
+                        continue;
+                    };
+                    let (what, given) = match (from.as_str(), &o.kind) {
+                        ("src", Kind::Relationship { source, .. }) => ("source", source),
+                        ("dst", Kind::Relationship { target, .. }) => ("target", target),
+                        _ => continue,
+                    };
+                    if given.as_ref().is_some_and(|g| g != to) {
+                        return Err(Error::Misuse(format!(
+                            "the {what} of {name} is {to}, not {}: leave out {what}= or name {to}",
+                            given.as_deref().unwrap_or_default()
+                        )));
+                    }
+                }
+            }
+            (Some(source_key.as_str()), Some(target_key.as_str()))
+        }
+        _ => (None, None),
+    };
+    let mut dest: Vec<String> = Vec::new();
+    for c in &shape.columns {
+        let d = if Some(c.as_str()) == src_col {
+            "src"
+        } else if Some(c.as_str()) == dst_col {
+            "dst"
+        } else {
+            c.as_str()
+        };
+        if !table_cols.iter().any(|t| t.name == d) {
+            return Err(column_error(name, d, &shape.columns));
+        }
+        if dest.iter().any(|x| x == d) {
+            return Err(Error::Misuse(format!(
+                "two columns of the file go to the column {d} of {name}"
+            )));
+        }
+        dest.push(d.to_owned());
+    }
+    // the columns of the file that are the key of the table
+    let key_at: Vec<usize> = dest
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| table_cols.iter().any(|t| &t.name == *d && t.pk > 0))
+        .map(|(i, _)| i)
+        .collect();
+    let wants: Vec<Want> = dest
+        .iter()
+        .map(|d| {
+            let c = table_cols
+                .iter()
+                .find(|t| &t.name == d)
+                .expect("checked above");
+            want_of(&c.decl)
+        })
+        .collect();
+
+    // the statement
+    let marks: Vec<String> = wants
+        .iter()
+        .map(|w| {
+            if *w == Want::Vector {
+                "vec1_from_json(?)".to_owned()
+            } else {
+                "?".to_owned()
+            }
+        })
+        .collect();
+    let cols: Vec<String> = dest.iter().map(|d| quote(d)).collect();
+    // OR ABORT: a conflict clause of the table (ON CONFLICT ROLLBACK) cannot end the caller's
+    // transaction. main: a temp table of the same name is not the table that was looked at.
+    let mut sql = format!(
+        "INSERT OR ABORT INTO main.{}({}) VALUES ({})",
+        quote(name),
+        cols.join(", "),
+        marks.join(", ")
+    );
+    if o.on_conflict == OnConflict::Ignore {
+        // only a duplicate key is skipped: a row that breaks another rule still fails
+        sql.push_str(" ON CONFLICT DO NOTHING");
+    }
+    if o.on_conflict == OnConflict::Replace {
+        let mut keys: Vec<&Col> = table_cols.iter().filter(|c| c.pk > 0).collect();
+        keys.sort_by_key(|c| c.pk);
+        if keys.is_empty() {
+            return Err(Error::Misuse(format!(
+                "on_conflict='replace' needs a key to find the row: the table {name} has no primary key"
+            )));
+        }
+        if let Some(k) = keys.iter().find(|k| !dest.contains(&k.name)) {
+            return Err(Error::Misuse(format!(
+                "on_conflict='replace' finds the row by its key: the file needs the column {} of {name}",
+                k.name
+            )));
+        }
+        let key_names: Vec<String> = keys.iter().map(|c| quote(&c.name)).collect();
+        let sets: Vec<String> = dest
+            .iter()
+            .filter(|d| !keys.iter().any(|k| &k.name == *d))
+            .map(|d| format!("{} = excluded.{}", quote(d), quote(d)))
+            .collect();
+        sql.push_str(&format!(" ON CONFLICT({}) ", key_names.join(", ")));
+        if sets.is_empty() {
+            sql.push_str("DO NOTHING");
+        } else {
+            sql.push_str(&format!("DO UPDATE SET {}", sets.join(", ")));
+        }
+    }
+
+    // pass two: the rows
+    let index: HashMap<&str, usize> = shape
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.as_str(), i))
+        .collect();
+    let mut chunk: Vec<Vec<Value>> = Vec::new();
+    let mut at: Vec<Pos> = Vec::new();
+    let mut bytes = 0usize;
+    let (mut rows, mut changed) = (0u64, 0u64);
+    let mut flush =
+        |chunk: &mut Vec<Vec<Value>>, at: &mut Vec<Pos>, bytes: &mut usize| -> Result<()> {
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            h.begin_call()?;
+            match h.many(&sql, chunk) {
+                Ok(n) => {
+                    h.end_call(true)?;
+                    changed += n;
+                }
+                Err(first) => {
+                    h.end_call(false)?;
+                    // the rows one by one, to find the line (when SQLite ended the transaction
+                    // itself, a trigger's RAISE(ROLLBACK), the first error is the one to give)
+                    if h.begin_call().is_err() {
+                        return Err(first);
+                    }
+                    for (row, pos) in chunk.iter().zip(at.iter()) {
+                        if let Err(e) = h.many(&sql, std::slice::from_ref(row)) {
+                            h.end_call(false)?;
+                            return Err(row_error(h, o, name, &dest, *pos, row, e));
+                        }
+                    }
+                    h.end_call(false)?;
+                    return Err(first);
+                }
+            }
+            chunk.clear();
+            at.clear();
+            *bytes = 0;
+            Ok(())
+        };
+    between();
+    let (_, stamp_before) = open(path)?;
+    if stamp_before != stamp {
+        return Err(changed_error(path));
+    }
+    let stamp_after = scan(path, format, false, &mut |ev| {
+        let (pos, rec) = match ev {
+            // the file was replaced between the passes
+            Event::Header(h) if h != shape.columns.as_slice() => return Err(changed_error(path)),
+            Event::Header(_) => return Ok(()),
+            Event::Row(pos, rec) => (pos, rec),
+        };
+        let mut cells: Vec<Cell> = vec![Cell::Null; shape.columns.len()];
+        if documents {
+            let Rec::Obj(obj) = rec else {
+                unreachable!("documents come from JSON")
+            };
+            cells[0] = Cell::Text(serde_json::Value::Object(obj).to_string());
+        } else {
+            match rec {
+                Rec::Csv(fields) => {
+                    if fields.len() != cells.len() {
+                        return Err(changed_error(path));
+                    }
+                    for (i, f) in fields.into_iter().enumerate() {
+                        cells[i] = f.map_or(Cell::Null, Cell::Csv);
+                    }
+                }
+                Rec::Obj(obj) => {
+                    for (k, v) in &obj {
+                        let i = *index.get(k.as_str()).ok_or_else(|| changed_error(path))?;
+                        cells[i] = json_cell(v);
+                    }
+                }
+            }
+        }
+        let mut row = Vec::with_capacity(cells.len());
+        let key_cells: Vec<usize> = key_at.clone();
+        for ((cell, want), column) in cells.into_iter().zip(&wants).zip(&shape.columns) {
+            let v =
+                coerce(cell, *want).map_err(|m| data(format!("{pos}: column {column}: {m}")))?;
+            bytes += 16
+                + match &v {
+                    Value::Text(s) => s.len(),
+                    _ => 0,
+                };
+            row.push(v);
+        }
+        if let Some(i) = key_cells.iter().find(|i| row[**i] == Value::Null) {
+            return Err(data(format!(
+                "{pos}: column {}: a key cannot be empty",
+                shape.columns[*i]
+            )));
+        }
+        chunk.push(row);
+        at.push(pos);
+        rows += 1;
+        if chunk.len() >= CHUNK_ROWS || bytes >= CHUNK_BYTES {
+            flush(&mut chunk, &mut at, &mut bytes)?;
+        }
+        Ok(())
+    })?;
+    flush(&mut chunk, &mut at, &mut bytes)?;
+    if stamp_after != stamp {
+        return Err(changed_error(path));
+    }
+    let _ = shape.rows;
+    let columns = dest
+        .iter()
+        .map(|d| {
+            let c = table_cols
+                .iter()
+                .find(|t| &t.name == d)
+                .expect("checked above");
+            (c.name.clone(), c.decl.clone())
+        })
+        .collect();
+    Ok(Imported {
+        name: name.to_owned(),
+        created: !exists,
+        rows,
+        skipped: if o.on_conflict == OnConflict::Ignore {
+            rows - changed.min(rows)
+        } else {
+            0
+        },
+        columns,
+        statement,
+    })
+}
+
+fn changed_error(path: &Path) -> Error {
+    changed(path)
+}
+
+/// The error of one row, with its place; for a relationship whose end is missing, the key.
+#[allow(clippy::too_many_arguments)]
+fn row_error<H: Host>(
+    h: &H,
+    o: &ImportOptions,
+    table: &str,
+    dest: &[String],
+    pos: Pos,
+    row: &[Value],
+    e: Error,
+) -> Error {
+    let text = e.to_string();
+    if let Kind::Relationship { .. } = o.kind
+        && text.contains("FOREIGN KEY")
+        && let Ok(fks) = h.query(
+            "SELECT \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main')",
+            &[Value::Text(table.to_owned())],
+        )
+    {
+        for fk in fks.to_values() {
+            let (Value::Text(to_table), Value::Text(from)) = (&fk[0], &fk[1]) else {
+                continue;
+            };
+            let Some(i) = dest.iter().position(|d| d == from) else {
+                continue;
+            };
+            let to = match &fk[2] {
+                Value::Text(t) => Some(t.clone()),
+                _ => table_columns(h, to_table)
+                    .ok()
+                    .and_then(|c| c.into_iter().find(|c| c.pk == 1).map(|c| c.name)),
+            };
+            let Some(to) = to else { continue };
+            let found = h.query(
+                &format!(
+                    "SELECT 1 FROM main.{} WHERE {} = ?1 LIMIT 1",
+                    quote(to_table),
+                    quote(&to)
+                ),
+                std::slice::from_ref(&row[i]),
+            );
+            if let Ok(r) = found
+                && r.is_empty()
+            {
+                let end = if from == "src" { "source" } else { "target" };
+                return data(format!(
+                    "{pos}: the {end} of {table} is {to_table} {to} {}, and there is no such {to_table}: import the nodes first",
+                    show(&row[i])
+                ));
+            }
+        }
+    }
+    data(format!("{pos}: {text}"))
+}
+
+/// Make the table, and say how.
+fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Result<String> {
+    need_ident("the name", name)?;
+    let columns = &shape.columns;
+    let ty_of = |c: &str| {
+        let i = columns
+            .iter()
+            .position(|x| x == c)
+            .expect("a column of the file");
+        shape.types[i]
+    };
+    let missing_key = |key: &str| {
+        Error::Misuse(format!(
+            "the key column {key} is not in the file; its columns are {}",
+            columns.join(", ")
+        ))
+    };
+    let statement = match &o.kind {
+        Kind::Documents { .. } => format!(
+            "CREATE TABLE {}(id INTEGER PRIMARY KEY, doc TEXT NOT NULL CHECK (json_valid(doc)))",
+            quote(name)
+        ),
+        Kind::Table { key, .. } => {
+            for c in columns {
+                need_ident("the column", c)?;
+            }
+            if let Some(k) = key
+                && !columns.contains(k)
+            {
+                return Err(missing_key(k));
+            }
+            let defs: Vec<String> = columns
+                .iter()
+                .map(|c| {
+                    let not_null = if key.as_deref() == Some(c) {
+                        " NOT NULL"
+                    } else {
+                        ""
+                    };
+                    format!("{} {}{}", quote(c), sql_type(ty_of(c)), not_null)
+                })
+                .collect();
+            let pk = key
+                .as_ref()
+                .map(|k| format!(", PRIMARY KEY({})", quote(k)))
+                .unwrap_or_default();
+            format!("CREATE TABLE {}({}{})", quote(name), defs.join(", "), pk)
+        }
+        Kind::Node { key, .. } => {
+            for c in columns {
+                need_ident("the column", c)?;
+            }
+            let Some(k) = key else {
+                return Err(Error::Misuse(format!(
+                    "the label {name} has no table yet and a node table needs a key: pass key='<the column that identifies a node>' (the file has {})",
+                    columns.join(", ")
+                )));
+            };
+            if !columns.contains(k) {
+                return Err(missing_key(k));
+            }
+            // a label that already has open nodes would be read from two places
+            if find_table(h, "humemdb_open_node")?.is_some() {
+                let open = h.query(
+                    "SELECT 1 FROM humemdb_open_node WHERE kind = ?1 LIMIT 1",
+                    &[Value::Text(name.to_owned())],
+                )?;
+                if !open.is_empty() {
+                    return Err(Error::Misuse(format!(
+                        "the label {name} already has nodes in the open graph, and a table for it would split the label in two: move them first (INSERT INTO ... SELECT json_extract(props, ...) FROM humemdb_open_node WHERE kind = '{name}', then DELETE them), or import into a label of another name"
+                    )));
+                }
+            }
+            let defs: Vec<String> = columns
+                .iter()
+                .map(|c| format!("{} {}", c, cypher_type(ty_of(c))))
+                .collect();
+            let s = format!(
+                "CREATE NODE TABLE {name}({}, PRIMARY KEY ({k}))",
+                defs.join(", ")
+            );
+            h.cypher(&s)?;
+            return Ok(s);
+        }
+        Kind::Relationship {
+            source,
+            target,
+            source_key,
+            target_key,
+            ..
+        } => {
+            for (what, end) in [("source", source), ("target", target)] {
+                let Some(label) = end else {
+                    return Err(Error::Misuse(format!(
+                        "the relationship type {name} has no table yet: say which labels it joins, as in import_file(path, relationship='{name}', source='<label>', target='<label>')"
+                    )));
+                };
+                if find_table(h, label)?.is_none() {
+                    return Err(Error::Misuse(format!(
+                        "the {what} label {label} has no table: import its nodes first, as in import_file(path, node='{label}', key='id'), or CREATE NODE TABLE {label}"
+                    )));
+                }
+            }
+            let props: Vec<String> = columns
+                .iter()
+                .filter(|c| *c != source_key && *c != target_key)
+                .map(|c| {
+                    need_ident("the column", c).map(|()| format!("{} {}", c, cypher_type(ty_of(c))))
+                })
+                .collect::<Result<_>>()?;
+            let mut s = format!(
+                "CREATE REL TABLE {name}(FROM {} TO {}",
+                source.as_deref().unwrap_or_default(),
+                target.as_deref().unwrap_or_default()
+            );
+            for p in props {
+                s.push_str(", ");
+                s.push_str(&p);
+            }
+            s.push(')');
+            h.cypher(&s)?;
+            return Ok(s);
+        }
+    };
+    h.execute(&statement)?;
+    Ok(statement)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Database;
+
+    fn options(name: &str) -> ImportOptions {
+        ImportOptions {
+            kind: Kind::Table {
+                name: name.to_owned(),
+                key: None,
+            },
+            format: None,
+            on_conflict: OnConflict::Fail,
+        }
+    }
+
+    #[test]
+    fn a_file_that_changes_between_the_passes_fails_and_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("humemdb-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        std::fs::write(&path, "a,b\n1,x\n2,y\n").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let tx = db.begin().unwrap();
+        let err = run(&tx, &path, &options("t"), &|| {
+            std::fs::write(&path, "a,b\n1,x\n2,y\n3,z\n").unwrap();
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("changed while it was imported"), "{err}");
+        let n = tx
+            .query("SELECT count(*) FROM sqlite_master WHERE name = 't'", &[])
+            .unwrap();
+        assert_eq!(n.to_values(), vec![vec![Value::Integer(0)]]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn csv_numbers() {
+        assert_eq!(csv_int("12"), Some(12));
+        assert_eq!(csv_int("-5"), Some(-5));
+        for text in [
+            "007",
+            "+5",
+            "-0",
+            "1.0",
+            "",
+            "99999999999999999999",
+            "1e5",
+            "nan",
+        ] {
+            assert_eq!(csv_int(text), None, "{text}");
+        }
+        assert_eq!(csv_float("1e5"), Some(1e5));
+        assert_eq!(csv_float("-0.25"), Some(-0.25));
+        for text in [
+            "nan", "inf", "-inf", "1e999", "007.5", ".5", "5.", "1e", "12", "1e+",
+        ] {
+            assert_eq!(csv_float(text), None, "{text}");
+        }
+    }
+}

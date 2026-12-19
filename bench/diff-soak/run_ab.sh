@@ -37,10 +37,12 @@ MEM="${HUMEM_HOST_MEMORY_GB:-6}"
 JOBS=$((${MEM%%.*} / 3))
 [ "$JOBS" -le "$CPUS" ] || JOBS=$CPUS
 [ "$JOBS" -ge 1 ] || JOBS=1
-BUILD_LOG="$SOAK_WORK/build.log"
+# one log per claim: claims that start together share the target folder, and the second would empty the list of programs while
+# the first reads it
+BUILD_LOG="$SOAK_WORK/build-$CLAIM.log"
 cd "$HERE/src"
 cargo test -p humemdb --features analytics --locked -j "$JOBS" --test differential --no-run --message-format=json > "$BUILD_LOG.json" 2> "$BUILD_LOG"
-BIN=$(grep -o '"executable":"[^"]*/differential-[^"]*"' "$BUILD_LOG.json" | tail -1 | sed 's/"executable":"//;s/"$//')
+BIN=$(grep -o '"executable":"[^"]*/differential-[^"]*"' "$BUILD_LOG.json" | tail -1 | sed 's/"executable":"//;s/"$//') || true # the next line says what is wrong
 [ -x "$BIN" ] || { echo "no test binary for tests/differential.rs in $BUILD_LOG.json" >&2; exit 1; }
 echo "built $BIN from $(cat "$HERE/COMMIT")" | tee "$OUT/run.log"
 pids=()

@@ -60,6 +60,7 @@ mod direct;
 mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
+mod import;
 /// A DuckDB database with the exact aggregates registered, for the cost kit `bench/exact-sum-cost` only.
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -103,6 +104,7 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
+pub use import::{Format, ImportOptions, Imported, Kind as ImportKind, OnConflict};
 #[cfg(feature = "analytics")]
 pub use routing::{Engine, Routed};
 pub use rows::{CellRef, Row, Rows};
@@ -348,6 +350,11 @@ struct Shared {
     traversal: Mutex<TraversalNotice>,
     /// Whether `traversal` holds a notice that no statement has carried yet.
     traversal_pending: AtomicBool,
+    /// The names that the mapping last read, by any connection, says the open graph could hold
+    /// rows of under a declared label or type ([`catalog::watched`]), and a count that changes
+    /// with them, so that a connection that has not read the mapping itself watches them too.
+    watched: Mutex<Vec<(bool, String)>>,
+    watched_gen: AtomicU64,
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
@@ -580,6 +587,8 @@ impl Database {
                 search_scan_up_to: options.search_scan_up_to,
                 traversal: Mutex::new(TraversalNotice::default()),
                 traversal_pending: AtomicBool::new(false),
+                watched: Mutex::new(Vec::new()),
+                watched_gen: AtomicU64::new(0),
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
                 writer: Pool::new(
@@ -651,8 +660,9 @@ impl Database {
     /// thread inside a block, such a read fails with [`Error::Misuse`]: run it in the block.
     ///
     /// With the cargo feature `analytics` a read may run on the DuckDB copy instead, when its
-    /// answer is certain to be SQLite's and the predicted saving, with the savings missed before it, is larger than the wait to catch
-    /// up with the changes pending; the caller never names an engine. `Database::query_routed`
+    /// answer is certain to be SQLite's and the predicted saving of that read is larger than the wait to catch
+    /// up with the changes pending (a read never waits for a catch-up it does not repay: the savings it misses add up, and when they pass
+    /// the wait the catch-up runs in the background); the caller never names an engine. `Database::query_routed`
     /// says which engine ran and why.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         #[cfg(feature = "analytics")]
@@ -807,7 +817,7 @@ impl Database {
     /// when `f` returns `Ok`. Nothing runs or commits outside the transaction.
     pub fn transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let conn = self.writer()?;
-        conn.begin()?;
+        conn.begin(&self.shared)?;
         // dropped before `conn`, whose drop rolls back a transaction still open
         let _holder = Holder::set(&self.shared);
         let value = f(&Transaction {
@@ -816,6 +826,16 @@ impl Database {
         })?;
         conn.commit_block()?;
         Ok(value)
+    }
+
+    /// Import a CSV, JSON Lines, or JSON array file (#751), in a transaction of its own: all the
+    /// rows, or none. See [`ImportOptions`]. The file is read by this call and never by a
+    /// statement.
+    pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        let tx = self.begin()?;
+        let out = tx.import_file(path, options)?;
+        tx.commit()?;
+        Ok(out)
     }
 
     /// Begin a transaction that owns the writer until [`OwnedTransaction::commit`] or
@@ -836,7 +856,7 @@ impl Database {
             conn: Some(conn),
             block: hold.block,
         };
-        tx.conn().begin()?;
+        tx.conn().begin(&self.shared)?;
         *lock(&self.shared.holder) = Some(hold);
         Ok(tx)
     }
@@ -1030,6 +1050,12 @@ impl Transaction<'_> {
         self.sql(sql, || self.conn.change_many(sql, batch))
     }
 
+    /// Import a file in the transaction, under a savepoint: a failed import undoes only itself
+    /// ([`Database::import_file`]).
+    pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        import::import_file(self, path.as_ref(), options)
+    }
+
     /// Start a savepoint for one call that runs [`Transaction::query_many`] in several parts,
     /// so that [`Transaction::end_call`] can undo the call and leave the block's earlier
     /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
@@ -1211,6 +1237,11 @@ impl OwnedTransaction {
         batch: &[Vec<Value>],
     ) -> Result<(Option<u64>, Option<i64>)> {
         self.held().query_many(sql, batch)
+    }
+
+    /// Import a file in the transaction, as [`Transaction::import_file`].
+    pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        import::import_file(self, path.as_ref(), options)
     }
 
     /// Start the savepoint of a call, as [`Transaction::begin_call`].
@@ -2074,6 +2105,14 @@ struct Connection {
     /// measures them again only after something changed, including inserts that reuse free pages
     /// (#578).
     fitted: Cell<(i64, i64, i64, i64)>,
+    /// The names that the mapping last read for this connection could find rows of in the open
+    /// graph under (see [`catalog::watched`]); empty for a file with no open graph.
+    watched: RefCell<Vec<(bool, String)>>,
+    /// The [`Shared::watched_gen`] that `watched` was copied at.
+    watched_gen: Cell<u64>,
+    /// What [`Connection::held_hash`] last measured: the schema version, `data_version`, and this
+    /// connection's `total_changes` it was measured at, and the hash.
+    held_seen: Cell<(i64, i64, i64, u64)>,
 }
 
 /// The most that a connection's page cache grows to for a vector search (1 GiB): a flat scan reads
@@ -2269,6 +2308,9 @@ impl Connection {
             route_off: Cell::new(false),
             last_query: Cell::new(None),
             fitted: Cell::new((-1, -1, -1, -1)),
+            watched: RefCell::new(Vec::new()),
+            watched_gen: Cell::new(0),
+            held_seen: Cell::new((-1, -1, -1, 0)),
         })
     }
 
@@ -2431,7 +2473,7 @@ impl Connection {
                 sh.open_graph,
             )?));
         }
-        let version = self.mapping_version()?;
+        let version = self.mapping_version(sh)?;
         let held = lock(&sh.mapping)
             .as_ref()
             .filter(|(v, _)| *v == version)
@@ -2447,6 +2489,7 @@ impl Connection {
         // the notice state is updated before the mapping is published, as `compile` does: the next
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m);
+        self.watch(sh, &m);
         *lock(&sh.mapping) = Some((version, m.clone()));
         Ok(m)
     }
@@ -3097,11 +3140,11 @@ impl Connection {
 
     /// Start a transaction that SQL and Cypher share, taking the write lock at once
     /// (`BEGIN IMMEDIATE`).
-    fn begin(&self) -> Result<()> {
+    fn begin(&self, sh: &Shared) -> Result<()> {
         self.ended.replace(None);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         failpoints::hit("tx.begin")?;
-        self.txn_start.set(Some(self.mapping_version()?));
+        self.txn_start.set(Some(self.mapping_version(sh)?));
         Ok(())
     }
 
@@ -3163,7 +3206,7 @@ impl Connection {
         !self.conn.is_autocommit()
     }
 
-    fn mapping_version(&self) -> Result<MappingVersion> {
+    fn mapping_version(&self, sh: &Shared) -> Result<MappingVersion> {
         let schema: i64 = self
             .statements
             .take(&self.conn, "PRAGMA schema_version")?
@@ -3176,7 +3219,60 @@ impl Connection {
         Ok(MappingVersion {
             schema,
             foreign_keys,
+            held: self.held_hash(sh, schema)?,
         })
+    }
+
+    /// A hash of the names that a declared table and the open graph both hold rows of, which a
+    /// compiled program depends on ([`catalog::mapping`]): SQL on this or another connection may
+    /// write such a row with no schema change. A file with nothing to watch pays for a borrow. Else
+    /// `data_version` (another connection's commits) and `total_changes` (this one's) tell when to
+    /// look again, as [`Connection::fit_vector_cache`] does; the lookups are one seek each in the
+    /// index on `kind`. What was seen is recorded only outside a transaction, which may be rolled
+    /// back.
+    fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
+        let now = sh.watched_gen.load(Ordering::Acquire);
+        if now != self.watched_gen.get() {
+            *self.watched.borrow_mut() = lock(&sh.watched).clone();
+            self.watched_gen.set(now);
+            self.held_seen.set((-1, -1, -1, 0));
+        }
+        let watched = self.watched.borrow();
+        if watched.is_empty() {
+            return Ok(0);
+        }
+        let data: i64 = self
+            .statements
+            .take(&self.conn, "PRAGMA data_version")?
+            .query_row([], |r| r.get(0))?;
+        let sig = (schema, data, self.conn.total_changes() as i64);
+        let (a, b, c, hash) = self.held_seen.get();
+        if (a, b, c) == sig {
+            return Ok(hash);
+        }
+        use std::hash::{Hash, Hasher};
+        let held = catalog::held_of(&self.conn, &watched)?;
+        let hash = if held.is_empty() {
+            0
+        } else {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            held.hash(&mut h);
+            h.finish()
+        };
+        if self.conn.is_autocommit() {
+            self.held_seen.set((sig.0, sig.1, sig.2, hash));
+        }
+        Ok(hash)
+    }
+
+    /// Tell every connection what a mapping just read says to watch ([`Connection::held_hash`]).
+    fn watch(&self, sh: &Shared, mapping: &Mapping) {
+        let names = catalog::watched(mapping);
+        let mut shared = lock(&sh.watched);
+        if *shared != names {
+            *shared = names;
+            sh.watched_gen.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Run one Cypher statement on this connection, inside the open transaction if there is
@@ -3289,7 +3385,7 @@ impl Connection {
         if one_read && program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
             // the version of the mapping is checked first, as it is after a run: a program of
             // another version is compiled again
-            if self.mapping_version().is_ok_and(|now| now == version) {
+            if self.mapping_version(sh).is_ok_and(|now| now == version) {
                 return Ok(Some(Ran::Heavy(version, program)));
             }
             // the router is on here, so the hit was counted
@@ -3323,7 +3419,7 @@ impl Connection {
             // statement and the first after a change of schema do. The cookie never goes down
             // outside a transaction, and the program was compiled under `version`, so a cookie
             // that is `version` now is the one the run had; then the statement is marked.
-            if self.mapping_version().is_ok_and(|now| now == version) {
+            if self.mapping_version(sh).is_ok_and(|now| now == version) {
                 if let (Some(Step::Query { sql, .. }), Some((_, count))) =
                     (program.steps.first(), last)
                 {
@@ -3362,7 +3458,7 @@ impl Connection {
         params: &[(&str, Value)],
         prior: (MappingVersion, Arc<Program>),
     ) -> Result<Ran> {
-        self.begin()?;
+        self.begin(sh)?;
         self.own_write.set(true);
         let ran = self.in_savepoint(sh, query, params, false, false, Some(prior));
         self.own_write.set(false);
@@ -3427,7 +3523,7 @@ impl Connection {
         prior: Option<(MappingVersion, Arc<Program>)>,
     ) -> Result<Ran> {
         // read inside the savepoint, so that the mapping and the program see one snapshot
-        let version = self.mapping_version()?;
+        let version = self.mapping_version(sh)?;
         let clean = was_auto || self.txn_start.get() == Some(version);
         // a program is compiled for the types of the values (#166), so the cache keeps one per
         // statement and set of types
@@ -3481,7 +3577,7 @@ impl Connection {
     /// `notice` read the catalog only, so they are run to name what they find.
     fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
         check_params(params)?;
-        let version = self.mapping_version()?;
+        let version = self.mapping_version(sh)?;
         let types: BTreeMap<String, Type> = params
             .iter()
             .map(|(n, v)| ((*n).to_owned(), value_type(v)))
@@ -3658,6 +3754,7 @@ impl Connection {
                     sh.open_graph,
                 )?);
                 self.note_traversal(sh, &m);
+                self.watch(sh, &m);
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)
             } else {

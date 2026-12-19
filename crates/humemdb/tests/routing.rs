@@ -680,19 +680,20 @@ fn a_statement_outside_the_closed_list_stays_on_sqlite_even_when_large() {
 
 #[test]
 fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
-    // 60 000 rows: a scan saves about 27 ms, a catch-up of 100 000 changes waits about 3 s
+    // 60 000 rows: a scan saves about 27 ms, a catch-up of 10 000 changes waits about 50 ms (above about 22 000 changes a
+    // rebuild is cheaper and starts instead, #710)
     let (db, dir) = sized("auto-pending", 60_000);
     let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
     db.execute(
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) INSERT INTO scratch (x) SELECT x FROM c",
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000) INSERT INTO scratch (x) SELECT x FROM c",
         &[],
     )
     .unwrap();
     let busy = db.query_routed(sql, &[]).unwrap();
     assert_eq!(busy.engine, Engine::Sqlite, "{}", busy.reason);
-    assert!(busy.reason.contains("100000"), "{}", busy.reason);
+    assert!(busy.reason.contains("10000"), "{}", busy.reason);
     // the answer is the same, and a forced read catches the copy up, after which the rule agrees again
     same(sql, &fresh.rows, &busy.rows);
     db.query_on(sql, &[], Engine::DuckDb).unwrap();
@@ -702,13 +703,14 @@ fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
 
 #[test]
 fn reads_that_missed_the_copy_add_up_until_one_pays_the_catch_up() {
-    // a scan saves about 27 ms, and a catch-up of 50 000 changes waits about 250 ms (#688, refit of its constants)
+    // a scan saves about 27 ms, and a catch-up of 20 000 changes waits about 100 ms (#688, refit of its constants);
+    // 50 000 would be past the share at which a rebuild is cheaper (#710) and start one
     let (db, dir) = sized("auto-missed", 60_000);
     let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
     db.execute(
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000) INSERT INTO scratch (x) SELECT x FROM c",
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) INSERT INTO scratch (x) SELECT x FROM c",
         &[],
     )
     .unwrap();
@@ -744,6 +746,115 @@ fn reads_that_missed_the_copy_add_up_until_one_pays_the_catch_up() {
             .unwrap();
         assert_eq!(got.engine, Engine::Sqlite);
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A big table with its copy built, and then `changes` rows of it changed.
+fn behind(name: &str, changes: i64) -> (Database, PathBuf) {
+    let (db, dir) = sized(name, 600_000);
+    let fresh = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
+    db.execute(
+        &format!("UPDATE big SET amount = amount + 1 WHERE id <= {changes}"),
+        &[],
+    )
+    .unwrap();
+    (db, dir)
+}
+
+fn sqlite_rows(db: &Database) -> humemdb::Rows {
+    db.query_on(AGG, &[], Engine::Sqlite).unwrap().rows
+}
+
+#[test]
+fn a_copy_far_behind_is_rebuilt_in_the_background_and_writes_during_the_build_are_kept() {
+    // the share at 600,000 rows is about 82,000 changes
+    let (db, dir) = behind("far-behind", 100_000);
+    let probe = db.copy_build_probe();
+    probe.hold_at_second_page();
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite);
+    assert!(first.reason.contains("copy building"), "{}", first.reason);
+    // parked at its second page: it copies pages, so it is a rebuild (a catch-up never reaches this check)
+    probe.wait_parked();
+    assert!(probe.page_starts() >= 2);
+    // reads run on SQLite meanwhile, right, and none waits
+    let during = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(during.engine, Engine::Sqlite);
+    same(AGG, &sqlite_rows(&db), &during.rows);
+    // commits while it is parked: an insert, an update, a delete
+    db.execute("INSERT INTO big (grp, amount) VALUES (1, 1000000.5)", &[])
+        .unwrap();
+    db.execute("UPDATE big SET amount = -5 WHERE id = 500000", &[])
+        .unwrap();
+    db.execute("DELETE FROM big WHERE id = 500001", &[])
+        .unwrap();
+    probe.release();
+    let after = until_duckdb(&db, AGG);
+    assert_eq!(db.copy_builds_started(), 1);
+    same(AGG, &sqlite_rows(&db), &after.rows);
+    // and one more commit after the swap is taken as before
+    db.execute("DELETE FROM big WHERE id = 500002", &[])
+        .unwrap();
+    let last = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &last.rows);
+    assert_eq!(db.copy_builds_started(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_copy_behind_by_less_than_the_share_is_caught_up_not_rebuilt() {
+    let (db, dir) = behind("near-behind", 40_000);
+    let probe = db.copy_build_probe();
+    let mut got = db.query_routed(AGG, &[]).unwrap();
+    for _ in 0..40 {
+        if got.engine == Engine::DuckDb {
+            break;
+        }
+        assert!(!got.reason.contains("copy building"), "{}", got.reason);
+        got = db.query_routed(AGG, &[]).unwrap();
+    }
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    assert_eq!(db.copy_builds_started(), 0);
+    assert_eq!(probe.page_starts(), 0, "a page of a rebuild was copied");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_builds() {
+    let (db, dir) = sized("far-fails", 600_000);
+    db.execute_batch("CREATE TABLE tx (id INTEGER PRIMARY KEY, s TEXT)")
+        .unwrap();
+    // the new table is a schema change: a forced read builds the copy again
+    db.query_on("SELECT count(*) FROM tx", &[], Engine::DuckDb)
+        .unwrap();
+    let fresh = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
+    // far behind, and a blob in a TEXT column, which the copy cannot keep: the build fails at its tables
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 100000", &[])
+        .unwrap();
+    db.execute("INSERT INTO tx (s) VALUES (x'6162')", &[])
+        .unwrap();
+    let mut why = String::new();
+    for _ in 0..600 {
+        why = db.query_routed(AGG, &[]).unwrap().reason.to_string();
+        if why.contains("last build of the copy failed") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(why.contains("last build of the copy failed"), "{why}");
+    // the old copy file is still there, and reads are right on SQLite
+    assert!(dir.join("a.db-duckdb").exists());
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    // the cause gone, a forced read builds, and answers as SQLite does
+    db.execute("DELETE FROM tx", &[]).unwrap();
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    same(AGG, &sqlite_rows(&db), &forced.rows);
     let _ = std::fs::remove_dir_all(dir);
 }
 

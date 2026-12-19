@@ -72,7 +72,14 @@ impl Cache {
         }
     }
 
-    pub fn get(&mut self, text: &str, version: MappingVersion) -> Option<Arc<Program>> {
+    /// `counted` is false when the call has counted its hit already: the router handed the read
+    /// back to SQLite, and the program is looked up a second time for the same call (#724).
+    pub fn get(
+        &mut self,
+        text: &str,
+        version: MappingVersion,
+        counted: bool,
+    ) -> Option<Arc<Program>> {
         self.tick += 1;
         let tick = self.tick;
         let entry = self
@@ -81,14 +88,15 @@ impl Cache {
             .iter_mut()
             .find(|e| e.version == version)?;
         entry.used = tick;
-        self.stats.hits += 1;
+        self.stats.hits += u64::from(counted);
         Some(entry.program.clone())
     }
 
     /// The program of `text` that was used last, whatever its mapping version, counted as a
     /// fast hit: the caller runs it and checks the version afterwards, and gives the hit back
-    /// with [`Cache::retract_fast_hit`] when the check fails (#347).
-    pub fn latest(&mut self, text: &str) -> Option<(MappingVersion, Arc<Program>)> {
+    /// with [`Cache::retract_fast_hit`] when the check fails (#347). `counted` as in
+    /// [`Cache::get`]: a hit that was not counted is not given back.
+    pub fn latest(&mut self, text: &str, counted: bool) -> Option<(MappingVersion, Arc<Program>)> {
         let entry = self
             .entries
             .get_mut(text)?
@@ -96,8 +104,8 @@ impl Cache {
             .max_by_key(|e| e.used)?;
         self.tick += 1;
         entry.used = self.tick;
-        self.stats.hits += 1;
-        self.stats.fast_hits += 1;
+        self.stats.hits += u64::from(counted);
+        self.stats.fast_hits += u64::from(counted);
         Some((entry.version, entry.program.clone()))
     }
 

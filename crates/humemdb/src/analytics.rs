@@ -22,7 +22,8 @@
 //!   recursive triggers logs its insert in the same commit, so it always moves the log; #695).
 //! * Rebuild, from SQLite, when the copy is missing, damaged, from another file, from another schema
 //!   (any DDL, `VACUUM` included, moves SQLite's schema version), further on than the log reaches,
-//!   or has a different row count than SQLite in a table with a unique index (a program that
+//!   far enough behind that building a new copy costs less than applying the log (`worth::cost::rebuild_is_cheaper`,
+//!   about 11% to 12% of the rows changed; #710), or has a different row count than SQLite in a table with a unique index (a program that
 //!   replaces rows without recursive triggers, which would not log the removed row). The new file is
 //!   built beside the old one (`<file>-duckdb.building`, under the lock file `<file>-duckdb.lock`,
 //!   so that two processes never build or publish at once) and renamed over it.
@@ -214,6 +215,9 @@ struct Sidecar {
     /// The log position at which the row counts of the guarded tables last agreed between SQLite
     /// and the copy (see `step`); `None` until a count has agreed on this copy.
     counted: Option<i64>,
+    /// The rows of all the tables in the copy, as DuckDB estimates them (its own bookkeeping, no scan):
+    /// the size that a catch-up is weighed against a rebuild by (`worth::cost::rebuild_is_cheaper`).
+    rows: i64,
 }
 
 /// The type a SQLite column has in the copy, by SQLite's rules for the declared type.
@@ -406,6 +410,9 @@ enum Step {
 /// What a gated call to the copy did (see [`Database::analytical_gated`]).
 pub(crate) enum Gated {
     Rows(Rows, i64),
+    /// The exact aggregate gave up (`exact_sum::gave_up`): its error, and the copy's watermark and schema
+    /// version, which say what data the refusal was about.
+    GaveUp(Error, i64, i64),
     Refused(String),
 }
 
@@ -422,6 +429,7 @@ impl Database {
     pub(crate) fn analytical_at(&self, sql: &str, params: &[Value]) -> Result<(Rows, i64)> {
         match self.analytical_gated(sql, params, None)? {
             Gated::Rows(rows, version) => Ok((rows, version)),
+            Gated::GaveUp(e, ..) => Err(e),
             Gated::Refused(why) => unreachable!("a call with no gate refused: {why}"),
         }
     }
@@ -494,10 +502,31 @@ impl Database {
             return Ok(Gated::Refused(why));
         }
         let side = slot.as_ref().expect("sync leaves a copy");
-        Ok(Gated::Rows(
-            run_duck(&side.duck, sql, params)?,
-            side.schema_version,
-        ))
+        match run_duck(&side.duck, sql, params) {
+            Ok(rows) => Ok(Gated::Rows(rows, side.schema_version)),
+            Err(e) if crate::exact_sum::gave_up(&e) => {
+                Ok(Gated::GaveUp(e, side.watermark, side.schema_version))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The schema version and the position of the change log of the committed data, from any
+    /// connection or process (the log is written by triggers in the file). The copy answers from
+    /// the position of its watermark, so a read whose answer was about that data is about the same
+    /// data while this is unchanged (#719).
+    pub(crate) fn data_mark(&self) -> Result<(i64, i64)> {
+        self.snapshot(|c| {
+            let version: i64 = c
+                .conn
+                .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            let high: i64 = c.conn.query_row(
+                "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
+                [LOG],
+                |r| r.get(0),
+            )?;
+            Ok((version, high))
+        })
     }
 
     /// Whether a background build of the copy runs now.
@@ -701,7 +730,9 @@ impl Database {
                     (s.epoch == epoch
                         && s.schema_version == schema_version
                         && s.watermark <= high
-                        && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1)))
+                        && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1))
+                    // so far behind that a rebuild costs less: the router starts the background build
+                    && !crate::worth::cost::rebuild_is_cheaper(s.rows, high - s.watermark))
                     .then_some(CopyState::Ready {
                         pending: high - s.watermark,
                         high,
@@ -982,6 +1013,16 @@ fn step(
             // the log still holds every entry after the watermark
             && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1))
     });
+    // A copy so far behind that building a new one costs less than applying the log (#710) is not caught up.
+    // A read never waits for the build: a gated call refuses, and `copy_pending` reports `Rebuild` for the
+    // same two numbers, so the router has started the background build, which comes through here with no
+    // gate and builds from this snapshot. The old copy and the log stay as they are until the new copy is
+    // renamed over it, and the new copy starts at this snapshot's `high`: a change committed meanwhile is
+    // in the log after it, and the next catch-up takes it.
+    let usable = usable
+        && slot
+            .as_ref()
+            .is_some_and(|s| !crate::worth::cost::rebuild_is_cheaper(s.rows, high - s.watermark));
     if let Some(gate) = gate {
         // the break-even rule on this snapshot: its count of pending changes, not the one the
         // routing read earlier
@@ -1098,11 +1139,12 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
     })();
     match read {
         Some((epoch, schema_version, watermark)) => Ok(Some(Sidecar {
-            duck,
             epoch,
             schema_version,
             watermark,
             counted: None,
+            rows: copy_rows_total(&duck),
+            duck,
         })),
         None => {
             // its own, by the format row: another version, or one that did not finish
@@ -1183,6 +1225,7 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
         Ok(()) => {
             side.duck.execute_batch("COMMIT").map_err(duck_error)?;
             side.watermark = high;
+            side.rows = copy_rows_total(&side.duck);
             Ok(true)
         }
         Err(e) => {
@@ -1190,6 +1233,16 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
             Err(e)
         }
     }
+}
+
+/// The rows of all the tables of the copy by DuckDB's own estimate (metadata, no scan); 0 when it cannot say.
+fn copy_rows_total(duck: &duckdb::Connection) -> i64 {
+    duck.query_row(
+        "SELECT coalesce(sum(estimated_size), 0)::BIGINT FROM duckdb_tables() WHERE schema_name = 'hdb'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
 }
 
 /// Whether each guarded table has as many rows in the copy as in SQLite.
@@ -1393,13 +1446,15 @@ fn rebuild(
     }
     std::fs::rename(&new, path).map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
     let _ = std::fs::remove_file(with_suffix(&new, ".wal"));
+    let duck = open_duck(path).map_err(duck_error)?;
     *slot = Some(Sidecar {
-        duck: open_duck(path).map_err(duck_error)?,
         epoch: epoch.to_owned(),
         schema_version,
         watermark: high,
         // built from this snapshot of SQLite: its rows are the copy's rows
         counted: Some(high),
+        rows: copy_rows_total(&duck),
+        duck,
     });
     Ok(())
 }
@@ -1568,7 +1623,9 @@ mod tests {
         );
         match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
             Gated::Refused(_) => {}
-            Gated::Rows(..) => panic!("the counts differ, so a gated call must refuse"),
+            Gated::Rows(..) | Gated::GaveUp(..) => {
+                panic!("the counts differ, so a gated call must refuse")
+            }
         }
         assert!(matches!(
             db.copy_pending().unwrap(),
@@ -1658,7 +1715,7 @@ mod tests {
             .unwrap()
         {
             Gated::Refused(why) => why,
-            Gated::Rows(..) => panic!("the gate did not refuse"),
+            Gated::Rows(..) | Gated::GaveUp(..) => panic!("the gate did not refuse"),
         };
         assert!(refused(&|_| None).contains("never waits"));
         assert!(!dir.join("g.db-duckdb").exists());
@@ -1677,6 +1734,7 @@ mod tests {
         match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
             Gated::Rows(rows, _) => assert_eq!(rows.len(), 1),
             Gated::Refused(why) => panic!("{why}"),
+            Gated::GaveUp(e, ..) => panic!("{e}"),
         }
         assert_eq!(ready_pending(&db), 0);
         let _ = std::fs::remove_dir_all(dir);
@@ -1852,6 +1910,68 @@ mod tests {
         agrees(&db);
         assert!(db.copy_count_checks() >= 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A copy so far behind that a rebuild costs less is rebuilt, not caught up (#710).
+
+    /// A guarded table of 20,003 rows, and its copy built. The share at this size is about 17,700 changes.
+    fn sized(name: &str) -> (Database, std::path::PathBuf, std::path::PathBuf) {
+        let (db, dir, file) = guarded(name);
+        db.execute_batch(
+            "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 20000) \
+             INSERT INTO t (id, u, x) SELECT n + 100, n + 100000, n FROM c",
+        )
+        .unwrap();
+        agrees(&db);
+        (db, dir, file)
+    }
+
+    /// The identity of the copy's file: a rebuild renames a new file over it, a catch-up writes into the same one.
+    #[cfg(unix)]
+    fn copy_file_id(file: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(super::sidecar_path(file)).unwrap().ino()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_above_the_share_is_rebuilt_and_below_it_is_caught_up() {
+        let (db, dir, file) = sized("share");
+        let built = copy_file_id(&file);
+        // below the share: the same file takes the log
+        db.execute("UPDATE t SET x = x + 1 WHERE id <= 5100", &[])
+            .unwrap();
+        agrees(&db);
+        assert_eq!(copy_file_id(&file), built, "5,000 changes were rebuilt");
+        // above it: a new file, with the same answers; the replace of another program is found by it too
+        foreign(&file).execute_batch(REPLACE).unwrap();
+        db.execute("UPDATE t SET x = x + 1 WHERE id <= 19100", &[])
+            .unwrap();
+        agrees(&db);
+        assert_ne!(copy_file_id(&file), built, "19,000 changes were caught up");
+        let rebuilt = copy_file_id(&file);
+        // the new copy starts at the log's end: a small change after it is a catch-up again
+        db.execute("UPDATE t SET x = 0 WHERE id <= 150", &[])
+            .unwrap();
+        agrees(&db);
+        assert_eq!(copy_file_id(&file), rebuilt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_share_is_where_the_two_prices_meet() {
+        use crate::worth::cost::*;
+        // the kit's own sizes: about 125,000 changes at 1M rows and about 1.1M at 10M (#710)
+        for (rows, lo, hi) in [
+            (1_000_000, 120_000, 130_000),
+            (10_000_000, 1_090_000, 1_140_000),
+        ] {
+            assert!(!rebuild_is_cheaper(rows, lo), "{rows} rows, {lo} changes");
+            assert!(rebuild_is_cheaper(rows, hi), "{rows} rows, {hi} changes");
+        }
+        assert!(!rebuild_is_cheaper(1_000_000, 0));
+        // a small table never pays the base of a rebuild for a handful of changes
+        assert!(!rebuild_is_cheaper(100, 5_000));
     }
 
     #[test]

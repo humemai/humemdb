@@ -68,7 +68,34 @@ def noise(verdict):
     return float(m.group(1)) if m else None
 
 
+def widened(cells):
+    """The verdicts again, with the spread of the compared arm in the bar."""
+    flips, kept = [], 0
+    for (q, model), rows in cells.items():
+        for (load, base), g in groups(rows).items():
+            for arm, r in g.items():
+                n = noise(r["verdict"])
+                word = re.match(r"\S+ (faster|slower|same)", r["verdict"])
+                if n is None or word is None or word.group(1) == "same":
+                    continue
+                ratio = float(r["ratio"].rstrip("x"))
+                bar = max(n, r["spread"]) / 100
+                still = ratio < 1 - bar if word.group(1) == "faster" else ratio > 1 + bar
+                if still:
+                    kept += 1
+                else:
+                    flips.append(
+                        f"{q} {MODELS[model]}, {load:,} rows, {arm}: {word.group(1)} becomes same "
+                        f"(ratio {r['ratio']}, bar {bar * 100:.0f}% with the spread of the arm, {n:.0f}% without)"
+                    )
+    lines = [f"Of the verdicts beyond noise, {kept} stay and {len(flips)} become `same`:", ""]
+    return lines + [f"- {f}" for f in flips]
+
+
 def main():
+    text = (HERE / "summary.md").read_text()
+    if "INVALID" in text:
+        sys.exit("summary.md is marked INVALID: an invalid cell decides nothing, so no report is made")
     cells = parse(HERE / "summary.md")
     out = [
         "# Loading a file: rows through a prepared statement, indexes after the load (#751)",
@@ -83,7 +110,7 @@ def main():
     out += [
         "## Q1: rows through one prepared statement against one JSON text over `json_each`",
         "",
-        "| model | rows | prepared statement | `json_each` | ratio | verdict | peak extra MiB (rows / json) |",
+        "| model | rows | prepared statement | `json_each` | ratio to pooled A/A2 | verdict | peak extra MiB (rows / json) |",
         "|---|---|---|---|---|---|---|",
     ]
     verdict_count = {"slower": 0, "same": 0, "faster": 0}
@@ -113,7 +140,7 @@ def main():
     out += [
         "## Q2: index built after the load, into an empty table",
         "",
-        "| model | rows | during the load | after the load | ratio | verdict |",
+        "| model | rows | during the load | after the load | ratio to pooled A/A2 | verdict |",
         "|---|---|---|---|---|---|",
     ]
     holds = []
@@ -142,7 +169,7 @@ def main():
     out += [
         "## Q2: drop the index and rebuild it, into a table ten times as large",
         "",
-        "| model | rows loaded | table rows | keep the index | drop and rebuild | ratio | verdict |",
+        "| model | rows loaded | table rows | keep the index | drop and rebuild | ratio to pooled A/A2 | verdict |",
         "|---|---|---|---|---|---|---|",
     ]
     slower = []
@@ -170,12 +197,22 @@ def main():
         f"The noise of a Q1 cell (the bar a difference must pass) had a median of {statistics.median(noises):.0f}% and a maximum of {max(noises):.0f}%. "
         "The cells have wide spreads on this host, so only differences larger than the bar of their own cell count.",
         "",
+        "## Does the bar include the spread of the compared arm?",
+        "",
+        "No. `summarize.py` takes the bar from the A and A2 runs only (the larger of their largest difference and their spread); the spread of the compared arm is not in it. "
+        "The check below widens the bar to the larger of that bar and the spread of the compared arm, and keeps the median ratio. "
+        "It cannot test the second condition of the rule (the compared arm is the smaller in all but one repetition), which only makes a verdict weaker.",
+        "",
+        *widened(cells),
+        "",
+        "The study ran on two efficiency cores; the core throttle counters of cpu8 to cpu19 of that host read 0 since boot, so the throttle check of the kit, which took the largest total at each end instead of each counter's difference, hid nothing (the script is fixed for the next run).",
+        "",
         "## Which verdicts hold",
         "",
         "- Rows through one prepared statement are never slower than `json_each`, and use less memory: holds (every Q1 cell is slower or inside the noise; the vectors and table cells are slower beyond it at every size).",
-        "- Full-text index after the load into an empty table: holds (about a quarter of the time, beyond noise at both sizes).",
+        "- Full-text index after the load into an empty table: about a quarter of the time (0.25x and 0.27x), beyond the bar of the kit at both sizes. With the spread of the compared arm in the bar it holds at 100,000 rows and not at 10,000 rows (listed above).",
         "- Other indexes after the load into an empty table: no claim (inside the noise).",
-        f'- Drop and rebuild into an existing table: no cell where it was faster; slower beyond noise in {len(slower)} of {n_drop} cells (listed above), inside the noise in the rest. The rule "never drop an existing index" rests on that, and on the cost being the same work again over ten times the rows.',
+        f"- Drop and rebuild into an existing table: no cell where it was faster; slower beyond noise in {len(slower)} of {n_drop} cells (listed above), inside the noise in the rest. So the import keeps existing indexes.",
         "- `during+cmd` (the engine's bulk command after a load with the index kept) was not better than `during`: no claim of a difference.",
         "",
     ]

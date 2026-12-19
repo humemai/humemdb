@@ -28,18 +28,21 @@ BIN="$LF_ROOT/target/release/load-forms"
 SUMMARIZE="$HERE/src/bench/load-forms/summarize.py"
 summarize() { uv run --no-project python -I -B "$SUMMARIZE" "$@"; }
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
-throttle_ms() { # the longest throttled time of the cpus the run is pinned to, in ms since boot (sysfs); else the Worker's throttle_ms; else nothing
-    local c v x max=""
+throttle_ms() { # the throttled time of each counter of the cpus the run is pinned to (core and package apart), in ms since boot, space separated (sysfs); else the Worker's throttle_ms; else nothing
+    local c v x all=""
     for c in $(expand "$LF_CPUS"); do
         for v in core package; do
             x="$(cat "/sys/devices/system/cpu/cpu$c/thermal_throttle/${v}_throttle_total_time_ms" 2>/dev/null || true)"
-            case "$x" in '' | *[!0-9]*) max=""; break 2 ;; esac
-            if [ -z "$max" ] || [ "$x" -gt "$max" ]; then max="$x"; fi
+            case "$x" in '' | *[!0-9]*) all=""; break 2 ;; esac
+            all="$all $x"
         done
     done
-    [ -n "$max" ] || max=$(tail -n 1 "${HUMEMOPS_RUN_SAMPLES:-/nonexistent}" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || true)
-    printf '%s' "$max"
+    all="${all# }"
+    [ -n "$all" ] || all=$(tail -n 1 "${HUMEMOPS_RUN_SAMPLES:-/nonexistent}" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || true)
+    printf '%s' "$all"
 }
+# the largest growth of any one counter between two snapshots of throttle_ms; nothing when they differ in length
+throttle_delta() { awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, " "); m = split(b, y, " "); if (n == 0 || n != m) exit 1; d = 0; for (i = 1; i <= n; i++) { g = y[i] - x[i]; if (g < 0) { d = -1; break } if (g > d) d = g } print d }'; }
 env_header() {
     printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommit %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$(cat COMMIT)"
     printf 'Cpus_allowed_list %s\nnproc %s\nHUMEM_HOST_CPUS=%s HUMEM_HOST_CPU=%s HUMEM_HOST_MEMORY_GB=%s\n' \
@@ -102,8 +105,9 @@ r1 | r2 | r3)
         if [ -z "$ms0" ] || [ -z "$ms1" ]; then
             printf 'INVALID: no numeric throttle time for cpus %s (sysfs or the Worker samples)\n' "$LF_CPUS" | tee "$O/INVALID.txt" >&2; exit 3
         fi
-        if ! awk -v d="$((ms1 - ms0))" -v w="$((t1 - t0))" -v b="$bar" 'BEGIN { exit !(d >= 0 && 100 * d <= b * w) }'; then
-            printf 'INVALID: throttled %s ms of %s ms, the bar of the host is %s percent\n' "$((ms1 - ms0))" "$((t1 - t0))" "$bar" | tee "$O/INVALID.txt" >&2; exit 3
+        d="$(throttle_delta "$ms0" "$ms1")" || d=-1
+        if ! awk -v d="$d" -v w="$((t1 - t0))" -v b="$bar" 'BEGIN { exit !(d >= 0 && 100 * d <= b * w) }'; then
+            printf 'INVALID: a counter throttled %s ms of %s ms, the bar of the host is %s percent\n' "$d" "$((t1 - t0))" "$bar" | tee "$O/INVALID.txt" >&2; exit 3
         fi
     fi
     summarize --check "$O/$OUT.jsonl" || { echo "$OUT: the run is not complete or the arms did different work" >&2; exit 4; }

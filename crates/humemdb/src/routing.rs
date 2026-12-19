@@ -123,7 +123,19 @@ struct Judged {
     gave_up: Option<(i64, i64)>,
     /// What the reads of this shape really took (#748). It outlives the window of the judgement.
     seen: worth::Observed,
+    /// How many times the window doubled for this text: each judgement that comes out as the one before it (same verdict,
+    /// same schema, the tables not 2 times larger or smaller than at the first of them) doubles it, up to `SPAN_MAX`; any
+    /// other judgement, a schema change or a verdict that what was seen contradicts takes it back to one window (#748).
+    span: u32,
+    /// The schema version and the rows DuckDB scans of the judgement that began the span.
+    version: i64,
+    rows: f64,
 }
+
+/// The most times the window of a judgement doubles: 32 s from 1 s. The longest a choice can be wrong is this window
+/// after a change of the schema or of more than twice the size of the tables, and a wrong choice is only which engine
+/// answers (SQLite when DuckDB would have paid, or DuckDB's check on a read that it no longer pays for), never an answer.
+const SPAN_MAX: u32 = 5;
 
 /// The most texts the map keeps.
 const MEMO_MAX: usize = 1024;
@@ -259,7 +271,7 @@ impl Memo {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
             map.get(key)
-                .is_some_and(|j| j.stays && j.at.elapsed() < self.window())
+                .is_some_and(|j| j.stays && j.at.elapsed() < self.window() * (1u32 << j.span))
         })
     }
 
@@ -268,14 +280,14 @@ impl Memo {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
             map.get(key)
-                .filter(|j| j.at.elapsed() < self.window())
+                .filter(|j| j.at.elapsed() < self.window() * (1u32 << j.span))
                 .map(|j| j.est.clone())
         })
     }
 
-    fn record(&self, sql: &str, est: Option<Estimate>, stays: bool) {
+    fn record(&self, sql: &str, est: Option<Estimate>, stays: bool, version: i64) {
         let key: Box<str> = with_key(sql, |key| key.into());
-        self.insert(key, est, stays, None);
+        self.insert(key, est, stays, None, version);
     }
 
     fn insert(
@@ -284,6 +296,7 @@ impl Memo {
         est: Option<Estimate>,
         stays: bool,
         gave_up: Option<(i64, i64)>,
+        version: i64,
     ) {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MEMO_MAX && !map.contains_key(&key) {
@@ -297,6 +310,22 @@ impl Memo {
         }
         // a new judgement keeps what the reads of the shape took
         let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        let rows = est.as_ref().map_or(0.0, |e| e.duck_rows);
+        // the judgement that comes out as the one before it keeps its text longer
+        let (span, rows) = match map.get(&key) {
+            Some(p)
+                if gave_up.is_none()
+                    && p.gave_up.is_none()
+                    && p.stays == stays
+                    && p.version == version
+                    && version >= 0
+                    && rows <= p.rows * 2.0
+                    && rows * 2.0 >= p.rows =>
+            {
+                ((p.span + 1).min(SPAN_MAX), p.rows)
+            }
+            _ => (0, rows),
+        };
         map.insert(
             key,
             Judged {
@@ -305,6 +334,9 @@ impl Memo {
                 stays,
                 gave_up,
                 seen,
+                span,
+                version,
+                rows,
             },
         );
     }
@@ -339,6 +371,7 @@ impl Memo {
                     && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0).duckdb
                 {
                     j.stays = false;
+                    j.span = 0;
                 }
             }
         });
@@ -828,6 +861,7 @@ impl Database {
                                     None,
                                     false,
                                     Some((answered, watermark)),
+                                    -1,
                                 );
                             }
                             return Err(format!("the copy could not answer: {e}").into());
@@ -881,12 +915,16 @@ impl Database {
             // the cache holds the plan's own estimate; what was seen is applied to a copy at each read
             let raw = est;
             let est = raw.clone().map(|e| e.with_observed(seen));
+            // a plan that the estimate cannot size is never sent to the copy: it stays on SQLite, and is remembered as such
             let stays = est
                 .as_ref()
-                .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
+                .is_none_or(|e| !worth::decide(e, 0, 0.0).duckdb);
             // only a new estimate starts a window: a text read every second must still be judged again
             if made {
-                judged.record(sql, raw.clone(), stays);
+                judged.record(sql, raw.clone(), stays, facts.version);
+            }
+            if stays && est.is_none() {
+                return Err("SQLite: the plan names something the estimate cannot size".into());
             }
             if stays {
                 if est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {

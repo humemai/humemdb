@@ -14,6 +14,7 @@ pub mod functions;
 pub mod graph_ddl;
 pub mod graph_schema;
 pub mod mapping;
+pub mod open_graph;
 pub mod plan;
 mod prune;
 pub mod render;
@@ -531,6 +532,12 @@ pub fn compile_with_types(
             sql,
             binds: planned.binds,
         }),
+    }
+    // a label that only the open graph holds, and that no node has yet
+    for label in &bound.open_labels {
+        steps.push(Step::Notice {
+            sql: open_graph::never_written(label),
+        });
     }
     let mut program = Program::new(
         steps,

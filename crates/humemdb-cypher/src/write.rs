@@ -1963,6 +1963,15 @@ impl<'a> Writer<'a> {
                 format!("the table {table} is not described to the compiler, so it cannot be written (Mapping::describe)"),
             ));
         };
+        if m.open.as_ref().is_some_and(|o| !o.writable) && m.is_open_table(table) {
+            return Err(self.refuse(
+                span,
+                format!(
+                    "the names that nobody declared are kept in {table}, and this connection may not write them: {}",
+                    crate::open_graph::SWITCH_ON
+                ),
+            ));
+        }
         if facts.view || table.eq_ignore_ascii_case(HELD) || table.eq_ignore_ascii_case(GONE) {
             return Err(self.refuse(
                 span,

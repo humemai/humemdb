@@ -375,6 +375,8 @@ pub enum SqlFn {
     JsonLength,
     /// An object without its null members.
     JsonDropNulls,
+    /// `json_patch(target, patch)`: the members of `patch` over `target`.
+    JsonPatch,
     /// Cypher's `floor()`: a float, exact for any finite double.
     Floor,
     /// Cypher's `round()`: a float, halves rounded up (`-2.5` to `-2.0`), as Neo4j does.
@@ -1079,6 +1081,10 @@ fn json_strings(items: &[String]) -> String {
 /// property, and no property of a statement has these names.
 const OPEN_PROPS: &str = "\0props";
 const OPEN_KIND: &str = "\0kind";
+/// What the label member of a row of a table with a fixed label holds when another table of the
+/// same variable takes its label from a column (#752): such a row matches the label by being
+/// chosen. A label name cannot hold this control character in practice.
+const FIXED_KIND: &str = "\u{1}fixed";
 
 /// The columns of one variable in the current relation.
 #[derive(Debug, Clone)]
@@ -2320,7 +2326,12 @@ impl Planner<'_> {
             } else {
                 dynamic.and_then(|d| d.label.as_ref())
             };
-            props.push((name, column.map_or(SExpr::Null, |c| col(alias, c))));
+            let none = if name == OPEN_KIND {
+                SExpr::Str(FIXED_KIND.to_owned())
+            } else {
+                SExpr::Null
+            };
+            props.push((name, column.map_or(none, |c| col(alias, c))));
         }
         // the labels as JSON text, which `json()` turns back into a list; with a label column,
         // the labels of the mapping and the column's value
@@ -2780,7 +2791,10 @@ impl Planner<'_> {
                     VarKind::Relationship { .. } => Some(true),
                     VarKind::Value(_) => None,
                 };
-                if let (true, Some(rel)) = (self.node_columns, rel) {
+                // the keys of a column of JSON properties are not known when the plan is made, so
+                // such a node comes as JSON, whatever the form asked for
+                let open = self.layout(it.var)?.props.iter().any(|(n, _)| n == OPEN_PROPS);
+                if let (true, Some(rel)) = (self.node_columns && !open, rel) {
                     let lay = self.layout(it.var)?.clone();
                     self.no_point(it.var, None)?;
                     let (exprs, entity) = self.entity_columns(it.var, &lay, rel);
@@ -2896,6 +2910,25 @@ impl Planner<'_> {
                 .map_or(SExpr::Null, |(_, e)| e.clone());
             args.push(SExpr::Str(name));
             args.push(if tag { tagged(e, &t) } else { as_json(e, &t) });
+        }
+        // the keys of a JSON column of properties, after the listed ones
+        let open = lay.props.iter().find(|(n, _)| n == OPEN_PROPS).map(|(_, e)| e.clone());
+        if let Some(open) = open {
+            let mut body = SExpr::Call(SqlFn::JsonObject, args);
+            body = SExpr::Call(
+                SqlFn::JsonPatch,
+                vec![
+                    body,
+                    SExpr::Call(SqlFn::Coalesce, vec![open, SExpr::Str("{}".into())]),
+                ],
+            );
+            if let Some((key, value)) = last {
+                body = SExpr::Call(
+                    SqlFn::JsonPatch,
+                    vec![body, SExpr::Call(SqlFn::JsonObject, vec![SExpr::Str(key.into()), value])],
+                );
+            }
+            return SExpr::Call(SqlFn::JsonDropNulls, vec![body]);
         }
         if let Some((key, value)) = last {
             args.push(SExpr::Str(key.into()));
@@ -3340,8 +3373,19 @@ impl Planner<'_> {
                 };
                 // a table with a label column is tested by it; any other table matched the label
                 // by being chosen
+                let (v, _) = var(self)?;
+                let mixed = self.labels(v).iter().any(|&i| {
+                    self.m
+                        .dynamic_of(i)
+                        .is_none_or(|d| d.label.is_none())
+                });
                 match lay.props.iter().find(|(n, _)| n == OPEN_KIND) {
-                    Some((_, k)) => eq(k.clone(), SExpr::Str(label.clone())),
+                    Some((_, k)) if !mixed => eq(k.clone(), SExpr::Str(label.clone())),
+                    Some((_, k)) => SExpr::Binary(
+                        SqlOp::Or,
+                        Box::new(eq(k.clone(), SExpr::Str(label.clone()))),
+                        Box::new(eq(k.clone(), SExpr::Str(FIXED_KIND.to_owned()))),
+                    ),
                     None => SExpr::Bool(true),
                 }
             }

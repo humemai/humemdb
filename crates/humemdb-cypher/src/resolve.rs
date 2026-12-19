@@ -459,6 +459,8 @@ pub struct Bound {
     /// each is an integer of 0 or more ([`crate::ParameterCheck::NonNegativeInteger`]).
     pub count_parameters: Vec<String>,
     pub notices: Vec<Notice>,
+    /// The labels that only the open graph reads (#752): a runner tells when none was written.
+    pub open_labels: Vec<String>,
 }
 
 impl Bound {
@@ -770,6 +772,7 @@ pub fn resolve_with(
         param_types,
         count_params: BTreeSet::new(),
         notices: Vec::new(),
+        open_labels: BTreeSet::new(),
         unknown: Vec::new(),
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
@@ -818,6 +821,7 @@ pub fn resolve_with(
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
+        open_labels: r.open_labels.into_iter().collect(),
     })
 }
 
@@ -1007,6 +1011,7 @@ struct Resolver<'a> {
     /// Parameters that are the whole of a `SKIP` or `LIMIT`.
     count_params: BTreeSet<String>,
     notices: Vec<Notice>,
+    open_labels: BTreeSet<String>,
     /// Variables whose unknown property (read as null) an expression reads outside aggregates,
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
@@ -1888,6 +1893,17 @@ impl Resolver<'_> {
                     .copied()
                     .filter(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()))
                     .collect();
+                // the open graph takes a name only when no table of the user's would
+                let open = if open
+                    .iter()
+                    .any(|&i| !self.m.is_open_table(&self.m.nodes[i].table))
+                {
+                    open.into_iter()
+                        .filter(|&i| !self.m.is_open_table(&self.m.nodes[i].table))
+                        .collect()
+                } else {
+                    open
+                };
                 if wider.is_empty() && !open.is_empty() {
                     // a label the mapping does not list goes into the label column of the
                     // table that has one: the listed labels written are the table's, and one
@@ -1924,10 +1940,11 @@ impl Resolver<'_> {
                 } else if wider.is_empty() {
                     let name = written.iter().copied().collect::<Vec<_>>().join("_");
                     format!(
-                        "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}",
+                        "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}; or keep names that nobody declared: {}",
                         pattern(&written),
                         quote(&name),
-                        listed(&every)
+                        listed(&every),
+                        crate::open_graph::SWITCH_ON
                     )
                 } else {
                     format!("write every label of the node's table: {}", listed(&wider))
@@ -1974,6 +1991,9 @@ impl Resolver<'_> {
                     .cloned();
                 self.notices
                     .push(Notice::UnknownLabel(l.text.clone(), hint));
+            }
+            if !set.is_empty() && set.iter().all(|&i| self.m.is_open_table(&self.m.nodes[i].table)) {
+                self.open_labels.insert(l.text.clone());
             }
             out = Some(match out {
                 None => set,

@@ -431,9 +431,14 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
 
 /// The mapping to compile against: the declared one, or the one inferred from the catalog, with
 /// the stored property graph on top, the record and the facts of its node tables added.
-pub(crate) fn mapping(db: &Connection, declared: Option<&Mapping>) -> Result<Mapping> {
+pub(crate) fn mapping(
+    db: &Connection,
+    declared: Option<&Mapping>,
+    open_graph: bool,
+) -> Result<Mapping> {
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
+    mapping.add_open_graph(&catalog, open_graph);
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
     for (name, sql) in read_graphs(db)? {
         let fit = |why: String| {

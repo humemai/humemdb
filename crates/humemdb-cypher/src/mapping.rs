@@ -231,6 +231,8 @@ pub struct Mapping {
     /// write then keeps the checks that ask. The mapping is read again whenever the schema
     /// version changes, so these facts are as old as the schema they were read from.
     pub schema: Option<SchemaFacts>,
+    /// The open graph of this database (#752), when its tables exist: see [`crate::open_graph`].
+    pub open: Option<crate::open_graph::OpenGraph>,
 }
 
 /// Facts of the main schema that depend on the schema only (#575, #577). Names are in lower case
@@ -780,6 +782,7 @@ impl Mapping {
             if t.name == RECORD_TABLE
                 || t.name == crate::plan::REACH
                 || t.name.starts_with(ANALYTICS_PREFIX)
+                || t.name.starts_with(crate::open_graph::PREFIX)
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
                 || t.name.starts_with(crate::schema::VEC_PREFIX)
                 || t.name.starts_with(crate::schema::KEY_PREFIX)

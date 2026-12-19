@@ -8,11 +8,13 @@ Marks (read as the kit README states before any number exists):
   repeat  Cypher seen before: p50 at most 10% or at most 1 us over the same SQL run directly; judged per repetition,
           and on the median over repetitions; p99 is shown, not judged.
   first   Cypher text seen for the first time: p50 under 10 times the p50 of a new SQL text.
-  large   the engine choice on a large read: the paired difference on the large file (routed minus the engine it picked, run
-          directly: the worth step) PLUS the paired difference of the whole decision on a 5-row file (`choice`: routed minus
-          plain SQLite on unseen texts) under 1% of the read's own time (`read`, with nothing to catch up). Both exist because
-          each leaves out something the other has; their sum counts the estimate at most twice, so it is an upper bound.
-          The catch-up (sync) is shown apart and is not in this share.
+  large   the engine choice on a large read: the time the router itself timed inside the decision (arm `decision`: the
+          facts, the closed list and the column names; the estimate and the first break-even check; the form for DuckDB and
+          the gate; never the catch-up or the read), as p50 under 1% of the read's own time (`read`, with nothing to catch
+          up). Two measurements of it: `large` (the same text over and over, so a warm statement cache may hide the cost of a
+          first-time text) and `choice` (texts never seen, on a 5-row file, with no gate); the cell is judged on the WORSE
+          of the two. The routed-minus-forced difference of two whole reads is printed as an extra and is not judged: it is
+          noise on a read of this size. The catch-up (sync) is shown apart and is not in this share.
 """
 
 import json
@@ -23,8 +25,8 @@ from collections import defaultdict
 ARMS = {
     "repeat": [("shape", s, a) for s in ("node", "hop1", "hop2") for a in ("sql", "cypher")],
     "first": [("shape", s, a) for s in ("node", "hop1", "hop2") for a in ("sql", "cypher")],
-    "large": [("stmt", s, a) for s in ("g10", "g100", "g1000") for a in ("forced", "routed", "read")],
-    "choice": [("stmt", s, a) for s in ("g10", "g100", "g1000") for a in ("sqlite", "routed")],
+    "large": [("stmt", s, a) for s in ("g10", "g100", "g1000") for a in ("forced", "routed", "read", "decision")],
+    "choice": [("stmt", s, a) for s in ("g10", "g100", "g1000") for a in ("sqlite", "routed", "decision")],
 }
 
 
@@ -52,7 +54,7 @@ def check(sections, rows, pending=None):
         if sec == "large" and pending:
             for k in pending:
                 for name in ("g10", "g100", "g1000"):
-                    for arm in ("forced", "routed", "read") + (("sync",) if k > 0 else ()):
+                    for arm in ("forced", "routed", "read", "decision") + (("sync",) if k > 0 else ()):
                         ok = [
                             r
                             for r in rows
@@ -142,41 +144,46 @@ def large_table(rows):
     for r in rows:
         if r["kind"] == "large":
             cells[(r["rows"], r["stmt"], r["pending"])][r["arm"]].append(r)
-        elif r["kind"] == "choice" and r["arm"] == "routed":
+        elif r["kind"] == "choice" and r["arm"] == "decision":
             whole[r["stmt"]].append(r)
     if not cells:
         return
     print("### The engine choice on a large read (mark: under 1% of the read's own time; the sync is apart)\n")
     print(
-        "`worth step` is routed minus forced on the large file (`forced` already pays the facts, the closed list and the column names, "
-        "so the difference is the estimate and the break-even rule with the pending count and the gate). `whole decision` is routed "
-        "minus plain SQLite on a 5-row file, on texts never seen: the facts, the closed list, the column names and the estimate, "
-        "but not the pending count, the second break-even check or the gate. Each leaves out something the other has. The mark is "
-        "judged on their SUM, which counts the estimate at most twice, so it is an upper bound.\n"
+        "`decision` is the time the router measured inside its own choice on the routed calls of the large file (same text each "
+        "call): the facts, the closed list and the column names, then the estimate and the first break-even check, then the form "
+        "for DuckDB and the gate (pending count and second check). The catch-up and the read are not in it. `unseen` is the same "
+        "timer on a 5-row file with texts never seen (no gate, it stops at the cost rule): the statement cache is cold there. The "
+        "mark is judged on the WORSE of the two p50 against the read's own p50. `routed - forced` is the difference of two whole "
+        "reads: an extra, not judged.\n"
     )
     print(
-        "| rows | statement | waiting | picked | read p50 ms | forced p50 ms | routed p50 ms | routed p99 ms | worth step us | whole decision us | sum us | share of read | sync p50 ms | pairs dropped (routed ran elsewhere) | reps met | mark |"
+        "| rows | statement | waiting | picked | read p50 ms | decision p50 us | facts | estimate | gate | decision p99 us | unseen p50 us | worse of the two us | share of read | routed - forced us (extra) | sync p50 ms | pairs dropped (routed ran elsewhere) | reps met | mark |"
     )
-    print("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    print("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for key in sorted(cells):
         c = cells[key]
-        f50, r50 = per_rep(c["read"], "p50_ns"), per_rep(c["routed"], "p50_ns")
+        f50 = per_rep(c["read"], "p50_ns")
+        d50 = per_rep(c["decision"], "p50_ns") if c["decision"] else {}
+        u50 = per_rep(whole[key[1]], "p50_ns") if whole[key[1]] else {}
+        reps = sorted(set(f50) & set(d50) & set(u50))
+        met = [max(d50[k], u50[k]) < 0.01 * f50[k] for k in reps]
+        mf = st.median(f50.values())
+        md = st.median(d50.values()) if d50 else None
+        mu = st.median(u50.values()) if u50 else None
+        worse = max(md, mu) if md is not None and mu is not None else None
+        part = lambda f: f"{st.median(per_rep(c['decision'], f).values()) / 1e3:.1f}" if c["decision"] else "-"
+        p99 = f"{st.median(per_rep(c['decision'], 'p99_ns').values()) / 1e3:.1f}" if c["decision"] else "-"
         dd = per_rep(c["routed"], "diff_p50_ns")
-        wd = per_rep(whole[key[1]], "diff_p50_ns") if whole[key[1]] else {}
-        # per repetition: the worth step of that repetition plus the whole decision of the same repetition
-        reps = sorted(set(f50) & set(dd) & set(wd)) if wd else []
-        met = [(dd[k] + wd[k]) < 0.01 * f50[k] for k in reps]
-        mf, md = st.median(f50.values()), st.median(dd.values())
-        mw = st.median(wd.values()) if wd else None
-        tot = md + mw if mw is not None else None
         sync = f"{st.median(per_rep(c['sync'], 'p50_ns').values()) / 1e6:.2f}" if c["sync"] else "0 waiting"
         picked = "/".join(sorted({r["picked"] for r in c["routed"]}))
         sw = sum(r["switched"] for r in c["routed"])
-        ok = tot is not None and tot < 0.01 * mf
+        ok = worse is not None and worse < 0.01 * mf
         print(
-            f"| {key[0]:,} | {key[1]} | {key[2]:,} | {picked} | {mf / 1e6:.2f} | {st.median(per_rep(c['forced'], 'p50_ns').values()) / 1e6:.2f} "
-            f"| {st.median(r50.values()) / 1e6:.2f} | {st.median(per_rep(c['routed'], 'p99_ns').values()) / 1e6:.2f} | {md / 1e3:+.1f} | {'-' if mw is None else f'{mw / 1e3:+.1f}'} "
-            f"| {'-' if tot is None else f'{tot / 1e3:+.1f}'} | {'-' if tot is None else f'{tot / mf * 100:+.2f}%'} "
+            f"| {key[0]:,} | {key[1]} | {key[2]:,} | {picked} | {mf / 1e6:.2f} | {'-' if md is None else f'{md / 1e3:.1f}'} "
+            f"| {part('facts_p50_ns')} | {part('estimate_p50_ns')} | {part('gate_p50_ns')} | {p99} "
+            f"| {'-' if mu is None else f'{mu / 1e3:.1f}'} | {'-' if worse is None else f'{worse / 1e3:.1f}'} "
+            f"| {'-' if worse is None else f'{worse / mf * 100:.2f}%'} | {st.median(dd.values()) / 1e3:+.1f} "
             f"| {sync} | {sw} | {sum(met)}/{len(met)} | {'met' if ok else 'NOT met'} |"
         )
     print()
@@ -184,7 +191,7 @@ def large_table(rows):
         "Read the `read p50 ms` column (the statement's own time, nothing to catch up) against the tier: g10 is meant to be about 10 ms, g100 about 100 ms, g1000 about 1 s on the engine picked."
     )
     print(
-        "Where the engine picked is SQLite, the choice is the router's own work on a statement it keeps on SQLite. A `whole decision` cell needs the `choice` section in the same file; without it the mark prints NOT met.\n"
+        "Where the engine picked is SQLite, the choice is the router's own work on a statement it keeps on SQLite. The `unseen` cell needs the `choice` section in the same file; without it the mark prints NOT met. Where `decision` is large against the read, `facts`, `estimate` and `gate` say where the time goes.\n"
     )
 
 

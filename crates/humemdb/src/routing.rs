@@ -51,6 +51,40 @@ pub(crate) struct Memo {
     pub(crate) window_ns: std::sync::atomic::AtomicU64,
     /// How many times the long path of the choice ran (the tests read it).
     pub(crate) long_paths: std::sync::atomic::AtomicUsize,
+    /// The time the last automatic choice spent deciding, ns, in three parts (#616): the facts, the closed list and the
+    /// column names; the estimate and the first break-even check; the form written for DuckDB and the gate (the pending
+    /// count and the second check). The catch-up and the read itself are not in it. The bench reads it.
+    pub(crate) decision_ns: [std::sync::atomic::AtomicU64; 3],
+}
+
+/// Times one pass of the long path of the automatic choice: a few `Instant::now()` calls, and the parts are stored when
+/// the pass ends, whichever way.
+struct DecisionTimer<'a> {
+    memo: &'a Memo,
+    start: std::time::Instant,
+    parts: [std::cell::Cell<u64>; 3],
+}
+
+impl<'a> DecisionTimer<'a> {
+    fn new(memo: &'a Memo) -> Self {
+        DecisionTimer {
+            memo,
+            start: std::time::Instant::now(),
+            parts: Default::default(),
+        }
+    }
+
+    fn add(&self, part: usize, since: std::time::Instant) {
+        self.parts[part].set(self.parts[part].get() + since.elapsed().as_nanos() as u64);
+    }
+}
+
+impl Drop for DecisionTimer<'_> {
+    fn drop(&mut self) {
+        for (slot, part) in self.memo.decision_ns.iter().zip(&self.parts) {
+            slot.store(part.get(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -74,6 +108,7 @@ impl Default for Memo {
             map: Default::default(),
             window_ns: std::sync::atomic::AtomicU64::new(1_000_000_000),
             long_paths: Default::default(),
+            decision_ns: Default::default(),
         }
     }
 }
@@ -366,6 +401,9 @@ impl Database {
             .judged
             .long_paths
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // the time of the decision itself (#616); a forced read takes none
+        let timer = automatic.then(|| DecisionTimer::new(&self.shared.judged));
+        let timer = timer.as_ref();
         // DuckDB's scan cannot call the check, so the caller could not stop the read
         if automatic && self.shared.writer.progress.is_some() {
             return Err(
@@ -391,6 +429,14 @@ impl Database {
         let mut attempt = 0;
         let (rows, names, reason) = loop {
             attempt += 1;
+            // the first pass counts the entry checks too
+            let facts_at = timer.map(|t| {
+                if attempt == 1 {
+                    t.start
+                } else {
+                    std::time::Instant::now()
+                }
+            });
             let (version, facts) = self
                 .facts()
                 .map_err(|e| format!("the schema could not be read: {e}"))?;
@@ -403,11 +449,19 @@ impl Database {
                 .sqlite_columns(sql)
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
+            if let (Some(t), Some(at)) = (timer, facts_at) {
+                t.add(0, at);
+            }
             // the break-even rule is checked once here, from the state the router read, and again
             // inside the snapshot that the catch-up uses (the gate), where the pending count is
             // the one the catch-up will pay
             let (first, est) = if automatic {
-                let (r, e) = self.worth(sql, params, &facts)?;
+                let worth_at = timer.map(|_| std::time::Instant::now());
+                let judged = self.worth(sql, params, &facts);
+                if let (Some(t), Some(at)) = (timer, worth_at) {
+                    t.add(1, at);
+                }
+                let (r, e) = judged?;
                 (Cow::Owned(r), Some(e))
             } else {
                 (
@@ -417,21 +471,32 @@ impl Database {
             };
             let verdict = std::cell::RefCell::new(None::<String>);
             let gate = |pending: i64| {
-                let v = worth::decide(est.as_ref()?, pending, self.shared.missed.get());
-                if v.duckdb {
-                    *verdict.borrow_mut() = Some(v.reason);
-                    None
-                } else {
-                    // the backlog grew since the check above: this read stays on SQLite, a miss too
-                    if v.saving > 0.0 {
-                        self.shared.missed.add(v.saving);
+                let gate_at = timer.map(|_| std::time::Instant::now());
+                let out = (|| {
+                    let v = worth::decide(est.as_ref()?, pending, self.shared.missed.get());
+                    if v.duckdb {
+                        *verdict.borrow_mut() = Some(v.reason);
+                        None
+                    } else {
+                        // the backlog grew since the check above: this read stays on SQLite, a miss too
+                        if v.saving > 0.0 {
+                            self.shared.missed.add(v.saving);
+                        }
+                        Some(v.reason)
                     }
-                    Some(v.reason)
+                })();
+                if let (Some(t), Some(at)) = (timer, gate_at) {
+                    t.add(2, at);
                 }
+                out
             };
             // the forms that DuckDB reads differently are written for it (`exact_form`: #678, #627); `sum` and `avg`
             // of one column go to the aggregates of `exact_sum.rs`, which return SQLite's bits or raise
+            let form_at = timer.map(|_| std::time::Instant::now());
             let duck_sql = exact_form(sql, &facts);
+            if let (Some(t), Some(at)) = (timer, form_at) {
+                t.add(2, at);
+            }
             let gated =
                 self.analytical_gated(&duck_sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
             // the catch-up was tried, or a forced read made one (it may have failed): the sum starts

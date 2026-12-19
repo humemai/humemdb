@@ -23,9 +23,13 @@
 //!           twice; `read` is the statement again on that engine right after, with nothing left to catch up (the
 //!           read's own time, the denominator of the share). Before every timed call the copy is brought up to
 //!           date untimed and then exactly `pending` changes are written. `diff_*` is the paired difference routed minus forced over the pairs.
+//!           `decision` is what the router timed inside its own choice on the routed calls (`Database::route_decision_ns`): `p50_ns`
+//!           and `p99_ns` of the total, `facts_p50_ns`, `estimate_p50_ns`, `gate_p50_ns` of its parts; the catch-up and the read are
+//!           not in it. This is the judged number; `diff_*` is an extra.
 //!   choice  `{stmt, arm: sqlite|routed, n, p50_ns, p99_ns, diff_p50_ns}` on a 5-row file with the same schema: `query_routed`
 //!           against `query_on(Sqlite)` on texts never seen: the whole decision up to the estimate (`forced` in `large` skips
 //!           the estimate and has the pending count and the gate); the run fails unless every call ends at the cost rule.
+//!           The arm `decision` (same fields as in `large`, without a gate) is the router's own timer on these unseen texts.
 //! Every answer is checked against the other arm's (rows, outside the timed interval) before and while it is timed.
 
 use humemdb::{Database, Value};
@@ -123,6 +127,23 @@ fn copy_db(from: &Path, to: &Path) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// The decision rows of a list of `[facts, estimate, gate]` times from `Database::route_decision_ns` (ns): the total's
+/// p50 and p99 and the p50 of each part. The router timed these itself, inside the choice.
+#[cfg(feature = "analytics")]
+fn decision_fields(d: &[[u64; 3]]) -> String {
+    let total = sorted(d.iter().map(|x| x.iter().sum::<u64>() as f64).collect());
+    let part = |i: usize| pct(&sorted(d.iter().map(|x| x[i] as f64).collect()), 0.5);
+    format!(
+        "\"n\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0},\"facts_p50_ns\":{:.0},\"estimate_p50_ns\":{:.0},\"gate_p50_ns\":{:.0}",
+        d.len(),
+        pct(&total, 0.5),
+        pct(&total, 0.99),
+        part(0),
+        part(1),
+        part(2)
+    )
 }
 
 fn pct(sorted: &[f64], q: f64) -> f64 {
@@ -401,6 +422,7 @@ fn large(
             }
             let (mut forced, mut routed, mut sync, mut dd, mut read) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let mut decisions: Vec<[u64; 3]> = Vec::new();
             let mut switched = 0usize;
             for i in 0..pairs[ti] {
                 if k > 0 {
@@ -414,6 +436,7 @@ fn large(
                 }
                 let (mut tf, mut tr) = (0.0, 0.0);
                 let mut moved = false;
+                let mut decided = [0u64; 3];
                 for arm in if i % 2 == 0 {
                     ["forced", "routed"]
                 } else {
@@ -432,6 +455,7 @@ fn large(
                     } else {
                         tr = ns;
                         moved = got.engine != picked;
+                        decided = db.route_decision_ns();
                     }
                     if !same_rows(&want, &got.rows, true) {
                         return Err(format!("{stmt} {arm}: rows differ from SQLite's").into());
@@ -449,6 +473,7 @@ fn large(
                     switched += 1;
                     continue;
                 }
+                decisions.push(decided);
                 forced.push(tf);
                 routed.push(tr);
                 dd.push(tr - tf);
@@ -487,6 +512,18 @@ fn large(
                     &format!("{head},\"arm\":\"{arm}\",\"n\":{},\"p50_ns\":{:.0},\"p99_ns\":{:.0}{diff}{why}", v.len(), pct(v, 0.5), pct(v, 0.99)),
                 )?;
             }
+            // what the router timed inside the choice on the routed calls (the judged number)
+            if !decisions.is_empty() {
+                out.line(
+                    "large",
+                    rows,
+                    rep,
+                    &format!(
+                        "{head},\"arm\":\"decision\",{}",
+                        decision_fields(&decisions)
+                    ),
+                )?;
+            }
         }
     }
     Ok(())
@@ -504,6 +541,7 @@ fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> 
         // one warm-up each, then the timed texts
         db.query_routed(&text.replace("SELECT ", "SELECT  "), &[])?;
         let (mut vs, mut vr, mut dd) = (Vec::new(), Vec::new(), Vec::new());
+        let mut decisions: Vec<[u64; 3]> = Vec::new();
         for i in 0..texts {
             // the routed text varies after SELECT, the SQLite one after its first FROM: never the same text
             let rt = text.replacen("SELECT ", &format!("SELECT{}", " ".repeat(i + 3)), 1);
@@ -526,6 +564,7 @@ fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> 
                     ts = ns;
                 } else {
                     tr = ns;
+                    decisions.push(db.route_decision_ns());
                     if got.engine != Engine::Sqlite
                         || !got
                             .reason
@@ -561,6 +600,15 @@ fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> 
             );
         }
         let (vs, vr, dd) = (sorted(vs), sorted(vr), sorted(dd));
+        out.line(
+            "choice",
+            rows,
+            rep,
+            &format!(
+                "\"stmt\":\"{stmt}\",\"arm\":\"decision\",{}",
+                decision_fields(&decisions)
+            ),
+        )?;
         for (arm, v) in [("sqlite", &vs), ("routed", &vr)] {
             let diff = if arm == "routed" {
                 format!(

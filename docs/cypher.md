@@ -378,7 +378,7 @@ A statement that cannot run is refused by `explain` as it is by `cypher`.
 
 ## Names nobody declared
 
-A write that uses a label, relationship type, or property that has no table or column is refused, and the message says to declare it or to open the file with `open_graph=True`. With the option, `CREATE`, `MATCH`, `MERGE`, `SET`, `REMOVE`, and `DELETE` work on such names as they do on mapped tables, with no new syntax: one label per node, a relationship with a type, and properties of any simple type. A relationship pattern with no type reads the open relationships too. [Graph with names nobody declared](data-models.md#graph-with-names-nobody-declared) has an example and every rule, and [limits](limits.md) lists what is refused.
+A write that uses a label, relationship type, or property that has no table or column is refused, and the message says to declare it or to open the file with `open_graph=True`. With the option, `CREATE`, `MATCH`, `MERGE`, `SET`, `REMOVE`, and `DELETE` work on such names, as open nodes and relationships (a row of a table you declared still needs a column for a new property, as in [limits](limits.md)) as they do on mapped tables, with no new syntax: one label per node, a relationship with a type, and properties of any simple type. A relationship pattern with no type reads the open relationships too. [Graph with names nobody declared](data-models.md#graph-with-names-nobody-declared) has an example and every rule, and [limits](limits.md) lists what is refused.
 
 ## What is refused
 

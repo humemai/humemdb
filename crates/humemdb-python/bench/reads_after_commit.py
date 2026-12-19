@@ -67,6 +67,7 @@ def main(rounds):
     s = sqlite3.connect(os.path.join(d, "s.db"), isolation_level=None)
     for p in SETTINGS:
         s.execute(p).fetchall()
+
     # `with conn` of sqlite3 needs its own transaction control: use explicit BEGIN
     class Std:
         def __init__(self, c):
@@ -98,7 +99,9 @@ def main(rounds):
     out = {name: {g: [] for g in GROUPS} for name in arms}
     counter = {name: 0 for name in arms}
     for r in range(rounds):
-        order = ["humemdb", "sqlite3", "sqlite3", "humemdb"] if r % 2 == 0 else ["sqlite3", "humemdb", "humemdb", "sqlite3"]
+        order = (
+            ["humemdb", "sqlite3", "sqlite3", "humemdb"] if r % 2 == 0 else ["sqlite3", "humemdb", "humemdb", "sqlite3"]
+        )
         for name in order:
             for g in GROUPS:
                 counter[name] += 1  # the same rows are updated in both arms

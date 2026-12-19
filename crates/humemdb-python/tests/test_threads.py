@@ -75,7 +75,10 @@ def test_a_database_made_in_one_thread_and_used_in_another_gives_current_reads(p
     out = []
     worker = threading.Thread(
         target=lambda: [
-            (conn.execute("INSERT INTO t VALUES (?)", (i,)), out.append(conn.execute("SELECT count(*) FROM t").fetchone()[0]))
+            (
+                conn.execute("INSERT INTO t VALUES (?)", (i,)),
+                out.append(conn.execute("SELECT count(*) FROM t").fetchone()[0]),
+            )
             for i in range(20)
         ]
     )
@@ -91,7 +94,10 @@ def test_reads_from_a_thread_pool_and_asyncio_see_every_commit(path):
     conn = humemdb.connect(path)
     conn.execute("CREATE TABLE t(x INTEGER)")
     conn.execute("INSERT INTO t VALUES (1)")  # one thread has used the handle
-    count = lambda: conn.execute("SELECT count(*) FROM t").fetchone()[0]
+
+    def count():
+        return conn.execute("SELECT count(*) FROM t").fetchone()[0]
+
     with ThreadPoolExecutor(4) as pool:
         for i in range(2, 12):
             conn.execute("INSERT INTO t VALUES (?)", (i,))

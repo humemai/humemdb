@@ -1801,6 +1801,20 @@ fn a_boolean_key_stays_a_boolean_through_with() {
         one("MATCH (n:T {id: 1}) WITH n.nope AS z RETURN z"),
         vec![vec![Value::Null]]
     );
+    // 1 and 1.0 stay one value for a group and for DISTINCT
+    db.cypher("CREATE (:U {v: 1}), (:U {v: 1.0}), (:U {v: true})", &[])
+        .unwrap();
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:U) WITH n.v AS v, count(*) AS c ORDER BY c DESC RETURN c LIMIT 1"
+        ),
+        2
+    );
+    assert_eq!(
+        int(&db, "MATCH (n:U) WITH DISTINCT n.v AS v RETURN count(*)"),
+        2
+    );
     // inside a list built after the WITH
     assert_eq!(
         one("MATCH (n:T) WITH n.flag AS f ORDER BY f DESC WITH collect(f) AS l RETURN l"),

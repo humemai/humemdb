@@ -2833,6 +2833,15 @@ impl Planner<'_> {
                     let (carry, kind) = if last { (None, kind) } else { (kind, None) };
                     if let Some(kind) = carry {
                         let n = self.name("j");
+                        // an integer and a real are one number: they group and compare as one
+                        let kind = SExpr::Case {
+                            subject: Some(Box::new(kind.clone())),
+                            branches: vec![(
+                                SExpr::Str("integer".into()),
+                                SExpr::Str("real".into()),
+                            )],
+                            otherwise: Some(Box::new(kind)),
+                        };
                         if p.aggregating {
                             group_by.push(kind.clone());
                         }

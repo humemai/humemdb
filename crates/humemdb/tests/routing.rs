@@ -1283,6 +1283,33 @@ fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// A text whose judgement came out the same again is kept for twice as long (#748): a read every 600 ms, with a window of
+// 500 ms, is judged again at the second read and remembered at the third. A change of the schema takes the window back.
+#[test]
+fn a_judgement_that_comes_out_the_same_again_is_kept_for_longer_and_a_schema_change_takes_it_back()
+{
+    let (db, dir) = unbuilt("window-span", 100);
+    db.set_route_window(std::time::Duration::from_millis(500));
+    let gap = std::time::Duration::from_millis(600);
+    let read = |db: &Database| db.query_routed(AGG, &[]).unwrap().reason.to_string();
+    assert!(read(&db).contains("SQLite is enough"));
+    // expired at 600 ms: judged again, the same, so the window is 1 s from here
+    std::thread::sleep(gap);
+    assert!(read(&db).contains("SQLite is enough"));
+    std::thread::sleep(gap);
+    let third = read(&db);
+    assert!(third.contains("remembered"), "{third}");
+    // a change of the schema: after the window the text is judged again, and the window is back to 500 ms
+    db.execute_batch("CREATE INDEX big_amount ON big (amount)")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(read(&db).contains("SQLite is enough"));
+    std::thread::sleep(gap);
+    let again = read(&db);
+    assert!(!again.contains("remembered"), "{again}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_table_that_grew_without_a_copy_is_sized_again_and_starts_one_build() {
     let (db, dir) = unbuilt("auto-grown", 100);

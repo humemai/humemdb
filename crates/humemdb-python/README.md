@@ -17,7 +17,7 @@ import pyarrow
 table = pyarrow.table(conn.execute("SELECT * FROM person"))
 ```
 
-The latest release is `0.4.1`, on PyPI; it installs with `uv add humemdb`. CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64 and x86-64), and Windows (x86-64).
+The latest release is `0.4.1`, on PyPI; it installs with `uv add humemdb`. CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64), and Windows (x86-64).
 
 See the top-level README for the API and `examples/quickstart.py` for a runnable example.
 

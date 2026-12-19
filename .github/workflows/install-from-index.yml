@@ -1,6 +1,6 @@
 name: install from the index
 
-# Gate 3 of #226 on the published package: in a clean `uv init` project on each of the six wheel
+# Gate 3 of #226 on the published package: in a clean `uv init` project on each of the five wheel
 # targets, `uv add humemdb` from PyPI (a pinned dev version with `--prerelease allow`), then the quickstart example and the
 # docs snippets of the git tag of the installed version (bare version, for example `0.2.0`) run on what was installed, so that
 # a page of main that shows unreleased behaviour is not held against the release. `--no-build` makes uv refuse a source
@@ -10,7 +10,7 @@ name: install from the index
 #
 # It reads the index, not the code of the commit, so a pull request runs it only when it changes
 # this file or its script. Otherwise it runs by hand (`version` pins one release, empty takes the
-# newest the index offers, as `uv add humemdb` resolves it) and once a day: six jobs a day (two of them on macOS).
+# newest the index offers, as `uv add humemdb` resolves it) and once a day: five jobs a day (one of them on macOS).
 
 on:
   pull_request:
@@ -46,14 +46,13 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 5
       matrix:
         include:
           - {name: manylinux-x86_64, os: ubuntu-26.04, alpine: false}
           - {name: manylinux-aarch64, os: ubuntu-24.04-arm, alpine: false}
           - {name: musllinux-x86_64, os: ubuntu-26.04, alpine: true}
           - {name: macos-arm64, os: macos-15, alpine: false}
-          - {name: macos-x86_64, os: macos-15-intel, alpine: false}
           - {name: windows-x86_64, os: windows-2025, alpine: false}
     env:
       VERSION: ${{ inputs.version }}

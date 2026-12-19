@@ -107,4 +107,4 @@ Litestream replicating a HumemDB file does no harm to it: the file keeps every c
 
 ## Platforms
 
-CI builds the Python wheel for Linux (manylinux_2_28 on x86-64 and arm64, and musllinux_1_2 on x86-64), macOS (arm64 and x86-64), and Windows x86-64. Those wheels are build results, not releases. The Python binding needs CPython 3.11 or later, and the Rust crates need Rust 1.94 or later.
+CI builds the Python wheel for Linux (manylinux_2_28 on x86-64 and arm64, and musllinux_1_2 on x86-64), macOS (arm64), and Windows x86-64. Those wheels are build results, not releases. The Python binding needs CPython 3.11 or later, and the Rust crates need Rust 1.94 or later.

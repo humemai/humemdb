@@ -11,7 +11,7 @@ name: release
 #   1. the input `dry_run` set to false (the default is a dry run: everything is checked, `uv publish --dry-run`
 #      uploads nothing) and the input `confirm` equal to the tag;
 #   2. the tag equal to the version of crates/humemdb-python/pyproject.toml;
-#   3. a successful run of the `wheels` workflow on that very commit (its run id is an input), with the six wheels;
+#   3. a successful run of the `wheels` workflow on that very commit (its run id is an input), with the five wheels;
 #   4. the environment `pypi`, which the owner configures with required reviewers (a reference to an
 #      environment that does not exist creates an unprotected one, so steps 1 to 3 do not depend on it);
 #   5. a trusted publisher registered on PyPI for this repository, this workflow, and that environment.
@@ -153,13 +153,13 @@ jobs:
           read -r name sha conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WHEELS_RUN" --jq '[.name, .head_sha, .conclusion] | @tsv')
           [ "$name" = wheels ] && [ "$sha" = "$GITHUB_SHA" ] && [ "$conclusion" = success ] \
             || { echo "::error::run $WHEELS_RUN is '$name' on $sha with '$conclusion', not wheels on $GITHUB_SHA with success"; exit 1; }
-      - name: The six wheels of that run
+      - name: The five wheels of that run
         run: |
           gh run download "$WHEELS_RUN" --repo "$GITHUB_REPOSITORY" --dir wheels --pattern 'wheel-*'
           mkdir dist
           find wheels -name 'humemdb-*.whl' -exec mv {} dist/ \;
           ls -l dist
-          [ "$(ls dist/humemdb-*.whl | wc -l)" = 6 ] || { echo "::error::expected 6 wheels"; exit 1; }
+          [ "$(ls dist/humemdb-*.whl | wc -l)" = 5 ] || { echo "::error::expected 5 wheels"; exit 1; }
       - name: The source distribution
         run: uvx maturin==1.16.0 sdist -m crates/humemdb-python/Cargo.toml --out dist
       - name: Upload to PyPI (trusted publishing; nothing is uploaded in a dry run)

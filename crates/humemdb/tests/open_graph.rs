@@ -1611,11 +1611,23 @@ fn a_write_that_reads_before_any_registry_exists_runs() {
 
 #[test]
 fn a_statement_that_reads_and_writes_a_type_before_any_registry_exists_runs() {
-    for q in [
-        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) WHERE NOT (o)-[:OWNS]->(p) CREATE (o)-[:OWNS]->(p)",
-        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) OPTIONAL MATCH (o)-[r:OWNS]->(p) WITH o, p, r WHERE r IS NULL CREATE (o)-[:OWNS]->(p)",
-        "MATCH (o:Person {id: 10})-[:OWNS]->(p:Pet) MATCH (q:Pet {id: 2}) CREATE (o)-[:OWNS]->(q)",
-        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) OPTIONAL MATCH (o)-[r:OWNS]->(p) MERGE (o)-[:OWNS]->(p)",
+    for (q, expected) in [
+        (
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) WHERE NOT (o)-[:OWNS]->(p) CREATE (o)-[:OWNS]->(p)",
+            1,
+        ),
+        (
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) OPTIONAL MATCH (o)-[r:OWNS]->(p) WITH o, p, r WHERE r IS NULL CREATE (o)-[:OWNS]->(p)",
+            1,
+        ),
+        (
+            "MATCH (o:Person {id: 10})-[:OWNS]->(p:Pet) MATCH (q:Pet {id: 2}) CREATE (o)-[:OWNS]->(q)",
+            0,
+        ),
+        (
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) OPTIONAL MATCH (o)-[r:OWNS]->(p) MERGE (o)-[:OWNS]->(p)",
+            1,
+        ),
     ] {
         let db = mixed();
         db.cypher(q, &[]).unwrap_or_else(|e| panic!("{q}: {e}"));
@@ -1623,7 +1635,7 @@ fn a_statement_that_reads_and_writes_a_type_before_any_registry_exists_runs() {
         let again = db.cypher(q, &[]);
         assert!(again.is_ok(), "{q}");
         let n = int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)");
-        assert!(n <= 1, "{q}: {n}");
+        assert_eq!(n, expected, "{q}");
     }
     // a first mixed relationship that is rolled back leaves no registry and no trigger
     let db = mixed();

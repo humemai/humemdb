@@ -387,6 +387,8 @@ pub(crate) struct Facts {
     /// the text and the schema alone, so they live as long as the facts do, and are asked of SQLite once, not on every
     /// choice. Cleared at `NAMES_MAX` texts, as `plans` is.
     names: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<String>>>>,
+    /// The schema version these facts were read at.
+    pub(crate) version: i64,
     /// Lowercase names of the tables (not SQLite's own), for the estimate.
     pub(crate) tables: HashSet<String>,
     /// For a table, the name of SQLite's hidden key that no column takes, by the table's lowercase name: it follows from the
@@ -766,7 +768,7 @@ impl Database {
         Ok(found)
     }
 
-    fn facts(&self) -> Result<(i64, Arc<Facts>)> {
+    pub(crate) fn facts(&self) -> Result<(i64, Arc<Facts>)> {
         self.snapshot(|c| {
             let version: i64 = crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
             let mut slot = lock(&self.shared.analytics.1);
@@ -854,6 +856,7 @@ impl Database {
                 columns,
                 plans: Default::default(),
                 names: Default::default(),
+                version,
                 tables,
                 rowid_alias: Default::default(),
             });
@@ -2776,6 +2779,7 @@ mod tests {
             columns: Default::default(),
             plans: Default::default(),
             names: Default::default(),
+            version: 0,
             tables: Default::default(),
             rowid_alias: Default::default(),
         }

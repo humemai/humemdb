@@ -289,6 +289,11 @@ pub(crate) fn estimate(
     params: &[Value],
     facts: &crate::routing::Facts,
 ) -> Result<Option<Estimate>> {
+    // the facts are read before this snapshot: a schema that changed since is not sized from them (the read stays on SQLite)
+    let version: i64 = crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
+    if version != facts.version {
+        return Ok(None);
+    }
     let tables = &facts.tables;
 
     // statistics: table rows, and rows per prefix of each index
@@ -319,9 +324,11 @@ pub(crate) fn estimate(
         }
     }
 
+    // an `EXPLAIN` opens no transaction, so a kept one never sees that the schema changed: the version in its text gives
+    // each schema its own statement (the query above has made this connection read the new schema)
     let mut plan = c
         .conn
-        .prepare_cached(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        .prepare_cached(&format!("EXPLAIN QUERY PLAN /* {version} */ {sql}"))?;
     let mut rows = plan.query(params_from_iter(params.iter()))?;
     // the steps by parent: the steps of one parent are one nested loop
     let mut groups: BTreeMap<i64, Vec<Step>> = BTreeMap::new();
@@ -406,6 +413,37 @@ pub(crate) fn estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader keeps its `EXPLAIN` prepared, and such a statement never notices that the writer changed the schema.
+    #[test]
+    fn an_index_made_or_dropped_after_the_first_estimate_changes_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("humemdb-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::Database::open(dir.join("p.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, y INTEGER, z INTEGER); \
+             WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 20000) \
+             INSERT INTO t SELECT n, n, n FROM c",
+        )
+        .unwrap();
+        let touched = || {
+            let (_, facts) = db.facts().unwrap();
+            db.snapshot(|c| estimate(c, "SELECT z FROM t WHERE y = 5", &[], &facts))
+                .unwrap()
+                .expect("the read can be sized")
+                .touched
+        };
+        let scan = touched();
+        assert_eq!(touched(), scan);
+        db.execute_batch("CREATE INDEX i ON t(y)").unwrap();
+        let search = touched();
+        assert!(search < scan / 10.0, "scan {scan}, with the index {search}");
+        assert_eq!(touched(), search);
+        db.execute_batch("DROP INDEX i").unwrap();
+        assert_eq!(touched(), scan);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn plan_lines() {

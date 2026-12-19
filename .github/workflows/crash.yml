@@ -126,23 +126,6 @@ jobs:
           name: torn-run
           path: ${{ runner.temp }}/torn
           if-no-files-found: ignore
-      # a failed run on main or on the schedule opens one issue "slow CI: crash failed" (a later failure
-      # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
-      - name: The issue of this workflow
-        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$JOB_STATUS" = failure ]; then
-            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
-            scripts/open-check-issue.sh "slow CI: crash failed" "$body" bug area:durability
-          elif [ "$JOB_STATUS" = success ]; then
-            printf 'Green again: %s\n' "$url" > "$body"
-            scripts/open-check-issue.sh --resolve "slow CI: crash failed" "$body"
-          fi
 
   # The analytical copy under faults (#158, I5 and I6): a kill and an I/O error at each named point of
   # a build, a catch-up, a log trim and the swap, and damage to the copy's files. A job of its own: DuckDB
@@ -174,3 +157,32 @@ jobs:
           name: copy-run
           path: ${{ runner.temp }}/copy
           if-no-files-found: ignore
+
+  # a failed run on main or on the schedule opens one issue "slow CI: crash failed" (a later failure
+  # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384);
+  # it reads both jobs, so a green `long` does not close the issue of a failed `copy`
+  report:
+    needs: [long, copy]
+    if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') && github.repository == 'humemai/humemdb' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LONG: ${{ needs.long.result }}
+          COPY: ${{ needs.copy.result }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$LONG" = failure ] || [ "$COPY" = failure ]; then
+            printf 'The run failed (long: %s, copy: %s): %s\n\nEvent: %s, commit %s.\n' "$LONG" "$COPY" "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: crash failed" "$body" bug area:durability
+          elif [ "$LONG" = success ] && [ "$COPY" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: crash failed" "$body"
+          fi

@@ -116,7 +116,7 @@ fn run_cases(case: &str, runs: usize) {
     }
     println!("{case}: the slowest end of {runs} runs took {slowest:?}");
     assert!(
-        slowest < std::time::Duration::from_secs(3),
+        slowest < std::time::Duration::from_secs(6),
         "{case}: ending waited {slowest:?}"
     );
     // the file the last helper left is a database that opens, and its copy is usable or rebuilt

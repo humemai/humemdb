@@ -1703,8 +1703,9 @@ fn rebuild(
     }
     // the staging file is shown to be ours (or absent), and so is its log
     remove_copy(&new);
-    let token;
-    {
+    // a staging file of this build that is left unfinished (an error, or a stop when the database closes or the
+    // process ends, #777) goes now: before its format row it is not shown to be ours, and the next build would refuse it
+    let staged = (|| -> Result<String> {
         let duck = open_duck(&new).map_err(duck_error)?;
         // the format row first, so that a build that dies can be recognised as ours
         duck.execute_batch(&format!(
@@ -1733,7 +1734,7 @@ fn rebuild(
         }
         // SQLite's new token first, with no earlier one beside it: the copy that is replaced is
         // not shown to belong to this file, so a kill before the swap must not keep it
-        token = mark("")?;
+        let token = mark("")?;
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(
             "BEGIN; DELETE FROM {META}; INSERT INTO {META} VALUES ('epoch', '{}'), ('schema_version', '{schema_version}'), \
@@ -1742,7 +1743,15 @@ fn rebuild(
         ))
         .map_err(duck_error)?;
         duck.execute_batch("CHECKPOINT").map_err(duck_error)?;
-    }
+        Ok(token)
+    })();
+    let token = match staged {
+        Ok(token) => token,
+        Err(e) => {
+            remove_copy(&new);
+            return Err(e);
+        }
+    };
     crate::failpoints::hit("rebuild.before_publish")?;
     // an old copy of this code goes; a file that is not ours stops the call
     if let Some(old) = open_existing(path, true)? {

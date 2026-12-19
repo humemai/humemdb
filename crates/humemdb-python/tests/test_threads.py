@@ -54,6 +54,64 @@ def test_readers_run_beside_a_writer_and_see_only_commits(path):
     assert setup.execute("SELECT count(*) FROM t").fetchone() == (ROWS,)
 
 
+def test_a_read_sees_each_commit_of_the_other_handle_and_of_its_own(path):
+    """Reads after commits (#713): the idle writer answers them, and what it answers is current."""
+    a = humemdb.connect(path)
+    b = humemdb.connect(path)
+    a.execute("CREATE TABLE t(x INTEGER)")
+    for i in range(1, 40):
+        (a if i % 2 else b).execute("INSERT INTO t VALUES (?)", (i,))
+        for conn in (a, b):
+            assert conn.execute("SELECT count(*), sum(x) FROM t").fetchone() == (i, i * (i + 1) // 2)
+
+
+def test_a_database_made_in_one_thread_and_used_in_another_gives_current_reads(path):
+    box = {}
+    t = threading.Thread(target=lambda: box.update(conn=humemdb.connect(path)))
+    t.start()
+    t.join()
+    conn = box["conn"]
+    conn.execute("CREATE TABLE t(x INTEGER)")
+    out = []
+    worker = threading.Thread(
+        target=lambda: [
+            (
+                conn.execute("INSERT INTO t VALUES (?)", (i,)),
+                out.append(conn.execute("SELECT count(*) FROM t").fetchone()[0]),
+            )
+            for i in range(20)
+        ]
+    )
+    worker.start()
+    worker.join()
+    assert out == list(range(1, 21))
+
+
+def test_reads_from_a_thread_pool_and_asyncio_see_every_commit(path):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    conn = humemdb.connect(path)
+    conn.execute("CREATE TABLE t(x INTEGER)")
+    conn.execute("INSERT INTO t VALUES (1)")  # one thread has used the handle
+
+    def count():
+        return conn.execute("SELECT count(*) FROM t").fetchone()[0]
+
+    with ThreadPoolExecutor(4) as pool:
+        for i in range(2, 12):
+            conn.execute("INSERT INTO t VALUES (?)", (i,))
+            assert list(pool.map(lambda _: count(), range(8))) == [i] * 8
+
+    async def main():
+        for i in range(12, 20):
+            await asyncio.to_thread(conn.execute, "INSERT INTO t VALUES (?)", (i,))
+            assert await asyncio.to_thread(count) == i
+
+    asyncio.run(main())
+    assert count() == 19
+
+
 def test_a_writer_waits_for_a_block_without_holding_the_interpreter(path):
     a = humemdb.connect(path)
     a.execute("CREATE TABLE t(x INTEGER)")

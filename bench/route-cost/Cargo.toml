@@ -1,0 +1,31 @@
+[package]
+name = "humemdb-route-cost"
+version = "0.4.0"
+description = "The cost of the engine choice on a large read, and of Cypher over the same SQL (issue #616); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: the bundled DuckDB takes minutes to compile and must not slow every
+# check of the workspace (the same as bench/route-lookup).
+[workspace]
+
+[dependencies]
+humemdb = { path = "../../crates/humemdb" }
+
+[features]
+# On by default for the large-read arms. `--no-default-features` is the build that ships today: the
+# Cypher arms only.
+default = ["analytics"]
+analytics = ["humemdb/analytics"]
+
+# The release profile of the workspace.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[[bin]]
+name = "route-cost"
+path = "src/main.rs"

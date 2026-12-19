@@ -59,6 +59,12 @@ pub(crate) mod cost {
     pub const CATCHUP_BASE_NS: f64 = 300_000.0;
     pub const CATCHUP_NS_PER_ROW: f64 = 2.3;
     pub const CATCHUP_NS_PER_CHANGE: f64 = 5_000.0;
+    /// What a rebuild of the whole copy costs: a base and a price for each row of all its tables, the line
+    /// through the two medians of the kit (0.63 s at 1M rows and 5.6 s at 10M, 9 runs each, EX63).
+    /// `bench/route-fit/rebuild_share.py` derives both from the times, checks them, and prints the share of the
+    /// table above which a rebuild is the cheaper (#710).
+    pub const REBUILD_BASE_NS: f64 = 78_000_000.0;
+    pub const REBUILD_NS_PER_ROW: f64 = 552.0;
 
     /// The wait to catch up `pending` changes on tables of `rows` rows in all, ns; zero when none are pending.
     pub fn catchup_ns(rows: f64, pending: i64) -> f64 {
@@ -68,6 +74,16 @@ pub(crate) mod cost {
             0.0
         }
     }
+
+    /// Whether building a new copy costs less than catching `pending` changes up on a copy of `rows` rows
+    /// in all (#710): the catch-up price above against the rebuild line. The same two numbers decide
+    /// in the state step and in the state the router reads, so the build that starts is the build that runs.
+    pub fn rebuild_is_cheaper(rows: i64, pending: i64) -> bool {
+        pending > 0
+            && catchup_ns(rows.max(0) as f64, pending)
+                > REBUILD_BASE_NS + REBUILD_NS_PER_ROW * rows.max(0) as f64
+    }
+
     /// Rows SQLite finds by an equality on an index with no statistics (its own default guess), and
     /// the share of a table a range on an index returns (its own default, one in four).
     pub const DEFAULT_EQ_ROWS: f64 = 10.0;

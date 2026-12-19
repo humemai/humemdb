@@ -23,7 +23,7 @@ check_rows() { # file, levels, threads (comma separated)
   grep -q '"kind":"done"' "$f" || { echo "$f did not finish" >&2; return 1; }
   for lv in ${levels//,/ }; do
     for th in ${threads//,/ }; do
-      for arm in routed_first sqlite routed routed_long; do
+      for arm in routed_first sqlite routed routed_long sqlite_inline routed_inline routed_inline_long; do
         grep "\"kind\":\"$arm\"" "$f" | grep -q "\"pending\":$lv,\"threads\":$th,.*\"p50_ns\":[1-9]" || { echo "$f has no scored $arm at $lv pending, $th threads" >&2; return 1; }
       done
     done

@@ -11,7 +11,9 @@
 //!   `routed_first`  the very first `query_routed` of the handle (the long path, nothing remembered);
 //!   `sqlite`        `query_on(Sqlite)`, plain SQLite, per call;
 //!   `routed`        `query_routed`, per call, after the first (the text is remembered when the build remembers);
-//!   `routed_long`   `query_routed` with the memory switched off (window 0): what every call cost before.
+//!   `routed_long`   `query_routed` with the memory switched off (window 0): what every call cost before;
+//!   `sqlite_inline`, `routed_inline`, `routed_inline_long`  the same three with the id written into the SQL
+//!                   (`... WHERE id = 12345`, a new text on every call).
 //! Per arm: `n` calls over all threads, `p50_ns`, `p99_ns`. Every answer is checked against SQLite's.
 
 use humemdb::{Database, Engine, Value};
@@ -22,6 +24,7 @@ use std::time::{Duration, Instant};
 type R<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const LOOKUP: &str = "SELECT amount FROM facts WHERE id = ?";
+const INLINE: &str = "SELECT amount FROM facts WHERE id = ";
 /// Calls per thread and arm.
 const CALLS: i64 = 20_000;
 
@@ -187,22 +190,45 @@ fn main() -> R<()> {
                     Ok(())
                 };
                 // the arms alternate in this order, so that none always runs on a warmer cache
-                for arm in ["sqlite", "routed", "routed_long", "sqlite", "routed"] {
-                    let e = if arm == "sqlite" {
+                let arms = [
+                    "sqlite",
+                    "routed",
+                    "routed_long",
+                    "sqlite_inline",
+                    "routed_inline",
+                    "routed_inline_long",
+                    "sqlite",
+                    "routed",
+                    "sqlite_inline",
+                    "routed_inline",
+                ];
+                for arm in arms {
+                    let e = if arm.starts_with("sqlite") {
                         Engine::Sqlite
                     } else {
                         Engine::DuckDb
                     };
-                    db.set_route_window(if arm == "routed_long" {
+                    let inline = arm.contains("inline");
+                    db.set_route_window(if arm.ends_with("_long") {
                         Duration::ZERO
                     } else {
                         Duration::from_secs(1)
                     });
                     let call = |id: i64| -> R<humemdb::Routed> {
-                        Ok(if e == Engine::Sqlite {
-                            db.query_on(LOOKUP, &[Value::Integer(id)], Engine::Sqlite)?
+                        // only the inline arms build a text: an allocation in the others would make both
+                        // engines look slower, and the share between them smaller than it is
+                        let (text, bound);
+                        let (sql, params): (&str, &[Value]) = if inline {
+                            text = format!("{INLINE}{id}");
+                            (text.as_str(), &[])
                         } else {
-                            db.query_routed(LOOKUP, &[Value::Integer(id)])?
+                            bound = [Value::Integer(id)];
+                            (LOOKUP, &bound[..])
+                        };
+                        Ok(if e == Engine::Sqlite {
+                            db.query_on(sql, params, Engine::Sqlite)?
+                        } else {
+                            db.query_routed(sql, params)?
                         })
                     };
                     let v = run(t, rows, &call, &verify)?;

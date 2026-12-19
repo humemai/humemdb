@@ -1,0 +1,262 @@
+//! The direct path of a `CREATE` of nodes of one table (#575): a statement whose only write is
+//! `CREATE (:L {p: $x, q: 1})`, or the same under `UNWIND $rows AS r` with values `r.k`, is also
+//! compiled to a [`Direct`] plan. A runner that can take the plan checks every value against
+//! what the column stores unchanged, and inserts the rows with one prepared statement, instead of
+//! holding the rows in a temporary table, checking them there, and reading them back. The plan
+//! never decides that something is allowed that the program refuses: on any doubt the runner
+//! rolls back to the savepoint of the statement and runs the steps, which give every error.
+
+use super::{Compiled, Insert, Mapping, Part, Typer, ValueType, dangling_tables, quote, text};
+use crate::resolve::{Clause, Expr, NewNode};
+
+/// The most tables that refer to the node's table for which the plan looks each of them up.
+const MOST_REFERRING: usize = 16;
+
+/// What a column stores unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    Integer,
+    Float,
+    Text,
+    Blob,
+    /// No declared type: any of the four.
+    Any,
+}
+
+/// Where a value of a new row comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    /// A parameter of the statement.
+    Param(String),
+    /// A key of the row of the `UNWIND` list.
+    Field(String),
+    /// A key of a parameter that is a map.
+    Entry(String, String),
+}
+
+/// SQLite's affinity of a column (its datatype page, section 3.1), from the declared type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Affinity {
+    /// `BLOB`, or no declared type: no value is changed.
+    None,
+    Integer,
+    Real,
+    Text,
+    Numeric,
+}
+
+impl Affinity {
+    fn of(declared: &str) -> Affinity {
+        let d = declared.to_ascii_uppercase();
+        if d.contains("INT") {
+            Affinity::Integer
+        } else if d.contains("CHAR") || d.contains("CLOB") || d.contains("TEXT") {
+            Affinity::Text
+        } else if d.contains("BLOB") || d.is_empty() {
+            Affinity::None
+        } else if d.contains("REAL") || d.contains("FLOA") || d.contains("DOUB") {
+            Affinity::Real
+        } else {
+            Affinity::Numeric
+        }
+    }
+
+    /// Whether a value of the storage class `class` (0 integer, 1 real, 2 text, 3 blob) is kept
+    /// as it is by a column of this affinity, whatever the value is.
+    pub fn keeps(self, class: u8) -> bool {
+        matches!(
+            (self, class),
+            (Affinity::None, _)
+                | (_, 3)
+                | (Affinity::Integer | Affinity::Numeric, 0)
+                | (Affinity::Real, 1)
+                | (Affinity::Text, 2)
+        )
+    }
+}
+
+/// One written column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Column {
+    pub affinity: Affinity,
+    pub want: Want,
+    pub source: Source,
+}
+
+/// The plan: see the module.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Direct {
+    /// The parameter whose list the rows are, for an `UNWIND`.
+    pub unwind: Option<String>,
+    pub columns: Vec<Column>,
+    /// `INSERT OR ABORT ... VALUES (?1, ...)`, one value for each column.
+    pub insert: String,
+    /// The same with `RETURNING typeof(c1), ...`, for a row whose values a column might change.
+    pub checked: String,
+    /// A query that returns a row when a temporary table has the name of a mapped table, or a
+    /// temporary trigger is on the table: the program tells those, so the plan does not run.
+    pub shadow: String,
+    /// For each table that refers to the new node, a query by the key (the key columns, in
+    /// order, as `?1`, `?2`, ...) that returns a row when a row of it already names the key.
+    pub referring: Vec<String>,
+    /// The position among `columns` of each key column.
+    pub key: Vec<usize>,
+}
+
+pub(super) fn plan<'a>(
+    typer: &Typer<'a>,
+    clauses: &[Clause],
+    mapping: &Mapping,
+    parts: &[Part<'a>],
+    names: &str,
+    returning: bool,
+) -> Option<Direct> {
+    let [
+        Part::Create {
+            nodes,
+            links,
+            relationships,
+        },
+    ] = parts
+    else {
+        return None;
+    };
+    let ([(node, compiled)], true, true, false) = (
+        nodes.as_slice(),
+        links.is_empty(),
+        relationships.is_empty(),
+        returning,
+    ) else {
+        return None;
+    };
+    let Compiled { insert, .. } = compiled;
+    let unwind = match clauses {
+        [Clause::Create { .. }] => None,
+        [
+            Clause::Unwind {
+                list: Expr::Param(name, _),
+                ..
+            },
+            Clause::Create { .. },
+        ] => Some(name.clone()),
+        _ => return None,
+    };
+    plain(insert, node)?;
+    let source = &mapping.nodes[node.source];
+    if mapping.may_have_trigger(std::iter::once(source.table.as_str())) {
+        return None;
+    }
+    let mut columns = Vec::new();
+    let mut lists = false;
+    for ((property, value), written) in node.properties.iter().zip(&insert.columns) {
+        let want = match source.properties[*property].value_type {
+            ValueType::Integer => Want::Integer,
+            ValueType::Float => Want::Float,
+            ValueType::String => Want::Text,
+            ValueType::Bytes => Want::Blob,
+            ValueType::Any => Want::Any,
+            _ => return None,
+        };
+        if !written
+            .column
+            .eq_ignore_ascii_case(&source.properties[*property].column)
+        {
+            return None;
+        }
+        let from = match value {
+            Expr::Int(i) => Source::Int(*i),
+            Expr::Float(f) if f.is_finite() => Source::Float(*f),
+            Expr::Str(s) => Source::Str(s.clone()),
+            Expr::Param(name, _) => Source::Param(name.clone()),
+            other => {
+                let entry = typer.entry(other)?;
+                match (entry.list, &unwind) {
+                    (true, Some(list)) if entry.parameter == list => {
+                        lists = true;
+                        Source::Field(entry.key.to_owned())
+                    }
+                    (false, _) => Source::Entry(entry.parameter.to_owned(), entry.key.to_owned()),
+                    _ => return None,
+                }
+            }
+        };
+        let declared = mapping
+            .tables
+            .get(&source.table)
+            .and_then(|f| {
+                f.columns
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(&written.column))
+            })
+            .map(|c| c.declared.as_str())?;
+        columns.push(Column {
+            affinity: Affinity::of(declared),
+            want,
+            source: from,
+        });
+    }
+    if unwind.is_some() && !lists {
+        return None;
+    }
+    // every column of the key has a value, so that the key is not generated
+    let key: Vec<usize> = insert
+        .key
+        .iter()
+        .map(|(k, _)| {
+            insert
+                .columns
+                .iter()
+                .position(|c| c.column.eq_ignore_ascii_case(k))
+        })
+        .collect::<Option<_>>()?;
+    let names_of: Vec<String> = insert.columns.iter().map(|c| quote(&c.column)).collect();
+    let marks: Vec<String> = (1..=columns.len()).map(|i| format!("?{i}")).collect();
+    let typeofs: Vec<String> = names_of.iter().map(|c| format!("typeof({c})")).collect();
+    let insert_sql = format!(
+        "INSERT OR ABORT INTO main.{} ({}) VALUES ({})",
+        quote(&insert.table),
+        names_of.join(", "),
+        marks.join(", ")
+    );
+    let checked = format!("{insert_sql} RETURNING {}", typeofs.join(", "));
+    let referring = dangling_tables(mapping, source, &key_columns(&insert.key));
+    if referring.len() > MOST_REFERRING {
+        return None;
+    }
+    let shadow = format!(
+        "SELECT 1 FROM temp.sqlite_schema WHERE (type IN ('table', 'view') \
+         AND name NOT IN ('humemdb_held', 'humemdb_gone') AND name COLLATE NOCASE IN ({names})) \
+         OR (type = 'trigger' AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' \
+         AND tbl_name COLLATE NOCASE = {}) LIMIT 1",
+        text(&insert.table)
+    );
+    Some(Direct {
+        unwind,
+        columns,
+        insert: insert_sql,
+        checked,
+        shadow,
+        referring,
+        key,
+    })
+}
+
+fn key_columns(key: &[(String, String)]) -> Vec<String> {
+    key.iter().map(|(c, _)| c.clone()).collect()
+}
+
+/// Whether the insert is of a node of one table with nothing else to do: no relationship filled,
+/// no label or JSON column, nothing before it.
+fn plain(insert: &Insert, _node: &NewNode) -> Option<()> {
+    (insert.ends.is_none()
+        && insert.fills.is_empty()
+        && insert.relationships == 0
+        && insert.kind.is_none()
+        && insert.open.is_none()
+        && insert.before.is_empty()
+        && !insert.columns.is_empty())
+    .then_some(())
+}

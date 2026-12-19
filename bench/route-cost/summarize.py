@@ -1,7 +1,8 @@
 """The marks of humemdb#616 on Cypher and on a large read, from the files of `route-cost`: read only.
 
 Usage: summarize.py <file.jsonl> [...]            the tables, with met or NOT met per cell
-       summarize.py --check <sections> <file.jsonl>   exit 1 unless every arm of the sections has scored rows
+       summarize.py --check <sections> [--pending 0,1000] <file.jsonl>   exit 1 unless every arm of the sections has scored rows
+       (with --pending, every statement at every waiting count has forced, routed and read rows, and sync when it is above 0)
 
 Marks (read as the kit README states before any number exists):
   repeat  Cypher seen before: p50 at most 10% or at most 1 us over the same SQL run directly; judged per repetition,
@@ -35,7 +36,7 @@ def load(paths):
     return rows
 
 
-def check(sections, rows):
+def check(sections, rows, pending=None):
     bad = []
     if not any(r["kind"] == "done" for r in rows):
         bad.append("no done line")
@@ -48,6 +49,22 @@ def check(sections, rows):
             ]
             if not ok:
                 bad.append(f"{sec} {name} {arm}: no scored row")
+        if sec == "large" and pending:
+            for k in pending:
+                for name in ("g10", "g100", "g1000"):
+                    for arm in ("forced", "routed", "read") + (("sync",) if k > 0 else ()):
+                        ok = [
+                            r
+                            for r in rows
+                            if r["kind"] == "large"
+                            and r["stmt"] == name
+                            and r["pending"] == k
+                            and r["arm"] == arm
+                            and r["p50_ns"] > 0
+                            and r["n"] > 0
+                        ]
+                        if not ok:
+                            bad.append(f"large {name} {k} waiting {arm}: no scored row")
         if sec == "large":
             for r in rows:
                 if r["kind"] == "large" and r["arm"] == "routed" and "diff_p50_ns" not in r:
@@ -138,9 +155,9 @@ def large_table(rows):
         "judged on their SUM, which counts the estimate at most twice, so it is an upper bound.\n"
     )
     print(
-        "| rows | statement | waiting | picked | read p50 ms | forced p50 ms | routed p50 ms | worth step us | whole decision us | sum us | share of read | sync p50 ms | switched | reps met | mark |"
+        "| rows | statement | waiting | picked | read p50 ms | forced p50 ms | routed p50 ms | routed p99 ms | worth step us | whole decision us | sum us | share of read | sync p50 ms | pairs dropped (routed ran elsewhere) | reps met | mark |"
     )
-    print("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    print("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for key in sorted(cells):
         c = cells[key]
         f50, r50 = per_rep(c["read"], "p50_ns"), per_rep(c["routed"], "p50_ns")
@@ -158,18 +175,28 @@ def large_table(rows):
         ok = tot is not None and tot < 0.01 * mf
         print(
             f"| {key[0]:,} | {key[1]} | {key[2]:,} | {picked} | {mf / 1e6:.2f} | {st.median(per_rep(c['forced'], 'p50_ns').values()) / 1e6:.2f} "
-            f"| {st.median(r50.values()) / 1e6:.2f} | {md / 1e3:+.1f} | {'-' if mw is None else f'{mw / 1e3:+.1f}'} "
+            f"| {st.median(r50.values()) / 1e6:.2f} | {st.median(per_rep(c['routed'], 'p99_ns').values()) / 1e6:.2f} | {md / 1e3:+.1f} | {'-' if mw is None else f'{mw / 1e3:+.1f}'} "
             f"| {'-' if tot is None else f'{tot / 1e3:+.1f}'} | {'-' if tot is None else f'{tot / mf * 100:+.2f}%'} "
             f"| {sync} | {sw} | {sum(met)}/{len(met)} | {'met' if ok else 'NOT met'} |"
         )
     print()
-    print("Read the `read p50 ms` column (the statement's own time, nothing to catch up) against the tier: g10 is meant to be about 10 ms, g100 about 100 ms, g1000 about 1 s on the engine picked.")
-    print("Where the engine picked is SQLite, the choice is the router's own work on a statement it keeps on SQLite. A `whole decision` cell needs the `choice` section in the same file; without it the mark prints NOT met.\n")
+    print(
+        "Read the `read p50 ms` column (the statement's own time, nothing to catch up) against the tier: g10 is meant to be about 10 ms, g100 about 100 ms, g1000 about 1 s on the engine picked."
+    )
+    print(
+        "Where the engine picked is SQLite, the choice is the router's own work on a statement it keeps on SQLite. A `whole decision` cell needs the `choice` section in the same file; without it the mark prints NOT met.\n"
+    )
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--check":
-        sys.exit(check(sys.argv[2], load(sys.argv[3:])))
+        # --check <sections> [--pending 0,1000] <files>
+        args = sys.argv[3:]
+        pend = None
+        if args and args[0] == "--pending":
+            pend = [int(x) for x in args[1].split(",")]
+            args = args[2:]
+        sys.exit(check(sys.argv[2], load(args), pend))
     rows = load(sys.argv[1:])
     repeat_table(rows)
     first_table(rows)

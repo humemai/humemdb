@@ -38,7 +38,7 @@ case "$OUT" in
     "$BIN_AN" "$W" 20000 "$OUT/smoke-analytics.jsonl" 1 repeat,first,large,choice 0,1000 3,3,3 2>&1 | tee "$OUT/smoke-analytics.log" | cut -c1-300
     rm -rf -- "$W"
     summarize --check repeat,first "$OUT/smoke-plain.jsonl"
-    summarize --check repeat,first,large,choice "$OUT/smoke-analytics.jsonl"
+    summarize --check repeat,first,large,choice --pending 0,1000 "$OUT/smoke-analytics.jsonl"
     summarize "$OUT/smoke-plain.jsonl" "$OUT/smoke-analytics.jsonl" > "$OUT/summary.md"
     echo "SMOKE ok: scored rows on every arm of both builds (the numbers are not a result)" | tee "$OUT/smoke.txt"
     exit 0 ;;
@@ -69,7 +69,7 @@ for ATT in 1 2 3; do
   "$BIN" "$WORKDIR" "$COST_ROWS" "$A/$OUT.jsonl" "$COST_REPS" "$SECTIONS" "$COST_PENDING" "$COST_PAIRS" 2>&1 | tee "$A/run.log" | cut -c1-300
   t1=$(date +%s%N); after="$(throttle)" || exit 2
   rm -rf -- "$WORKDIR"
-  summarize --check "$SECTIONS" "$A/$OUT.jsonl" || { echo "attempt $ATT has no scored rows: not a result" >&2; exit 1; }
+  summarize --check "$SECTIONS" --pending "$COST_PENDING" "$A/$OUT.jsonl" || { echo "attempt $ATT has no scored rows: not a result" >&2; exit 1; }
   share=$(awk -v b="$before" -v a="$after" -v s="$t0" -v e="$t1" 'BEGIN { w = (e - s) / 1e6; printf "%d", (w > 0 ? (a - b) / w * 100000 : 0) }')
   printf '%s\tattempt=%s\tstart_ns=%s\tend_ns=%s\tthrottle_before=%s\tthrottle_after=%s\tshare_per_1e5=%s\n' "$OUT" "$ATT" "$t0" "$t1" "$before" "$after" "$share" >> "$OUT/heat.tsv"
   if [ "$share" -le 1000 ]; then counted="$ATT"; break; fi

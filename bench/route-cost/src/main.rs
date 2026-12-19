@@ -172,6 +172,14 @@ fn same_rows(a: &humemdb::Rows, b: &humemdb::Rows, ordered: bool) -> bool {
             .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(u, v)| same_value(u, v)))
 }
 
+#[cfg(feature = "analytics")]
+fn same_rows_values(a: &[Vec<Value>], b: &[Vec<Value>]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(u, v)| same_value(u, v)))
+}
+
 fn fixture(base: &Path, rows: i64) -> R<()> {
     remove_db(base);
     let db = Database::open(base)?;
@@ -257,12 +265,19 @@ fn repeat(db: &Database, rows: i64, rep: usize, out: &mut Out) -> R<()> {
         if nonempty == 0 {
             return Err(format!("{shape} returned no rows for 300 ids").into());
         }
+        // the two arms of a pass time the same ids in the same order; the second pass uses other ids
+        let mut pv = vec![Value::Integer(0); names.len()];
         for (k, arm) in ["sql", "cypher", "cypher", "sql"].iter().enumerate() {
             let mut v = Vec::with_capacity(CALLS as usize);
             for i in 0..CALLS {
-                let id = id_at(i, 11 * k as i64, rows);
+                let id = id_at(i, 11 * (k as i64 / 2), rows);
+                pv.fill(Value::Integer(id));
                 let t = Instant::now();
-                let got = if *arm == "sql" { sq(id)? } else { cy(id)? };
+                let got = if *arm == "sql" {
+                    sql(db, &text, &pv)?
+                } else {
+                    cy(id)?
+                };
                 v.push(t.elapsed().as_nanos() as f64);
                 if got.is_empty() {
                     return Err(format!("{shape} {arm} id {id}: no rows").into());
@@ -368,6 +383,9 @@ fn large(
                 }
                 Ok(())
             };
+            // no remembered verdict: every routed call walks the whole path (a text that stays on SQLite is remembered for a
+            // second, which would make the routed arm a memo lookup)
+            db.set_route_window(std::time::Duration::ZERO);
             // warm: which engine the router picks with k changes waiting, and everything it remembers
             changes(db)?;
             let r = db.query_routed(text, &[])?;
@@ -395,6 +413,7 @@ fn large(
                     }
                 }
                 let (mut tf, mut tr) = (0.0, 0.0);
+                let mut moved = false;
                 for arm in if i % 2 == 0 {
                     ["forced", "routed"]
                 } else {
@@ -412,7 +431,7 @@ fn large(
                         tf = ns;
                     } else {
                         tr = ns;
-                        switched += usize::from(got.engine != picked);
+                        moved = got.engine != picked;
                     }
                     if !same_rows(&want, &got.rows, true) {
                         return Err(format!("{stmt} {arm}: rows differ from SQLite's").into());
@@ -424,6 +443,11 @@ fn large(
                 read.push(t.elapsed().as_nanos() as f64);
                 if !same_rows(&want, &own.rows, true) {
                     return Err(format!("{stmt} read: rows differ from SQLite's").into());
+                }
+                // a pair whose routed call ran on another engine is not a paired difference: counted, not scored
+                if moved {
+                    switched += 1;
+                    continue;
                 }
                 forced.push(tf);
                 routed.push(tr);
@@ -485,6 +509,7 @@ fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> 
             let rt = text.replacen("SELECT ", &format!("SELECT{}", " ".repeat(i + 3)), 1);
             let st = text.replacen(" FROM ", &format!(" FROM{}", " ".repeat(i + 3)), 1);
             let (mut ts, mut tr) = (0.0, 0.0);
+            let mut seen: Vec<Vec<Vec<Value>>> = Vec::new();
             for arm in if i % 2 == 0 {
                 ["sqlite", "routed"]
             } else {
@@ -516,6 +541,12 @@ fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> 
                 if got.rows.is_empty() {
                     return Err(format!("{stmt} {arm}: no rows").into());
                 }
+                seen.push(got.rows.to_values());
+            }
+            if seen.len() == 2 && !same_rows_values(&seen[0], &seen[1]) {
+                return Err(
+                    format!("{stmt}: the two arms returned different rows for text {i}").into(),
+                );
             }
             vs.push(ts);
             vr.push(tr);
@@ -574,11 +605,15 @@ fn main() -> R<()> {
     if (sections.contains(&"large") || sections.contains(&"choice")) && BUILD != "analytics" {
         return Err("the large-read arms need the feature analytics".into());
     }
+    if sections.contains(&"large") && pending.iter().any(|&k| k < 0 || k > rows) {
+        return Err("every pending count must be between 0 and the number of rows".into());
+    }
     std::fs::create_dir_all(&work)?;
     let (base, cell) = (work.join("base.db"), work.join("cell.db"));
     fixture(&base, rows)?;
     // the small file of the `choice` arm: the same schema, TINY_ROWS rows, the copy built
     let (tiny, tiny_cell) = (work.join("tiny.db"), work.join("tiny-cell.db"));
+    #[cfg(feature = "analytics")]
     if sections.contains(&"choice") {
         fixture(&tiny, TINY_ROWS)?;
     }

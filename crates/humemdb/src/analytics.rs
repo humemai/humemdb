@@ -613,6 +613,12 @@ impl Database {
         }
     }
 
+    /// Whether a background build or catch-up is still marked as running (for the tests).
+    #[doc(hidden)]
+    pub fn copy_is_building(&self) -> bool {
+        self.copy_building()
+    }
+
     /// How many background builds `Database::query` has started (for the tests).
     #[doc(hidden)]
     pub fn copy_builds_started(&self) -> usize {
@@ -720,6 +726,11 @@ impl Database {
         self.shared
             .judged
             .build_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
+        self.shared
+            .judged
+            .unrepaid
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.shared
             .analytics

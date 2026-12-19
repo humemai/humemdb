@@ -188,3 +188,17 @@ fn a_very_long_text_is_remembered_under_its_exact_text() {
     assert_eq!(db.route_long_paths(), 2, "a long text was not remembered");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_choice_times_its_own_decision_on_the_long_path() {
+    let (db, dir) = open("timer", 5000);
+    db.set_route_window(Duration::ZERO);
+    db.query_routed("SELECT count(*) FROM t WHERE y = ?", &[Value::Integer(3)])
+        .unwrap();
+    let [facts, estimate, gate] = db.route_decision_ns();
+    assert!(facts > 0, "the facts and the column names took no time");
+    assert!(estimate > 0, "the estimate took no time");
+    // a statement that stays on SQLite before the estimate's end reaches no gate
+    assert_eq!(gate, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

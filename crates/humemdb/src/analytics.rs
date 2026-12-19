@@ -563,6 +563,15 @@ impl Database {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Bench only (#616): the nanoseconds the last automatic choice on this database spent deciding, in three parts: the
+    /// facts, the closed list and the column names; the estimate and the first break-even check; the form for DuckDB and
+    /// the gate. The catch-up and the read are not in it, and a text remembered as staying on SQLite sets none.
+    #[doc(hidden)]
+    pub fn route_decision_ns(&self) -> [u64; 3] {
+        let d = &self.shared.judged.decision_ns;
+        std::array::from_fn(|i| d[i].load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// How many texts the automatic choice remembers or has judged (for the tests).
     #[doc(hidden)]
     pub fn route_memo_len(&self) -> usize {

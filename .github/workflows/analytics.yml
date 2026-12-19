@@ -64,8 +64,15 @@ jobs:
           prefix-key: analytics-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
+        # every test file that needs the feature, found by its first attribute: a new file runs without a change here
         run: |
-          cargo test -p humemdb --features analytics --locked --test analytics --test routing --test differential --lib
+          targets=()
+          for f in $(grep -l '^#!\[cfg(feature = "analytics")\]' crates/humemdb/tests/*.rs); do
+            targets+=(--test "$(basename "$f" .rs)")
+          done
+          [ "${#targets[@]}" -ge 2 ] || { echo "found no test file that needs the feature" >&2; exit 1; }
+          echo "${targets[@]}"
+          cargo test -p humemdb --features analytics --locked --no-fail-fast "${targets[@]}" --lib
       - name: Smoke, the entry point against DuckDB alone
         run: |
           cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt

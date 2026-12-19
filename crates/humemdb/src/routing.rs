@@ -58,8 +58,9 @@ pub(crate) struct Memo {
     /// How many times the long path of the choice ran (the tests read it).
     pub(crate) long_paths: std::sync::atomic::AtomicUsize,
     /// The time the last automatic choice spent deciding, ns, in three parts (#616): the facts, the closed list and the
-    /// column names; the estimate and the first break-even check; the form written for DuckDB and the gate (the pending
-    /// count and the second check). The catch-up and the read itself are not in it. The bench reads it.
+    /// column names; the estimate and the first break-even check; the form written for DuckDB and the gate
+    /// (the second check). The first count of the changes waiting is in the second part; the second count belongs to
+    /// the catch-up, and the catch-up and the read itself are not in it. The bench reads it.
     pub(crate) decision_ns: [std::sync::atomic::AtomicU64; 3],
 }
 
@@ -308,10 +309,11 @@ fn mask_equalities(sql: &str, out: &mut String) {
     out.push_str(&sql[from..]);
 }
 
-/// The reason of a read that a remembered verdict sent to SQLite.
+/// The reason of a read that a remembered give-up sent to SQLite (#719).
 const GAVE_UP_REMEMBERED: &str =
     "SQLite: remembered, the exact aggregate gave up on this read and the data has not changed";
 
+/// The reason of a read that a remembered verdict sent to SQLite.
 const REMEMBERED: &str =
     "SQLite: remembered, a copy with no changes waiting could not pay for this statement either";
 

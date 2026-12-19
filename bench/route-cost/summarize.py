@@ -152,7 +152,7 @@ def large_table(rows):
     print(
         "`decision` is the time the router measured inside its own choice on the routed calls of the large file (same text each "
         "call): the facts, the closed list and the column names, then the estimate and the first break-even check, then the form "
-        "for DuckDB and the gate (pending count and second check). The catch-up and the read are not in it. `unseen` is the same "
+        "for DuckDB and the gate (the second check; the first count of the changes waiting is in the estimate, the second one is part of the catch-up). The catch-up and the read are not in it. `unseen` is the same "
         "timer on a 5-row file with texts never seen (no gate, it stops at the cost rule): the statement cache is cold there. The "
         "mark is judged on the WORSE of the two p50 against the read's own p50. `routed - forced` is the difference of two whole "
         "reads: an extra, not judged.\n"

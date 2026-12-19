@@ -1,4 +1,5 @@
-//! The direct path of a `MERGE` of a node on its key and of a `MATCH` by key with `SET` (#575):
+//! The direct path of a `MERGE` of a node on its key, of a `MATCH` by key with `SET`, and of a
+//! `MATCH` by key with `DELETE` (a node that nothing refers to) (#575):
 //! `UNWIND $rows AS r MERGE (n:L {key: r.key}) SET n.a = r.a`, `MERGE (n:L {key: $k}) ON CREATE
 //! SET ... ON MATCH SET ...`, and `MATCH (n:L {key: $k}) SET n.a = $v`, each also without the
 //! `UNWIND`, are compiled to an [`Upsert`] plan. A runner that can take the plan checks every
@@ -17,7 +18,7 @@ use super::direct::{
 };
 use super::merging::Made;
 use super::{Mapping, Part, Typer, ValueType, dangling_tables, quote};
-use crate::mapping::{NodeSource, Property};
+use crate::mapping::{NodeSource, Property, RelationshipOrigin};
 use crate::resolve::{BinaryOp, Change, Clause, Expr, SetOp, VarKind};
 
 /// One insert of a row that the key did not find.
@@ -75,6 +76,9 @@ pub struct Upsert {
     pub node_key: Vec<usize>,
     /// The notices of a row that is made.
     pub notices: Vec<String>,
+    /// For `MATCH (n:L {key: $k}) [DETACH] DELETE n`: `DELETE FROM ... WHERE key = ?1, ...`,
+    /// which runs for a row that the key found, none of `referring` naming it.
+    pub delete: Option<String>,
 }
 
 /// The values of one statement, in the order of [`Upsert::columns`].
@@ -238,6 +242,9 @@ pub(super) fn plan<'a>(
         }
         ([Clause::Match { .. }, Clause::Set(_)], [Part::Set(_)]) => {
             matched(typer, rest, mapping, names, unwind)
+        }
+        ([Clause::Match { .. }, Clause::Delete { .. }], []) => {
+            removed(typer, rest, mapping, names, unwind)
         }
         _ => None,
     }
@@ -438,24 +445,29 @@ fn merge<'a>(
         batch: batches(mapping, source, &key_columns(&insert.key)),
         node_key,
         notices: merging.step.notices.clone(),
+        delete: None,
     })
 }
 
-fn matched<'a>(
+/// The node that `MATCH (n:L {key: $k})` finds by its one key column.
+struct Located<'m, 'a> {
+    var: usize,
+    source: &'m NodeSource,
+    pk: &'m String,
+    found: &'m Property,
+    value: &'a Expr,
+}
+
+fn located<'m, 'a>(
     typer: &Typer<'a>,
-    rest: &'a [Clause],
-    mapping: &Mapping,
-    names: &str,
-    unwind: Option<String>,
-) -> Option<Upsert> {
-    let [
-        Clause::Match {
-            optional: false,
-            paths,
-            filter: Some(Expr::Binary(BinaryOp::Eq, prop, value)),
-        },
-        Clause::Set(ops),
-    ] = rest
+    clause: &'a Clause,
+    mapping: &'m Mapping,
+) -> Option<Located<'m, 'a>> {
+    let Clause::Match {
+        optional: false,
+        paths,
+        filter: Some(Expr::Binary(BinaryOp::Eq, prop, value)),
+    } = clause
     else {
         return None;
     };
@@ -485,8 +497,34 @@ fn matched<'a>(
     if !found.column.eq_ignore_ascii_case(pk) {
         return None;
     }
+    Some(Located {
+        var: *var,
+        source,
+        pk,
+        found,
+        value,
+    })
+}
+
+fn matched<'a>(
+    typer: &Typer<'a>,
+    rest: &'a [Clause],
+    mapping: &Mapping,
+    names: &str,
+    unwind: Option<String>,
+) -> Option<Upsert> {
+    let [first, Clause::Set(ops)] = rest else {
+        return None;
+    };
+    let Located {
+        var,
+        source,
+        pk,
+        found,
+        value,
+    } = located(typer, first, mapping)?;
     // no unique-constraint rule here: the steps SET one held row at a time in list order, as this does
-    let set = assignments(source, *var, ops)?;
+    let set = assignments(source, var, ops)?;
     if set.iter().any(|(p, _)| p.column.eq_ignore_ascii_case(pk)) {
         return None;
     }
@@ -529,5 +567,92 @@ fn matched<'a>(
         batch: None,
         node_key: Vec::new(),
         notices: Vec::new(),
+        delete: None,
+    })
+}
+
+/// `MATCH (n:L {key: $k}) DELETE n` (or `DETACH DELETE`), alone or under `UNWIND $rows AS r`: the
+/// row is found by its key, and removed by it where no row of another table names it. A node
+/// that has relationships (so that `DELETE` is refused, or `DETACH DELETE` removes them), a table
+/// that holds a relationship of its own row, an `ON DELETE` action, and the open graph are the
+/// steps' to run, so the plan never removes what the steps would not.
+fn removed<'a>(
+    typer: &Typer<'a>,
+    rest: &'a [Clause],
+    mapping: &Mapping,
+    names: &str,
+    unwind: Option<String>,
+) -> Option<Upsert> {
+    let [first, Clause::Delete { targets, .. }] = rest else {
+        return None;
+    };
+    let Located {
+        var,
+        source,
+        pk,
+        found,
+        value,
+    } = located(typer, first, mapping)?;
+    if !matches!(targets.as_slice(), [t] if t.var == var)
+        || mapping.may_act_on_delete(&source.table)
+    {
+        return None;
+    }
+    // a relationship that the row holds itself (a foreign key from it) or that lives in the open
+    // graph's edge table is found by the steps
+    let table = |o: &RelationshipOrigin| {
+        let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
+            o;
+        table.clone()
+    };
+    if mapping.relationships.iter().any(|r| {
+        let touches = [&r.from, &r.to]
+            .iter()
+            .any(|e| e.table.eq_ignore_ascii_case(&source.table));
+        let own = matches!(r.origin, RelationshipOrigin::ForeignKey { .. })
+            && table(&r.origin).eq_ignore_ascii_case(&source.table)
+            && [&r.from, &r.to].iter().any(|e| super::own_end(e, source));
+        touches && (own || table(&r.origin) == crate::open_graph::EDGE_TABLE)
+    }) {
+        return None;
+    }
+    let list = unwind.clone();
+    let mut values = Values {
+        typer,
+        mapping,
+        table: &source.table,
+        unwind: &list,
+        columns: Vec::new(),
+        lists: false,
+    };
+    let key = values.add(found, value, true)?;
+    if unwind.is_some() && !values.lists {
+        return None;
+    }
+    let referring = dangling_tables(mapping, source, std::slice::from_ref(pk));
+    if referring.len() > MOST_REFERRING {
+        return None;
+    }
+    let address = [pk.clone()];
+    let (shadow, null_key) = guards(mapping, source, names, pk);
+    Some(Upsert {
+        unwind,
+        columns: values.columns,
+        find: find_of(&source.table, &address),
+        key: vec![key],
+        create: None,
+        on_created: Vec::new(),
+        on_found: Vec::new(),
+        shadow,
+        null_key,
+        referring,
+        batch: None,
+        node_key: Vec::new(),
+        notices: Vec::new(),
+        delete: Some(format!(
+            "DELETE FROM main.{} WHERE {} = ?1",
+            quote(&source.table),
+            quote(pk)
+        )),
     })
 }

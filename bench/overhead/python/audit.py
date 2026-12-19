@@ -658,6 +658,33 @@ def op_cypher2(rec, sc):
             "UNWIND $rows MATCH by key + SET (10k nodes, one statement) vs executemany of an UPDATE; list-of-dicts build included",
         )
     )
+
+    def refill(k):
+        a = next(x for x in ten if x.kind == k)
+        with a.txn():
+            a.conn.executemany("insert or ignore into m(id,a) values (?,?)", upd)
+        return a
+
+    def delete_rows(k, a):
+        with a.txn():
+            if k == "hdb":
+                a.conn.cypher(
+                    "UNWIND $rows AS r MATCH (n:M {id: r.id}) DELETE n",
+                    {"rows": [{"id": i} for i, _ in upd]},
+                )
+            else:
+                a.conn.executemany("delete from m where id=?", [(i,) for i, _ in upd])
+
+    h, b = bulk(refill, delete_rows, 5, close_state=False)
+    rec.add(
+        result(
+            "cypher_unwind_match_delete_10k",
+            10000,
+            h,
+            b,
+            "UNWIND $rows MATCH by key + DELETE (10k nodes, one statement) vs executemany of a DELETE; list-of-dicts build included",
+        )
+    )
     for a in ten:
         a.close()
     # new nodes into a table that two relationship tables refer to, both with rows

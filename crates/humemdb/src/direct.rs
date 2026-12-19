@@ -480,8 +480,8 @@ impl Connection {
         {
             return Ok(None);
         }
-        // `Some((rows made, properties set))` when every row ran
-        let done = (|| -> rusqlite::Result<Option<(u64, u64)>> {
+        // `Some((rows made, properties set, rows removed))` when every row ran
+        let done = (|| -> rusqlite::Result<Option<(u64, u64, u64)>> {
             let mut find = self.statements.take(&self.conn, &u.find)?;
             let fresh = |n: usize| -> Vec<Writing<'_>> {
                 (0..n)
@@ -497,7 +497,11 @@ impl Connection {
             };
             let mut created_set = fresh(u.on_created.len());
             let mut found_set = fresh(u.on_found.len());
-            let (mut made, mut properties) = (0u64, 0u64);
+            let mut removing = Writing {
+                plain: None,
+                checked: None,
+            };
+            let (mut made, mut properties, mut removed) = (0u64, 0u64, 0u64);
             let mut made_keys: Vec<ValueRef<'_>> = Vec::new();
             let mut bind: Vec<ValueRef<'_>> = Vec::new();
             for row in cells.chunks(width) {
@@ -516,6 +520,27 @@ impl Connection {
                             }
                         }
                     }
+                }
+                // a row that the key found goes by its key, when no row of another table names it
+                if let (1, Some(sql)) = (hits, &u.delete) {
+                    for lookup in &u.referring {
+                        let key = u
+                            .key
+                            .iter()
+                            .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(row[k]));
+                        let mut st = self.statements.take(&self.conn, lookup)?;
+                        if st.query(rusqlite::params_from_iter(key))?.next()?.is_some() {
+                            return Ok(None);
+                        }
+                    }
+                    bind.clear();
+                    bind.extend(u.key.iter().map(|&k| row[k]));
+                    let n = self.write_row(&mut removing, (sql, sql), &bind, 0, false)?;
+                    if n != Some(1) {
+                        return Ok(None);
+                    }
+                    removed += 1;
+                    continue;
                 }
                 let careful = |values: &[usize]| {
                     values
@@ -585,9 +610,9 @@ impl Connection {
             {
                 return Ok(None);
             }
-            Ok(Some((made, properties)))
+            Ok(Some((made, properties, removed)))
         })();
-        let Ok(Some((made, properties))) = done else {
+        let Ok(Some((made, properties, removed))) = done else {
             // an error that SQLite answered with a rollback of the whole transaction (a full disk)
             // has no savepoint left to go back to: the error of the write is the one to give
             if let Err(e) = self.conn.execute_batch("ROLLBACK TO humemdb_program") {
@@ -617,6 +642,7 @@ impl Connection {
         }
         out.counters = Some(Counters {
             nodes_created: made,
+            nodes_deleted: removed,
             properties_set: properties,
             ..Counters::default()
         });

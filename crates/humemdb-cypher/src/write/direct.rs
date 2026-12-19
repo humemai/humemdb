@@ -6,7 +6,10 @@
 //! never decides that something is allowed that the program refuses: on any doubt the runner
 //! rolls back to the savepoint of the statement and runs the steps, which give every error.
 
-use super::{Compiled, Insert, Mapping, Part, Typer, ValueType, dangling_tables, quote, text};
+use super::{
+    Compiled, Insert, Mapping, Part, Typer, ValueType, dangling_tables, quote,
+    relationship_columns, text,
+};
 use crate::resolve::{Clause, Expr, NewNode};
 
 /// The most tables that refer to the node's table for which the plan looks each of them up.
@@ -149,6 +152,29 @@ pub(super) fn plan<'a>(
     if mapping.may_have_trigger(std::iter::once(source.table.as_str())) {
         return None;
     }
+    // a column that the statement leaves out must get what the steps' read-back expects: a
+    // literal default (a default that reads the connection, as `last_insert_rowid()` does, sees
+    // another state without the held table), no generated value, and no relationship from a default
+    let facts = mapping.tables.get(&source.table)?;
+    let related = relationship_columns(mapping, source);
+    for c in &facts.columns {
+        if insert
+            .columns
+            .iter()
+            .any(|w| w.column.eq_ignore_ascii_case(&c.name))
+        {
+            continue;
+        }
+        let in_relationship = related.iter().any(|(r, _)| r.eq_ignore_ascii_case(&c.name));
+        let ok = !c.generated
+            && match &c.default {
+                None => true,
+                Some(d) => !in_relationship && literal(d),
+            };
+        if !ok {
+            return None;
+        }
+    }
     let mut columns = Vec::new();
     let mut lists = false;
     for ((property, value), written) in node.properties.iter().zip(&insert.columns) {
@@ -229,8 +255,7 @@ pub(super) fn plan<'a>(
     let shadow = format!(
         "SELECT 1 FROM temp.sqlite_schema WHERE (type IN ('table', 'view') \
          AND name NOT IN ('humemdb_held', 'humemdb_gone') AND name COLLATE NOCASE IN ({names})) \
-         OR (type = 'trigger' AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' \
-         AND tbl_name COLLATE NOCASE = {}) LIMIT 1",
+         OR (type = 'trigger' AND tbl_name COLLATE NOCASE = {}) LIMIT 1",
         text(&insert.table)
     );
     Some(Direct {
@@ -259,4 +284,22 @@ fn plain(insert: &Insert, _node: &NewNode) -> Option<()> {
         && insert.before.is_empty()
         && !insert.columns.is_empty())
     .then_some(())
+}
+
+/// Whether a column default, as the schema writes it, is a number or a string that no connection
+/// state or clock changes.
+fn literal(default: &str) -> bool {
+    let d = default.trim();
+    let number = {
+        let n = d.strip_prefix(['-', '+']).unwrap_or(d);
+        !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && n.chars().filter(|c| *c == '.').count() <= 1
+            && n.chars().any(|c| c.is_ascii_digit())
+    };
+    let string = d.len() >= 2
+        && d.starts_with('\'')
+        && d.ends_with('\'')
+        && !d[1..d.len() - 1].replace("''", "").contains('\'');
+    number || string
 }

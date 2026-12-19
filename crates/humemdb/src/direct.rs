@@ -131,7 +131,7 @@ impl Connection {
         if shadowed {
             return Ok(None);
         }
-        let ok = (|| -> rusqlite::Result<bool> {
+        let done = (|| -> rusqlite::Result<bool> {
             let mut plain = self.statements.take(&self.conn, &d.insert)?;
             let mut checked = None;
             for row in cells.chunks(width) {
@@ -185,10 +185,13 @@ impl Connection {
                 }
             }
             Ok(true)
-        })()
-        .unwrap_or(false);
-        if !ok {
-            self.conn.execute_batch("ROLLBACK TO humemdb_program")?;
+        })();
+        if !matches!(done, Ok(true)) {
+            // an error that SQLite answered with a rollback of the whole transaction (a full disk)
+            // has no savepoint left to go back to: the error of the insert is the one to give
+            if let Err(e) = self.conn.execute_batch("ROLLBACK TO humemdb_program") {
+                return Err(done.err().unwrap_or(e).into());
+            }
             return Ok(None);
         }
         #[cfg(feature = "failpoints")]

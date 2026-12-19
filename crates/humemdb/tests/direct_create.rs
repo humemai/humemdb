@@ -73,6 +73,20 @@ const WORLDS: &[World] = &[
         ],
     },
     World {
+        name: "defaults",
+        schema: "CREATE TABLE d(id INTEGER PRIMARY KEY, a INTEGER, prev INTEGER DEFAULT (last_insert_rowid()), \
+                 lit TEXT DEFAULT 'z', n INTEGER DEFAULT 5, g INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (d LABEL D)",
+        single: &[
+            "CREATE (:D {id: $id, a: $a})",
+            "CREATE (:D {id: $id, a: $a, lit: $s})",
+        ],
+        unwind: &["UNWIND $rows AS r CREATE (:D {id: r.id, a: r.a})"],
+        tables: &[("d", &["id", "a", "prev", "lit", "n", "g"])],
+        keys: &["id", "a"],
+        changes: &[],
+    },
+    World {
         name: "strict",
         schema: "CREATE TABLE st(id INTEGER PRIMARY KEY, a INTEGER, b REAL, s TEXT, x BLOB) STRICT; \
                  CREATE PROPERTY GRAPH g VERTEX TABLES (st LABEL S)",
@@ -252,10 +266,13 @@ fn dump(db: &Database, world: &World) -> Vec<Vec<Value>> {
             .collect();
         let rows = db
             .query(
-                &format!("SELECT {} FROM {table} ORDER BY rowid", list.join(", ")),
+                &format!(
+                    "SELECT {} FROM main.{table} ORDER BY rowid",
+                    list.join(", ")
+                ),
                 &[],
             )
-            .unwrap();
+            .unwrap_or_else(|e| panic!("{} {table}: {e}", world.name));
         out.extend(rows.to_values());
     }
     out
@@ -283,16 +300,18 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
             let change = *rng.pick(world.changes);
             // on the other connection, between two calls; a change that does not fit the state is
             // refused the same way on both
+            // a temporary object belongs to the connection that makes it: the one that writes
+            let temp = change.to_ascii_uppercase().contains("TEMP");
             failpoints::set_direct(true);
-            let a = pair
-                .other_direct
-                .execute_batch(change)
-                .map_err(|e| e.to_string());
+            let a = if temp {
+                &pair.direct
+            } else {
+                &pair.other_direct
+            };
+            let a = a.execute_batch(change).map_err(|e| e.to_string());
             failpoints::set_direct(false);
-            let b = pair
-                .other_steps
-                .execute_batch(change)
-                .map_err(|e| e.to_string());
+            let b = if temp { &pair.steps } else { &pair.other_steps };
+            let b = b.execute_batch(change).map_err(|e| e.to_string());
             assert_eq!(a, b, "{} change {change}", world.name);
         }
         let in_block = rng.below(4) == 0;
@@ -542,6 +561,26 @@ fn a_trigger_or_a_schema_change_of_another_connection_is_seen_by_the_next_call()
     let ran = failpoints::direct_runs();
     one(10).unwrap();
     assert_eq!(failpoints::direct_runs(), ran + 1);
+    // a temporary trigger of the connection that writes: the steps, and the same rows
+    failpoints::set_direct(true);
+    db.execute_batch(
+        "CREATE TEMP TRIGGER tt AFTER INSERT ON main.m BEGIN UPDATE main.m SET s = 't' WHERE id = new.id; END",
+    )
+    .unwrap();
+    let ran = failpoints::direct_runs();
+    one(12).unwrap();
+    assert_eq!(
+        failpoints::direct_runs(),
+        ran,
+        "a temporary trigger takes the steps"
+    );
+    assert_eq!(
+        db.query("SELECT s FROM m WHERE id = 12", &[])
+            .unwrap()
+            .to_values(),
+        vec![vec![Value::Text("t".into())]]
+    );
+    db.execute_batch("DROP TRIGGER temp.tt").unwrap();
     // a column is added by another connection: the program is compiled again, and still agrees
     other
         .execute_batch("ALTER TABLE m ADD COLUMN extra TEXT DEFAULT 'd'")

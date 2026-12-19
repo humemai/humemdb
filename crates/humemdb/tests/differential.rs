@@ -2974,7 +2974,9 @@ fn a_plain_real_read_with_arithmetic_still_reaches_the_copy() {
 /// reads run (#748): every answer is SQLite's, whichever engine gave it, and the copy is reached.
 #[test]
 fn automatic_reads_between_large_writes_answer_as_sqlite_does() {
-    let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 20);
+    // at most 200 per seed: each read scans 100,000 rows on both engines, and 2,000 of them (the long run in CI) took
+    // more than the job's 60 minutes
+    let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 20).min(200);
     let mut routed = 0;
     for seed in seeds() {
         let dir = scratch(&format!("auto{seed}"));

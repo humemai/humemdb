@@ -17,6 +17,10 @@
 //! read is still answered by SQLite, and the sum starts again from zero; the reads after the catch-up find a
 //! fresh copy (#688). There is no learning: the constants below are the whole model.
 //!
+//! The plan's prediction of SQLite's time can be far below the real one (a join the plan cannot size). The router keeps
+//! what the reads of each statement shape really took (`Observed`, smoothed) and `Estimate::with_observed` uses the larger
+//! SQLite time and the observed DuckDB time; the first run of a shape is judged on the prediction alone (#748).
+//!
 //! This is the ski-rental rule. Renting is running on SQLite, and each rented read costs its saving;
 //! buying is the catch-up, paid in the background. Buying once the rent paid has reached the price costs at
 //! most the price twice plus one read (the rent paid, which is below the price plus the read that starts
@@ -102,6 +106,41 @@ pub(crate) struct Estimate {
     pub duck_rows: f64,
     /// The rows SQLite's plan touches, for the reason text.
     pub touched: f64,
+    /// What this statement shape really took on DuckDB (a read with no changes to catch up), ns, when it was
+    /// observed (#748); it replaces the prediction.
+    pub duck_observed_ns: Option<f64>,
+}
+
+/// What the router saw of one statement shape: the whole time of its reads on each engine, smoothed, ns.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct Observed {
+    pub lite_ns: Option<f64>,
+    pub duck_ns: Option<f64>,
+}
+
+/// A new observation joins the smoothed one with this weight (one slow outlier moves the figure by half).
+pub(crate) const OBSERVED_WEIGHT: f64 = 0.5;
+
+pub(crate) fn smooth(old: Option<f64>, new: f64) -> f64 {
+    old.map_or(new, |o| o + OBSERVED_WEIGHT * (new - o))
+}
+
+impl Estimate {
+    /// The estimate with what was seen: SQLite takes at least what it took (the plan's prediction can be far below
+    /// the real time, as for a join the plan cannot size), and DuckDB takes what it took.
+    pub fn with_observed(mut self, seen: Observed) -> Estimate {
+        if let Some(lite) = seen.lite_ns {
+            self.sqlite_ns = self.sqlite_ns.max(lite - cost::SQLITE_FIXED_NS);
+        }
+        self.duck_observed_ns = seen.duck_ns;
+        self
+    }
+
+    /// DuckDB's time for this statement with no changes to catch up, ns: observed, else predicted.
+    pub fn duck_ns(&self) -> f64 {
+        self.duck_observed_ns
+            .unwrap_or(cost::DUCK_FIXED_NS + self.duck_rows * cost::DUCK_NS_PER_ROW)
+    }
 }
 
 /// The two sides of the rule.
@@ -153,7 +192,7 @@ impl Missed {
 /// statement that DuckDB would not win with a fresh copy never goes there or starts a catch-up, whatever was missed.
 /// The caller adds a positive `saving` to `Missed` when this says SQLite, and resets it when a catch-up starts.
 pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
-    let duck_ns = cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
+    let duck_ns = e.duck_ns();
     let saving = cost::SQLITE_FIXED_NS + e.sqlite_ns - duck_ns;
     let wait = cost::catchup_ns(e.duck_rows, pending);
     let duckdb = saving > 0.0 && saving > wait;
@@ -480,6 +519,7 @@ mod tests {
             sqlite_ns: 450e6,
             duck_rows: 1e6,
             touched: 1e6,
+            duck_observed_ns: None,
         }
     }
 
@@ -488,6 +528,7 @@ mod tests {
             sqlite_ns: 450.0,
             duck_rows: 1e6,
             touched: 1.0,
+            duck_observed_ns: None,
         }
     }
 
@@ -508,6 +549,47 @@ mod tests {
         // a read that DuckDB would not win never goes there, whatever was missed
         assert!(!decide(&lookup(), 0, 1e12).duckdb);
         assert!(decide(&lookup(), 0, 0.0).saving < 0.0);
+    }
+
+    #[test]
+    fn what_the_reads_took_replaces_the_prediction() {
+        // a plan that sizes a join at 1 ms; SQLite really took 600 ms and DuckDB 20 ms
+        let guess = Estimate {
+            sqlite_ns: 1e6,
+            duck_rows: 1e6,
+            touched: 10.0,
+            duck_observed_ns: None,
+        };
+        // predicted: no saving at all, so it never leaves SQLite, whatever is missed
+        assert!(guess.clone().duck_ns() > cost::SQLITE_FIXED_NS + guess.sqlite_ns);
+        assert!(!decide(&guess, 0, 1e12).duckdb);
+        // observed: SQLite 600 ms, DuckDB 20 ms
+        let seen = guess.clone().with_observed(Observed {
+            lite_ns: Some(600e6),
+            duck_ns: Some(20e6),
+        });
+        assert!((decide(&seen, 0, 0.0).saving - 580e6).abs() < 1.0);
+        // the catch-up of 100,000 changes (0.5 s) is repaid by one such read, and is not by a read that saved 100 ms
+        assert!(decide(&seen, 100_000, 0.0).duckdb);
+        let small = guess.with_observed(Observed {
+            lite_ns: Some(120e6),
+            duck_ns: Some(20e6),
+        });
+        assert!(!decide(&small, 100_000, 0.0).duckdb);
+        // DuckDB took longer than SQLite: no saving, the choice comes back to SQLite
+        let worse = seen.with_observed(Observed {
+            lite_ns: Some(600e6),
+            duck_ns: Some(900e6),
+        });
+        assert!(decide(&worse, 0, 1e12).saving < 0.0 && !decide(&worse, 0, 1e12).duckdb);
+    }
+
+    #[test]
+    fn a_new_time_moves_the_smoothed_one_by_half() {
+        assert_eq!(smooth(None, 10.0), 10.0);
+        assert_eq!(smooth(Some(10.0), 30.0), 20.0);
+        // one slow outlier among cheap reads leaves the figure at half of it
+        assert_eq!(smooth(Some(1.0), 1001.0), 501.0);
     }
 
     /// The rule run on a sequence of reads with the same backlog, no clock: the time the reads and the
@@ -579,6 +661,7 @@ mod tests {
                         sqlite_ns: 160e6,
                         duck_rows: 1e6,
                         touched: 1e6,
+                        duck_observed_ns: None,
                     };
                     n
                 ];

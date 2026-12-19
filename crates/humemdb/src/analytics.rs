@@ -489,6 +489,18 @@ impl Database {
         params: &[Value],
         gate: Option<Gate<'_>>,
     ) -> Result<Gated> {
+        self.analytical_gated_at(sql, params, gate, false)
+    }
+
+    /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that
+    /// holds it (the router has seen that the read saves more than that catch-up costs, #748).
+    pub(crate) fn analytical_gated_at(
+        &self,
+        sql: &str,
+        params: &[Value],
+        gate: Option<Gate<'_>>,
+        join: bool,
+    ) -> Result<Gated> {
         let word: String = sql
             .trim_start()
             .chars()
@@ -525,7 +537,7 @@ impl Database {
             ));
         }
         let path = sidecar_path(file);
-        let mut slot = if gate.is_some() {
+        let mut slot = if gate.is_some() && !join {
             match self.shared.analytics.0.try_lock() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::WouldBlock) => {
@@ -630,6 +642,34 @@ impl Database {
         self.shared.judged.len()
     }
 
+    /// Test only: with `false` the choice keeps no time that a read really took, and the estimate alone decides, as
+    /// before #748 (for a test whose scenario rests on the prediction, since a debug build runs SQLite far slower).
+    #[doc(hidden)]
+    pub fn set_route_observing(&self, on: bool) {
+        let memo = &self.shared.judged;
+        memo.observing
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        if !on {
+            memo.clear_seen();
+        }
+    }
+
+    /// Test only: what the reads of a text that the choice has judged took on each engine, ns (#748), in place of the
+    /// clock. Nothing is set for a text that is not remembered.
+    #[doc(hidden)]
+    pub fn set_route_observed(&self, sql: &str, lite_ns: Option<f64>, duck_ns: Option<f64>) {
+        self.shared
+            .judged
+            .set_seen(sql, crate::worth::Observed { lite_ns, duck_ns });
+    }
+
+    /// Test only: what the reads of a text took on each engine, ns, as the choice has seen them.
+    #[doc(hidden)]
+    pub fn route_observed(&self, sql: &str) -> (Option<f64>, Option<f64>) {
+        let s = self.shared.judged.seen(sql);
+        (s.lite_ns, s.duck_ns)
+    }
+
     /// Test only: how long a judgement of a text stays, in place of 1 s.
     #[doc(hidden)]
     pub fn set_route_window(&self, window: std::time::Duration) {
@@ -671,6 +711,10 @@ impl Database {
             .name("humemdb-copy-build".into())
             .spawn(move || {
                 let outcome = db.build_copy();
+                db.shared
+                    .judged
+                    .catch_up_price_ns
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
                 *lock(&db.shared.analytics.2) = match outcome {
                     Ok(()) => Build::Idle,
                     // another connection held SQLite's write lock for longer than the busy timeout

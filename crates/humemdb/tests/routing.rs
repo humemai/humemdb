@@ -683,6 +683,7 @@ fn pending_writes_over_the_break_even_keep_a_borderline_statement_on_sqlite() {
     // 60 000 rows: a scan saves about 27 ms, a catch-up of 10 000 changes waits about 50 ms (above about 22 000 changes a
     // rebuild is cheaper and starts instead, #710)
     let (db, dir) = sized("auto-pending", 60_000);
+    db.set_route_observing(false);
     let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
@@ -706,6 +707,7 @@ fn reads_that_missed_the_copy_add_up_until_one_pays_the_catch_up() {
     // a scan saves about 27 ms, and a catch-up of 20 000 changes waits about 100 ms (#688, refit of its constants);
     // 50 000 would be past the share at which a rebuild is cheaper (#710) and start one
     let (db, dir) = sized("auto-missed", 60_000);
+    db.set_route_observing(false);
     let sql = "SELECT grp, max(amount) FROM big GROUP BY grp ORDER BY grp";
     let fresh = db.query_routed(sql, &[]).unwrap();
     assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
@@ -1414,6 +1416,7 @@ const BATCH: i64 = 55_000;
 #[test]
 fn a_read_never_waits_for_a_catch_up_it_does_not_repay_and_the_catch_up_runs_in_the_background() {
     let (db, dir) = behind("bg-catch-up", BATCH);
+    db.set_route_observing(false);
     let probe = db.copy_build_probe();
     probe.hold_at_catch_up();
     // the first read adds its saving to the sum and does not start anything
@@ -1463,6 +1466,7 @@ fn a_read_never_waits_for_a_catch_up_it_does_not_repay_and_the_catch_up_runs_in_
 #[test]
 fn closing_during_a_background_catch_up_neither_hangs_nor_leaks() {
     let (db, dir) = behind("bg-catch-up-close", BATCH);
+    db.set_route_observing(false);
     let probe = db.copy_build_probe();
     probe.hold_at_catch_up();
     db.query_routed(AGG, &[]).unwrap();
@@ -1498,6 +1502,7 @@ fn closing_during_a_background_catch_up_neither_hangs_nor_leaks() {
 #[test]
 fn a_background_catch_up_that_fails_is_not_tried_again_and_a_forced_read_can() {
     let (db, dir) = sized("bg-catch-up-fails", 600_000);
+    db.set_route_observing(false);
     db.execute_batch("CREATE TABLE tx (id INTEGER PRIMARY KEY, s TEXT)")
         .unwrap();
     // the new table is a schema change: a forced read builds the copy again
@@ -1547,6 +1552,7 @@ fn one_read_after_each_large_batch_never_waits_and_many_reads_reach_duckdb() {
     // one read per batch: the saving never repays the catch-up, so no read goes to DuckDB with a large catch-up
     // pending, and the background work that the sum starts keeps the copy usable
     let (db, dir) = behind("bg-trace-sparse", BATCH);
+    db.set_route_observing(false);
     let mut waited = 0;
     for round in 0..6 {
         let got = db.query_routed(AGG, &[]).unwrap();
@@ -1572,6 +1578,7 @@ fn one_read_after_each_large_batch_never_waits_and_many_reads_reach_duckdb() {
     let _ = std::fs::remove_dir_all(dir);
     // many reads between batches: DuckDB takes over once the background catch-up has run
     let (db, dir) = behind("bg-trace-dense", BATCH);
+    db.set_route_observing(false);
     let mut sqlite_before_start = 0;
     loop {
         let got = db.query_routed(AGG, &[]).unwrap();
@@ -1589,5 +1596,83 @@ fn one_read_after_each_large_batch_never_waits_and_many_reads_reach_duckdb() {
         "{}",
         after.reason
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// What the reads of a shape really took joins the estimate (#748). The times are set by the test hook, not by the clock.
+
+#[test]
+fn a_shape_that_cost_more_on_sqlite_than_predicted_waits_inline_from_its_second_run() {
+    let (db, dir) = behind("obs-inline", BATCH);
+    // the first run of a shape is left to SQLite once, and what SQLite took is kept
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite, "{}", first.reason);
+    assert!(
+        db.route_observed(AGG).0.is_some(),
+        "SQLite's time was not kept"
+    );
+    // SQLite took 2 s: the read saves more than the catch-up of 55,000 changes (about 277 ms), so it waits for it
+    db.set_route_observed(AGG, Some(2e9), None);
+    let second = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(second.engine, Engine::DuckDb, "{}", second.reason);
+    same(AGG, &sqlite_rows(&db), &second.rows);
+    assert_eq!(
+        db.copy_builds_started(),
+        0,
+        "no background catch-up was needed"
+    );
+    // DuckDB's own time is kept once it has run with nothing to catch up
+    let third = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(third.engine, Engine::DuckDb, "{}", third.reason);
+    assert!(
+        db.route_observed(AGG).1.is_some(),
+        "DuckDB's time was not kept"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_shape_that_is_slower_on_duckdb_than_on_sqlite_comes_back_to_sqlite_and_is_tried_again_later() {
+    let (db, dir) = behind("obs-guard", BATCH);
+    db.set_route_observing(false);
+    db.query_routed(AGG, &[]).unwrap();
+    // SQLite took 2 s and DuckDB took 5 s: the choice is SQLite, and the figure of DuckDB is forgotten
+    db.set_route_observed(AGG, Some(2e9), Some(5e9));
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    assert_eq!(db.route_observed(AGG).1, None);
+    // the prediction decides again
+    let again = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(again.engine, Engine::DuckDb, "{}", again.reason);
+    same(AGG, &sqlite_rows(&db), &again.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_read_that_saves_more_than_the_running_catch_up_waits_for_it_and_gets_duckdb() {
+    let (db, dir) = behind("obs-join", BATCH);
+    db.set_route_observing(false);
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
+    db.query_routed(AGG, &[]).unwrap();
+    let second = db.query_routed(AGG, &[]).unwrap();
+    assert!(second.reason.contains("catching up"), "{}", second.reason);
+    probe.wait_parked();
+    // a read that saves 5 s, far more than the catch-up of about 277 ms, joins it
+    db.set_route_observed(AGG, Some(5e9), None);
+    let reader = {
+        let db = db.clone();
+        std::thread::spawn(move || db.query_routed(AGG, &[]).unwrap())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // a read that saves less than the catch-up does not wait: it runs on SQLite meanwhile
+    let other = "SELECT count(*) FROM big WHERE grp = 3";
+    let quick = db.query_routed(other, &[]).unwrap();
+    assert_eq!(quick.engine, Engine::Sqlite, "{}", quick.reason);
+    probe.release();
+    let joined = reader.join().unwrap();
+    assert_eq!(joined.engine, Engine::DuckDb, "{}", joined.reason);
+    same(AGG, &sqlite_rows(&db), &joined.rows);
+    assert_eq!(db.copy_builds_started(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }

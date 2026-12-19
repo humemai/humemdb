@@ -69,6 +69,11 @@ pub(crate) struct Memo {
     /// (the second check). The first count of the changes waiting is in the second part; the second count belongs to
     /// the catch-up, and the catch-up and the read itself are not in it. The bench reads it.
     pub(crate) decision_ns: [std::sync::atomic::AtomicU64; 3],
+    /// The predicted wait of the background catch-up that runs now, ns; zero when none runs (#748). A read that
+    /// arrives meanwhile and saves more than this waits for it on the lock.
+    pub(crate) catch_up_price_ns: std::sync::atomic::AtomicU64,
+    /// Whether the times that the reads really took are kept (always, but in the tests that need the prediction alone).
+    pub(crate) observing: std::sync::atomic::AtomicBool,
 }
 
 /// Times one pass of the long path of the automatic choice: a few `Instant::now()` calls, and the parts are stored when
@@ -110,6 +115,8 @@ struct Judged {
     /// A read that the exact aggregate gave up on: the schema version and the log position of the data it
     /// was about (#719).
     gave_up: Option<(i64, i64)>,
+    /// What the reads of this shape really took (#748). It outlives the window of the judgement.
+    seen: worth::Observed,
 }
 
 /// The most texts the map keeps.
@@ -127,6 +134,8 @@ impl Default for Memo {
             any_gave_up: Default::default(),
             long_paths: Default::default(),
             decision_ns: Default::default(),
+            catch_up_price_ns: Default::default(),
+            observing: std::sync::atomic::AtomicBool::new(true),
         }
     }
 }
@@ -155,6 +164,59 @@ impl std::hash::Hasher for Fnv {
             h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
         }
         self.0 = h;
+    }
+}
+
+/// What the automatic choice noted about the read it just decided, for the code that then runs the read and times it
+/// (#748). It is set on the thread of the read and taken by the same thread right after.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Note {
+    /// SQLite runs a read that DuckDB would have won: the DuckDB time and the SQLite time that the estimate holds, ns
+    /// (predicted or observed). What SQLite really takes is the rent, and the difference joins `Missed`.
+    Miss { duck: f64, lite: f64 },
+    /// SQLite runs it and a catch-up was started: its time is seen, nothing joins `Missed`.
+    Seen,
+    /// DuckDB runs it with no changes to catch up: its whole time is what DuckDB takes for this shape.
+    DuckClean,
+}
+
+thread_local! {
+    static NOTE: std::cell::Cell<Option<Note>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn note(n: Option<Note>) {
+    NOTE.with(|c| c.set(n));
+}
+
+pub(crate) fn take_note() -> Option<Note> {
+    NOTE.with(|c| c.take())
+}
+
+fn peek_note() -> Option<Note> {
+    NOTE.with(|c| c.get())
+}
+
+impl Database {
+    /// SQLite ran the read that the choice noted: its time is what the shape costs there, and a read that DuckDB would
+    /// have won adds the real difference to the missed savings (#748).
+    pub(crate) fn observe_sqlite(&self, sql: &str, note: Option<Note>, ns: f64) {
+        let memo = &self.shared.judged;
+        match note {
+            Some(Note::Miss { duck, lite }) => {
+                memo.observe(sql, false, ns);
+                // the tests can switch the clock off: the estimate's own figure is the rent then
+                let rent = if memo.observing.load(std::sync::atomic::Ordering::Relaxed) {
+                    ns
+                } else {
+                    lite
+                };
+                if rent > duck {
+                    self.shared.missed.add(rent - duck);
+                }
+            }
+            Some(Note::Seen) => memo.observe(sql, false, ns),
+            _ => {}
+        }
     }
 }
 
@@ -204,6 +266,8 @@ impl Memo {
             self.any_gave_up
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        // a new judgement keeps what the reads of the shape took
+        let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
         map.insert(
             key,
             Judged {
@@ -211,8 +275,64 @@ impl Memo {
                 est,
                 stays,
                 gave_up,
+                seen,
             },
         );
+    }
+
+    /// What the reads of this shape took, if the shape is remembered.
+    pub(crate) fn seen(&self, sql: &str) -> worth::Observed {
+        with_key(sql, |key| {
+            let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+            map.get(key).map(|j| j.seen).unwrap_or_default()
+        })
+    }
+
+    /// Adds the whole time of one read of this shape on an engine to the smoothed figure (#748). A shape that is not
+    /// remembered gets none: the memory has no entry for it, and the bound of the map stays.
+    pub(crate) fn observe(&self, sql: &str, duck: bool, ns: f64) {
+        if !self.observing.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        with_key(sql, |key| {
+            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get_mut(key) {
+                let slot = if duck {
+                    &mut j.seen.duck_ns
+                } else {
+                    &mut j.seen.lite_ns
+                };
+                *slot = Some(worth::smooth(*slot, ns));
+            }
+        });
+    }
+
+    /// Test only: sets what the reads of this remembered shape took.
+    pub(crate) fn set_seen(&self, sql: &str, seen: worth::Observed) {
+        with_key(sql, |key| {
+            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get_mut(key) {
+                j.seen = seen;
+            }
+        });
+    }
+
+    /// Forgets every time that was kept.
+    pub(crate) fn clear_seen(&self) {
+        let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+        for j in map.values_mut() {
+            j.seen = Default::default();
+        }
+    }
+
+    /// Forgets what DuckDB took for this shape, so that the prediction is tried again.
+    fn forget_duck(&self, sql: &str) {
+        with_key(sql, |key| {
+            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get_mut(key) {
+                j.seen.duck_ns = None;
+            }
+        });
     }
 
     /// The key of a read that gave up: the exact text and the values, never masked. `None` when it is
@@ -450,8 +570,10 @@ impl Database {
         // shadow mode (#651): the automatic choice tries the copy for every read, whatever it is
         // worth, and the answer is checked against SQLite's
         let shadow = automatic && shadow_mode();
+        note(None);
         match self.try_copy(sql, params, automatic && !shadow) {
             Ok((rows, reason)) => {
+                take_note();
                 if shadow {
                     let want = self.query_sqlite(sql, params);
                     if let Some(why) = disagreement(sql, &want, &rows) {
@@ -466,11 +588,17 @@ impl Database {
                     reason,
                 })
             }
-            Err(reason) => Ok(Routed {
-                rows: self.query_sqlite(sql, params)?,
-                engine: Engine::Sqlite,
-                reason,
-            }),
+            Err(reason) => {
+                let noted = take_note();
+                let started = std::time::Instant::now();
+                let rows = self.query_sqlite(sql, params)?;
+                self.observe_sqlite(sql, noted, started.elapsed().as_nanos() as f64);
+                Ok(Routed {
+                    rows,
+                    engine: Engine::Sqlite,
+                    reason,
+                })
+            }
         }
     }
 
@@ -550,13 +678,15 @@ impl Database {
             // the break-even rule is checked once here, from the state the router read, and again
             // inside the snapshot that the catch-up uses (the gate), where the pending count is
             // the one the catch-up will pay
+            let mut join = false;
             let (first, est) = if automatic {
                 let worth_at = timer.map(|_| std::time::Instant::now());
                 let judged = self.worth(sql, params, &facts);
                 if let (Some(t), Some(at)) = (timer, worth_at) {
                     t.add(1, at);
                 }
-                let (r, e) = judged?;
+                let (r, e, joined) = judged?;
+                join = joined;
                 (Cow::Owned(r), Some(e))
             } else {
                 (
@@ -568,14 +698,20 @@ impl Database {
             let gate = |pending: i64| {
                 let gate_at = timer.map(|_| std::time::Instant::now());
                 let out = (|| {
-                    let v = worth::decide(est.as_ref()?, pending, self.shared.missed.get());
+                    let e = est.as_ref()?;
+                    let v = worth::decide(e, pending, self.shared.missed.get());
                     if v.duckdb {
                         *verdict.borrow_mut() = Some(v.reason);
+                        // a read that waited for a catch-up says nothing of what DuckDB takes
+                        note((pending == 0).then_some(Note::DuckClean));
                         None
                     } else {
                         // the backlog grew since the check above: this read stays on SQLite, a miss too
                         if v.saving > 0.0 {
-                            self.shared.missed.add(v.saving);
+                            note(Some(Note::Miss {
+                                duck: e.duck_ns(),
+                                lite: worth::cost::SQLITE_FIXED_NS + e.sqlite_ns,
+                            }));
                         }
                         Some(v.reason)
                     }
@@ -592,8 +728,19 @@ impl Database {
             if let (Some(t), Some(at)) = (timer, form_at) {
                 t.add(2, at);
             }
-            let gated =
-                self.analytical_gated(&duck_sql, params, est.as_ref().map(|_| &gate as Gate<'_>));
+            let ran = std::time::Instant::now();
+            let gated = self.analytical_gated_at(
+                &duck_sql,
+                params,
+                est.as_ref().map(|_| &gate as Gate<'_>),
+                join,
+            );
+            // a read of DuckDB that had nothing to catch up: its own time is what DuckDB takes for this shape (#748)
+            if matches!(gated, Ok(Gated::Rows(..))) && peek_note() == Some(Note::DuckClean) {
+                self.shared
+                    .judged
+                    .observe(sql, true, ran.elapsed().as_nanos() as f64);
+            }
             // the catch-up was tried, or a forced read made one (it may have failed): the sum starts
             // again, so that a failing catch-up is not tried on every read
             if est.is_none() || verdict.borrow().is_some() {
@@ -646,13 +793,10 @@ impl Database {
         sql: &str,
         params: &[Value],
         facts: &Facts,
-    ) -> std::result::Result<(String, Estimate), String> {
-        if self.copy_building() {
-            return Err(
-                "SQLite: copy building (a build or a catch-up of the copy runs in the background)"
-                    .into(),
-            );
-        }
+    ) -> std::result::Result<(String, Estimate, bool), String> {
+        let building = self.copy_building();
+        // what the reads of this shape really took joins the estimate (#748)
+        let seen = self.shared.judged.seen(sql);
         // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
         // fresh copy stays on SQLite without reading the state of the copy, and is remembered (#616). A
         // verdict that depends on the bound values is not remembered.
@@ -668,6 +812,7 @@ impl Database {
                     true,
                 ),
             };
+            let est = est.map(|e| e.with_observed(seen));
             let stays = est
                 .as_ref()
                 .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
@@ -676,6 +821,10 @@ impl Database {
                 judged.record(sql, est.clone(), stays);
             }
             if stays {
+                if est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {
+                    // DuckDB took no less than SQLite: the prediction is tried again later, not the old time
+                    judged.forget_duck(sql);
+                }
                 let v = worth::decide(est.as_ref().expect("stays"), 0, 0.0);
                 return Err(format!(
                     "SQLite is enough even with no changes waiting: {}",
@@ -684,6 +833,35 @@ impl Database {
             }
             Some(est)
         };
+        if building {
+            // a read that saves more than the whole catch-up that runs waits for it on the lock: it never waits longer
+            // than that price, and then the copy is fresh (#748)
+            let price = judged
+                .catch_up_price_ns
+                .load(std::sync::atomic::Ordering::Relaxed) as f64;
+            let v = pre
+                .as_ref()
+                .and_then(|e| e.as_ref())
+                .map(|e| worth::decide(e, 0, 0.0));
+            if let (Some(v), true) = (v, price > 0.0)
+                && v.saving > price
+            {
+                let est = pre.expect("pre").expect("sized");
+                return Ok((
+                    format!(
+                        "DuckDB pays after the background catch-up that runs (predicted wait at most {:.2} ms, predicted saving {:.2} ms)",
+                        price / 1e6,
+                        v.saving / 1e6
+                    ),
+                    est,
+                    true,
+                ));
+            }
+            return Err(
+                "SQLite: copy building (a build or a catch-up of the copy runs in the background)"
+                    .into(),
+            );
+        }
         let (pending, signal, rebuild) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
@@ -726,8 +904,14 @@ impl Database {
                 e
             }
         };
-        let est = est.ok_or("SQLite: the plan names something the estimate cannot size")?;
+        let est = est
+            .ok_or("SQLite: the plan names something the estimate cannot size")?
+            .with_observed(seen);
         let verdict = worth::decide(&est, pending, self.shared.missed.get());
+        // DuckDB took no less than SQLite for this shape: the prediction is tried again later, not the old time
+        if est.duck_observed_ns.is_some() && verdict.saving <= 0.0 {
+            self.shared.judged.forget_duck(sql);
+        }
         // a catch-up that failed in the background fails again here: no read waits for it again until the schema
         // changes or a forced read runs
         if verdict.duckdb
@@ -742,7 +926,17 @@ impl Database {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
             self.shared.missed.reset();
-            return Err(match self.start_build(facts.version) {
+            note(Some(Note::Seen));
+            let price = &self.shared.judged.catch_up_price_ns;
+            price.store(
+                worth::cost::catchup_ns(est.duck_rows, pending) as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let started = self.start_build(facts.version);
+            if !matches!(started, Started::Building) {
+                price.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+            return Err(match started {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
                 Started::Failed(why) => format!(
@@ -751,14 +945,23 @@ impl Database {
             });
         }
         if !verdict.duckdb {
-            // a read that a fresh copy would have won adds its saving to the sum
+            // a read that a fresh copy would have won adds to the sum what SQLite really takes for it beyond DuckDB's
+            // time, once SQLite has run it (`observe_sqlite`, #748)
             if verdict.saving > 0.0 {
-                self.shared.missed.add(verdict.saving);
+                note(Some(Note::Miss {
+                    duck: est.duck_ns(),
+                    lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                }));
             }
             return Err(verdict.reason);
         }
         match rebuild {
-            None => Ok((verdict.reason, est)),
+            None => {
+                if pending == 0 {
+                    note(Some(Note::DuckClean));
+                }
+                Ok((verdict.reason, est, false))
+            }
             Some(version) => Err(match self.start_build(version) {
                 Started::Building => format!(
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",

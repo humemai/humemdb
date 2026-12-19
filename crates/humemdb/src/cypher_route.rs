@@ -164,6 +164,8 @@ impl Database {
         automatic: bool,
     ) -> Result<Routed> {
         let mut why: Cow<'static, str> = "the mapping changed while the read was routed".into();
+        // what the choice noted when it left the read to SQLite, with the text it noted it for (#748)
+        let mut missed: Option<(crate::routing::Note, String)> = None;
         for attempt in 0..2 {
             let (sql, values) = match &input {
                 Ok(statement) => statement,
@@ -172,12 +174,15 @@ impl Database {
                     break;
                 }
             };
+            crate::routing::note(None);
             match self.try_copy(sql, values, automatic) {
                 Err(refused) => {
                     why = refused;
+                    missed = crate::routing::take_note().map(|n| (n, sql.clone()));
                     break;
                 }
                 Ok((rows, reason)) => {
+                    crate::routing::take_note();
                     if self.mapping_now()? == version {
                         match decode(&program, &rows) {
                             Some(rows) => {
@@ -199,8 +204,13 @@ impl Database {
                 (version, program, input) = self.heavy_input(query, params)?;
             }
         }
+        let started = std::time::Instant::now();
+        let rows = self.cypher_sqlite(query, params)?;
+        if let Some((noted, sql)) = missed {
+            self.observe_sqlite(&sql, Some(noted), started.elapsed().as_nanos() as f64);
+        }
         Ok(Routed {
-            rows: self.cypher_sqlite(query, params)?,
+            rows,
             engine: Engine::Sqlite,
             reason: why,
         })

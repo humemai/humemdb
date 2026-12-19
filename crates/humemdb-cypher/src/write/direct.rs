@@ -108,6 +108,9 @@ pub struct Direct {
     /// For each table that refers to the new node, a query by the key (the key columns, in
     /// order, as `?1`, `?2`, ...) that returns a row when a row of it already names the key.
     pub referring: Vec<String>,
+    /// The same check for a batch of new nodes, one statement for each referring table over the
+    /// whole list of keys; `None` where the shape is not one that it covers.
+    pub batch: Option<Vec<Batch>>,
     /// The position among `columns` of each key column.
     pub key: Vec<usize>,
 }
@@ -246,6 +249,7 @@ pub(super) fn plan<'a>(
         checked,
         shadow,
         referring,
+        batch: batches(mapping, source, &key_columns(&insert.key)),
         key,
     })
 }
@@ -279,6 +283,66 @@ pub(super) fn leftovers(
         }
     }
     Some(())
+}
+
+/// The check that no row of a referring table names any of a batch of new nodes (#575): the same
+/// rows as [`dangling_tables`] finds for one key, found for a JSON list of the new keys in one
+/// statement, over the index of the node table's key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Batch {
+    /// `?1` is the JSON list of the keys; returns a row when a row of the table names one of them.
+    pub sql: String,
+    /// A query that returns a row when the referring table has any row.
+    pub any: String,
+    /// The referring table and the column that names the node: the check runs only where the
+    /// column leads an index (or is the rowid) or the table is empty.
+    pub holder: String,
+    pub column: String,
+}
+
+/// The batch check of every table that refers to `node`, for a key of one column and
+/// references of one column; `None` for any other shape.
+pub(super) fn batches(
+    m: &Mapping,
+    node: &crate::mapping::NodeSource,
+    key: &[String],
+) -> Option<Vec<Batch>> {
+    use crate::mapping::RelationshipOrigin;
+    let [key] = key else { return None };
+    let mut out = Vec::new();
+    for r in &m.relationships {
+        let (holder, foreign_key) = match &r.origin {
+            RelationshipOrigin::Table { table, .. } => (table, false),
+            RelationshipOrigin::ForeignKey { table } => (table, true),
+        };
+        for e in [&r.from, &r.to] {
+            if !e.table.eq_ignore_ascii_case(&node.table)
+                || (foreign_key
+                    && holder.eq_ignore_ascii_case(&node.table)
+                    && super::own_end(e, node))
+            {
+                continue;
+            }
+            let ([referenced], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
+                return None;
+            };
+            out.push(Batch {
+                sql: format!(
+                    "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON n.{} = r.{} \
+                     WHERE n.{} IN (SELECT value FROM json_each(?1)) LIMIT 1",
+                    quote(&node.table),
+                    quote(holder),
+                    quote(referenced),
+                    quote(column),
+                    quote(key)
+                ),
+                any: format!("SELECT 1 FROM main.{} LIMIT 1", quote(holder)),
+                holder: holder.clone(),
+                column: column.clone(),
+            });
+        }
+    }
+    Some(out)
 }
 
 pub(super) fn key_columns(key: &[(String, String)]) -> Vec<String> {

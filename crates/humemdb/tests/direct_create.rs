@@ -286,6 +286,49 @@ const WORLDS: &[World] = &[
         merging: true,
         sorted: false,
     },
+    World {
+        name: "batches into a node table that two tables refer to",
+        schema: "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER, t TEXT UNIQUE); \
+                 CREATE TABLE r1(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id), w TEXT); \
+                 CREATE INDEX r1_pid ON r1(pid); \
+                 CREATE TABLE r2(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); \
+                 CREATE TABLE r3(pid INTEGER PRIMARY KEY REFERENCES p(id)); \
+                 CREATE TABLE r4(id INTEGER PRIMARY KEY, pt TEXT REFERENCES p(t)); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, r1 LABEL R1, r2 LABEL R2, \
+                 r3 LABEL R3, r4 LABEL R4)",
+        single: &[
+            "CREATE (:P {id: $id, v: $a})",
+            "MERGE (n:P {id: $id}) SET n.v = $a",
+            "MERGE (n:P {t: $s}) ON CREATE SET n.v = $a",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r CREATE (:P {id: r.id, v: r.a})",
+            "UNWIND $rows AS r MERGE (n:P {id: r.id}) ON CREATE SET n.v = r.a",
+            "UNWIND $rows AS r MERGE (n:P {id: r.id}) SET n.v = r.a",
+            "UNWIND $rows AS r MERGE (n:P {t: r.s}) ON CREATE SET n.v = r.a",
+        ],
+        tables: &[("p", &["v", "t"])],
+        keys: &["id", "a", "s"],
+        changes: &[
+            "PRAGMA foreign_keys = OFF",
+            "INSERT INTO r1(id, pid) VALUES (1, 5)",
+            "INSERT INTO r2(id, pid) VALUES (1, 6)",
+            "INSERT INTO r3(pid) VALUES (7)",
+            "INSERT INTO r4(id, pt) VALUES (1, 's1')",
+            "DELETE FROM r1",
+            "DELETE FROM r2",
+            "DELETE FROM r3",
+            "DELETE FROM r4",
+            "INSERT INTO r1(id, pid) VALUES (2, 8)",
+            "INSERT INTO r2(id, pid) VALUES (2, 1)",
+            "DELETE FROM r1",
+            "DELETE FROM r2",
+        ],
+        seed: "INSERT INTO p VALUES (1, 1, 'x'), (2, 2, 'y'); \
+               INSERT INTO r1(id, pid) VALUES (10, 1); INSERT INTO r2(id, pid) VALUES (10, 2)",
+        merging: true,
+        sorted: true,
+    },
 ];
 
 /// Twenty tables refer to the node's table: more than the sixteen that the first direct insert

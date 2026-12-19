@@ -117,7 +117,8 @@ def test_commit_and_rollback(db):
     # outside a block every statement has committed: nothing to do
     db.execute("INSERT INTO person VALUES (1, 'Ada')")
     db.commit()
-    db.rollback()
+    with pytest.raises(humemdb.ProgrammingError, match="BEGIN"):
+        db.rollback()
     assert names(db) == ["Ada"]
     # inside a block the block ends the transaction
     with db.transaction():

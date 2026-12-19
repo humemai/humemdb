@@ -215,7 +215,7 @@ struct Opened {
 /// Cypher carries Neo4j's code as `code`.
 fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
     use humemdb::Error as E;
-    let message = e.to_string();
+    let message = for_python(e.to_string());
     let code = match &e {
         E::Statement { code, .. } => Some(code.clone()),
         E::ParameterMissing(_) => Some("Neo.ClientError.Statement.ParameterMissing".to_owned()),
@@ -358,7 +358,8 @@ impl Refusal {
         match self {
             Refusal::Closed => closed(),
             Refusal::Nested => ProgrammingError::new_err(
-                "a transaction block is already open on this connection: blocks do not nest",
+                "a transaction is already open on this connection: end it first, with COMMIT or \
+                 ROLLBACK or at the end of its `with` block, since transactions do not nest",
             ),
             Refusal::NoBlock => {
                 ProgrammingError::new_err("no transaction block is open on this connection")
@@ -376,6 +377,10 @@ struct State {
     /// A call of `executemany` with chunks runs in the block: its savepoint must not cross
     /// another call's, and the block must not end under it.
     call: bool,
+    /// The open transaction was begun by `execute("BEGIN")` and ends with `COMMIT` or
+    /// `ROLLBACK`, `commit()` or `rollback()`: not by `with conn.transaction():`, which ends
+    /// with its block.
+    manual: bool,
 }
 
 /// A connection: a thin handle on the shared database of its file. Statements outside a block
@@ -639,7 +644,7 @@ impl Connection {
         }
     }
 
-    fn begin_block(&self, py: Python<'_>) -> PyResult<()> {
+    fn begin_block(&self, py: Python<'_>, manual: bool) -> PyResult<()> {
         self.check_fork()?;
         let out = py.detach(|| -> Result<humemdb::Result<()>, Refusal> {
             let db = {
@@ -665,6 +670,7 @@ impl Connection {
                 return Err(Refusal::Nested);
             }
             st.tx = Some(tx);
+            st.manual = manual;
             Ok(Ok(()))
         });
         match out {
@@ -683,6 +689,7 @@ impl Connection {
                         "the transaction block cannot end while an executemany of it is running",
                     ));
                 }
+                st.manual = false;
                 st.tx.take().ok_or(Refusal::NoBlock)?
             };
             Ok(if commit { tx.commit() } else { tx.rollback() })
@@ -693,20 +700,53 @@ impl Connection {
         }
     }
 
-    /// Whether the connection is open, and whether a block is open on it. Call it with the
-    /// interpreter lock released (#172): inside a block, a statement of another thread holds
-    /// the state until it ends.
-    fn peek(&self) -> (bool, bool) {
-        let st = lock(&self.state);
-        (st.opened.is_some(), st.tx.is_some())
+    /// End the transaction that `BEGIN` opened, taking it under one lock so that it is still the
+    /// one that was seen. `false` when none is open that `BEGIN` opened.
+    fn end_by_hand(&self, py: Python<'_>, commit: bool) -> PyResult<bool> {
+        self.check_fork()?;
+        let out = py.detach(|| -> Result<Option<humemdb::Result<()>>, Refusal> {
+            let tx = {
+                let mut st = lock(&self.state);
+                if !st.manual || st.tx.is_none() {
+                    return Ok(None);
+                }
+                if st.call {
+                    return Err(Refusal::Busy(
+                        "the transaction cannot end while an executemany of it is running",
+                    ));
+                }
+                st.manual = false;
+                st.tx.take().ok_or(Refusal::NoBlock)?
+            };
+            Ok(Some(if commit { tx.commit() } else { tx.rollback() }))
+        });
+        match out {
+            Ok(Some(done)) => done.map(|()| true).map_err(|e| error(py, e)),
+            Ok(None) => Ok(false),
+            Err(refusal) => Err(refusal.into_err()),
+        }
     }
 
-    /// Outside a block, PEP 249's `commit` and `rollback` have nothing to end.
-    fn outside_block(&self, py: Python<'_>, what: &str) -> PyResult<()> {
+    /// Whether the connection is open, whether a transaction is open on it, and whether
+    /// `BEGIN` opened it. Call it with the interpreter lock released (#172): inside a block, a
+    /// statement of another thread holds the state until it ends.
+    fn peek(&self) -> (bool, bool, bool) {
+        let st = lock(&self.state);
+        (st.opened.is_some(), st.tx.is_some(), st.manual)
+    }
+
+    /// PEP 249's `commit` and `rollback`: they end a transaction that `BEGIN` opened. Inside a
+    /// `with` block they are an error, since the block ends its own transaction, and with
+    /// nothing open `commit` has nothing to do (each statement committed when it ran).
+    fn end_manual(&self, py: Python<'_>, commit: bool) -> PyResult<()> {
         self.check_fork()?;
-        let (open, block) = py.detach(|| self.peek());
+        let (open, block, manual) = py.detach(|| self.peek());
         if !open {
             return Err(closed());
+        }
+        let what = if commit { "commit" } else { "rollback" };
+        if manual && self.end_by_hand(py, commit)? {
+            return Ok(());
         }
         if block {
             return Err(ProgrammingError::new_err(format!(
@@ -714,8 +754,102 @@ impl Connection {
                  exception raised in it rolls it back"
             )));
         }
+        if !commit {
+            return Err(ProgrammingError::new_err(
+                "rollback() with no transaction open, so there is nothing to undo: each statement \
+                 is saved when it runs. Open a transaction first with execute(\"BEGIN\") or \
+                 `with conn.transaction():`",
+            ));
+        }
         Ok(())
     }
+
+    /// A `BEGIN`, `COMMIT`, `END`, or `ROLLBACK` statement of `execute`. `false` when the
+    /// engine is to run it as it always did: inside a `with` block, which refuses it, or to end
+    /// what was not begun.
+    fn control(&self, py: Python<'_>, ctl: Control) -> PyResult<bool> {
+        self.check_fork()?;
+        let (open, block, manual) = py.detach(|| self.peek());
+        if !open {
+            return Err(closed());
+        }
+        match ctl {
+            Control::Begin if manual => Err(Refusal::Nested.into_err()),
+            Control::Begin if block => Ok(false),
+            Control::Begin => self.begin_block(py, true).map(|()| true),
+            Control::End(commit) => self.end_by_hand(py, commit),
+        }
+    }
+}
+
+/// A transaction statement that `execute` handles itself.
+#[derive(Clone, Copy)]
+enum Control {
+    Begin,
+    /// `COMMIT` or `END` (true), `ROLLBACK` (false).
+    End(bool),
+}
+
+/// `BEGIN [DEFERRED | IMMEDIATE | EXCLUSIVE] [TRANSACTION]`, `COMMIT` or `END [TRANSACTION]`, and
+/// `ROLLBACK [TRANSACTION]`, alone. `ROLLBACK TO`, `SAVEPOINT`, and `RELEASE` are not these.
+fn control_of(sql: &str) -> Option<Control> {
+    if sql.len() > 200 {
+        return None;
+    }
+    // SQL comments are blanks
+    let mut plain = String::with_capacity(sql.len());
+    let mut rest = sql;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.find('\n').map_or("", |i| &after[i..]);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.find("*/").map_or("", |i| &after[i + 2..]);
+            plain.push(' ');
+        } else {
+            let c = rest.chars().next()?;
+            plain.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let sql = plain.trim().trim_end_matches(';').trim_end();
+    if sql.contains(';') {
+        return None;
+    }
+    let mut words = sql.split_ascii_whitespace().map(str::to_ascii_lowercase);
+    let first = words.next()?;
+    let mut rest: Vec<String> = words.collect();
+    if rest.last().is_some_and(|w| w == "transaction") {
+        rest.pop();
+    }
+    match (first.as_str(), rest.as_slice()) {
+        ("begin", []) => Some(Control::Begin),
+        ("begin", [kind]) if ["deferred", "immediate", "exclusive"].contains(&kind.as_str()) => {
+            Some(Control::Begin)
+        }
+        ("commit" | "end", []) => Some(Control::End(true)),
+        ("rollback", []) => Some(Control::End(false)),
+        _ => None,
+    }
+}
+
+/// The text of an engine error for a Python user: the Rust API in it, said for Python.
+fn for_python(message: String) -> String {
+    message
+        .replace(
+            "run a transaction with Database::transaction",
+            "run the statements in `with conn.transaction():`",
+        )
+        .replace(
+            "run the statement on the block's Transaction",
+            "an executemany of this connection holds the writer until it ends, so write after it, or \
+             from another connection",
+        )
+        .replace(
+            "(return Ok or Err from Database::transaction, or call OwnedTransaction::commit or \
+             OwnedTransaction::rollback; in Python, leave the `with` block, or raise an exception in it)",
+            "(leave the `with` block or raise an exception in it, or end a transaction that BEGIN \
+             opened with COMMIT or ROLLBACK)",
+        )
 }
 
 /// The rows changed and the last rowid inserted, as `query_many` gives them.
@@ -1232,6 +1366,7 @@ fn connect(
             opened: Some(opened),
             tx: None,
             call: false,
+            manual: false,
         }),
         forks,
     })
@@ -1288,16 +1423,18 @@ impl Connection {
         })
     }
 
-    /// Outside a block there is nothing to commit: each statement committed when it ran. Inside
-    /// a block it is an error, since the block commits when it ends.
+    /// Commit the transaction that `execute("BEGIN")` opened. With none open there is nothing to
+    /// commit: each statement committed when it ran. Inside a `with` block it is an error, since
+    /// the block commits when it ends.
     fn commit(&self, py: Python<'_>) -> PyResult<()> {
-        self.outside_block(py, "commit")
+        self.end_manual(py, true)
     }
 
-    /// Outside a block there is nothing to roll back. Inside a block it is an error: raise an
-    /// exception in the block to roll it back.
+    /// Undo the transaction that `execute("BEGIN")` opened. With none open it raises
+    /// `ProgrammingError`. Inside a `with` block it is an error too: raise an exception in the
+    /// block to roll it back.
     fn rollback(&self, py: Python<'_>) -> PyResult<()> {
-        self.outside_block(py, "rollback")
+        self.end_manual(py, false)
     }
 
     /// Close the handle, rolling back an open block. A block that is still waiting for the
@@ -1308,6 +1445,7 @@ impl Connection {
         py.detach(|| {
             let mut st = lock(&self.state);
             let tx = st.tx.take();
+            st.manual = false;
             let opened = st.opened.take();
             drop(st);
             drop(tx);
@@ -1335,7 +1473,7 @@ impl Connection {
     }
 
     fn __enter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<Self>> {
-        slf.get().begin_block(py)?;
+        slf.get().begin_block(py, false)?;
         Ok(slf)
     }
 
@@ -1467,7 +1605,7 @@ struct Transaction {
 #[pymethods]
 impl Transaction {
     fn __enter__(&self, py: Python<'_>) -> PyResult<Py<Connection>> {
-        self.conn.get().begin_block(py)?;
+        self.conn.get().begin_block(py, false)?;
         Ok(self.conn.clone_ref(py))
     }
 
@@ -1536,8 +1674,19 @@ impl Cursor {
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         self.open()?;
-        let params = sql_params(params)?;
         let text = sql.to_str()?;
+        let params = sql_params(params)?;
+        if params.is_empty()
+            && let Some(ctl) = control_of(text)
+            && self.conn.get().control(py, ctl)?
+        {
+            self.columns = Arc::default();
+            self.sql = None;
+            self.rows = Rows::default();
+            self.next = 0;
+            self.rowcount = -1;
+            return Ok(());
+        }
         let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
         self.rowcount = rows.changes.map_or(-1, |n| n as i64);
         if rows.last_insert_rowid.is_some() {

@@ -26,6 +26,7 @@ def notes_tool(connect, path):
         rows = conn.execute("SELECT id, body, score FROM notes ORDER BY id").fetchall()
         columns = [d[0] for d in conn.execute("SELECT body AS text FROM notes").description]
         one = conn.execute("SELECT count(*) FROM notes").fetchone()[0]
+        conn.execute("BEGIN")
         try:
             conn.execute("INSERT INTO notes(id, body) VALUES (?, ?)", (first_id, "dup"))
         except Exception as e:  # noqa: BLE001 (sqlite3 and humemdb each raise their own class)

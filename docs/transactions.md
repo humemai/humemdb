@@ -4,7 +4,7 @@ One database has one writer and, for a file, a small pool of read-only connectio
 
 ## Blocks
 
-Outside a block, each call is its own transaction (SQLite's autocommit). A block runs on the writer, commits when it ends, and rolls back when it raises. `with conn:` is the same as `with conn.transaction():`.
+Outside a block, each call is its own transaction (SQLite's autocommit), unless the connection [began one by hand](#begin-by-hand). A block runs on the writer, commits when it ends, and rolls back when it raises. `with conn:` is the same as `with conn.transaction():`.
 
 ```python
 import humemdb
@@ -31,7 +31,7 @@ on another handle: 0
 after the rollback: 0
 ```
 
-The transaction belongs to the block. `commit()`, `rollback()`, and transaction statements in SQL (`BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, and `RELEASE`) raise `ProgrammingError` inside it, before they run, and the block goes on. Outside a block, `commit()` and `rollback()` do nothing.
+The transaction belongs to the block. `commit()`, `rollback()`, and transaction statements in SQL (`BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, and `RELEASE`) raise `ProgrammingError` inside it, before they run, and the block goes on. Outside a block and a transaction begun by hand, `commit()` does nothing, and `rollback()` raises `ProgrammingError` that says how to open a transaction, since there is nothing to undo.
 
 ```python
 with conn.transaction():
@@ -48,6 +48,7 @@ refused inside a block
 [('kept',)]
 ```
 
+- A transaction begun by hand (below) is a block that ends with a statement, not with the end of a `with`.
 - When SQLite rolls a block's transaction back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error such as a full disk), the statement raises its own error, `in_transaction` turns `False`, every later statement in the block raises `OperationalError` without running, and so does leaving the block without an exception. Nothing of the block is committed.
 - A Cypher statement that fails inside a block rolls back only itself. The block and its earlier writes stay.
 - A Cypher write (`CREATE` of [nodes](cypher.md#creating-nodes) and [relationships](cypher.md#creating-relationships), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete)) outside a block takes the write lock before it reads (`BEGIN IMMEDIATE`) and commits when it succeeds. A deferred foreign key that is still broken at that commit rolls the statement back.
@@ -57,11 +58,48 @@ refused inside a block
     - Outside a block, a read sees the last commit, and a write raises `ProgrammingError`, because the call holds the writer. In a `:memory:` database a read raises `ProgrammingError` too.
     - Inside a block, a read sees the rows inserted so far, and a write is part of the call. The block cannot end, and no second `executemany` with more than one chunk can start in it, until the call ends.
 
+## Begin by hand
+
+Code written for `sqlite3` begins a transaction with `execute("BEGIN")` and ends it with `commit()` or `rollback()`. That works here, and it is the same transaction as `with conn.transaction():`.
+
+```python
+import humemdb
+
+conn = humemdb.connect("by-hand.db")
+conn.execute("CREATE TABLE fact(id INTEGER PRIMARY KEY, body TEXT)")
+
+conn.execute("BEGIN")
+try:
+    conn.execute("INSERT INTO fact(body) VALUES ('first')")
+    print("open:", conn.in_transaction)
+    raise ValueError("bad row")
+except ValueError:
+    conn.rollback()
+print("after the rollback:", conn.execute("SELECT count(*) FROM fact").fetchone()[0])
+
+conn.execute("BEGIN IMMEDIATE")
+conn.executemany("INSERT INTO fact(body) VALUES (?)", [("a",), ("b",)])
+conn.commit()
+print("after the commit:", conn.execute("SELECT count(*) FROM fact").fetchone()[0])
+```
+
+```text
+open: True
+after the rollback: 0
+after the commit: 2
+```
+
+- `BEGIN`, with `DEFERRED`, `IMMEDIATE`, or `EXCLUSIVE` and with or without `TRANSACTION`, takes the writer at once, as a block does, so the three kinds mean the same. `COMMIT`, `END`, and `commit()` commit it. `ROLLBACK` and `rollback()` undo it.
+- `in_transaction` is `True` until it ends. `executemany`, `executescript`, and Cypher run in it. A statement that fails leaves the transaction and its earlier writes, unless SQLite rolled the transaction back by itself (`INSERT OR ROLLBACK`, see above): then `in_transaction` is `False` and nothing is kept. Inside a `with` block, `BEGIN` is refused as before, and so is a second `BEGIN`.
+- `SAVEPOINT`, `RELEASE`, and `ROLLBACK TO` are refused in it, as in a block.
+- Other handles wait for it as for a block, and a statement of another thread on the same connection runs in it.
+- Closing the connection, or dropping the last reference to it, rolls it back and gives the writer back. A connection that begins and then idles holds the writer, so a write through another handle raises `OperationalError` after its wait: end the transaction with `COMMIT` or `ROLLBACK`.
+
 ## Threads and several handles
 
 - Connecting twice to one file in a process gives two handles on one database, with one writer and shared readers, whatever name reaches the file. Symlinks are followed, and on Unix a hard link is found too. On Windows a hard link is a second database, so open a file there by one name only.
 - Threads may share a connection, but a statement on a connection with an open block runs in that block, whichever thread runs it. When threads use blocks, give each thread its own `connect()`.
-- A write through another handle waits for an open block. It raises `OperationalError` when the block holds the writer for more than 5 seconds of its wait.
+- A write through another handle waits for an open block or a transaction begun by hand. It raises `OperationalError` when the block holds the writer for more than 5 seconds of its wait.
 - A read runs on a read-only connection beside the writer and sees the last commit. It runs on the writer while the writer has temp tables or attached databases, and for `last_insert_rowid()`, `changes()`, and `total_changes()`. A database in memory runs everything on the writer.
 - Every call into the engine releases Python's interpreter lock.
 - A connection opened before `os.fork()` raises `InterfaceError` in the child: connect again there.

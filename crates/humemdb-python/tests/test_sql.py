@@ -71,9 +71,9 @@ def test_errors_map_to_pep_249(mem):
         mem.execute("SELECT ?, ?", (1,))
     with pytest.raises(humemdb.ProgrammingError, match="qmark"):
         mem.execute("SELECT :x", {"x": 1})
-    with pytest.raises(humemdb.ProgrammingError, match="Database::transaction|transaction"):
-        mem.execute("BEGIN")
-    # the failed BEGIN left nothing open
+    with pytest.raises(humemdb.ProgrammingError, match="with conn.transaction"):
+        mem.execute("SAVEPOINT a")
+    # the failed SAVEPOINT left nothing open
     assert not mem.in_transaction
     mem.execute("INSERT INTO t VALUES (2)")
 

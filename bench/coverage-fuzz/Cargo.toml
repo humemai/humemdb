@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-coverage-fuzz"
-version = "0.4.0"
+version = "0.4.1"
 description = "Coverage-guided fuzzing (libFuzzer) of the Cypher path (issue #107): arbitrary text through Compiler::answer on a fixture database; test harness, not published"
 edition = "2024"
 license = "Apache-2.0"

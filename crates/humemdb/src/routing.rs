@@ -1202,6 +1202,9 @@ pub(crate) fn meaning_kept(
     sum_times_constant(&toks, |c| {
         numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
     })?;
+    int_sum_always_evaluated(&toks, |c| {
+        numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
+    })?;
     concat_ok(&toks, params)?;
     // arithmetic on text: SQLite reads the number in it (`? - '5.0'` is REAL), DuckDB casts to another type (#651)
     let mut k = 0;
@@ -1287,6 +1290,124 @@ fn sum_times_constant(
         let (l, r) = (operand_range(toks, j, false), operand_range(toks, j, true));
         if (has_int_sum(l.clone()) && constant(r.clone())) || (has_int_sum(r) && constant(l)) {
             return Err("a sum of integers times a constant: DuckDB may decide the comparison without adding the sum, where SQLite raises on an overflow".into());
+        }
+    }
+    Ok(())
+}
+
+/// An integer `sum` runs on DuckDB as `humemdb_sum_int`, which raises where SQLite raises `integer overflow`
+/// (a raise on DuckDB sends the read back to SQLite, so raising too often is harmless). The danger is the other
+/// direction, a sum that DuckDB never evaluates while SQLite adds it: a subquery under an impossible or constant
+/// condition, an unused column of a derived table or CTE, an empty outer table, `EXISTS`, join elimination, a
+/// constant `HAVING` (#738, #768). The rule is one for the class: an integer sum is routed only when it is part of
+/// the aggregation of the outermost `SELECT` (not inside a subquery, a derived table, a CTE), a `HAVING` of the
+/// statement is one comparison that calls an aggregate (DuckDB drops the groups, and with them the sum, when it can
+/// decide `HAVING` without them), and the select list, `HAVING` and `ORDER BY` that hold it have no `AND` or `OR`
+/// (`SELECT 0 AND sum(i) > 0` is decided without the sum). `int_col` says whether a name is an INTEGER column.
+fn int_sum_always_evaluated(
+    toks: &[Tok],
+    int_col: impl Fn(&str) -> bool,
+) -> std::result::Result<(), String> {
+    let sums: Vec<usize> = (0..toks.len())
+        .filter(|&k| {
+            matches!(
+                (&toks[k], toks.get(k + 1), toks.get(k + 2), toks.get(k + 3)),
+                (Tok::Word(f), Some(Tok::Punct("(")), Some(Tok::Word(c)), Some(Tok::Punct(")")))
+                    if f == "sum" && int_col(c)
+            )
+        })
+        .collect();
+    if sums.is_empty() {
+        return Ok(());
+    }
+    let word = |k: usize, w: &str| matches!(&toks[k], Tok::Word(x) if x == w);
+    // `HAVING` that DuckDB can decide without the groups (`HAVING 1 = 0`, `HAVING g > 5 AND g < 3`) drops the sum
+    // with them: only one comparison that calls an aggregate and has no `AND`, `OR` or `*` is routed
+    for h in (0..toks.len()).filter(|&k| word(k, "having")) {
+        let end = (h + 1..toks.len())
+            .find(|&i| word(i, "order") || word(i, "limit") || word(i, "offset"))
+            .unwrap_or(toks.len());
+        let calls = (h + 1..end).any(|i| {
+            matches!(&toks[i], Tok::Word(f) if FUNCTIONS.contains(&f.as_str()))
+                && toks.get(i + 1) == Some(&Tok::Punct("("))
+        });
+        let decided = (h + 1..end).any(|i| {
+            word(i, "and") || word(i, "or") || toks[i] == Tok::Punct("*") && binary_arith(toks, i)
+        });
+        if !calls || decided {
+            return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
+        }
+    }
+    for &k in &sums {
+        // the brackets around the sum, from the inside out; one that opens a subquery makes it a sum that
+        // DuckDB may never evaluate
+        let mut depth = 0usize;
+        let mut j = k;
+        while j > 0 {
+            j -= 1;
+            match &toks[j] {
+                Tok::Punct(")") => depth += 1,
+                Tok::Punct("(") if depth > 0 => depth -= 1,
+                Tok::Punct("(") if word(j + 1, "select") => {
+                    return Err("a sum of integers in a subquery: DuckDB may never evaluate it, where SQLite adds it and raises on an overflow".into());
+                }
+                _ => {}
+            }
+        }
+        // the clause of the sum, at the depth of the outermost SELECT: only the select list and ORDER BY
+        let mut d = 0usize;
+        let mut top = Vec::new();
+        for (i, t) in toks.iter().enumerate() {
+            match t {
+                Tok::Punct("(") => d += 1,
+                Tok::Punct(")") => d = d.saturating_sub(1),
+                _ if d == 0 => top.push(i),
+                _ => {}
+            }
+        }
+        let clause_of = |t: usize| {
+            top.iter()
+                .rev()
+                .copied()
+                .find(|&i| i < t && matches!(&toks[i], Tok::Word(w) if ["select", "from", "where", "group", "having", "order", "limit", "offset"].contains(&w.as_str())))
+        };
+        // a sum inside brackets belongs to the clause that holds the brackets
+        let mut host = k;
+        let mut d = 0usize;
+        for j in (0..k).rev() {
+            match &toks[j] {
+                Tok::Punct(")") => d += 1,
+                Tok::Punct("(") if d > 0 => d -= 1,
+                Tok::Punct("(") => host = j,
+                _ => {}
+            }
+        }
+        let Some(c) = clause_of(host) else {
+            return Err("a sum of integers outside the select list".into());
+        };
+        let name = match &toks[c] {
+            Tok::Word(w) => w.as_str(),
+            _ => "",
+        };
+        if !["select", "having", "order"].contains(&name) {
+            return Err(format!(
+                "a sum of integers in `{name}`, not the select list, HAVING or ORDER BY"
+            ));
+        }
+        let end = top
+            .iter()
+            .copied()
+            .find(|&i| {
+                i > c
+                    && matches!(&toks[i], Tok::Word(w) if match name {
+                        "select" => w == "from",
+                        "having" => ["order", "limit", "offset"].contains(&w.as_str()),
+                        _ => ["limit", "offset"].contains(&w.as_str()),
+                    })
+            })
+            .unwrap_or(toks.len());
+        if (c + 1..end).any(|i| word(i, "and") || word(i, "or")) {
+            return Err("a sum of integers beside AND or OR in the select list: DuckDB may decide the expression without the sum".into());
         }
     }
     Ok(())
@@ -3103,6 +3224,40 @@ mod tests {
             "SELECT sum(i) FROM t",
             "SELECT sum(i) * j FROM t GROUP BY j",
             "SELECT 4 * max(i), sum(i) * 2.5 FROM t",
+        ] {
+            assert!(
+                meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),
+                "{yes}: {:?}",
+                meaning_kept(yes, &[], &facts(&[], &numeric))
+            );
+        }
+    }
+
+    #[test]
+    fn an_integer_sum_that_duckdb_may_skip_stays_on_sqlite() {
+        let numeric = ["i", "j", "id", "g"];
+        let ok = |sql: &str| meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok();
+        for no in [
+            "SELECT DISTINCT r FROM t WHERE ((SELECT sum(j) FROM t) IS NULL AND r BETWEEN 5.0 AND 2) ORDER BY 1",
+            "SELECT id FROM t WHERE id IN (SELECT sum(j) FROM t)",
+            "SELECT id FROM t WHERE EXISTS (SELECT sum(j) FROM t)",
+            "SELECT id, (SELECT sum(j) FROM t) FROM t",
+            "SELECT id FROM t ORDER BY (SELECT sum(j) FROM t)",
+            "SELECT n FROM (SELECT count(*) AS n, sum(j) AS s FROM t) q",
+            "SELECT id FROM t, (SELECT sum(j) AS s FROM t) q WHERE 1 = 0",
+            "SELECT sum(j) FROM t HAVING 1 = 0",
+            "SELECT g FROM t GROUP BY g HAVING sum(i) > 5 AND g < 3",
+            "SELECT g, sum(i) FROM t GROUP BY g HAVING g < 3",
+            "SELECT 1 = 0 AND sum(j) > 0 FROM t",
+            "SELECT sum(j) FROM t ORDER BY 1 = 1 OR sum(j) > 0",
+        ] {
+            assert!(!ok(no), "{no}");
+        }
+        for yes in [
+            "SELECT sum(j) FROM t",
+            "SELECT g, sum(i), count(*) FROM t WHERE i > 1 AND j < 4 GROUP BY g ORDER BY sum(i) DESC, 1",
+            "SELECT g, sum(i) + 1 FROM t GROUP BY g ORDER BY 1 LIMIT 5",
+            "SELECT g FROM t GROUP BY g HAVING sum(i) > 5 ORDER BY 1",
         ] {
             assert!(
                 meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),

@@ -6,13 +6,13 @@
 **     s1 += x + s2;  s2 += y + s1;
 **
 ** Each step needs the one before, so a page of 4088 bytes takes 511 steps in a chain, about
-** 0.4 microsecond, and every page that a reader takes from the file pays it. The step is linear
+** half a microsecond, and every page that a reader takes from the file pays it. The step is linear
 ** in (s1, s2) modulo 2^32:  v' = M v + (x, x + y)  with M = [[1, 1], [1, 2]]. So four equal
 ** parts of a page can be summed from zero at the same time (four chains the processor runs side
 ** by side), and joined: the sum after a part is  M^q * (sum before) + (the part's own sum),
 ** where q is the number of steps in a part. The few steps that remain run in the chain as
 ** before. The arithmetic is wrapping u32, the same as the original, so the 8 bytes are equal for
-** every input (a test in the crate checks it against the original on random pages).
+** every input (tests/checksums.rs checks it against SQLite's definition on random pages of every size).
 **
 ** Little-endian only (the original reads words in the machine's order and swaps for big-endian);
 ** other machines, and pages of fewer than 8 steps, call the original.

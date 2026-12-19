@@ -132,6 +132,51 @@ fn the_checksum_on_each_page_is_the_one_that_sqlite_s_cksumvfs_defines() {
     }
 }
 
+#[cfg(target_endian = "little")]
+#[test]
+fn the_checksum_is_the_same_for_random_pages_of_every_size() {
+    let db = Database::open_in_memory().unwrap();
+    // SQLite's own `verify_checksum` computes it again with the function that the build compiles
+    let verify = |page: Vec<u8>| {
+        db.query("SELECT verify_checksum(?1)", &[Value::Blob(page)])
+            .unwrap()
+            .to_values()[0][0]
+            .clone()
+    };
+    let mut seed = 713u64;
+    let mut random = || {
+        // xorshift64
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for size in (9..=16).map(|bits| 1usize << bits) {
+        for round in 0..50 {
+            let mut page: Vec<u8> = match round {
+                0 => vec![0; size - 8],
+                1 => vec![0xff; size - 8],
+                _ => (0..(size - 8) / 8)
+                    .flat_map(|_| random().to_le_bytes())
+                    .collect(),
+            };
+            page.extend(reference_checksum(&page));
+            assert_eq!(
+                verify(page.clone()),
+                Value::Integer(1),
+                "size {size}, round {round}"
+            );
+            let at = random() as usize % size;
+            page[at] ^= 1 << (random() % 8);
+            assert_eq!(
+                verify(page),
+                Value::Integer(0),
+                "size {size}, round {round}, one bit flipped in byte {at}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_flipped_byte_in_any_page_is_an_error_that_names_the_fix() {
     let d = Dir::new("flip");
